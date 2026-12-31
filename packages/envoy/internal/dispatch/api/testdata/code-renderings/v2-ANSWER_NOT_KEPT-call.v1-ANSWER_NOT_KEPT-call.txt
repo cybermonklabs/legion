@@ -1,0 +1,3 @@
+v1 v2 ANSWER_NOT_KEPT *, v1 ANSWER_NOT_KEPT *	200	application/json	{}	{"code":"ANSWER_NOT_KEPT","error":"m"}
+v2 problem v2 ANSWER_NOT_KEPT *, v1 ANSWER_NOT_KEPT *	200	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_kept","title":"Answer Not Kept","status":200,"detail":"m","code":"ANSWER_NOT_KEPT","error":"m"}
+v2 v2 ANSWER_NOT_KEPT *, v1 ANSWER_NOT_KEPT *	200	application/json	{}	{"code":"ANSWER_NOT_KEPT","error":"m"}

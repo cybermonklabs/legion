@@ -14,15 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 )
 
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
-	}
-	if err := r.settleDocumentSearchFill(ctx); err != nil {
-		return err
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
@@ -41,7 +38,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	// kept for one release: decisions-step
-	if err := r.checkNoAsksOwed(ctx); err != nil {
+	if err := r.checkNoObjectsOwed(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
@@ -52,7 +49,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
+	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -87,13 +84,13 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 }
 
 // kept for one release: decisions-step
-func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
+func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
+	owed, err := graphcensus.ObjectsOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
+		return fmt.Errorf("ask graphcensus.ObjectsOwed whether the seed left a row with no node: %w", err)
 	}
 	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+		return errors.New("the seed left the object backfill owed: graphcensus.ObjectsOwed answers true, so an issue, a document, an ask or a message has no node, and a server's boot would run graphcensus.BackfillObjects over the seeded rows before it served")
 	}
 	return nil
 }
@@ -110,16 +107,6 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	return nil
 }
 
-// settleDocumentSearchFill marks done the one-time document_search fill, which only a build older
-// than this one runs. The version trigger wrote each seeded document's row, and such a build
-// started on the seeded database would write every row again before it served.
-func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
-	if _, err := r.database.Pool.Exec(ctx, `update document_search_backfill set done = true`); err != nil {
-		return fmt.Errorf("mark the document_search fill done: %w", err)
-	}
-	return nil
-}
-
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -127,17 +114,17 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		var taken int
+		var batch store.SearchItemsBatch
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, r.fileText, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
-		done += taken
+		done += batch.Taken
 		r.progress("search items queue rows", done, total, started)
-		if taken < store.SearchItemsQueueBatch {
+		if !batch.More {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
 		}

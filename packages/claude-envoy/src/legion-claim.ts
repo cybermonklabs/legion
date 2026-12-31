@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
@@ -131,6 +132,7 @@ export function startLegionClaim(deps: {
   readonly log: (line: string) => void
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
+  readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv
@@ -140,26 +142,31 @@ export function startLegionClaim(deps: {
   let capability: ClaimCapability | undefined
   const { sessionID } = deps
   const roleWaitMs = deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS
+  const env = deps.env ?? process.env
+  const launcherRuns = configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
   const roleRetryMs = deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS
   const retryState = { conditioned: false, legacy: false }
 
   const boot = async (): Promise<LegionClaimBoot> => {
-    const transcript = await waitForTranscript(
-      deps.pane.configDir,
-      sessionID,
-      deps.signal,
-      deps.pollMs,
-      deps.delay,
-    )
-    if (deps.pane.launcherSaves) {
-      await waitForSavedTranscript(transcript, deps.signal, deps.pollMs, deps.delay)
+    let transcript: string | undefined
+    if (!launcherRuns) {
+      transcript = await waitForTranscript(
+        deps.pane.configDir,
+        sessionID,
+        deps.signal,
+        deps.pollMs,
+        deps.delay,
+      )
+      if (deps.pane.launcherSaves) {
+        await waitForSavedTranscript(transcript, deps.signal, deps.pollMs, deps.delay)
+      }
     }
     return await bootLegionClaim({
       daemon: deps.daemon,
       registration: {
         bootToken: deps.pane.bootToken,
         sessionId: sessionID,
-        ompSessionFile: transcript,
+        ...(transcript === undefined ? {} : { ompSessionFile: transcript }),
         agentId: sessionID,
         pluginContract: PLUGIN_CONTRACT,
       },
@@ -203,8 +210,16 @@ export function startLegionClaim(deps: {
         await deps.session.rememberRole(role)
       },
       onFirstTurn: deps.onFirstTurn,
-      firstTurnBoundMs: claimFirstTurnBoundMs(deps.env ?? process.env, paneReminderLog(deps.log)),
-      onRoleRegained: (listener) => deps.session.onRoleRegained(listener),
+      firstTurnBoundMs: claimFirstTurnBoundMs(env, paneReminderLog(deps.log)),
+      onRoleRegained: (listener) => {
+        deps.session.onRoleRegained(async (role, reason) => {
+          await listener(role, reason)
+          if (!deps.signal.aborted && role === capability?.claimToken) {
+            deps.replayTaskReports?.(sessionID, deps.signal)
+          }
+        })
+        if (!deps.signal.aborted) deps.replayTaskReports?.(sessionID, deps.signal)
+      },
       log: deps.log,
       signal: deps.signal,
       stopping: "stopping the pane so the daemon launches it again",

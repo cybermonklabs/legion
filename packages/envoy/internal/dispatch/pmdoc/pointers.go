@@ -12,14 +12,15 @@ import (
 var ErrBlockPointer = errors.New("block pointer refused")
 
 type BlockPointer struct {
-	Block     string
-	BlockType string
-	Attribute string
-	Ref       string
-	Target    text.Ref
-	Targets   []string
-	Scope     BlockAttributeScope
-	issueTree issueTreePolicy
+	Block       string
+	BlockType   string
+	Attribute   string
+	Ref         string
+	Target      text.Ref
+	Targets     []string
+	Scope       BlockAttributeScope
+	outsideTree bool
+	issueTree   issueTreePolicy
 }
 
 type issueTreePolicy uint8
@@ -30,11 +31,37 @@ const (
 	issueTreeWritable
 )
 
+func issueTreePolicyAt(version, creatableSince int) issueTreePolicy {
+	switch {
+	case creatableSince <= 0:
+		return issueTreeDisabled
+	case version < creatableSince:
+		return issueTreeStaged
+	default:
+		return issueTreeWritable
+	}
+}
+
+func (policy issueTreePolicy) canIntroduce() bool {
+	return policy == issueTreeWritable || policy == issueTreeStaged && createsStaged()
+}
+
+// CanIntroduceQualifiedPlanNeed applies the document writer's schema gate to plan selection.
+func CanIntroduceQualifiedPlanNeed() bool {
+	manifest := active.Load()
+	needs := manifest.types["plan_task"].Attributes.Get("needs")
+	return issueTreePolicyAt(manifest.schema.Version, needs.IssueTreeCreatableSince).canIntroduce()
+}
+
 func (p BlockPointer) ChecksIssueTree(issue string) bool {
 	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
 }
 
 func BlockPointers(tree *Node) []BlockPointer {
+	return blockPointers(tree, false)
+}
+
+func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 	manifest := active.Load()
 	if len(manifest.linkKinds) == 0 {
 		return nil
@@ -59,28 +86,37 @@ func BlockPointers(tree *Node) []BlockPointer {
 				continue
 			}
 			declared := typ.Attributes.Get(name)
-			policy := issueTreeDisabled
-			if version := declared.IssueTreeCreatableSince; version > 0 {
-				policy = issueTreeStaged
-				if version <= manifest.schema.Version {
-					policy = issueTreeWritable
-				}
-			}
+			policy := issueTreePolicyAt(manifest.schema.Version, declared.IssueTreeCreatableSince)
+			outsideTree := planNeedAttribute(node.Type, name, declared) && rolePlanTask(node)
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
+				if !canonical && includeIssueNeeds && outsideTree {
+					target, canonical = issuePlanNeedTarget(ref)
+				}
 				if !canonical {
 					continue
 				}
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
-					issueTree: policy,
+					outsideTree: outsideTree, issueTree: policy,
 				})
 			}
 		}
 		return true
 	})
 	return pointers
+}
+
+func planNeedAttribute(blockType, name string, declared BlockAttributeSchema) bool {
+	return blockType == "plan_task" && name == "needs" && declared.IssueTreeCreatableSince > 0
+}
+
+func rolePlanTask(node *Node) bool {
+	role, _ := node.Attrs.Block["role"].(string)
+	steps, _ := node.Attrs.Block["steps"].(string)
+	owner, _ := node.Attrs.Block["owner"].(string)
+	return strings.TrimSpace(role) != "" && strings.TrimSpace(steps) == "" && owner == ""
 }
 
 type BlockTarget struct {
@@ -97,20 +133,21 @@ type BlockWriting struct {
 }
 
 func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
-	pointers := BlockPointers(tree)
+	pointers := blockPointers(tree, true)
 	if len(pointers) == 0 {
 		return nil
 	}
-	held := make(map[[4]string]struct{})
-	for _, pointer := range BlockPointers(prior) {
-		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
+	held := make(map[[4]string]bool)
+	for _, pointer := range blockPointers(prior, true) {
+		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = pointer.outsideTree
 	}
 	var introduced []BlockPointer
 	for _, pointer := range pointers {
 		if len(pointer.Targets) == 0 {
 			continue
 		}
-		if _, unchanged := held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}]; unchanged {
+		key := [4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}
+		if outsideTree, unchanged := held[key]; unchanged && (!outsideTree || pointer.outsideTree) {
 			continue
 		}
 		introduced = append(introduced, pointer)
@@ -129,6 +166,9 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 		}
 		target, holds := found[text.TargetID(pointer.Target)]
 		if !holds {
+			if pointer.Target.Kind == "issue" {
+				return fmt.Errorf("%w: %s, which names no accessible issue", ErrBlockPointer, at())
+			}
 			return fmt.Errorf("%w: %s, which no document holds", ErrBlockPointer, at())
 		}
 		for _, typ := range target.Types {
@@ -143,11 +183,11 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 				return fmt.Errorf("%w: %s, a block of %s; a document a project holds, which no issue does, points only at a block of itself",
 					ErrBlockPointer, at(), target.Document)
 			}
-		case pointer.ChecksIssueTree(writing.Issue) && target.Issue != "":
-			if !target.InIssueTree {
+		case pointer.Target.Kind == "issue" || pointer.ChecksIssueTree(writing.Issue) && target.Issue != "":
+			if !pointer.outsideTree && !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if pointer.issueTree == issueTreeStaged && !createStaged.Load() {
+			if pointer.issueTree == issueTreeStaged && !pointer.issueTree.canIntroduce() {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue

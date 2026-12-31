@@ -17,6 +17,8 @@ import type {
   PromptSubmitResult,
   SessionAppendDoor,
   SessionAppendHook,
+  SessionAppendInput,
+  SessionAppendResult,
   SessionVersion,
   TurnStepChunk,
   TurnStepInput,
@@ -32,15 +34,18 @@ import {
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModContentBlock,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
@@ -48,6 +53,9 @@ import {
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
+  type ModSessionEndReason,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
@@ -55,7 +63,7 @@ import {
   RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
 } from "./mod-protocol"
-import { createMessageWriter, type WriterHost } from "./mod-writer"
+import { createMessageWriter, type RowClaim, type WriterHost } from "./mod-writer"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -66,12 +74,67 @@ const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5
 
 const STEP_SNAPSHOT_MS = 100
 
-const POLL_FLOOR_MS = 250
+const UNSENT_STEP_MS = 250
 
-const SESSION_ID_TRIES = 10
+const POLL_FLOOR_MS = 250
+const FOREIGN_ROW =
+  "A message for the session before this one was taken back. That session gets it when it is resumed."
+
 const SESSION_ID_WAIT_MS = 30
+const SESSION_ID_FOLLOW_MS = 5_000
 
 const EVENT_QUEUE_MAX = 2048
+
+const LONG_TEXT_HEAD_CHARS = 65_536
+
+const LONG_TEXT_TAIL_CHARS = 1_024
+
+const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
+
+function withoutBytes(block: ModContentBlock): ModContentBlock {
+  const { content, source } = block
+  if (Array.isArray(content)) return { ...block, content: content.map(withoutBytes) }
+  if (typeof source !== "object" || source === null || !("data" in source)) return block
+  const { data } = source
+  if (typeof data !== "string") return block
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((data.length * 3) / 4) - padding
+  return { ...block, source: { ...source, data: undefined, bytes } }
+}
+
+const leftOut = (chars: number): string => `[${chars} characters left out]`
+
+function shortened(_key: string, value: unknown): unknown {
+  if (typeof value !== "string") return value
+  const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
+  if (cut <= 0) return value
+  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+}
+
+function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
+  const note = { type: "text", text: leftOut(chars) } as const
+  if (event.kind === "step") return [event, { ...event, parts: [note] }]
+  if (event.kind !== "append") return [event]
+  const holding = (content: readonly ModContentBlock[]): ModEvent => ({
+    ...event,
+    message: { ...event.message, content },
+  })
+  const light = holding(event.message.content.map(withoutBytes))
+  return [light, holding([note])]
+}
+
+function postedEvent(event: ModEvent): string {
+  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
+  let text = JSON.stringify(event)
+  if (fits(text)) return text
+  for (const form of smallerForms(event, text.length)) {
+    text = JSON.stringify(form)
+    if (fits(text)) return text
+    text = JSON.stringify(form, shortened)
+    if (fits(text)) return text
+  }
+  return text
+}
 
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
@@ -104,14 +167,20 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
-  readonly stepRequested: () => void
-  readonly row: (row: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }) => void
+  readonly promptEnters: () => Promise<void>
+  readonly stepBegins: () => {
+    readonly requested: () => void
+    readonly answered: () => void
+    readonly ended: () => void
+  }
+  readonly appended: (
+    row: SessionAppendInput,
+    door: ModAppendDoor,
+    next: (row: SessionAppendInput) => Promise<SessionAppendResult>,
+  ) => Promise<SessionAppendResult>
   readonly followSessionId: () => Promise<void>
+  readonly sessionEnded: (reason: ModSessionEndReason) => void
+  readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
 
@@ -137,6 +206,20 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
+function readAttributionAnswer(text: string): ModRowAttributionAnswer {
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return { saved: false }
+  }
+  if (typeof body !== "object" || body === null) return { saved: false }
+  return {
+    saved: "saved" in body && body.saved === true,
+    ...("ended" in body && body.ended === true ? { ended: true } : {}),
+  }
+}
+
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
@@ -152,12 +235,37 @@ interface ArmedComposer {
   finishing?: Promise<ComposerAdmissionResult>
 }
 
+interface AppendedRow {
+  readonly uuid: string
+  readonly door: ModAppendDoor
+  readonly origin: ModAppendOrigin
+  readonly message: ModAppendMessage
+}
+
+interface AppendClaim extends RowClaim {
+  readonly armed?: ArmedComposer
+  readonly token?: string | undefined
+}
+
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
+
+function isExactText({ type, content }: ModAppendMessage, text: string): boolean {
+  const [block] = content
+  return type === "user" && content.length === 1 && block?.type === "text" && block["text"] === text
+}
 
 function stoppedCommand(error: unknown): boolean {
   const message = errorText(error)
   const hostError = `${MOD_PLUGIN_NAME}: $.command.run: ${HOST_STOPPED}`
   return message === hostError || message === `HooksError: ${hostError}`
+}
+
+function isOwn(origin: ModAppendOrigin): boolean {
+  return origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME
+}
+
+function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
+  return (door === "prompt" || door === "delivery") && isOwn(origin)
 }
 
 function createLink(): SessionLink {
@@ -171,17 +279,32 @@ function createLink(): SessionLink {
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
   let submitting: string | undefined
-  const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let lastEnded:
+    | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
+    | undefined
+  const endedSessions = new Set<string>()
+  let claudeVersion: string | undefined
+  let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
 
-  const sleep = async (ms: number): Promise<void> => {
-    try {
-      await host?.sleep(ms)
-    } catch {}
+  const sleep = async (ms: number): Promise<boolean> => {
+    let left = ms
+    let at = Date.now()
+    while (host !== undefined) {
+      try {
+        await host.sleep(left)
+      } catch {}
+      const now = Date.now()
+      left -= Math.max(0, now - at)
+      at = now
+      if (left <= 0) return true
+      if (!(await probe())) return false
+    }
+    return false
   }
 
   const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
@@ -261,12 +384,28 @@ function createLink(): SessionLink {
         wakeEvents = undefined
         continue
       }
-      const events = queued.splice(0, queued.length)
-      const body = { events } satisfies ModEventsBody
-      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
+      const texts: string[] = []
+      let chars = EVENTS_BODY_CHARS
+      for (const event of queued) {
+        const text = postedEvent(event)
+        chars += text.length + (texts.length === 0 ? 0 : 1)
+        if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
+        texts.push(text)
+      }
+      queued.splice(0, texts.length)
+      if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
         connected = false
       }
     }
+  }
+
+  const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
+    while (!finished) {
+      const text = await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
+      if (text !== undefined) return readAttributionAnswer(text)
+      await sleep(POLL_FLOOR_MS)
+    }
+    return { saved: false }
   }
 
   const send = (event: ModEvent): void => {
@@ -277,10 +416,19 @@ function createLink(): SessionLink {
   }
 
   const writer = createMessageWriter({
+    claudeVersion: () => claudeVersion,
     engine: () => host,
     send,
-    sleep,
+    sleep: async (ms) => {
+      await sleep(ms)
+    },
     sessionId: () => currentSessionId,
+    attribute,
+    isSessionOver: async (sessionId) => {
+      if (!endedSessions.has(sessionId)) return false
+      await lastEnded?.followed.promise
+      return sessionId !== currentSessionId
+    },
   })
 
   const finishComposer = (
@@ -459,20 +607,15 @@ function createLink(): SessionLink {
 
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
+      case "session.recorded": {
+        const uuid = await writer.recordedRow(engine, request.args.eventId)
+        return uuid === undefined ? {} : { uuid }
+      }
       case "session.message": {
-        const { eventId } = request.args
-        const writing =
-          eventId === undefined
-            ? writer.writeMessage(engine, request.args)
-            : writer.writeOnce(engine, eventId, request.args)
-        if (request.args.message.kind !== "person" || writer.turn() === undefined)
-          return await writing
-        personWrites.add(writing)
-        try {
-          return await writing
-        } finally {
-          personWrites.delete(writing)
-        }
+        const name = request.args.eventId ?? request.args.recordName
+        return await (name === undefined
+          ? writer.writeMessage(engine, request.args)
+          : writer.writeOnce(engine, name, request.args))
       }
       case "session.state": {
         const turnId = writer.turn()
@@ -484,7 +627,7 @@ function createLink(): SessionLink {
         }
       }
       case "session.withdraw":
-        if (personWrites.size > 0) await Promise.allSettled(personWrites)
+        await writer.personAppend()
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
@@ -599,20 +742,21 @@ function createLink(): SessionLink {
   }
 
   const followSessionId = async (): Promise<void> => {
-    for (let attempt = 0; attempt < SESSION_ID_TRIES; attempt += 1) {
-      await sleep(SESSION_ID_WAIT_MS)
-      let id: string
-      try {
-        if (host === undefined) return
-        id = await host.sessionId()
-      } catch {
-        return
-      }
-      if (id !== currentSessionId) {
+    const ended = lastEnded
+    if (ended === undefined) return
+    const until = Date.now() + SESSION_ID_FOLLOW_MS
+    try {
+      while (host !== undefined && ended === lastEnded && Date.now() < until) {
+        await sleep(SESSION_ID_WAIT_MS)
+        const id = await host.sessionId()
+        if (id === ended.sessionId || ended !== lastEnded) continue
         currentSessionId = id
         send({ kind: "session-id", sessionId: id })
         return
       }
+    } catch {
+    } finally {
+      ended.followed.resolve()
     }
   }
 
@@ -627,11 +771,13 @@ function createLink(): SessionLink {
         finished = true
         return
       }
+      claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {
@@ -664,56 +810,109 @@ function createLink(): SessionLink {
     writer.pointAtTurnEnd(turnId)
   }
 
-  const row = (arrived: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }): void => {
+  const claimAppended = (arrived: AppendedRow): AppendClaim | undefined => {
+    if (arrived.door !== "prompt" && arrived.door !== "delivery") return undefined
+    if (arrived.origin.kind !== "composer") {
+      return isOwn(arrived.origin) ? writer.claimRow(arrived.message.content) : undefined
+    }
+    if (arrived.door !== "prompt") return undefined
     const armed = composer
     const recovery = armed?.recovery
-    const [block] = arrived.message.content
     if (
-      arrived.door === "prompt" &&
-      arrived.origin.kind === "composer" &&
-      armed?.matching &&
-      armed.uuid === undefined &&
-      recovery?.kind === "prompt" &&
-      arrived.message.type === "user" &&
-      arrived.message.content.length === 1 &&
-      block?.type === "text" &&
-      block["text"] === recovery.text &&
-      Date.now() < armed.deadline
+      armed === undefined ||
+      recovery?.kind !== "prompt" ||
+      !armed.matching ||
+      armed.uuid !== undefined ||
+      !isExactText(arrived.message, recovery.text) ||
+      Date.now() >= armed.deadline
     ) {
-      armed.uuid = arrived.uuid
-      send({
-        kind: "append",
-        at: Date.now(),
-        ...arrived,
-        wrote: "message",
-        dispatchMessageId: recovery.messageId,
-      })
-      const engine = host
-      const recorded =
-        engine === undefined || recovery.eventId === undefined
-          ? Promise.resolve()
-          : writer.rememberPrompt(engine, recovery.eventId)
-      void recorded.then(() => armed.result.resolve({ kind: "prompt", uuid: arrived.uuid }))
+      return undefined
+    }
+    armed.uuid = arrived.uuid
+    return {
+      armed,
+      stamp: { wrote: "message", dispatchMessageId: recovery.messageId },
+      token: recovery.attributionToken,
+    }
+  }
+
+  const keptClaim = (
+    claim: AppendClaim | undefined,
+    stored: SessionAppendResult,
+  ): AppendClaim | undefined => {
+    const armed = claim?.armed
+    if (armed === undefined || armed.recovery.kind !== "prompt") return claim
+    if (stored.deny === undefined && isExactText(stored.message, armed.recovery.text)) return claim
+    delete armed.uuid
+    return undefined
+  }
+
+  const wasSubmitted = (arrived: AppendedRow): boolean =>
+    submitting !== undefined &&
+    arrived.message.content.some((part) => part.type === "text" && part["text"] === submitting)
+
+  const row = (arrived: AppendedRow, claim: AppendClaim | undefined): void => {
+    if (claim?.armed !== undefined) {
+      send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
+      const { recovery, result } = claim.armed
+      if (recovery.kind === "prompt") writer.composerStored(recovery, arrived.uuid)
+      result.resolve({ kind: "prompt", uuid: arrived.uuid, waits: true })
       return
     }
-    const prompt = arrived.door === "prompt" || arrived.door === "command" ? submitting : undefined
-    if (prompt !== undefined) submitting = undefined
+    if (claim !== undefined) writer.rowStored(claim, arrived.uuid)
     const submitted =
-      prompt !== undefined &&
-      arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const stamp = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
+      (arrived.door === "prompt" || arrived.door === "command") && wasSubmitted(arrived)
+    if (arrived.door === "prompt" || arrived.door === "command") submitting = undefined
     send({
       kind: "append",
       at: Date.now(),
       ...arrived,
-      ...stamp,
+      ...claim?.stamp,
       ...(submitted ? { submitted: true as const } : {}),
     })
+  }
+
+  const neutralized: SessionLink["appended"] = async (e, door, next) => {
+    const message = { ...e.message, content: [{ type: "text", text: FOREIGN_ROW }] }
+    const stored = await next({ ...e, message })
+    if (stored.deny === undefined) {
+      row({ uuid: stored.uuid, door, origin: e.origin, message: stored.message }, undefined)
+      startsForeignTurn = writer.turn() === undefined
+    }
+    return stored
+  }
+
+  const appended: SessionLink["appended"] = async (e, door, next) => {
+    const { content } = e.message
+    if (door === "note" && isOwn(e.origin) && writer.appends(content)) return await next(e)
+    if (door === "response") writer.responded()
+    if (isOwnPrompt(door, e.origin) && writer.claimForeignRow(content)) {
+      return await neutralized(e, door, next)
+    }
+    const arrived: AppendedRow = { uuid: e.uuid, door, origin: e.origin, message: e.message }
+    const claim = claimAppended(arrived)
+    const token = claim?.name?.token ?? claim?.token
+    if (token === undefined && door !== "prompt") {
+      row(arrived, claim)
+      return await next(e)
+    }
+    if (claim !== undefined && token !== undefined) {
+      const submitted = wasSubmitted(arrived)
+      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
+      if (!answer.saved || (claim.armed !== undefined && Date.now() >= claim.armed.deadline)) {
+        writer.rowRefused(claim)
+        return { deny: "the record of this Dispatch message could not be saved" }
+      }
+    }
+    const stored = await next(e).catch((error: unknown) => {
+      if (claim !== undefined) writer.rowRefused(claim)
+      throw error
+    })
+    const kept = keptClaim(claim, stored)
+    if (stored.deny === undefined) {
+      row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
+    } else if (claim !== undefined) writer.rowRefused(claim)
+    return stored
   }
 
   return {
@@ -723,9 +922,35 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
-    stepRequested: writer.stepRequested,
-    row,
+    promptEnters: writer.promptEnters,
+    stepBegins() {
+      const requested = writer.stepBegins()
+      let isOpen = true
+      void sleep(UNSENT_STEP_MS).then((isOver) => {
+        if (isOver && isOpen) requested()
+      })
+      return {
+        requested,
+        answered: writer.modelAnswered,
+        ended: () => {
+          isOpen = false
+        },
+      }
+    },
+    appended,
     followSessionId,
+    sessionEnded(reason) {
+      send({ kind: "session-end", reason })
+      writer.sessionEnded()
+      if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
+      lastEnded?.followed.resolve()
+      lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
+    },
+    endsForeignTurn() {
+      const ends = startsForeignTurn
+      startsForeignTurn = false
+      return ends
+    },
     effortNow: (): ModEffort | null => effort,
   }
 }
@@ -774,19 +999,8 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-const appended: SessionAppendHook = async (_, e, next) => {
-  if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    if (e.door === "prompt" && e.origin.kind === "composer") {
-      const stored = await next(e)
-      if (stored.deny === undefined) {
-        link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
-      }
-      return stored
-    }
-    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
-  }
-  return await next(e)
-}
+const appended: SessionAppendHook = async (_, e, next) =>
+  ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
 
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
@@ -803,6 +1017,13 @@ export function register(on: On): void {
         homeDirectory: () => $.env.get("HOME"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
+        rowStands: async (uuid) => {
+          try {
+            return Array.isArray(await $.session.messages({ after: uuid }))
+          } catch {
+            return undefined
+          }
+        },
         readPrompt: () => $.prompt.read(),
         fillPrompt: (box) => $.prompt.fill(box),
         runCommand: (args) => $.command.run(args),
@@ -821,15 +1042,16 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.send({ kind: "session-end", reason: e.reason })
+    link.sessionEnded(e.reason)
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result
   })
 
-  on("turn.start", async (_, e, next) => {
+  on("turn.start", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
     link.turnStarted(e.turnId)
+    if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
   })
 
@@ -839,11 +1061,13 @@ export function register(on: On): void {
     return await next(e)
   })
 
-  on("prompt.submit", async (_, e, next) => await link.composerPrompt(e, next)).catch(
-    (_, e, next) =>
-      !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
-        ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
-        : next(e),
+  on("prompt.submit", async (_, e, next) => {
+    if (e.turnId === undefined) await link.promptEnters()
+    return await link.composerPrompt(e, next)
+  }).catch((_, e, next) =>
+    !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
+      ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
+      : next(e),
   )
   on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 
@@ -868,17 +1092,23 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    link.stepRequested()
+    const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
-    for await (const chunk of stream) {
-      accumulate(step, chunk)
-      const now = Date.now()
-      if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
-        snapshotAt = now
-        snapshot(false)
+    try {
+      for await (const chunk of stream) {
+        requested()
+        accumulate(step, chunk)
+        if (step.parts.length > 0) answered()
+        const now = Date.now()
+        if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
+          snapshotAt = now
+          snapshot(false)
+        }
+        yield chunk
       }
-      yield chunk
+    } finally {
+      ended()
     }
     let result: TurnStepResult | undefined
     try {

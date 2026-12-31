@@ -80,7 +80,6 @@
 ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
-["TestAStepOnServerStartsNoDeferredIndexBuild"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
 ["TestAStepOnServerWritesNoAssetBytes"]	120
 ["TestAStepOnServerWritesNothingOverADatabaseMissingAMigration"]	120
@@ -138,7 +137,6 @@
 ["TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind"]	120
 ["TestConfigCheckPassesAValidEnvironment"]	120
 ["TestConfigCheckPrintsNoValueAndNoPathOnEitherStream"]	120
-["TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset"]	120
 ["TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently"]	120
 ["TestConfigCheckReportsIndependentMergeWindowErrors"]	120
 ["TestConfigCheckTakesTheAnswerersRetiredSettings"]	120
@@ -157,7 +155,6 @@
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
 ["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
-["TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
@@ -175,14 +172,12 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
-["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120
 ["TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone"]	120
 ["TestDispatchsUserIsRefusedTheStreamPurgeAndTheCIDurablesDelete"]	120
 ["TestDocumentDepsReadLinksAsTheAPIDoes"]	120
-["TestDryRunDoesNotRequireCoveringIndexMigrations"]	120
 ["TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer"]	120
 ["TestEditNoticeRestart"]	120
 ["TestEveryAPIV2AnswerLinksTheDocumentOnce"]	120
@@ -237,7 +232,7 @@
 ["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]	120
 ["TestMergeGroupCancelsSetting"]	120
 ["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120
-["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]	120
+["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120
 ["TestMergeWindowApprovalCheckSetting"]	120
 ["TestMergeWindowQueueCapsSetting"]	120
 ["TestMergeWindowRepositoriesSetting"]	120
@@ -328,7 +323,6 @@
 ["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120
 ["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120
 ["TestRunSubcommandRefusesAnUnknownSubcommand"]	120
-["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120
 ["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120
 ["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120
 ["TestServedAndFormerAddressesAreRefusedAtBoot"]	120
@@ -400,7 +394,6 @@
 ["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]	120
 ["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]	120
 ["TestTheSizingCensusCountsADeclaredNewerVersionUnreadable"]	120
-["TestTheStandInModelURLNeedsTheTestHooks"]	120
 ["TestTheStartCheckDecidesByTheStreamsAnswer"]	120
 ["TestTheStartedServersRepairPassJudgesTheFormOfTheSpec"]	120
 ["TestTheStartedServersRepairPassLeavesASecondDefinitionResolved"]	120

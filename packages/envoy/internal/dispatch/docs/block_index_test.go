@@ -49,9 +49,8 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service
 }
@@ -126,6 +125,14 @@ func holderOf(t *testing.T, service *Service, artifactID, reference string) stri
 		t.Fatalf("no block of %s holds %s: %q %#v", artifactID, reference, markdown, blocks)
 	}
 	return blocks[holder].ID
+}
+
+func blockOffsetsOf(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
 }
 
 type blockPair struct {
@@ -742,7 +749,7 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
 
 	before := eventID - 1
-	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
+	edges, err := refs.Edges(ctx, database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
 	if err != nil {
 		t.Fatalf("read the references to CORE-2 since %d: %v", before, err)
 	}
@@ -750,7 +757,7 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 		edges[0].SourceSeq == nil || *edges[0].SourceSeq != eventID {
 		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from event %d", before, edges, holder, eventID)
 	}
-	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
+	edges, err = refs.Edges(ctx, database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1811,8 +1818,10 @@ func explainPlan(t *testing.T, database *store.Store, statement string, argument
 		t.Fatalf("begin the explain transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("set local enable_seqscan = off: %v", err)
+	for _, setting := range []string{"enable_seqscan", "enable_sort"} {
+		if _, err := tx.Exec(ctx, "set local "+setting+" = off"); err != nil {
+			t.Fatalf("set local %s = off: %v", setting, err)
+		}
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {

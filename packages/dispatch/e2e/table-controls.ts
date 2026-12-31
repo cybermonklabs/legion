@@ -550,7 +550,11 @@ export async function expectPhoneInboxOneRow(
 async function expectPhoneNewMessage(bar: Locator, where: string): Promise<void> {
   const last = bar.getByRole("button").last();
   await expect(last, `${where}: the last button`).toHaveAccessibleName("New message");
-  await expect(last, `${where}: New message shows only its icon`).toHaveText("✎");
+  await expect(last, `${where}: New message shows no words`).toHaveText("");
+  await expect(
+    last.locator('svg[data-icon="pencil"]'),
+    `${where}: New message shows its icon`
+  ).toBeVisible();
   const fill = await last.evaluate((node) => getComputedStyle(node).backgroundColor);
   expect(fill, `${where}: New message is not filled`).not.toMatch(NO_FILL);
 }
@@ -1138,9 +1142,11 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
-    case "Inbox drawer":
+    case "Inbox drawer": {
+      const pageControls = name === "Inbox" ? ['search-box "Search asks"', 'button "Done"'] : [];
       return narrow
         ? [
+            ...pageControls,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1148,6 +1154,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ]
         : [
+            ...pageControls,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1155,6 +1162,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'more-menu "More"',
             'bar-action "New message"',
           ];
+    }
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":

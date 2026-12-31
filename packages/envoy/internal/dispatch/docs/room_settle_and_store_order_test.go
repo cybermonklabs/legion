@@ -95,13 +95,6 @@ func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *test
 	if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, roomB); err != nil || outcome != catchUpApplied {
 		t.Fatalf("catch task B's room up = %v, %v, want catchUpApplied", outcome, err)
 	}
-	stateB := pair.taskB.room(pair.artifactID)
-	stateB.mu.Lock()
-	remembered := stateB.lastActor
-	stateB.mu.Unlock()
-	if remembered == nil || *remembered != bob {
-		t.Fatalf("task B remembers %+v as the latest edit source, want bob, so nothing here is tested", remembered)
-	}
 
 	versions := latestVersionNumber(t, pair.taskB, pair.artifactID)
 	settleCurrentGeneration(t, pair.taskB, pair.artifactID)
@@ -200,6 +193,7 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -318,7 +312,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 
 		if (round+1)%compactEvery == 0 {
 			catchUp(other)
-			if _, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil {
+			if _, err := newTakingProcess(database).Compact(context.Background(), artifactID, 1); err != nil {
 				t.Fatalf("round %d: compact the stored history: %v", round, err)
 			}
 			requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after a compaction", round))

@@ -433,6 +433,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "conversation"));
+      await expectOpeningLanded(page);
 
       const names = await viewRowNames(page);
       expect(
@@ -2387,6 +2388,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
 
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const [reply, parent] of [
       [toRemark.id, seed.comments.remark],
@@ -2540,4 +2542,71 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): it seeds the threads of two issues and goes Back while the Inbox is loading.
+test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
+  browser,
+}) => {
+  await phase(browser, seedWithSecond, async (page, seed) => {
+    const message = seed.messages.agentsReply;
+    const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });
+    const inboxCode = Promise.withResolvers<void>();
+    const inboxResponses: Promise<Response | null>[] = [];
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        inboxResponses.push(route.request().response());
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the message's address does not focus its entry",
+        })
+        .toBe(true);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
+      await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
+        "data-thread-record",
+        seed.messages.agents
+      );
+      await expect(
+        recordEntry(page, message),
+        "the shell drew another entry rather than the message's own"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the record drawn again leaves the focus off the address's message",
+        })
+        .toBe(true);
+    } finally {
+      inboxCode.resolve();
+    }
+    const inboxResponse = await inboxResponses[0];
+    expect(inboxResponse?.ok(), "the held Inbox code loads after Back").toBe(true);
+    expect(await inboxResponse?.finished()).toBeNull();
+    await nextFrames(page);
+    await expect(
+      recordEntry(page, message),
+      "the addressed message keeps focus after the Inbox code loads"
+    ).toBeFocused();
+  });
 });

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,6 +58,21 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	receipt := fake.Now().Add(relayReceiptWait)
 	fake.AwaitArmedAt(t, "the unanswered frame's receipt deadline", receipt)
 	fake.Set(receipt)
+}
+
+func expireReceiptWaitIntoPause(t *testing.T, fake *clocktest.Fake, pause time.Duration) time.Time {
+	t.Helper()
+	receipt := fake.Now().Add(relayReceiptWait)
+	backoff := receipt.Add(pause)
+	onlyReceipt := func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, receipt.Equal) && !slices.ContainsFunc(armed, backoff.Equal)
+	}
+	for moved := false; !moved; {
+		fake.AwaitArmedWhere(t, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
+		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return receipt, onlyReceipt(armed) })
+	}
+	fake.AwaitArmedAt(t, "the relay's own pause", backoff)
+	return backoff
 }
 
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
@@ -137,19 +153,19 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	t.Parallel()
 	const sessionID = "ses_follows_in_probe"
 	const topic = "notifications.dispatch.issue.FOLLOWED.comment"
-	var followed contracts.Envelope
 	rig, fake, silent, e1, e2 := relayInAProbeAfter(t, sessionID, func(rig *relayRig) {
-		followed, _ = rig.storeEvent(t, topic)
+		rig.storeEvent(t, topic)
 	})
 	before := rig.sessionConsumer(t, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	expireReceiptWait(t, fake)
 
-	requireFrames(t, silent.receive(t, 1), followed)
-	requireFrames(t, silent.receive(t, 2), e1, e2)
-	if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatalf("a registration that followed %s kept consumer %s (created %s) rather than restarting it at its ack floor", topic, before.Name, before.Created)
-	}
+	followed, _ := rig.storeEvent(t, topic)
+	again := silent.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{again}, e1)
+	silent.reply(again, bus.RelayReplyReceived)
+	requireFrames(t, silent.receive(t, 2), e2, followed)
+	requireSameConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }
 
@@ -158,9 +174,7 @@ func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testin
 	const sessionID = "ses_probe_read_fails"
 	rig, fake, silent, e1, _ := relayInAProbe(t, sessionID)
 	before := rig.sessionConsumer(t, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(2 * relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause after the first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, 2*relayPauseFirst)
 
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
@@ -198,4 +212,23 @@ func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testin
 	requireFrames(t, silent.receive(t, 1), e1)
 	requireSameConsumer(t, "the probe after the failed read", before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID)
+}
+
+func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_other_topic_form_" + id.New()
+	const followed, stored = "notifications.dispatch.issue.PROBE.PROBE-1.>", "notifications.dispatch.issue.PROBE-1.comment.created"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
+	event, _ := rig.storeEvent(t, stored)
+	requireFrames(t, standIn.receive(t, 1), event)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+	fake.Set(backoff)
+	requireFrames(t, standIn.receive(t, 1), event)
+	requireRewinds(t, rig, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
+	requireFrames(t, standIn.receive(t, 1), event)
 }

@@ -10,85 +10,55 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type legionOutageInput struct {
-	Action    string `json:"action" required:"true"`
-	Item      int64  `json:"item" required:"true"`
-	Effect    int64  `json:"effect" required:"true"`
-	Kind      string `json:"kind"`
-	Subject   string `json:"subject"`
-	Episode   int64  `json:"episode"`
-	LastError string `json:"last_error"`
-}
-
-type legionOutageRecord struct {
-	Project string `json:"project"`
-	Item    int64  `json:"item"`
-	Issue   string `json:"issue"`
-	Ended   bool   `json:"ended"`
-}
-
-type outageRecovery struct {
-	Answer legionOutageRecord `json:"answer"`
-}
-
-func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outageRecovery, _ []byte) {
-	WriteJSON(w, http.StatusOK, point.Answer)
+func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point core.OutageRecovery, _ []byte) {
+	core.WriteJSON(w, http.StatusOK, point.Answer)
 }
 
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[legionOutageInput](r)
-	writer, err := s.requestWriter(r, nil)
+	input := core.V2Body[core.LegionOutageInput](r)
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
 	project := r.PathValue("key")
 	if input.Item <= 0 || input.Effect <= 0 {
-		writeError(w, r, apicode.InvalidBody, "item and effect must be positive")
+		core.WriteError(w, r, apicode.InvalidBody, "item and effect must be positive")
 		return
 	}
 	switch input.Action {
 	case "join":
 		if strings.TrimSpace(input.Kind) == "" || strings.TrimSpace(input.Subject) == "" || input.Episode <= 0 {
-			writeError(w, r, apicode.InvalidBody, "a join requires its obligation kind, subject and positive episode")
+			core.WriteError(w, r, apicode.InvalidBody, "a join requires its obligation kind, subject and positive episode")
 			return
 		}
 		s.outageJoin(w, r, project, input, writer)
 	case "end":
 		if input.Kind != "" || input.Subject != "" || input.Episode != 0 || input.LastError != "" {
-			writeError(w, r, apicode.InvalidBody, "an end carries no obligation or start error")
+			core.WriteError(w, r, apicode.InvalidBody, "an end carries no obligation or start error")
 			return
 		}
-		s.outageEnd(w, r, project, input, writer)
+		s.OutageEnd(w, r, project, input, writer)
 	default:
-		writeError(w, r, apicode.InvalidBody, "action must be join or end")
+		core.WriteError(w, r, apicode.InvalidBody, "action must be join or end")
 	}
 }
 
-func readOutageItem(ctx context.Context, q queryer, project string, item int64) (issue string, ended, found bool, err error) {
-	err = q.QueryRow(ctx, `select dispatch_issue, ended from core_outage_items where project = $1 and item = $2`, project, item).Scan(&issue, &ended)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, false, nil
-	}
-	if err != nil {
-		return "", false, false, fmt.Errorf("read outage item %s/%d: %w", project, item, err)
-	}
-	return issue, ended, true, nil
-}
-
-func outageJoinComment(input legionOutageInput) string {
+func outageJoinComment(input core.LegionOutageInput) string {
 	return fmt.Sprintf("Obligation %s of %s, episode %d, is in the outage.\n\nLast start error: %s", input.Kind, input.Subject, input.Episode, input.LastError)
 }
 
-func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter) {
+func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input core.LegionOutageInput, writer core.IssueWriter) {
 	ctx := r.Context()
-	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
+	issue, _, found, err := core.ReadOutageItem(ctx, s.Deps.Store.Pool, project, input.Item)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if found {
@@ -97,20 +67,20 @@ func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 	}
 	title := fmt.Sprintf("Legion outage %d", input.Item)
 	body := fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
-	actor := model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project}
-	create := createIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
-	outage := &outageCreate{
+	actor := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefix + project}
+	create := core.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
+	outage := &core.OutageCreate{
 		Item:    input.Item,
 		Comment: outageJoinComment(input),
 		Before: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			_, _, found, err := readOutageItem(ctx, tx, project, input.Item)
+			_, _, found, err := core.ReadOutageItem(ctx, tx, project, input.Item)
 			if err != nil || found {
 				return found, err
 			}
 			var other int64
 			err = tx.QueryRow(ctx, `select item from core_outage_items where project = $1 and not ended`, project).Scan(&other)
 			if err == nil {
-				return false, errorf(apicode.OutageNotReady, "project %s already has open outage item %d; this join lands once it ends", project, other)
+				return false, core.Errorf(apicode.OutageNotReady, "project %s already has open outage item %d; this join lands once it ends", project, other)
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return false, err
@@ -120,97 +90,77 @@ func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 		Retry: func() { s.outageJoin(w, r, project, input, writer) },
 		After: func(b *store.WriteBatch, issue, assignee string) error {
 			b.Queue("insert outage item", `insert into core_outage_items (project, item, assignee, dispatch_issue) values ($1, $2, $3, $4)`, project, input.Item, assignee, issue)
-			queueOutageEffect(b, project, input)
-			return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: legionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
+			core.QueueOutageEffect(b, project, input)
+			return core.QueueRequestKeyRecovery(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
-	s.createIssueFrom(w, r, create, outage)
+	s.CreateIssueFrom(w, r, create, outage)
 }
 
-func queueOutageEffect(b *store.WriteBatch, project string, input legionOutageInput) {
-	b.Queue("insert outage effect", `insert into core_outage_effects (project,item,effect,operation,kind,subject,episode,last_error) values ($1,$2,$3,$4,$5,$6,$7,$8)`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError)
-}
-
-func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legionOutageInput) (bool, error) {
-	var same bool
-	err := tx.QueryRow(ctx, `select operation = $4 and kind = $5 and subject = $6 and episode = $7 and last_error = $8 from core_outage_effects where project = $1 and item = $2 and effect = $3`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError).Scan(&same)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !same {
-		return false, errorf(apicode.KeyReused, "outage effect %s/%d/%d was already used with different content", project, input.Item, input.Effect)
-	}
-	return true, nil
-}
-
-func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input legionOutageInput, writer issueWriter) {
+func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter) {
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	current, ended, found, err := readOutageItem(ctx, tx, project, input.Item)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	current, ended, found, err := core.ReadOutageItem(ctx, tx, project, input.Item)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !found || current != issue {
-		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		s.WriteHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
-	seen, err := readOutageEffect(ctx, tx, project, input)
+	seen, err := core.ReadOutageEffect(ctx, tx, project, input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := legionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
+	answer := core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
 	if seen {
-		if err := bindRequestKeyRecovery(ctx, tx, outageRecovery{Answer: answer}); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := core.BindRequestKeyRecovery(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, answer)
+		core.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	var event *model.Event
 	if !ended {
-		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
-			s.writeHandlerError(w, r, err)
+		if event, _, err = s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(issue), writer.Actor, outageJoinComment(input)); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		queueOutageEffect(b, project, input)
-		return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: answer})
+	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
+		core.QueueOutageEffect(b, project, input)
+		return core.QueueRequestKeyRecovery(ctx, b, core.OutageRecovery{Answer: answer})
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := writes.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if event != nil {
-		s.publish(ctx, *event)
+		s.Publish(ctx, *event)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

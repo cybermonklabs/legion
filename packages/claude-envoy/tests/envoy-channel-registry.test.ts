@@ -21,6 +21,7 @@ import {
 import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
+  type ChannelNotification,
   type ChannelSession,
   executeEnvoyTool,
   startChannelSession,
@@ -31,6 +32,8 @@ import {
   type FakeClient,
   FakeNats,
   noInterest,
+  optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -536,7 +539,11 @@ async function registrationsThroughOutage(
     readonly atMs: number
     readonly run: (session: OutageSession) => unknown
   }[] = [],
-): Promise<{ readonly sent: readonly Sent[]; readonly stderr: readonly string[] }> {
+): Promise<{
+  readonly sent: readonly Sent[]
+  readonly stderr: readonly string[]
+  readonly told: readonly ChannelNotification[]
+}> {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
   const claudePid = 994
@@ -555,6 +562,7 @@ async function registrationsThroughOutage(
   timeline.every(SESSION_HEARTBEAT_MS, () => writeSessionHandoff(handoff, identity.id), tickAtMs)
   for (const event of events) timeline.at(event.atMs, () => event.run({ nats, handoff }))
   const stderr: string[] = []
+  const told: ChannelNotification[] = []
   const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     stderr.push(String(chunk))
     return true
@@ -564,6 +572,11 @@ async function registrationsThroughOutage(
     sessionOptions(identity, stateDirectory, {
       connection: nats,
       client,
+      notifier: {
+        notification: async (notification) => {
+          told.push(notification)
+        },
+      },
       heartbeatMs: SESSION_HEARTBEAT_MS,
       handoffPid: claudePid,
       scheduleRetry: (run, delayMs) => timeline.after(delayMs, run),
@@ -584,7 +597,7 @@ async function registrationsThroughOutage(
         before = sent.length
       },
     )
-    return { sent: sent.filter((each) => each.atMs >= 0), stderr }
+    return { sent: sent.filter((each) => each.atMs >= 0), stderr, told }
   } finally {
     draws.mockRestore()
     await session.shutdown()
@@ -611,6 +624,19 @@ test("a session told that a registration reached no listener is told it register
     "envoy-channel: registry heartbeat failed (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
   ])
   expect(stderr.filter((line) => line.includes("every heartbeat"))).toEqual([])
+})
+
+test("a registration that reached no listener, and the end of that outage, are told as status lines, which start no turn", async () => {
+  const { told } = await registrationsThroughOutage(0)
+  expect(
+    told.map(({ content, status }) => ({
+      notice: /notice: (.*)/.exec(content)?.[1],
+      status,
+    })),
+  ).toEqual([
+    { notice: "Envoy inbound unavailable", status: true },
+    { notice: "Envoy inbound restored", status: true },
+  ])
 })
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
@@ -1398,7 +1424,7 @@ test("a topic unfollowed before the first good read of the interests is not adop
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const scheduled: Array<() => void> = []
   const session = await startChannelSession(
-    sessionOptions(identity, stateDirectory, {
+    optionsWithoutRecords(identity, stateDirectory, {
       client,
       heartbeatMs: 10_000,
       handoffPid: 991,
@@ -1440,6 +1466,82 @@ test("a topic unfollowed before the first good read of the interests is not adop
 
     expect(session.topics()).not.toContain(topic)
     expect(registered.slice(registrationsBefore).flat()).not.toContain(topic)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("with records, a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
+  const stateDirectory = scratchState()
+  const topic = "notifications.dispatch.issue.DSP-9"
+  const entry = new Set<string>([directSubject, topic])
+  let listenerUp = false
+  let releasing = true
+  let reads = 0
+  const registered: Array<readonly string[]> = []
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => {
+      reads++
+      if (!listenerUp) throw new Error("listener degraded")
+      return { ...noInterest(sessionID), topics: [...entry] }
+    },
+    subscribe: async (input) => {
+      registered.push([...input.topics])
+      for (const subscribed of input.topics) entry.add(subscribed)
+      return noInterest(input.sessionID)
+    },
+    unsubscribe: async (input) => {
+      if (!releasing) throw new Error("the listener is down")
+      for (const released of input.topics) entry.delete(released)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const scheduled: Array<() => void> = []
+  const session = await startChannelSession(
+    optionsWithRecords(identity, stateDirectory, {
+      client,
+      heartbeatMs: 10_000,
+      handoffPid: 991,
+      scheduleRetry: (run) => {
+        scheduled.push(run)
+        return () => undefined
+      },
+    }),
+  )
+
+  try {
+    await waitFor(
+      async () => reads >= 2 && scheduled.length === 1,
+      "two failed reads of the interests",
+    )
+    expect(await session.follow([topic])).toMatchObject({
+      added: [topic],
+      registrationError: "listener degraded",
+    })
+    expect(entry.has(topic)).toBe(true)
+    releasing = false
+    const answer = await executeEnvoyTool(
+      toolRuntime(identity, client, session),
+      "envoy_unsubscribe",
+      {
+        topics: [topic],
+      },
+    )
+    expect(answer).toEqual({
+      removed: [topic],
+      kept: [],
+      registrationError: "the listener is down",
+    })
+    expect(session.topics()).not.toContain(topic)
+    expect(entry.has(topic)).toBe(true)
+    expect(registered).toEqual([])
+
+    listenerUp = true
+    scheduled[0]?.()
+    await waitFor(async () => registered.length > 0, "the registration after the first good read")
+
+    expect(session.topics()).not.toContain(topic)
+    expect(registered.flat()).not.toContain(topic)
   } finally {
     await session.shutdown()
   }

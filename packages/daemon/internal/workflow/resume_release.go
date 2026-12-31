@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,14 +13,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type releaseStopped struct {
+func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	var keys []record.RoleRunKey
+	roots := make(map[claim.Token]record.Issue)
+	for _, root := range owners.issues {
+		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) ||
+			!record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
+			continue
+		}
+		token, err := record.OwnerClaim(root)
+		if err != nil {
+			return err
+		}
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(token) {
+			continue
+		}
+		roots[token] = root
+		keys = append(keys, record.RunKey(token, root, claim.RoleArchitect).AllStartGenerations())
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	runs, err := e.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		run := runs[key.Token()]
+		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
+			continue
+		}
+		root := roots[key.Token()]
+		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+			return queued.ID > run.Claim.StoppedStartRow && queued.Request.CanStartReleasedAcceptanceArchitect(root)
+		}) {
+			continue
+		}
+		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
+		if err := e.enqueue(ctx, tx, root.Key, start); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type releasedOutOfWorkflow struct {
 	held  record.SuspendedClaim
 	issue record.Issue
-	root  record.Issue
 	out   OutOfWorkflowStart
 }
 
-func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
 		return err
@@ -32,41 +76,24 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	for _, issue := range owners.issues {
 		byKey[issue.Key] = issue
 	}
-	owned := make(map[claim.Token]bool, len(owners.queued))
-	for _, owner := range owners.queued {
-		owned[owner.token] = true
-	}
-	candidates := make([]releaseStopped, 0, len(stopped))
-	keys := make([]record.RoleRunKey, 0, len(stopped))
+	var candidates []releasedOutOfWorkflow
+	var keys []record.RoleRunKey
 	for _, held := range stopped {
 		issue, ok := byKey[held.Issue]
-		if !ok || issue.Project != e.cfg.Project {
+		if !ok || issue.Project != e.cfg.Project || record.InWorkflow(issue) {
 			continue
 		}
-		candidate := releaseStopped{held: held, issue: issue}
-		if record.InWorkflow(issue) {
-			if owned[held.Token] {
-				continue
-			}
-			root, ok := byKey[issue.Tree]
-			if !ok {
-				continue
-			}
-			if _, runs := owners.running[root.Key]; !runs {
-				continue
-			}
-			candidate.root = root
-		} else {
-			out, err := OutOfWorkflowStartOf(ctx, e.store, tx, issue, held.Token, held.Role, e.now())
-			if err != nil {
-				return err
-			}
-			if !out.Starts() {
-				continue
-			}
-			candidate.out = out
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(held.Token) {
+			continue
 		}
-		candidates = append(candidates, candidate)
+		out, err := OutOfWorkflowStartOf(ctx, e.store, tx, issue, held.Token, held.Role, e.now())
+		if err != nil {
+			return err
+		}
+		if !out.Starts() {
+			continue
+		}
+		candidates = append(candidates, releasedOutOfWorkflow{held: held, issue: issue, out: out})
 		keys = append(keys, record.RunKey(held.Token, issue, held.Role))
 	}
 	if len(candidates) == 0 {
@@ -77,28 +104,22 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		return err
 	}
 	for _, stopped := range candidates {
-		run := ofClaim(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
-		if !run.Claim.ProjectReleased() {
-			continue
-		}
-		if !stopped.out.Starts() {
-			if err := e.startStoppedClaim(ctx, tx, project, stopped, run); err != nil {
-				return err
-			}
+		run := releasedClaimRun(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
+		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
 			continue
 		}
 		if stopped.out.Look != nil {
-			if err := e.startStoppedLook(ctx, tx, project, stopped, run); err != nil {
+			if err := e.startReleasedLook(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 		}
 		if stopped.out.RetroRun != 0 {
-			if err := e.startStoppedRetro(ctx, tx, project, stopped, run); err != nil {
+			if err := e.startReleasedRetro(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 		}
 		if stopped.out.RetroWake {
-			if err := e.startStoppedRetroWake(ctx, tx, stopped, run); err != nil {
+			if err := e.startReleasedRetroWake(ctx, tx, stopped, run); err != nil {
 				return err
 			}
 		}
@@ -106,38 +127,22 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	return nil
 }
 
-type OutOfWorkflowStart struct {
-	Look      *record.ProductionCheck
-	RetroRun  uint64
-	RetroWake bool
-}
-
-func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun != 0 || s.RetroWake }
-
-func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
-	now time.Time) (OutOfWorkflowStart, error) {
-	open, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return OutOfWorkflowStart{}, err
+func releasedClaimRun(run record.RoleRun, project, issue string, token claim.Token) record.RoleRun {
+	var stop int64
+	if run.Claim != nil {
+		stop = run.Claim.StoppedStartRow
 	}
-	run, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
-	if err != nil {
-		return OutOfWorkflowStart{}, err
-	}
-	for i := len(open) - 1; i >= 0; i-- {
-		if check := open[i]; check.Open() && check.LookOpen && check.Role == role {
-			return OutOfWorkflowStart{Look: &check, RetroRun: run}, nil
+	queued := make([]record.QueuedSupervise, 0, len(run.Queued))
+	for _, q := range run.Queued {
+		if of, err := q.Request.ClaimOf(project, issue); err == nil && of == token && q.ID > stop {
+			queued = append(queued, q)
 		}
 	}
-	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, nil
+	run.Queued = queued
+	return run
 }
 
-func LeftToTaskRestart(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
-	stopped, err := StoppedStepRole(ctx, records, tx, issue, "")
-	return err == nil && stopped == role, err
-}
-
-func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
+func (e *Engine) startReleasedLook(ctx context.Context, tx pgx.Tx, project string, stopped releasedOutOfWorkflow, run record.RoleRun) error {
 	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
 		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
@@ -149,20 +154,26 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
-		Generation: issue.GenerationOf("start", check.Role), CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-		LookID: check.CurrentLookID(), RuleResume: true}); err != nil {
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Generation: issue.GenerationOf("start", check.Role),
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID()}
+	if start.LookID == "" {
+		if start, _, err = e.reissuedLookStart(ctx, tx, issue, &check); err != nil {
+			return err
+		}
+	}
+	start.Claim, start.RuleResume = named, true
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",
-		"issue", issue.Key, "role", check.Role, "look", check.Looks)
+		"issue", issue.Key, "role", check.Role, "look", check.Looks, "lookReissue", start.LookReissue)
 	return nil
 }
 
-func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
-	issue, role, retro := stopped.issue, stopped.held.Role, stopped.out.RetroRun
+func (e *Engine) startReleasedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releasedOutOfWorkflow, run record.RoleRun) error {
+	issue, role, retro, task := stopped.issue, stopped.held.Role, stopped.out.RetroRun, stopped.out.RetroTask
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.RetroRun == retro {
+		if queued.Request.Op == "start" && queued.Request.RetroRun == retro && queued.Request.PlanTask == task {
 			return nil
 		}
 	}
@@ -171,15 +182,15 @@ func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project strin
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: named,
-		Generation: issue.Generation, RetroRun: retro, RuleResume: true}); err != nil {
+		Generation: issue.Generation, RetroRun: retro, PlanTask: task, RuleResume: true}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the retro after a close it was the agent of",
-		"issue", issue.Key, "role", role, "run", retro)
+		"issue", issue.Key, "role", role, "run", retro, "task", task)
 	return nil
 }
 
-func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+func (e *Engine) startReleasedRetroWake(ctx context.Context, tx pgx.Tx, stopped releasedOutOfWorkflow, run record.RoleRun) error {
 	if retroWakeQueued(run) {
 		return nil
 	}
@@ -194,40 +205,48 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 	return nil
 }
 
-func ofClaim(run record.RoleRun, project, issue string, token claim.Token) record.RoleRun {
-	queued := make([]record.QueuedSupervise, 0, len(run.Queued))
-	for _, q := range run.Queued {
-		if of, err := q.Request.ClaimOf(project, issue); err == nil && of == token {
-			queued = append(queued, q)
-		}
-	}
-	run.Queued = queued
-	return run
+type OutOfWorkflowStart struct {
+	Look      *record.ProductionCheck
+	RetroRun  uint64
+	RetroTask string
+	RetroWake bool
 }
 
-func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
-	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
-	left, err := LeftToTaskRestart(ctx, e.store, tx, issue, role)
+func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun != 0 || s.RetroWake }
+
+func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
+	now time.Time) (OutOfWorkflowStart, error) {
+	open, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return err
+		return OutOfWorkflowStart{}, err
 	}
-	if left {
-		e.logOnCommit(ctx, "workflow: the boot leaves a claim the project release stopped to its stopped task's restart", "issue", issue.Key,
-			"role", role, "from", issue.Hold.From)
-		return nil
-	}
-	generation := issue.GenerationOf("start", role)
-	if !StartFor(run, root, generation, "") || !StartFor(run, root, generation, issue.Phase) {
-		return nil
-	}
-	named, err := record.SuperviseClaimNamed(project, issue.Key, role, stopped.held.Token)
+	retro, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
 	if err != nil {
-		return err
+		return OutOfWorkflowStart{}, err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReleaseStoppedStart(issue.Tree, role, named, generation)); err != nil {
-		return err
+	out := OutOfWorkflowStart{RetroWake: architect}
+	if retro != nil {
+		out.RetroRun, out.RetroTask = retro.Generation, retro.Task
 	}
-	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", role,
-		"phase", issue.Phase)
-	return nil
+	looks := record.CheckerStartsIn(issue)
+	for i := len(open) - 1; looks && i >= 0; i-- {
+		check := open[i]
+		if !check.Open() || !check.LookOpen || check.Role != role || !check.CanRunIn(issue) {
+			continue
+		}
+		worker, err := checkWorker(ctx, records, tx, issue, check)
+		if err != nil {
+			return OutOfWorkflowStart{}, err
+		}
+		if worker == token {
+			out.Look, out.RetroWake = &check, false
+			return out, nil
+		}
+	}
+	return out, nil
+}
+
+func LeftToTaskRestart(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
+	stopped, err := StoppedStepRole(ctx, records, tx, issue, "")
+	return err == nil && stopped == role, err
 }

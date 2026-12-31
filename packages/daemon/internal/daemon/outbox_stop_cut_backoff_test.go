@@ -74,7 +74,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	}
 	testwait.Receive(t, "the backoff between the start row's first try and its second", clock.begun)
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool { return spawns.Load() > 1 }) {
-		t.Fatalf("the runtime was asked for %d launches in the backoff's first two seconds, want the first alone: the second try comes %s after it",
+		t.Fatalf("the runtime was asked for %d launches in the backoff's first two seconds, want the first alone: the configured backoff is %s",
 			spawns.Load(), sup.deps.Timeouts.LaunchBackoff)
 	}
 	m, ok := sup.Machine(token)

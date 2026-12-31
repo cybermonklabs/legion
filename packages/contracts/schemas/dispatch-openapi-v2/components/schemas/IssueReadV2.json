@@ -44,6 +44,10 @@
       },
       "type": "array"
     },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
     "children": {
       "items": {
         "$ref": "#/components/schemas/IssueChild"
@@ -115,6 +119,9 @@
         "string"
       ]
     },
+    "eligible": {
+      "type": "boolean"
+    },
     "external_links": {
       "items": {
         "$ref": "#/components/schemas/ExternalLink"
@@ -168,6 +175,18 @@
     },
     "plan_artifact_id": {
       "type": "string"
+    },
+    "plan_needed_by": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
+    },
+    "plan_needs": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
     },
     "primary_artifact_id": {
       "type": "string"
@@ -242,10 +261,27 @@
       "type": "string"
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

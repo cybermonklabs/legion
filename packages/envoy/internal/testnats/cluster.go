@@ -33,7 +33,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -43,9 +43,19 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartClusterPart boots a hub that can grow during a test. Only the first running members
+// start and route to each other, so JetStream can elect a leader without the absent members.
+// Start on a remaining member joins it through the routes it already has.
+func StartClusterPart(t testing.TB, n, running int) *Cluster {
+	t.Helper()
+	cluster := noFileStoreLimit.startClusterMembers(t, "", n, running, "")
+	cluster.AwaitReady(t)
 	return cluster
 }
 
@@ -75,7 +85,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -89,8 +99,16 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
+	return l.startClusterMembers(t, parent, n, n, config)
+}
+
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, running int, config string) *Cluster {
+	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
+	}
+	if running < 2 || running > n {
+		t.Fatalf("start %d of %d members: a hub needs 2 to %d of them", running, n, n)
 	}
 	members := make([]atomic.Pointer[Server], n)
 	routes := make([]string, n)
@@ -121,12 +139,28 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		hub := routes
+		if i < running {
+			hub = routes[:running]
+		}
+		server := newServerIn(t, parent, clusterConfig(i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = memberName(i)
+		if i < running {
+			server.launch(t).write(t, server.id)
+		}
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
-	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		if stopClusterInCleanup(t, cluster.Servers) {
+			requireStoresWithinRoom(t, parent)
+		}
+	})
 	return cluster
 }
 
@@ -283,6 +317,28 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	return routed, nil
 }
 
+func ownSubscription(srv *natsserver.Server, account, subject string) (bool, error) {
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject, Limit: math.MaxInt32})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(subs.Subs, func(sub natsserver.SubDetail) bool { return sub.Subject == subject }), nil
+}
+
+func routedFrom(srv *natsserver.Server, account, subject string) (map[string]bool, error) {
+	routes, err := srv.Routez(&natsserver.RoutezOptions{Subscriptions: true})
+	if err != nil {
+		return nil, err
+	}
+	peers := map[string]bool{}
+	for _, route := range routes.Routes {
+		if (route.Account == "" || route.Account == account) && slices.Contains(route.Subs, subject) {
+			peers[route.RemoteName] = true
+		}
+	}
+	return peers, nil
+}
+
 func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -297,25 +353,81 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// AwaitPullsReach waits until a pull of the global account's consumer of stream, sent by a client
+// on any running member, would reach member leader's consumer: leader holds a subscription of its
+// own to the consumer's next-message subject, and every other running member holds that
+// subscription as routed from leader. Consumer info can name a new leader before the leader
+// subscribes, or before its subscription reaches the other members, and a pull that finds no
+// subscription of the consumer's on its client's member is answered 503, no responders. Subsz
+// lists only a member's own subscriptions, never a route's (nats-server v2.15.4,
+// server/sublist.go:1701-1708).
+//
+// led, when it is not nil, reads the member that consumer info names as the consumer's leader,
+// after each read of the subscriptions: the old leader stops answering consumer info as leader
+// before its consumer drops the subscription, so a move before that read shows as another member,
+// no name, or an error. The wait fails at once when consumer info names a member other than
+// leader, since it would be watching a member that no longer leads the consumer. No name, or an
+// error, as during an election, keeps it waiting.
+func (c *Cluster) AwaitPullsReach(t testing.TB, stream, consumer, leader string, led func() (string, error)) {
+	t.Helper()
+	i := c.Member(leader)
+	if i < 0 {
+		t.Fatalf("no member of the cluster is %s", leader)
+	}
+	subject := fmt.Sprintf(natsserver.JSApiRequestNextT, stream, consumer)
+	untilErr(t, boundOf(t), fmt.Sprintf("member %s's own subscription to %s, routed to every other running member", leader, subject), func() (error, bool) {
+		err := c.pullsReach(i, subject)
+		if led == nil {
+			return err, err == nil
+		}
+		named, infoErr := led()
+		switch {
+		case infoErr != nil:
+			return errors.Join(err, fmt.Errorf("consumer info: %w", infoErr)), false
+		case named == "":
+			return errors.Join(err, fmt.Errorf("consumer info names no leader of %s's consumer %s", stream, consumer)), false
+		case named != leader:
+			t.Fatalf("consumer info names member %s as the leader of %s's consumer %s, while the pulls wait for member %s", named, stream, consumer, leader)
+		}
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) pullsReach(leader int, subject string) error {
+	srv := c.Servers[leader].natsServer()
+	if srv == nil {
+		return fmt.Errorf("member %s is not running", c.Name(leader))
+	}
+	var lacks []string
+	switch own, err := ownSubscription(srv, natsserver.DEFAULT_GLOBAL_ACCOUNT, subject); {
+	case err != nil:
+		lacks = append(lacks, fmt.Sprintf("member %s's subscriptions unread: %v", c.Name(leader), err))
+	case !own:
+		lacks = append(lacks, fmt.Sprintf("member %s holds no subscription of its own", c.Name(leader)))
+	}
+	for j, server := range c.Servers {
+		other := server.natsServer()
+		if j == leader || other == nil {
+			continue
+		}
+		switch peers, err := routedFrom(other, natsserver.DEFAULT_GLOBAL_ACCOUNT, subject); {
+		case err != nil:
+			lacks = append(lacks, fmt.Sprintf("member %s's routes unread: %v", c.Name(j), err))
+		case !peers[c.Name(leader)]:
+			lacks = append(lacks, fmt.Sprintf("member %s holds no subscription routed from member %s", c.Name(j), c.Name(leader)))
+		}
+	}
+	if len(lacks) > 0 {
+		return errors.New(strings.Join(lacks, "; "))
+	}
+	return nil
+}
+
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	listening := time.Now()
-	restarts := 0
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
-		if err == nil {
-			return nil, true
-		}
-		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
-			if i := c.mute(time.Since(listening)); i >= 0 {
-				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop(t)
-				c.Servers[i].launch(t)
-				restarts++
-				listening = time.Now()
-			}
-		}
-		return err, false
+		return err, err == nil
 	})
 }
 
@@ -673,31 +785,7 @@ func (c *Cluster) agreedLead(stream string) streamLead {
 	return streamLead{member: i, lastSeq: detail.State.LastSeq}
 }
 
-const (
-	muteAfter     = 15 * time.Second
-	muteRestarts  = 3
-	metaGroupName = "_meta_"
-)
-
-var startsMute = map[string]bool{"2.10.29": true}
-
-func (c *Cluster) mute(listened time.Duration) int {
-	if listened < muteAfter {
-		return -1
-	}
-	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
-	for i, server := range c.Servers {
-		if srv := server.natsServer(); srv != nil {
-			groups[i] = metaGroup(srv)
-		}
-	}
-	for i, group := range groups {
-		if group != nil && !heard(groups, i, listened) {
-			return i
-		}
-	}
-	return -1
-}
+const metaGroupName = "_meta_"
 
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {

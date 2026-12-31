@@ -13,9 +13,36 @@ import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
 import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues?open=true&project=CORE",
+    row: "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/asks/1ec7aa0c-5d36-4dbc-9181-aa35cbdb18c0",
+    row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/me/state",
+    row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
+  }
+);
+
 const chordTest = stubbed(async () => ({ agents: "/agents", inbox: "/" }));
+
+chordTest.use({ abortsUnanswered });
 
 const inboxTest = stubbed(seedInbox);
 
@@ -276,8 +303,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave the text to the next control", ["Control+M", "Tab"]],
+      ["Leave the text to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);

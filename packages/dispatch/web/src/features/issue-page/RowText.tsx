@@ -82,6 +82,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     cited,
     deleted: deletions,
     edited,
+    gone,
     lines,
     names: known,
   } = useKnownReferences();
@@ -110,6 +111,13 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
       ),
     [author, cited, deletions, found, issue, lines, named]
   );
+  const unread = useMemo(
+    () =>
+      new Set(
+        addresses.filter((reference) => named.get(reference) === undefined && !gone.has(reference))
+      ),
+    [addresses, gone, named]
+  );
   const statuses = useMemo(() => {
     const byStatus = new Map<string, string>();
     for (const reference of addresses) {
@@ -126,17 +134,17 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () =>
       found
         .map((one) => {
-          const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
+          const drawn = rowReferenceWords(one, { edited, names, statuses, unread }, issue);
           return drawn.key === undefined
             ? ` ${drawn.words}`
             : `${drawn.key} ${drawn.status} ${drawn.title}`;
         })
         .join("\n"),
-    [edited, found, issue, names, statuses]
+    [edited, found, issue, names, statuses, unread]
   );
   return useMemo(
-    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
-    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
+    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread }),
+    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread]
   );
 }
 
@@ -186,7 +194,8 @@ function dropDirectiveLines(root: HTMLElement): void {
   }
 }
 
-export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
+export const FOCUSABLE =
+  "a[href], area[href], button, input, select, summary, textarea, iframe, [tabindex]";
 
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
@@ -207,7 +216,7 @@ export function useOutOfTabOrder(
           if (
             !kept.has(control) &&
             !control.hasAttribute(KEPT_SCROLLER) &&
-            control.tabIndex !== -1
+            control.getAttribute("tabindex") !== "-1"
           ) {
             control.tabIndex = -1;
           }

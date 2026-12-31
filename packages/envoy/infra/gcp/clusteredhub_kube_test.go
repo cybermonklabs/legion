@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/conf"
@@ -132,6 +133,9 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 		},
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
+			"startupProbe": map[string]any{
+				"periodSeconds": 10.0, "failureThreshold": 540.0,
+			},
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
 			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
@@ -173,6 +177,24 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, wantChartValues(t, s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
+}
+
+// With syncAlways on, every server's JetStream block takes sync_interval always, which a server
+// reads only at its start, so the pods also carry it in a restart annotation; off, nothing names
+// sync_interval and nats-server keeps its default.
+func TestClusteredHubChartValuesSyncAlways(t *testing.T) {
+	t.Parallel()
+	on := clusteredArgs()
+	on.SyncAlways = true
+	values := chartValues(t, runClusteredHub(t, on))
+	jetstream := values["config"].(map[string]any)["jetstream"].(map[string]any)
+	require.Equal(t, map[string]any{"sync_interval": "always"}, jetstream["merge"], "with syncAlways on, config.jetstream.merge sets sync_interval always")
+	require.Equal(t, "always", podAnnotations(values)["envoy-infra.sjawhar.dev/sync-interval"], "with syncAlways on, the pods roll for the setting")
+
+	rendered, err := json.Marshal(chartValues(t, runClusteredHub(t, clusteredArgs())))
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "sync_interval", "with syncAlways off, its default, the values set no sync_interval")
+	require.NotContains(t, string(rendered), "envoy-infra.sjawhar.dev/sync-interval", "with syncAlways off, no annotation rolls the pods for it")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -403,6 +425,23 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	want := chartValues(t, defaults)
 	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}
 	require.Equal(t, want, chartValues(t, m))
+}
+
+func TestAHubOnNamedMachinesHolds48GiBAt5CPUs(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	want := chartValues(t, runClusteredHub(t, args))
+	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{
+		"priorityClassName": "envoy-critical",
+		"nodeSelector":      map[string]any{"cloud.google.com/compute-class": "example-class"},
+	}
+	want["container"].(map[string]any)["resources"] = appResources("5", "48Gi")
+	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "39321MiB"}
+
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
+	args.NatsCpu, args.NatsMemory = pulumi.StringRef("5"), pulumi.StringRef("48Gi")
+	require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 }
 
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
@@ -648,6 +687,33 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			}},
 		},
 	}, r.Inputs.Mappable())
+}
+
+func TestClusteredNatsHubWaitingItemsMetricsWiring(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+	m := runClusteredHub(t, args)
+	values := chartValues(t, m)
+	patches := dig(t, values, "podTemplate", "patch").([]any)
+	require.Len(t, patches, 1)
+	require.Equal(t, "add", dig(t, patches[0], "op"))
+	require.Equal(t, "/spec/containers/-", dig(t, patches[0], "path"))
+	container := dig(t, patches[0], "value").(map[string]any)
+	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
+	require.Equal(t, []any{"/usr/local/bin/envoy-infra"}, container["command"])
+	require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, container["args"])
+	require.Equal(t, appResources("25m", "64Mi"), container["resources"])
+	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778.0}}, container["ports"])
+	require.NotContains(t, container, "env")
+	require.NotContains(t, container, "volumeMounts")
+	monitor := m.Named(t, podMonitoringType, "envoy-nats").Inputs.Mappable()
+	endpoints := dig(t, monitor, "spec", "endpoints").([]any)
+	require.Len(t, endpoints, 2)
+	require.Equal(t, map[string]any{"port": "waiting-metrics", "interval": "30s"}, endpoints[1])
+	rules := clusteredPolicyRules(t, m)
+	require.Contains(t, rules, namespaceRule(7778, "gmp-system", "gke-gmp-system"))
+	require.Contains(t, rules, namespaceRule(7777, "gmp-system", "gke-gmp-system"))
 }
 
 // The hub registers its chart only from values the JetStream domain rule passes

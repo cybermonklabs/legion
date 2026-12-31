@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
@@ -37,7 +38,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
-	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
+	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, native.SessionListPrefix}
 	for _, lane := range lanes {
 		subscribe(lane+">", onLanes)
 	}
@@ -45,6 +46,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
+	addStreamSubject(t, harness.client.JS(), native.SessionListPrefix+">")
 	d := harness.publishDeps(t)
 	noLaneMessage := func(t *testing.T, what string) {
 		t.Helper()
@@ -70,6 +72,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
 		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
 		{contracts.GithubRateTopicPrefix, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")},
+		{native.SessionListPrefix, native.SessionListPrefix + holder},
 	} {
 		t.Run("refuses "+row.lane, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)

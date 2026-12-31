@@ -10,6 +10,11 @@ func (args *WebhookListenerArgs) Validate() error {
 	return err
 }
 
+func ResolveDispatch(name string, args *DispatchArgs) error {
+	_, err := resolveDispatch(name, args)
+	return err
+}
+
 var RdsHostRegion = rdsHostRegion
 
 var RegionCABundle = regionCABundle

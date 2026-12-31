@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -31,10 +32,11 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		})
 		return point, pointRead{}, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
 		read.mark = forkReadMark{roomPoint: point}
-		if rendering.rendering != nil {
+		if rendering.rendering.madeUnder(schema) {
 			read.markdown = &rendering.rendering.markdown
 		}
 		take(point, view)
@@ -43,9 +45,7 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 }
 
 func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
-	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
-		(*hook)(room)
-	}
+	s.commitHooks.readPointDrain(room)
 	_, before, after := rendering.drain(seq)
 	s.armDrainedSettle(room, after)
 	return before.settles
@@ -71,9 +71,7 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 		if at != nil && *at != point {
 			return
 		}
-		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
-			(*hook)(room)
-		}
+		s.commitHooks.forkPointPosition(room)
 		fork = view.Clone(forkOptions(client)...)
 	})
 	if settles {
@@ -161,6 +159,14 @@ func (f *RoomFlush) heldThrough() int64 {
 	return foldAppended(f.cursor.heldThrough(), f.appended(nil))
 }
 
+func (f *RoomFlush) historyGeneration() int64 {
+	return f.cursor.historyGeneration()
+}
+
+func (f *RoomFlush) resolved(ctx context.Context) error {
+	return f.cursor.resolved(ctx)
+}
+
 func (f *RoomFlush) droppedRefusal() bool {
 	return f.cursor.droppedRefusal()
 }
@@ -190,9 +196,9 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
 		if errors.Is(err, errSocketProjectAccess) {
-			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err)
+			s.closeRefusedAppend(flush.room, taking[0].instance, appendCloseAccess, err, time.Time{})
 		}
-		return err
+		return s.askCatchUpOn(flush.room, err, ErrRoomBehindHead)
 	}
 	if stored < len(updates) {
 		return fmt.Errorf("%w: room %s's document belongs to a closed issue, which refused %d of the %d updates this transaction flushed",
@@ -327,6 +333,9 @@ func (f *RoomFlush) storedThrough(seq uint64, stored func(class *queuedClass, cr
 var errUnclassifiedRepair = errors.New("the room recorded no class for a repair written into it")
 
 func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor *roomCursor, update []byte) error {
+	if err := cursor.resolved(ctx); err != nil {
+		return err
+	}
 	seq, changed, err := l.service.repairClass(room, cursor, update)
 	if err != nil {
 		return err
@@ -336,11 +345,21 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	}
 	version, err := l.service.persistence.AppendUpdateTx(ctx, tx, room, update, changed)
 	if err != nil {
+		if errors.Is(err, ErrRoomBehindHead) {
+			l.service.failRoom(room, err)
+		}
 		return err
 	}
 	flush := l.flushFor(room)
 	flush.repairs = append(flush.repairs, version)
 	return nil
+}
+
+func (s *Service) askCatchUpOn(room string, err, refusal error) error {
+	if errors.Is(err, refusal) {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return err
 }
 
 func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (uint64, bool, error) {

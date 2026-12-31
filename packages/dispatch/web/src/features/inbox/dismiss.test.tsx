@@ -6,13 +6,14 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
   answerAskSnoozes,
@@ -25,7 +26,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -39,6 +40,7 @@ import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -53,6 +55,8 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+inPhoneLayoutByDefault();
+
 const SEEN = { version: replyRow("c1").version };
 
 const restores: { mockRestore: () => void }[] = [];
@@ -61,6 +65,10 @@ afterEach(() => {
   cleanup();
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
+
+async function pressBar(user: UserEvent, name: string): Promise<void> {
+  await user.click((await selectionActions(user, name)).getByRole("button", { name }));
+}
 
 function seeded(
   rows: readonly MyReplyRow[],
@@ -394,7 +402,7 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("below 1280 px a dismiss refused from the reading view's head is said where the reader is", async () => {
+test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -411,7 +419,7 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-test("below 1280 px a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
+test("below the split width a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
@@ -443,7 +451,7 @@ test("below 1280 px a keyboard Dismiss in the reading view gives the focus to th
   }
 });
 
-test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
+test("below the split width a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -472,7 +480,7 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   }
 });
 
-test("below 1280 px `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+test("below the split width `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
@@ -539,7 +547,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -667,7 +675,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -788,11 +796,19 @@ test.each([
     );
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
     if (row === null) throw new Error("no row reply:c1");
-    const list = screen.getByTestId("inbox-list");
     const newMessage = screen.getByRole("button", { name: "New message" });
     if (scrollerOutOfSight) {
-      list.getBoundingClientRect = () =>
-        row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
+      const bounds = Element.prototype.getBoundingClientRect;
+      restores.push(
+        spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+          this: Element
+        ) {
+          if (!this.matches('section[data-testid="inbox-list"][aria-label="Inbox list"]')) {
+            return bounds.call(this);
+          }
+          return row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
+        })
+      );
     }
     act(() => row.focus());
     await user.keyboard("e");
@@ -802,7 +818,7 @@ test.each([
       ? document.querySelector('[data-inbox-row="reply:c9"]')
       : scrollerOutOfSight
         ? newMessage
-        : list;
+        : screen.getByRole("region", { name: "Inbox list" });
     expect(landing).toHaveFocus();
   } finally {
     stopFocusFixup();
@@ -814,13 +830,137 @@ test.each([
 
 test.each([
   {
+    leaves: false,
+    title:
+      "control: `e` again after an injected lost answer and a read restoring the row gives focus to the next thread without departure",
+  },
+  {
+    leaves: true,
+    title:
+      "`e` again after an injected lost answer and a read restoring the row, after leaving and returning, gives the focus to the thread now at its place",
+  },
+])("$title", async ({ leaves }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const landing = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses()
+    .mockReturnValueOnce(answer.promise)
+    .mockReturnValue(landing.promise);
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  const client = seeded([replyRow("c1"), replyRow("c9")]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const listed = () =>
+    client
+      .getQueryData<{ rows: readonly MyReplyRow[] }>(inboxThreadsQuery().queryKey)
+      ?.rows.map((row) => row.thread_id);
+  let showReads: (() => Promise<void>) | null = null;
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+    if (row === null) throw new Error("no row reply:c1");
+    act(() => row.focus());
+    showReads = await holdListReads("later", client);
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    expect(listed()).toEqual(["c9"]);
+
+    if (leaves) {
+      const newMessage = screen.getByRole("button", { name: "New message" });
+      for (let i = 0; i < 30 && document.activeElement !== newMessage; i += 1) {
+        await user.tab({ shift: true });
+      }
+      expect(newMessage).toHaveFocus();
+      for (let i = 0; i < 30 && !row.contains(document.activeElement); i += 1) await user.tab();
+      await user.keyboard("{Escape}");
+      expect(row).toHaveFocus();
+    }
+
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already committed" }))
+    );
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await waitFor(() => expect(listed()).toEqual(["c1", "c9"]));
+    expect(row).toHaveFocus();
+
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+    expect(listed()).toEqual(["c9"]);
+    await showReads?.();
+    showReads = null;
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.querySelector('[data-inbox-row="reply:c9"]')).toHaveFocus();
+  } finally {
+    await showReads?.();
+    stopFocusFixup();
+    await act(async () => landing.resolve({ dismissed: 1 }));
+    cleanup();
+    client.clear();
+  }
+});
+
+test.each([
+  {
+    leaves: false,
+    title: "a refused last-thread e-key dismiss keeps the focus off the body when its row returns",
+  },
+  {
+    leaves: true,
+    title:
+      "a refused last-thread e-key dismiss keeps the focus on New message after the reader leaves",
+  },
+])("$title", async ({ leaves }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const client = seeded([replyRow("c1")]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+    if (row === null) throw new Error("no row reply:c1");
+    act(() => row.focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    const emptyList = screen.getByRole("region", { name: "Inbox list" });
+    expect(emptyList).toHaveFocus();
+    const newMessage = screen.getByRole("button", { name: "New message" });
+    if (leaves) {
+      await user.tab({ shift: true });
+      expect(newMessage).toHaveFocus();
+    }
+    expect(client.isMutating()).toBe(1);
+
+    await act(async () => answer.reject(new ApiError(404, { error: "not found" })));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not dismiss 1 thread: not found.");
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Dismiss: Root" })).toBeInTheDocument();
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    if (leaves) expect(newMessage).toHaveFocus();
+    else expect(screen.getByRole("region", { name: "Inbox list" })).toHaveFocus();
+  } finally {
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    stopFocusFixup();
+    client.clear();
+  }
+});
+
+test.each([
+  {
     hasNext: true,
-    title: "below 1280 px `e` in the reading view keeps the focus in the view it moves to",
+    title: "below the split width `e` in the reading view keeps the focus in the view it moves to",
   },
   {
     hasNext: false,
     title:
-      "below 1280 px `e` in the reading view of the last thread keeps the focus off the page body",
+      "below the split width `e` in the reading view of the last thread keeps the focus off the page body",
   },
 ])("$title", async ({ hasNext }) => {
   const user = userEvent.setup();
@@ -869,7 +1009,7 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
+  const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(
     (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
   );
   await user.click(asksMark as HTMLElement);
@@ -921,7 +1061,7 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
@@ -951,10 +1091,10 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -996,9 +1136,9 @@ async function moveAllToInbox(
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
   await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
   const typed = byType.mock.calls[0];
   return typed === undefined
@@ -1083,9 +1223,9 @@ test("Select all in Done under Threads sends all three server types", async () =
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -1119,9 +1259,9 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
@@ -1137,7 +1277,7 @@ const testWindow = window as unknown as {
 };
 
 test.each([
-  ["a card, below the reading column's width", undefined],
+  ["a short row, in the phone layout", undefined],
   ["a short row, beside the reading column", 1440],
 ] as const)(
   "a thread row drawn as %s reads a deleted root as deleted and marks an edited one",
@@ -1181,6 +1321,7 @@ test.each([
       expect(standing.textContent).not.toContain("edited");
       expect(standing.querySelector("[data-post-deleted]")).toBeNull();
     } finally {
+      cleanup();
       testWindow.happyDOM.setViewport({ width: was });
     }
   }
@@ -1255,7 +1396,7 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   try {
     await screen.findByText("Which approach?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
+    const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
     await user.click(asksMark as HTMLElement);
     await screen.findByText("1 selected");
     jest.useFakeTimers();

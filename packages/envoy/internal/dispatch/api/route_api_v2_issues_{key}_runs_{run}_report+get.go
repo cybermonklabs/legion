@@ -5,17 +5,21 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/report", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
-		Sight: sightPath, Read: readNoHistory,
-		Description: "Read the run's newest report receipt in its current accepted, returned or applied state. " +
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/report", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, Read: core.ReadNoHistory,
+		Description: "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. " +
 			"Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404.",
-		Handler: s.getRunReport, Resource: "report", Kind: kindSingleton, Key: "{run}",
-		Shape:     routeShape{Status: http.StatusOK, Response: report.Receipt{}},
+		Handler: (&server{Server: s}).getRunReport, Resource: "report", Kind: core.KindSingletonForAPI, Key: "{run}",
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
 		NoCommand: "program-only:run-report",
-		Refusals:  []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportNoSessionRefusal, runReportMissingRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

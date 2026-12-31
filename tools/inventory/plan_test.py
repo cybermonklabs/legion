@@ -89,6 +89,29 @@ class PlanTests(unittest.TestCase):
                 self.assertTrue(any(words in line for line in target["unknown"]),
                                 target["unknown"])
 
+    def test_a_model_target_runs_the_tests_it_names_of_its_binary(self):
+        """The binary of a model target can hold a package's every test, and the model's runner
+        gives it the model's alone, so the target says which, in the declaration of its binary."""
+        def variant(declared):
+            document = plan.plan(RuleGraph([
+                rule("//p:api_inner", "go_test", srcs=["//p:a_test.go"], tags=["ci-inner"]),
+                rule("//p:model_test", "sh_test", srcs=["//p:run.sh"], data=["//p:api_inner", WRAPPER],
+                     tags=["go-case-cap"], env={"MODELS_GO_TEST_BINARY": declared}),
+            ]), [])
+            return plan.complete(document), by_label(document)["//p:model_test"]
+        binary = '"binary": "$(rlocationpath :api_inner)"'
+        for declared, run in ((f'{{{binary}, "run": "^(TestA|TestB)$$"}}', "^(TestA|TestB)$"),
+                              (f"{{{binary}}}", "")):
+            with self.subTest(declared=declared):
+                complete, target = variant(declared)
+                self.assertTrue(complete, target["unknown"])
+                self.assertEqual(target["binary"], "//p:api_inner")
+                self.assertEqual(target["variant"]["Run"], run)
+        complete, target = variant(f"{{{binary}")
+        self.assertFalse(complete)
+        self.assertTrue(any("cannot read its Go variant" in line for line in target["unknown"]),
+                        target["unknown"])
+
     def test_excludes_the_inner_and_the_manual_with_their_reasons(self):
         excluded = {item["label"]: item["reason"] for item in plan.plan(graph(), [])["excluded"]}
         self.assertIn("ci-inner", excluded["//p:api_inner"])

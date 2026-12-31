@@ -1,0 +1,18 @@
+# proxy-carry-ends-no-placeholder: a values read that fails ends every open call that depends on the
+# grant, also one that carries no value of it.
+# must fail: TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt
+# must fail: TestAValuesReadForAnotherCallEndsNoCallWithNoPlaceholder
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -345,7 +345,9 @@
+ 	}
+ 	if values {
+ 		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
++			// MUTANT: what the values read failed with decides the whole reading.
+ 			reading.valuesCut = s.carryRead(ctx, "values", err)
++			reading.cut, reading.decided = reading.valuesCut, reading.valuesCut != nil
+ 		}
+ 	}
+ 	return reading

@@ -8,7 +8,7 @@ scripts/e2e/daemon-dispatch-skew.sh --daemon-ref origin/main --dispatch-ref <com
 scripts/e2e/daemon-dispatch-skew.sh --daemon-ref <tag> --dispatch-ref origin/main --run 'ScratchDispatch'
 ```
 
-`--group <n>` applies only to daemon commits that declare numeric `GROUPS` in `packages/daemon/internal/daemon/test_groups.bzl`.
+`--group <n>` applies only to older daemon commits that declare numeric `GROUPS` in their own `test_groups.bzl`, which the script reads as `<daemon commit>:packages/daemon/internal/daemon/test_groups.bzl`.
 It runs `GROUPS[n-1]` from that selected commit as `^(A|B|...)$`, the pattern that Bazel's `anchored()` gives `daemon_group<n>_test`.
 The script reads that list with Python's `ast.literal_eval`.
 When the selected commit has no such file, the script refuses with exit status 2 before compiling tests or starting services.
@@ -22,6 +22,7 @@ Give exactly one of the two.
 
 The script makes a git worktree of each commit in a `mktemp -d` directory.
 In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daemon -race -count=<n> -run <regex>`.
+It adds the flags that the daemon worktree's `packages/envoy/scripts/nats-server-stamp.sh` prints, or none where that commit has no such script.
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
@@ -46,7 +47,8 @@ Unless the caller sets that variable, the script downloads the build from the da
 
 ## A run in a build Job
 
-`--job`, which needs `--out`, runs the same tests through [`daemon-go-job.sh`](daemon-go-job.md), with `--race` and one `--step` for each count.
+`--job` requires `--out` and `TMPDIR`.
+It runs the same tests through [`daemon-go-job.sh`](daemon-go-job.md), with `--race` and one `--step` for each count.
 `--env LEGION_TEST_OMP=/opt/omp/bin/omp` names the Oh My Pi of the worker image, which is the build of that image's own `.omp-pin`.
 A Job runs named top-level tests.
 So the script turns a `--run` pattern into names with `go test -list` in a worktree of the daemon commit, and it refuses a pattern that holds `/`.

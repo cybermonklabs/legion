@@ -73,7 +73,7 @@ note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-review.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/shared-review.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/review-launcher.test" ./internal/launcher
 pass
 
@@ -113,15 +113,17 @@ mkdir -p "$pod_evidence"
 in_pod() { kind_k -n legion exec "$pod" -c roles -- "$@"; }
 # shellcheck disable=SC2016 # expanded inside the role's namespaces
 find_agent='
-shim=
+shim= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
   [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
   [ -z "$shim" ] || { echo "two worker-shims: $shim and ${d##*/}" >&2; exit 1; }
   shim=${d##*/}
 done
-agent=
+agent= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue; last=$d
   [ -n "$shim" ] && [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = "$shim" ] || continue
   [ -z "$agent" ] || { echo "two agents: $agent and ${d##*/}" >&2; exit 1; }
   agent=${d##*/}

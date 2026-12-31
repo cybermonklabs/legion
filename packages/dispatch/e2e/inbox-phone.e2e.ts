@@ -12,6 +12,7 @@ import {
   resolveAsk,
   withOpenedAsk,
 } from "./api";
+import { designFindings } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { control } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -30,6 +31,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -44,7 +46,6 @@ const session = {
 };
 
 const PHONE_SCREEN = { height: 844, width: 390 };
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
 
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   return locator.evaluate((element) => {
@@ -152,6 +153,71 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
   }
 });
 
+// SLOW(>=2s): two questions and a thread seeded, then four taps, each after the press audit.
+test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/?type=question", 2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    const tapAboveFace = async (name: string) => {
+      const button = bar.getByRole("button", { exact: true, name });
+      const face = await button.boundingBox();
+      if (face === null) throw new Error(`${name} is not drawn`);
+      expect({ height: face.height, width: face.width }, name).toEqual({ height: 36, width: 36 });
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+      await page.touchscreen.tap(face.x + face.width / 2, face.y - 3);
+    };
+    await tapAboveFace("Open navigation");
+    await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(bar.getByRole("button", { exact: true, name: "Open navigation" })).toBeFocused();
+    await tapAboveFace("Inbox search");
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await tapAboveFace("Close search");
+    await expect(bar.getByRole("button", { exact: true, name: "Inbox search" })).toBeFocused();
+    await tapAboveFace("Inbox options");
+    await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open.
+test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 1000, width: 820 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/?type=question");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    const expectOwnPresses = async (names: readonly string[]) => {
+      for (const name of names) {
+        const face = await bar.getByRole("button", { exact: true, name }).boundingBox();
+        expect({ height: face?.height, width: face?.width }, name).toEqual({
+          height: 28,
+          width: 28,
+        });
+      }
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+    };
+    await expectOwnPresses(["Open navigation", "Inbox search", "Inbox options"]);
+    await bar.getByRole("button", { exact: true, name: "Inbox search" }).tap();
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await expectOwnPresses(["Open navigation", "Close search", "Inbox options"]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only", async ({
   browser,
@@ -244,7 +310,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
+    await page.route(inboxRead, async (route) => {
       await failing.promise;
       await route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),

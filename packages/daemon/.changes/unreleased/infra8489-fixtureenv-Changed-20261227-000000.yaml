@@ -1,0 +1,5 @@
+kind: Changed
+body: "Daemon tests call Unset from packages/envoy/fixtureenv in place of internal/fixtureenv's copy, which is removed."
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-8489

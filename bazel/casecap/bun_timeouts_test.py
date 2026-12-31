@@ -1,16 +1,22 @@
 """Small controls for the Bun syntax and comparison checks; no test bodies are run."""
 
+import contextlib
+import io
 import json
 import os
+import subprocess
 from pathlib import Path
-from unittest import TestCase, main
+from tempfile import TemporaryDirectory
+from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
 from casecap.bun_timeouts import (
     apply_bootstrap_bounds,
+    check,
     command_timeout,
     compare_sources,
     config_values,
+    files_run,
     graph_commands,
     inherited_default,
     literal_rows,
@@ -18,6 +24,7 @@ from casecap.bun_timeouts import (
     preload_paths,
     registration_scope,
     stale_source_rows,
+    syntax_inputs,
 )
 
 
@@ -155,10 +162,227 @@ class BunTimeoutTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
         scanned = parse_sources({"p": [paths[0], source]}, compiler)
-        self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned), 60_000)
-        self.assertEqual(inherited_default([], 5_000, paths, {paths[0]: "p"}, scanned), 5_000)
-        self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), {paths[0]: "p"}, scanned), 5_000)
-        self.assertIn("rose", self.compare(source, source.replace("60000", "60001"))[0])
+        problems = []
+        self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned, problems), 60_000)
+        self.assertEqual(inherited_default([], 5_000, paths, {paths[0]: "p"}, scanned, problems), 5_000)
+        self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), {paths[0]: "p"}, scanned, problems), 5_000)
+        self.assertEqual(problems, [])
+        changed = source.replace("60000", "60001")
+        self.assertNotEqual(changed, source)
+        self.assertIn("rose", self.compare(source, changed)[0])
+
+        imports = 'import {setDefaultTimeout} from "bun:test"; '
+        branches = (
+            ("if ((true)) { setDefaultTimeout(55000); }", 55_000),
+            ("if (false) { setDefaultTimeout(55000); }", 5_000),
+            ("if (false) {} else { setDefaultTimeout(55000); }", 55_000),
+            ("if (true) {} else { setDefaultTimeout(55000); }", 5_000),
+            ('if (process.env.USE_LONG_TIMEOUT) { setDefaultTimeout(55000); }', 5_000),
+        )
+        for branch, expected in branches:
+            with self.subTest(branch=branch):
+                scanned = parse_sources({"p": [paths[0], imports + branch]}, compiler)
+                self.assertEqual(
+                    inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned, problems),
+                    expected,
+                )
+        self.assertEqual(problems, [])
+
+    def test_candidate_keeps_only_selected_unchanged_legacy_preload_defaults(self):
+        path = "packages/pi-legion/worker-clock.ts"
+        prior = 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);'
+        changed = prior.replace("300000", "400000")
+        conditional = prior.replace("setDefaultTimeout(bound);", "if (flag) { setDefaultTimeout(bound); }")
+        self.assertNotEqual(changed, prior)
+        self.assertNotEqual(conditional, prior)
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        )
+        words, preloads = ["--parallel=4"], [path]
+        for candidate, previously_selected, expected in (
+            (prior, True, 300_000),
+            (changed, True, 5_000),
+            (prior, False, 5_000),
+            (conditional, False, 5_000),
+        ):
+            with self.subTest(candidate=candidate, previously_selected=previously_selected):
+                inputs, before, after = syntax_inputs({path}, {path: prior}, {path: candidate})
+                scanned = parse_sources(inputs, compiler)
+                problems = []
+                self.assertEqual(inherited_default(words, 5_000, preloads, before, scanned, problems, historical=True), 300_000)
+                self.assertEqual(
+                    inherited_default(
+                        words, 5_000, preloads, after, scanned, problems, base_preload_ids=before if previously_selected else {},
+                    ),
+                    expected,
+                )
+                expected_problem = f"{path}:1: Bun preload timeout must be a positive integer literal, got bound"
+                self.assertEqual(problems, [expected_problem] if expected == 5_000 else [])
+
+    def test_new_or_changed_computed_defaults_still_require_literals(self):
+        imports = 'import {setDefaultTimeout} from "bun:test";'
+        prior = imports + "const bound = 300000; setDefaultTimeout(bound);"
+        self.assertEqual(self.compare(prior, prior), [])
+        for base, head in ((imports, prior), (prior, prior.replace("300000", "400000"))):
+            with self.subTest(base=base, head=head):
+                self.assertNotEqual(base, head)
+                problems = self.compare(base, head)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("timeout must be a positive integer literal", problems[0])
+
+    def test_source_only_comparison_uses_base_target_preload_selection(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+        target, path = "//test:control", "test/control.test.ts"
+        args = ["$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test", "--parallel=4"]
+
+        def command_graph(command, label=target):
+            return RuleGraph([json.dumps({"type": "RULE", "rule": {
+                "name": label, "ruleClass": "sh_test", "ruleInput": ["//test:control.test.ts"],
+                "attribute": [{"name": "args", "stringListValue": command}],
+            }})])
+
+        def findings(candidate, previous, *, base="HEAD"):
+            problems = []
+            check(candidate, base, previous, problems)
+            return problems
+
+        def replace_source(name, text):
+            file = Path(name)
+            self.assertNotEqual(file.read_text(), text)
+            file.write_text(text)
+
+        old_graph = command_graph(args)
+        preload_args = ["--preload=./conditional-clock.ts", "--preload=./worker-clock.ts"]
+        graph = command_graph([*args, *preload_args])
+        with (
+            TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
+            contextlib.chdir(directory),
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+        ):
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            files = {
+                "bazel/casecap/bun_timeouts.py": "",
+                "bazel/test-case-exceptions.tsv": "",
+                "test/BUILD.bazel": (
+                    'bun_test(name="control", script="", bun_args=["--parallel=4"] + '
+                    '(["--preload=./conditional-clock.ts", "--preload=./worker-clock.ts"] '
+                    'if glob(["enable-clock.txt"], allow_empty=True) else []) + '
+                    '(["--preload=./literal-clock.ts"] if glob(["enable-literal-clock.txt"], allow_empty=True) else []))\n'
+                ),
+                "test/bunfig.toml": '[test]\npreload = ["./setup.ts"]\n',
+                "test/worker-clock.ts": 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);',
+                "test/conditional-clock.ts": (
+                    'import {setDefaultTimeout} from "bun:test"; const bound = 50_000;'
+                    'if (true) { setDefaultTimeout(bound); }'
+                ),
+                "test/literal-clock.ts": 'import {setDefaultTimeout} from "bun:test"; if (true) { setDefaultTimeout(55_000); }',
+                "test/setup.ts": "export const fixture = 1;\n",
+                path: 'import {test} from "bun:test";\ntest("existing row", () => {});\n',
+            }
+            for name, contents in files.items():
+                file = Path(name)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(contents)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", *files], check=True)
+            commit = [
+                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
+            ]
+            subprocess.run(commit, check=True)
+            literal_enable = Path("test/enable-literal-clock.txt")
+            literal_enable.touch()
+            subprocess.run(["git", "add", "--", literal_enable], check=True)
+            literal_graph = command_graph([*args, "--preload=./literal-clock.ts"])
+            self.assertNotEqual(literal_graph.values(target, "args"), old_graph.values(target, "args"))
+            self.assertEqual(
+                subprocess.check_output(["git", "diff", "--name-only", "HEAD", "--"], text=True).splitlines(),
+                [literal_enable.as_posix()],
+            )
+            with self.subTest(case="constant-true literal preload"):
+                self.assertIn(
+                    f"{target}: inherited Bun default rose from 5000 to 55000 ms",
+                    findings(literal_graph, old_graph),
+                )
+            literal_enable.unlink()
+            subprocess.run(["git", "add", "-u", "--", literal_enable], check=True)
+
+            enable = "test/enable-clock.txt"
+            Path(enable).touch()
+            subprocess.run(["git", "add", "--", enable], check=True)
+
+            self.assertNotEqual(graph.values(target, "args"), old_graph.values(target, "args"))
+            self.assertEqual(
+                subprocess.check_output(["git", "diff", "--name-only", "HEAD", "--"], text=True).splitlines(),
+                [enable],
+            )
+            errors = findings(graph, old_graph)
+            self.assertIn(
+                "test/worker-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
+                errors,
+            )
+            self.assertIn(
+                "test/conditional-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
+                errors,
+            )
+
+            replace_source(path, files[path] + 'test("new row", () => {}, 55000);\n')
+            self.assertIn("timeout rose from 5000 to 55000 ms", "\n".join(findings(graph, old_graph)))
+
+            build = Path("test/BUILD.bazel")
+            replace_source(build, files[build.as_posix()].replace('name="control"', 'name="renamed"'))
+            replace_source(path, files[path].replace('() => {});', '() => {}, 55000);'))
+            renamed_graph = command_graph([*args, *preload_args], "//test:renamed")
+            self.assertIn('["existing row",1]: timeout rose from 5000 to 55000 ms',
+                          "\n".join(findings(renamed_graph, old_graph)))
+
+            replace_source(build, 'bun_test(name="renamed", script="", bun_args=["--parallel=4", "--timeout=55000"])\n')
+            replace_source(path, files[path].replace('"existing row"', '"fresh row"'))
+            numeric_graph = command_graph([*args, "--timeout=55000"], "//test:renamed")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(findings(numeric_graph, old_graph), [])
+            self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
+
+            build.write_text(files[build.as_posix()])
+
+            subprocess.run(commit, check=True)
+            Path(path).write_text(files[path])
+            with self.subTest(case="local run without a comparison graph"):
+                subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], check=True)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(findings(graph, None, base=None), [])
+                self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
+                replace_source(path, files[path] + 'const limit = 55000; test("unreviewed row", () => {}, limit);\n')
+                self.assertIn('["unreviewed row",1]: timeout must be a positive integer literal, got limit',
+                              "\n".join(findings(graph, None, base=None)))
+
+            replace_source(path, files[path] + 'test("new row", () => {}, 55000);\n')
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(findings(graph, graph), [])
+            self.assertIn("compared 1 commands and 1 changed registration sources", output.getvalue())
+            replace_source("test/setup.ts", "export const fixture = 2;\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(findings(graph, graph), [])
+            self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
+
+            preload = Path("test/worker-clock.ts")
+            replace_source(preload, files[preload.as_posix()].replace("300000", "400000"))
+            errors = "\n".join(findings(graph, graph))
+            self.assertIn("test/worker-clock.ts:1: Bun default", errors)
+            self.assertIn("timeout must be a positive integer literal, got bound", errors)
+            self.assertIn("timeout rose from 50000 to 55000 ms", errors)
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
@@ -213,6 +437,75 @@ class BunTimeoutTest(TestCase):
         for launch in ("web/BUILD.bazel", "web/run.bzl", "web/bunfig.toml", "web/package.json", "bun.lock", "bazel/test-case-exceptions.tsv"):
             with self.subTest(launch=launch):
                 self.assertIsNone(registration_scope({*changed, launch}, introduced=True))
+
+
+BUN = "$(rlocationpath @bun//:bun)"
+
+
+def rule_graph(records):
+    return RuleGraph(json.dumps({"type": "RULE", "rule": {
+        "name": name, "ruleClass": kind, "attribute": [
+            {"name": key, "stringListValue": list(values)} for key, values in attributes.items()
+        ],
+    }}) for name, kind, attributes in records)
+
+
+class FilesRunTest(TestCase):
+    """The test files a Bun runner runs, as bazel/test-inventory.sh counts them."""
+
+    TRACKED = {"pkg/package.json", "pkg/a.test.ts", "pkg/b.test.ts", "pkg/e2e/c.test.ts", "pkg/src/main.ts",
+               "pkg/tsconfig.json", "pkg/check.sh", "other/d.test.ts"}
+    MANIFEST = json.dumps({"scripts": {"test": "bun test --path-ignore-patterns=e2e/**", "lint": "biome check ."}})
+    CAPPED = ("bun-runner", "bun-case-cap")
+
+    def graph(self, command, data, tags=CAPPED, service=False):
+        args = [BUN, "members", "pkg", "--junit", "--", *command]
+        held = {"srcs": ["//bazel/bun:runner.sh"], "data": data, "tags": tags}
+        if service:
+            return rule_graph([("//pkg:t", "service_test", {"args": args, "test": ["//pkg:t_inner"]}),
+                               ("//pkg:t_inner", "sh_binary", held)]), "//pkg:t_inner", ["//pkg:t"]
+        return rule_graph([("//pkg:t", "sh_test", {**held, "args": args})]), "//pkg:t", []
+
+    def runs(self, command, data, **kwargs):
+        graph, name, wrappers = self.graph(command, data, **kwargs)
+        return files_run(graph, name, {"pkg/package.json": self.MANIFEST}.get, self.TRACKED, wrappers)
+
+    def test_a_run_that_names_its_files_runs_only_those(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:src/main.ts"]
+        self.assertEqual(self.runs(["bun", "test", "a.test.ts"], data), {"pkg/a.test.ts"})
+        self.assertEqual(self.runs(["bun", "test", "./a.test.ts", "--timeout", "9000"], data), {"pkg/a.test.ts"})
+
+    def test_a_named_file_the_target_does_not_declare_runs_nowhere(self):
+        """Bun skips a filter that matches no file of its sandbox when another one matches, so a
+        file named in bun_args and missing from srcs and data never runs."""
+        self.assertEqual(self.runs(["bun", "test", "a.test.ts", "e2e/c.test.ts"], ["//pkg:a.test.ts"]),
+                         {"pkg/a.test.ts"})
+
+    def test_a_script_run_finds_test_files_in_its_directory_less_its_ignore_patterns(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts", "//pkg:e2e/c.test.ts", "//pkg:src/main.ts", "//other:d.test.ts"]
+        self.assertEqual(self.runs(["bun", "run", "test"], data), {"pkg/a.test.ts", "pkg/b.test.ts"})
+
+    def test_a_service_wrapper_gives_the_command_of_its_runner(self):
+        data = ["//pkg:a.test.ts", "//pkg:b.test.ts"]
+        self.assertEqual(self.runs(["bun", "test", "b.test.ts"], data, service=True), {"pkg/b.test.ts"})
+
+    def test_a_step_runs_only_the_declared_files_its_command_names(self):
+        data = ["//pkg:a.test.ts", "//pkg:tsconfig.json"]
+        step = ("bun-runner",)
+        self.assertEqual(self.runs(["bun", "x", "--no-install", "tsgo", "-p", "tsconfig.json"], data, tags=step),
+                         {"pkg/tsconfig.json"})
+        self.assertEqual(self.runs(["bun", "run", "lint"], data, tags=step), set())
+        self.assertEqual(self.runs(["bun", "a.test.ts"], ["//pkg:tsconfig.json"], tags=step), set())
+
+    def test_its_data_counts_where_the_command_cannot_say(self):
+        data = ["//pkg:a.test.ts", "//pkg:check.sh"]
+        self.assertIsNone(self.runs(["bash", "check.sh"], data, tags=("bun-runner",)))
+        self.assertIsNone(self.runs(["bun", "test", "a.test.ts"], data, tags=("other",)))
+        graph, name, _ = self.graph(["bun", "run", "missing"], data)
+        self.assertIsNone(files_run(graph, name, {"pkg/package.json": self.MANIFEST}.get, self.TRACKED))
+        problems = []
+        list(graph_commands(graph, {"pkg/package.json": self.MANIFEST}, problems))
+        self.assertEqual(problems, ["//pkg:t: 'missing' is not one literal bun test command"])
 
 
 if __name__ == "__main__":

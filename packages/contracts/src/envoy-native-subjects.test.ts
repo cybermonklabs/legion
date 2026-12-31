@@ -44,16 +44,19 @@ import {
   parseMergeStateSubject,
   parseRoleChainSubject,
   projectWakeSubject,
+  type RoleCallVerb,
   readNativeOrigin,
   repositoryAuthoritySubject,
-  roleCatchupSubject,
+  roleCallSubject,
   roleChainReplyPrefix,
   roleChainSubject,
   roleDeadLetterSubject,
+  roleHoldersSubject,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
+  sessionServiceReplyPrefix,
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
@@ -142,7 +145,9 @@ const builders: Record<string, (args: Args) => string> = {
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
-  roleCatchupSubject: (a) => roleCatchupSubject(text(a, 0), text(a, 1)),
+  roleCallSubject: (a) => roleCallSubject(text(a, 0) as RoleCallVerb, text(a, 1), text(a, 2)),
+  roleHoldersSubject: (a) => roleHoldersSubject(text(a, 0)),
+  sessionServiceReplyPrefix: (a) => sessionServiceReplyPrefix(text(a, 0), text(a, 1)),
   roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
   roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
@@ -178,7 +183,7 @@ test("the shared vectors hold every section", () => {
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
   expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
-  expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
+  expect(subjects.wakes.length).toBeGreaterThanOrEqual(8);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
   expect(agentInput.origin.length).toBeGreaterThanOrEqual(11);
@@ -361,7 +366,8 @@ const SESSION_ID_BUILDERS = [
   "deadLetterSubject",
   "sessionReplyPrefix",
   "sessionServiceSubject",
-  "roleCatchupSubject",
+  "roleCallSubject",
+  "sessionServiceReplyPrefix",
   "transferKeySubject",
   "presenceKeySubject",
   "nativePositionKeySubject",
@@ -699,7 +705,7 @@ test("the chain identity bound is derived from both limits: at it every subject 
   });
 });
 
-test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {
+test("a public project's wake goes through legionProjectToken, and a private one is the shared wake behind the project's prefix", () => {
   for (const row of subjects.wakes) {
     const wake = () => projectWakeSubject(row.project, row.private);
     if (row.refused) {
@@ -711,6 +717,12 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
       });
     }
   }
+});
+
+test("a private project's wake subject takes the longest key that fits and refuses one byte more", () => {
+  const longest = "A".repeat(SUBJECT_MAX_BYTES - projectWakeSubject("A", true).length + 1);
+  expect(projectWakeSubject(longest, true)).toHaveLength(SUBJECT_MAX_BYTES);
+  expect(() => projectWakeSubject(`${longest}A`, true)).toThrow("longer than");
 });
 
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {

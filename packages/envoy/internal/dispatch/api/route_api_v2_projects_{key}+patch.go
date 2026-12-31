@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightProjectSettings,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightProjectSettingsForAPI,
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
 			"credential that holds the person scope is written as the person the credential acts for instead, with " +
@@ -47,19 +48,20 @@ var _ = declareRow(func(s *server) routeRow {
 			"twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is " +
 			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
 			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  s.patchProjectV2,
-		Resource: "projects", Kind: kindItem, Key: "{key}",
-		Body:  requestBody{Kind: bodyJSON, Type: patchProjectV2Input{}},
-		Shape: routeShape{Status: http.StatusOK, Response: projectV2{}},
-		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope, Alternative: controllerRule},
-			{Where: authorityWhere{In: partBody, Name: "default_repository"}, Scopes: settingsScope},
-			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope, Alternative: controllerRule},
+		Handler:  (&server{Server: s}).patchProjectV2,
+		Resource: "projects", Kind: core.KindItemForAPI, Key: "{key}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchProjectV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},
+		Authorities: []core.AuthorityRuleForAPI{
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_assignee"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_repository"}, Scopes: core.SettingsScope},
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "proven_sessions"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
 		},
-		Scope: scopeProject, ProjectOf: projectPathProject,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, assigneeNotSignedInRefusal,
+			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

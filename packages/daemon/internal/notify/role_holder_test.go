@@ -63,7 +63,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			holder, state, err := New(server.URL, "envoy-bearer").RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
+			holder, err := New(server.URL, "envoy-bearer").RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
 			if path != "/v1/roles/legion-legion-legion-942-implementer" || bearer != "Bearer envoy-bearer" {
 				t.Errorf("the lookup asked %q with %q, want the role's path with the listener's bearer", path, bearer)
 			}
@@ -73,7 +73,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				var unread *UnreadableRoleLookup
 				switch {
 				case err == nil:
-					t.Fatalf("RoleHolder = %q (%q), want an error for that answer", holder, state)
+					t.Fatalf("RoleHolder = %q (%q), want an error for that answer", holder.Session, holder.State)
 				case errors.As(err, &lookup) != (tc.fails == refused):
 					t.Fatalf("RoleHolder = %v; want it a RoleLookupRefused %t", err, tc.fails == refused)
 				case lookup != nil && lookup.Status != tc.status:
@@ -93,15 +93,15 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || holder != tc.holder || state != tc.state {
-				t.Fatalf("RoleHolder = %q (%q), %v; want %q (%q)", holder, state, err, tc.holder, tc.state)
+			if err != nil || holder.Session != tc.holder || holder.State != tc.state {
+				t.Fatalf("RoleHolder = %q (%q), %v; want %q (%q)", holder.Session, holder.State, err, tc.holder, tc.state)
 			}
 		})
 	}
 
 	t.Run("a listener it cannot reach", func(t *testing.T) {
 		refused := "http://" + testport.Refused(t)
-		_, _, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
+		_, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
 		var lookup *RoleLookupRefused
 		if err == nil || errors.As(err, &lookup) {
 			t.Fatalf("RoleHolder of a listener that refuses every dial = %v, want a plain error that asking again can clear", err)

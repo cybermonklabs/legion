@@ -1,0 +1,14 @@
+# nats-accounts-a-middle-answer-unread: what a server says of itself between its two account lists is not looked at.
+# package: ./natscensus/
+# must fail: TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -117,7 +117,7 @@
+ 	read.Accounts = map[string]json.RawMessage{}
+ 	err := r.eachAccount(ctx, read.Name, accounts, func(account string, a answer) error {
+ 		if identity := a.identity(); !identity.Equal(read.Before) {
+-			read.After = identity
++			_ = identity
+ 			return nil
+ 		}
+ 		detail, err := decodeAccountDetail(read.Name, account, a)

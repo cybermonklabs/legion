@@ -106,20 +106,24 @@ tool_harness_test(
     tools = ["node"],
 )
 
-tool_harness_test(
-    name = "collect_test",
-    size = "small",
-    src = "collect.test.sh",
-    data = [
-        "collect.sh",
-        "executables.sh",
-        "unreported-cases.tsv",
-        "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
-        "//bazel/casecap:graph.py",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["git"],
-)
+[
+    tool_harness_test(
+        name = "collect_%s_test" % half,
+        size = "small",
+        src = "collect.test.sh",
+        args = [half],
+        data = [
+            "collect.sh",
+            "executables.sh",
+            "unreported-cases.tsv",
+            "//bazel:bazel_patterns.py",
+            "//bazel:ratchet_moves.py",
+            "//bazel/casecap:graph.py",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tools = ["git"],
+    )
+    for half in ("whole", "faults")
+]
 
 all_files()

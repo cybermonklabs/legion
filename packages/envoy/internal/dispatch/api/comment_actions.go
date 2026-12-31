@@ -13,69 +13,99 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	open, err := s.lockOwnerOfComment(ctx, tx, id)
+	_, open, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
-	if err := refuseClosed(open, refusedWhenClosed); err != nil {
+	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	return s.loadComment(ctx, tx, id)
+	return s.LoadComment(ctx, tx, id)
 }
 
-func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	if _, err := s.lockOwnerOfComment(ctx, tx, id); err != nil {
-		return model.Comment{}, err
-	}
-	return s.loadComment(ctx, tx, id)
-}
-
-func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
-		return s.actingPerson(w, r)
-	}
-	return s.requireActor(w, r, supplied)
-}
-
-func (s *server) lockedCommentForCorrection(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
-) (model.Comment, bool) {
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
+	lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Comment{}, false
+		return model.Comment{}, store.OwnerLock{}, err
 	}
-	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
-		return model.Comment{}, false
+	comment, err := s.LoadComment(ctx, tx, id)
+	return comment, lock, err
+}
+
+func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathCommentForAPI)
+}
+
+func correctionActorOf(ctx context.Context, q core.Queryer, caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
+	if core.CorrectionActsAsPerson(caller, supplied) {
+		return core.ActingPersonOf(ctx, q, caller, sent)
+	}
+	if human {
+		return caller.Recorded(), nil
+	}
+	actor, err := core.SessionActorOf(ctx, q, caller, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor.Recorded(), nil
+}
+
+func (s *server) beginCommentCorrection(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
+) (pgx.Tx, model.Comment, bool) {
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		if err == nil && verb == "delete" {
+			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
+		}
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, model.Comment{}, false
+	}
+	if err := commentCorrectionRefusal(comment, actor, verb); err != nil {
+		_ = tx.Rollback(r.Context())
+		s.WriteHandlerError(w, r, err)
+		return nil, model.Comment{}, false
+	}
+	return tx, comment, true
+}
+
+func commentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
+	if err := notTheAuthorRefusal("comment", verb, comment.Author, writer); err != nil {
+		return err
 	}
 	if comment.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
-		return model.Comment{}, false
+		return core.DeletedPostError(refs.ItemComment)
 	}
-	return comment, true
+	return nil
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
-	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
+func notTheAuthorRefusal(kind, verb string, author, writer model.Actor) error {
+	if author.SameAs(writer) {
+		return nil
+	}
+	return core.Errorf(apicode.NotAuthor,
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer)))
+		kind, verb, writerNamed(author), writerNamed(writer))
 }
 
 func writerNamed(actor model.Actor) string {
@@ -88,13 +118,13 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
-	unlockedComment, err := s.loadComment(ctx, tx, id)
+func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (store.OwnerLock, bool, error) {
+	unlockedComment, err := s.LoadComment(ctx, tx, id)
 	if err != nil {
-		return false, err
+		return store.OwnerLock{}, false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
-	return open, err
+	lock, _, open, err := core.HoldOwner(ctx, tx, core.OwnerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), core.ReadsDeleted)
+	return lock, open, err
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {
@@ -114,68 +144,75 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
+	if !s.requireCommentReads(w, r) {
+		return
+	}
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
+	if err := reopenRefusal(comment); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if comment.ReplyTo != nil || comment.AskID != nil {
-		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
-		return
-	}
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := queueExec(ledger, `
+	if err := core.QueueExec(ledger, `
 		update comments
 		set resolved = false, resolved_by = null, resolved_at = null
 		where id = $1
 	`, comment.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	comment.Resolved = false
 	comment.ResolvedBy = nil
 	comment.ResolvedAt = nil
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(r.Context(), tx, ledger, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		"comment.reopened",
-		actor,
-		payload,
+	event, err := s.QueueEvent(ledger, model.CommentReopened.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	s.Publish(r.Context(), *event)
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+}
+
+func reopenRefusal(comment model.Comment) error {
+	if comment.ReplyTo != nil || comment.AskID != nil {
+		return core.Errorf(apicode.InvalidComment, "reopen the thread root")
+	}
+	return nil
 }
 
 type editCommentInput struct {
@@ -185,16 +222,23 @@ type editCommentInput struct {
 	Blocks       []itemblocks.Carried `json:"blocks"`
 }
 
+func (input editCommentInput) carriedEdit() *refs.CarriedEdit {
+	if input.Blocks == nil {
+		return nil
+	}
+	return &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
+}
+
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	var input editCommentInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -203,36 +247,26 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidComment, "comment body is required")
+	if err := editCommentRefusal(input, match != nil); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
-		s.writeHandlerError(w, r, err)
+	var parties threads.Parties
+	threads.ReadParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.Deps.Origins))
+	if !s.requireCommentReads(w, r) {
 		return
 	}
-	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
-	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
-		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-		return
-	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
+	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
+	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
+	defer ledger.Discard()
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		input.BaseRevision = &present.revision
@@ -241,19 +275,16 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
-	}
+	carried := input.carriedEdit()
 	documentCtx = docs.WithCommentMarks(documentCtx)
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
+	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	existingMentionsMap, err := s.loadCommentMentions(r.Context(), tx, []string{comment.ID})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	existingMentions := existingMentionsMap[comment.ID]
@@ -262,14 +293,14 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		existingTargets[m.Target] = struct{}{}
 	}
 	var addedMentions []model.Mention
-	for _, target := range parties.targets {
+	for _, target := range parties.Targets {
 		if len(existingMentions)+len(addedMentions) >= maxCommentMentions {
 			break
 		}
 		if _, had := existingTargets[target]; had {
 			continue
 		}
-		addedMentions = append(addedMentions, mentionForTarget(target, "steer"))
+		addedMentions = append(addedMentions, core.MentionForTarget(target, "steer"))
 	}
 	allMentions := append(slices.Clone(existingMentions), addedMentions...)
 	slices.SortFunc(allMentions, func(a, b model.Mention) int {
@@ -277,96 +308,89 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	})
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `
+	if err := core.QueueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3
 		where id = $1
 	`, comment.ID, input.Body, editedAt); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	previousBody := comment.Body
 	comment.Body = input.Body
-	comment.EditedAt = timestampPtr(&editedAt)
+	comment.EditedAt = apiform.TimestampPtr(&editedAt)
 	comment.Mentions = allMentions
 	addedAttempts := make([]model.CommentDelivery, len(addedMentions))
 	for index, mention := range addedMentions {
-		if err := queueExec(ledger, `
+		if err := core.QueueExec(ledger, `
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
 			values ($1, $2, $3, $4, $5)
 		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID, editedAt); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := core.QueueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, carriedBlocksRefusal(err))
 		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, commentNode)
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
+	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.queueLoggedEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		"comment.edited",
-		actor,
-		payload,
+	event, err := s.QueueLoggedEvent(ledger, model.CommentEdited.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := core.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if s.beforeDeliveryCommit != nil {
+		if s.BeforeDeliveryCommit != nil {
 			if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-				return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{
+				return s.BeforeDeliveryCommit(r.Context(), tx, core.DeliveryWrite{
 					PostKind:  model.IntentPostComment,
 					PostID:    comment.ID,
 					IntentIDs: intentIDs,
 				})
 			}); err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 		}
@@ -378,29 +402,30 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			written, err = readCommentBody(ctx, tx, comment.ID)
 			return err
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.publish(r.Context(), *event)
-		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		s.Publish(r.Context(), *event)
+		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 		writeCommentBody(w, written)
 		return
 	}
 	hydrated, err := s.hydrateCommentDeliveriesAndReplies(r.Context(), tx, actor, []model.Comment{comment})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	comment = hydrated[0]
+	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(addedMentions) > 0 {
@@ -412,12 +437,31 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return a.Attempt - b.Attempt
 		})
 	}
-	s.publish(r.Context(), *event)
-	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	s.Publish(r.Context(), *event)
+	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
-// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
+func editCommentRefusal(input editCommentInput, preconditioned bool) error {
+	if strings.TrimSpace(input.Body) == "" {
+		return core.Errorf(apicode.InvalidComment, "comment body is required")
+	}
+	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+		return err
+	}
+	if input.Blocks != nil && input.BaseRevision == nil && !preconditioned {
+		return core.Errorf(apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+	}
+	return nil
+}
+
+func carriedBlocksRefusal(err error) error {
+	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+		return core.Errorf(apicode.InvalidComment, "%s", carriedErr.Error())
+	}
+	return err
+}
+
 func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
@@ -434,37 +478,37 @@ func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comm
 
 func recordOrphanedCommentAnchor(ledger *docs.Ledger, comment *model.Comment) error {
 	comment.Anchor.Orphaned = true
-	return queueExec(ledger, `
+	return core.QueueExec(ledger, `
 		update comments set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1
 	`, comment.ID)
 }
 
 func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor) (*model.Event, error) {
-	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, true)
+	build, err := s.CommentAnchorRefreshEvent(ctx, tx, comment, actor, true)
 	if err != nil {
 		return nil, err
 	}
-	event, err := build(*comment.Anchor)
+	event, err := build(model.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: false})
 	if err != nil {
 		return nil, err
 	}
-	return s.queueEvent(ledger, event)
+	return s.QueueEvent(ledger, event)
 }
 
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	var input core.ActorInput
+	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
 	var actor model.Actor
 	var ok bool
 	if action == "resolve" {
-		actor, ok = s.requireActor(w, r, input.Actor)
+		actor, ok = s.RequireActor(w, r, input.Actor)
 	} else {
-		actor, ok = s.correctionActor(w, r, input.Actor)
+		actor, ok = s.CorrectionActor(w, r, input.Actor)
 	}
 	if !ok {
 		return
@@ -477,74 +521,78 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	if action == "accept" {
 		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
+		if r, ok = s.WithDocumentWriter(w, r); !ok {
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	mutation := core.GoingMutation(r.Context())
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		err := mutation.PrepareIssueWrite(ctx, tx)
+		if err == nil {
+			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		}
+		if err == nil && action != "resolve" {
+			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
+		}
+		return err
+	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	mutation := goingMutation(r.Context())
-	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
-		effect := mutation.reject
+		effect := mutation.Reject
 		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
 			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
-			s.writeHandlerError(w, r, errGoingMutation)
+			s.WriteHandlerError(w, r, core.ErrGoingMutation)
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
+			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.keptRejection()
+			mutation.KeptRejection()
 			if err := ledger.CommitReading(r.Context(), keep); err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+			core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
-			s.writeHandlerError(w, r, errGoingMutation)
+			s.WriteHandlerError(w, r, core.ErrGoingMutation)
 			return
 		}
 		documentCtx = docs.WithReplacementRejection(documentCtx)
 	}
-	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
+	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	projectionKind := ""
-	eventType := "comment.resolved"
-	resolvedBy, err := encodeJSON(actor)
+	declared := model.CommentResolved
+	resolvedBy, err := core.EncodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	switch action {
 	case "resolve":
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		kind, kindErr := s.CommentProjectionKind(documentCtx, comment)
 		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
+			s.WriteHandlerError(w, r, kindErr)
 			return
 		}
 		if kindErr == nil {
@@ -552,114 +600,103 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		resolvedAt, err := ledger.Now(r.Context())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := queueExec(ledger, `
+		if err := core.QueueExec(ledger, `
 			update comments
 			set resolved = true, resolved_by = $2, resolved_at = $3
 			where id = $1
 		`, comment.ID, resolvedBy, resolvedAt); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		comment.Resolved = true
 		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
+		comment.ResolvedAt = apiform.TimestampPtr(&resolvedAt)
 	case "accept", "reject":
-		if comment.DeletedAt != nil {
-			s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
+		artifact, err := suggestionActionRefusal(r.Context(), tx, comment, action)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if comment.Suggestion == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
-			return
-		}
-		if comment.Anchor != nil {
-			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if comment.Suggestion.Accepted != nil {
-			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-			return
-		}
-		if action == "accept" && comment.Anchor == nil {
-			writeError(w, r, apicode.InvalidSuggestion, "accept requires an anchored suggestion")
-			return
-		}
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
+		kind, kindErr := s.CommentProjectionKind(documentCtx, comment)
 		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
+			s.WriteHandlerError(w, r, kindErr)
 			return
 		}
 		if kindErr == nil {
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
+			if action == "accept" || projectionKind == "insert" {
+				if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+			}
 			var markErr error
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.Deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.Deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.keptRejection()
+					mutation.KeptRejection()
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
-						s.writeHandlerError(w, r, err)
+						s.WriteHandlerError(w, r, err)
 						return
 					}
-					WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+					core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
-					s.writeHandlerError(w, r, markErr)
+					s.WriteHandlerError(w, r, markErr)
 					return
 				}
 				if mutation != nil {
-					mutation.keptRejection()
+					mutation.KeptRejection()
 				}
-				changed := !comment.Anchor.Orphaned
+				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
-					s.writeHandlerError(w, r, err)
+					s.WriteHandlerError(w, r, err)
 					return
 				}
 				var orphaned *model.Event
-				if changed {
+				if !orphanedBefore {
 					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
-						s.writeHandlerError(w, r, err)
+						s.WriteHandlerError(w, r, err)
 						return
 					}
 				}
 				if err := ledger.CommitReading(r.Context(), keep); err != nil {
-					s.writeHandlerError(w, r, err)
+					s.WriteHandlerError(w, r, err)
 					return
 				}
 				if orphaned != nil {
-					s.publish(r.Context(), *orphaned)
+					s.Publish(r.Context(), *orphaned)
 				}
-				s.writeHandlerError(w, r, markErr)
+				s.WriteHandlerError(w, r, markErr)
 				return
 			}
 		}
 		accepted := action == "accept"
 		if accepted {
-			eventType = "suggestion.accepted"
+			declared = model.SuggestionAccepted
 		} else {
-			eventType = "suggestion.rejected"
+			declared = model.SuggestionRejected
 		}
 		comment.Resolved = true
 		comment.Suggestion.Accepted = &accepted
-		suggestion, err := encodeJSON(comment.Suggestion)
+		suggestion, err := core.EncodeJSON(comment.Suggestion)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		resolvedAt, err := ledger.Now(r.Context())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -669,97 +706,113 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				where id = $1 and suggestion->>'accepted' is null
 			`, comment.ID, resolvedBy, resolvedAt, suggestion).Exec(func(tag pgconn.CommandTag) error {
 				if tag.RowsAffected() == 0 {
-					return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+					return core.Errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
 				}
 				return nil
 			})
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
+		comment.ResolvedAt = apiform.TimestampPtr(&resolvedAt)
 	}
-	s.registerCommentAnchor(ledger, comment, actor, true)
+	s.RegisterCommentAnchor(ledger, comment, actor)
 	if comment.Anchor != nil {
-		replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
+		replies, err := s.LoadReplyChain(r.Context(), tx, core.EveryReader, "reply_to", comment.ID)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, replies, projectionKind), actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := s.Deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, core.CommentMarkRecord(comment, replies, projectionKind), actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	events := make([]*model.Event, 0, 2)
 	if action == "accept" {
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
-		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
+		named, err := s.Deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := queueExec(ledger, `
+		if err := core.QueueExec(ledger, `
 			update artifact_versions set accepted_from = $3 where artifact_id = $1 and number = $2
 		`, comment.Anchor.ArtifactID, named.Version.Number, comment.ID); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		diff, err := s.namedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
+		diff, err := s.NamedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
+		versionEvent, err := s.CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		events = append(events, versionEvent)
 	}
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(r.Context(), tx, ledger, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.queueEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
-		eventType,
-		actor,
-		payload,
+	event, err := s.QueueEvent(ledger, declared.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	events = append(events, event)
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appendedEvents(events...)...)
+	s.Publish(r.Context(), core.AppendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := core.AcceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
 		}
-		WriteJSON(w, http.StatusOK, accepted)
+		core.WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
-type acceptedComment struct {
-	shapedComment
-	Lost *bool `json:"lost"`
+func suggestionActionRefusal(ctx context.Context, q core.Queryer, comment model.Comment, action string) (model.Artifact, error) {
+	if comment.DeletedAt != nil {
+		return model.Artifact{}, core.DeletedPostError(refs.ItemComment)
+	}
+	if comment.Suggestion == nil {
+		return model.Artifact{}, core.Errorf(apicode.InvalidSuggestion, "accept and reject require a suggestion")
+	}
+	var artifact model.Artifact
+	if comment.Anchor != nil {
+		var err error
+		if artifact, err = core.LoadLiveArtifactRowByID(ctx, q, comment.Anchor.ArtifactID); err != nil {
+			return model.Artifact{}, err
+		}
+	}
+	if comment.Suggestion.Accepted != nil {
+		return model.Artifact{}, core.Errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	if action == "accept" && comment.Anchor == nil {
+		return model.Artifact{}, core.Errorf(apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+	}
+	return artifact, nil
 }
 
 func acceptedVersionName(body, quote, replaceWith string) string {

@@ -2,7 +2,8 @@
  *  changes, agreement marks and pagination read against a real server. */
 import type { Frame } from "@playwright/test";
 
-import { getAsk, listMyReplies } from "./api";
+import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
+import { coveredPresses } from "./design-audits";
 import {
   answerEvents,
   type DoneItems,
@@ -15,6 +16,7 @@ import {
   seedDoneItems,
   seedDoneMembers,
 } from "./done-seed";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
@@ -35,8 +37,8 @@ import {
 } from "./inbox-pane";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
-import { hasReadingPane, isPhone } from "./reading-pane";
-import { settledState, settledValue } from "./settled";
+import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
+import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -46,7 +48,7 @@ interface Size {
 }
 
 const WIDE: Size = { height: 900, width: 1440 };
-const SPLIT: Size = { height: 900, width: 1280 };
+const SPLIT: Size = { height: 900, width: SPLIT_WIDTH };
 const TABLET: Size = { height: 1024, width: 768 };
 const PHONE: Size = { height: 844, width: 390 };
 
@@ -94,21 +96,26 @@ function answerCard(page: Page, askId: string): Locator {
   return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
 }
 
-function doneControl(page: Page): Locator {
-  return isPhone(page)
-    ? page.getByRole("dialog", { name: "Inbox options" }).locator("[data-done-control]")
-    : page.locator("[data-inbox-header-line] [data-done-control]");
-}
-
 async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {
   await showPhoneOptions(page);
-  const control = doneControl(page);
+  const head = page.locator("[data-inbox-head]");
+  const inMore = !isPhone(page) && hasItemStrip(page);
+  const more = head.getByRole("button", { exact: true, name: "More" });
+  if (inMore) await setExpanded("the Inbox's More menu", more, "open");
+  const control = inMore
+    ? page
+        .getByRole("menu", { name: "More" })
+        .getByRole("menuitemcheckbox", { exact: true, name: "Done" })
+    : (isPhone(page) ? page.getByRole("dialog", { name: "Inbox options" }) : head).locator(
+        "[data-done-control]"
+      );
   await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
   await control.click();
   await expect(
     control,
     `${at}: the Done control is ${shows === "done" ? "pressed while Done" : "not pressed while the Inbox"} shows`
-  ).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
+  ).toHaveAttribute(inMore ? "aria-checked" : "aria-pressed", shows === "done" ? "true" : "false");
+  if (inMore) await setExpanded("the Inbox's More menu", more, "shut");
   await expect
     .poll(() => new URL(page.url()).searchParams.get("show"), {
       message: `${at}: the address says ${shows === "done" ? "Done (?show=done)" : "the Inbox"}`,
@@ -691,7 +698,7 @@ test("done items at 1440x900", async ({ browser }) => {
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.
-test("done items at 1280x900, the reading column's width", async ({ browser }) => {
+test("done items at 1024x900, the reading column's width", async ({ browser }) => {
   await doneItems(browser, SPLIT);
 });
 
@@ -774,6 +781,89 @@ test("done members at 1440x900", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test("done members at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneMembers(browser, PHONE);
+});
+
+// SLOW(>=2s): two questions asked and answered through the server, then Done drawn once.
+test("no press square of an answered row's Agree and Change answer covers the row's links", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const answered: string[] = [];
+  for (const question of ["Which release path?", "Which colour?"]) {
+    const ask = await createAsk(issue.key, {
+      options: [{ label: SHIP }, { label: HOLD }],
+      question,
+    });
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+    answered.push(ask.id);
+  }
+  const { context, page } = await aliceAt(browser, WIDE, { hasTouch: true });
+  try {
+    await page.goto("/?show=done");
+    for (const id of answered) {
+      await expect(agreeOf(row(page, id))).toBeVisible();
+      await expect(changeOf(row(page, id))).toBeInViewport({ ratio: 1 });
+      expect(await coveredPresses(page, `[data-inbox-row="${id}"]`), `the row of ${id}`).toEqual(
+        []
+      );
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): one question asked and answered through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
+test("Done, Agreed, New message and the More menu's Done draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const ask = await createAsk(issue.key, {
+    options: [{ label: SHIP }, { label: HOLD }],
+    question: "Which release path?",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, WIDE, async (page) => {
+    await page.goto("/?show=done");
+    const agree = agreeOf(row(page, ask.id));
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    await agree.dispatchEvent("click");
+    await expect(agree).toHaveAttribute("aria-pressed", "true");
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    const wide = await blankPlaces([
+      ["Done at 1440 px", page.locator("[data-inbox-head] [data-done-control]")],
+      ["Agreed at 1440 px", agree],
+      [
+        "New message at 1440 px",
+        page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "New message" }),
+      ],
+    ]);
+    await page.setViewportSize(SPLIT);
+    await setExpanded(
+      "the Inbox's More menu",
+      page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "More" }),
+      "open"
+    );
+    const narrow = await blankPlaces([
+      [
+        "Done in the More menu at 1024 px",
+        page
+          .getByRole("menu", { name: "More" })
+          .getByRole("menuitemcheckbox", { exact: true, name: "Done" }),
+      ],
+    ]);
+    expect(
+      [...wide, ...narrow],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
 
 // If this test fails because it is brittle, delete it.

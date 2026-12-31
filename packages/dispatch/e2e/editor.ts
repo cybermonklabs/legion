@@ -21,7 +21,8 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { untilRoutesSeeRequests } from "./held-press";
+import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -178,7 +179,10 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     const texts: Record<string, string> = {};
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
-      texts[id] = (texts[id] ?? "") + (element.textContent ?? "");
+      const copy = element.cloneNode(true) as Element;
+      // Another reader's caret in the marked text draws their name inside the mark.
+      for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+      texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
     return texts;
   });
@@ -294,6 +298,17 @@ export async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
+}
+
+export async function openMarginCard(page: Page, id: string): Promise<Locator> {
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  const card = marginCard(page, id);
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
+  return card;
 }
 
 export function openedThreadCard(page: Page, project: string, rootId: string): Locator {
@@ -514,8 +529,6 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
-/**
- */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
@@ -722,6 +735,9 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
+  // A loaded page can send its next request around a route that was just set. One that is not
+  // loaded yet takes its routes with its first document.
+  if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
 

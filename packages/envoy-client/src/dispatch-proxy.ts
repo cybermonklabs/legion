@@ -20,6 +20,7 @@ import type { ActiveDispatchConfig } from "./dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS, tokenNotLive } from "./dispatch-http";
 import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 export interface DispatchProxyRun {
   readonly socket: string;
@@ -140,7 +141,7 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     } catch (error) {
       if (caught !== undefined) return endedBySignal(caught);
       say(
-        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${messageFor(error)}`
+        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${tradeFailureReason(error)}`
       );
       return CANNOT_START;
     }
@@ -171,7 +172,9 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     child = started;
     const exited = await started.exited;
     const signal = started.signalCode;
-    return signal === null ? (started.exitCode ?? exited) : 128 + constants.signals[signal];
+    return signal === null
+      ? (started.exitCode ?? exited)
+      : 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
     if (made) {
@@ -298,7 +301,9 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+      const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
+      const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
@@ -438,7 +443,7 @@ async function serve(
         AbortSignal.any([AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS), upstream.signal])
       );
     } catch (error) {
-      throw new TradeRefused(messageFor(error));
+      throw new TradeRefused(tradeFailureReason(error));
     }
     const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
@@ -448,6 +453,7 @@ async function serve(
       headers: { ...headers, ...presented },
       ...(body === undefined ? {} : { body }),
       redirect: "manual",
+      keepalive: false,
       decompress: false,
       signal: upstream.signal,
     });

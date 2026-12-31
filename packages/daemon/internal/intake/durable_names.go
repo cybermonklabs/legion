@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/eventline"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,7 +63,6 @@ type durableNames struct {
 	remade    *remadeFailures
 	own       jetstream.JetStream
 	toldOfGap func(durable string)
-	githubGap func(context.Context) error
 
 	mu          sync.Mutex
 	generations map[string]jetstream.JetStream
@@ -92,7 +92,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		return nil, err
 	}
 	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
-		own: own, toldOfGap: spec.toldOfGap, githubGap: spec.GitHubGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+		own: own, toldOfGap: spec.toldOfGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -228,6 +228,16 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
+func (d *durableNames) connection(physical string) *nats.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	open, ok := d.generations[physical]
+	if !ok {
+		return nil
+	}
+	return open.Conn()
+}
+
 func (d *durableNames) watch(context.Context) error { return nil }
 
 func (d *durableNames) close() {
@@ -239,10 +249,18 @@ func (d *durableNames) close() {
 	}
 }
 
-func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
+func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	first := func(context.Context) (consumernames.Start, error) {
+		if config.OptStartSeq != 0 {
+			return consumernames.Start{Seq: config.OptStartSeq}, nil
+		}
+		return consumernames.Start{Native: consumernames.NativeNew}, nil
+	}
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: d.create(config), First: first, ExactFirst: config.OptStartSeq != 0,
+	})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -255,13 +273,8 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
 	}
-	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+	if created {
 		d.toldOfGap(logical)
-	}
-	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
-		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
-			return nil, d.failed(logical, sel, operationUpdate, err)
-		}
 	}
 	js, err := d.on(ctx, current)
 	if err != nil {
@@ -270,6 +283,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	selected := d.physicalConfig(config, current)
 	selected.DeliverPolicy, selected.OptStartSeq, selected.OptStartTime = info.Config.DeliverPolicy, info.Config.OptStartSeq, info.Config.OptStartTime
 	consumer, err := js.UpdateConsumer(ctx, notificationStream, selected)
+	eventline.APIError("durableNames.open", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, fmt.Errorf("update %s: %w", current, err))
 	}
@@ -288,15 +302,15 @@ func (d *durableNames) recordLastFloor(ctx context.Context, logical, current str
 }
 
 func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.ConsumerInfo, error) {
-	sel, err := d.names.Select(ctx, logical, nil)
+	sel, err := d.names.Select(ctx, logical)
 	d.closeRetired(logical, sel.Record.Current, sel.Record.Retired)
 	switch {
 	case err != nil:
 		return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 	case sel.Record.Current == "":
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects no consumer", logical))
+		return nil, fmt.Errorf("%w: %s", errNoConsumerSelection, logical)
 	case sel.Missing:
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects %s, which the stream does not hold", logical, sel.Record.Current))
+		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("%w: %s selects %s", errSelectedConsumerMissing, logical, sel.Record.Current))
 	}
 	return sel.Info, nil
 }
@@ -322,9 +336,10 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 	return err
 }
 
-func (d *durableNames) first(context.Context) (consumernames.Start, error) {
-	return consumernames.Start{Native: consumernames.NativeNew}, nil
-}
+var (
+	errNoConsumerSelection     = errors.New("intake: no consumer selected")
+	errSelectedConsumerMissing = errors.New("intake: the selected consumer is missing from the stream")
+)
 
 var errNoStreamID = errors.New("intake_consumers' sentinel records no stream identity (stream_id): the operator's convert or enroll writes it, with the identity of ENVOY_NOTIFICATIONS")
 
@@ -373,6 +388,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			return nil, err
 		}
 		physical := d.physicalConfig(config, name)
+		physical.OptStartSeq = 0
 		switch start.Native {
 		case consumernames.NativeNew:
 			physical.DeliverPolicy = jetstream.DeliverNewPolicy
@@ -386,22 +402,8 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 				return nil, err
 			}
 		}
-		if d.githubGap != nil && config.Durable == githubConsumerName(d.project) {
-			gap := start.Native == consumernames.NativeNew
-			if start.Seq > 0 && start.Native == "" {
-				stream, err := d.own.Stream(ctx, notificationStream)
-				if err != nil {
-					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
-				}
-				gap = start.Seq < stream.CachedInfo().State.FirstSeq
-			}
-			if gap {
-				if err := d.githubGap(ctx); err != nil {
-					return nil, err
-				}
-			}
-		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
+		eventline.APIError("durableNames.create", "CONSUMER.CREATE", err)
 		if err != nil {
 			if fault.NATS(fault.NATSConsumerCreate, err).Class == fault.Permanent {
 				return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
@@ -423,6 +425,18 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	return config
 }
 
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
 type durableServer struct{ d *durableNames }
 
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -434,6 +448,7 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 		}
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, name)
+	eventline.APIError("durableServer.Info", "CONSUMER.INFO", err)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return nil, fmt.Errorf("%w: %s", consumernames.ErrNotFound, name)
 	}
@@ -445,4 +460,32 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+}
+
+type freshNaming struct {
+	*durableNames
+	fixed *fixedNaming
+}
+
+func (f freshNaming) owner(name string) consumerNaming {
+	if slices.Contains(f.fixed.always, name) {
+		return f.fixed
+	}
+	return f.durableNames
+}
+
+func (f freshNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return f.owner(config.Durable).open(ctx, config)
+}
+
+func (f freshNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return f.owner(name).info(ctx, name)
+}
+
+func (f freshNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	return f.owner(physical).again(ctx, physical)
+}
+
+func (f freshNaming) connection(physical string) *nats.Conn {
+	return f.owner(physical).connection(physical)
 }

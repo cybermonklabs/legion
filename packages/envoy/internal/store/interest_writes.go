@@ -181,14 +181,14 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // current row without writing when the encoding of the merged row equals that of the row it read,
 // apart from UpdatedAt, and the row is younger than InterestRefreshAge (interestRow), as a role
 // claim's merge does (mergeStoredRow). An unchanged row is thus rewritten at most once per
-// InterestRefreshAge by these writes, and by no heartbeat that changes nothing: such a heartbeat
-// takes the listener's unchanged path, which writes no row, so a live row's UpdatedAt lags the
-// session's last heartbeat with no bound while the session changes nothing. Reap counts a row's
-// age from the later of its UpdatedAt and the session's last heartbeat, so that lag never shortens
-// a paused session's grace where the listener knows the heartbeat, and where it knows none Reap
-// stops a row with subscriptions to keep rather than delete it. The session row
-// (session.SessionRegistry.Put) is written on every heartbeat: its bucket's MaxAge is the liveness
-// clock, and NATS connect notices ($SYS) are not available to replace it.
+// InterestRefreshAge by these writes, and by no heartbeat that takes the listener's unchanged
+// path, which writes no row, so while the session changes nothing a live row's UpdatedAt lags its
+// last heartbeat until the listener's next full registration of it. Reap counts a row's age from
+// the later of its UpdatedAt and the session's last heartbeat, so that lag never shortens a paused
+// session's grace where the listener knows the heartbeat, and where it knows none Reap stops a row
+// with subscriptions to keep rather than delete it. The session row (session.SessionRegistry.Put)
+// is written on every heartbeat: its bucket's MaxAge is the liveness clock, and NATS connect
+// notices ($SYS) are not available to replace it.
 //
 // The write is one compare-and-swap at the revision the plan read (putInterestAt), because
 // seconds pass between the plan and this call - the listener's registration route creates or
@@ -335,9 +335,8 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 // Registry.Match, the durable path's ownership check and the sender stamp of a message the
 // session sends (cmd/listener's senderStamp) - names the listener the session is registered
 // through now. A request that names no machine or no directory says nothing about where the
-// session runs, so for it the stored value stands: a role claim carries the claiming listener's
-// machine id and no directory (SetRoleWithPrevious), and claiming a role must not clear the
-// row's Cwd.
+// session runs, so for it the stored value stands: a role claim carries a machine and no directory
+// (SetRoleWithPrevious), and claiming a role must not clear the row's Cwd.
 //
 // A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
 // its subscriptions back without naming them. The row names the listener the write came
@@ -411,13 +410,13 @@ func (r *Registry) roleClaimFromLeader(ctx context.Context, role string) (RoleCl
 	}
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return read(ctx, role) })
 	if !answered {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return RoleClaim{}, nil
 	}
 	if err != nil {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	claim, err := DecodeRoleClaim(entry.Value())
 	if err != nil {

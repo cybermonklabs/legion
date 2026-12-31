@@ -5,15 +5,17 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues",
-	Caller:  callerRule{Kind: callerIssueCreator},
-	Sight:   sightOpenOnly,
+	Caller:  core.CallerRule{Kind: core.CallerIssueCreatorForAPI},
+	Sight:   core.SightOpenOnlyForAPI,
 	Description: fmt.Sprintf("Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over %d characters is 400 CAP_EXCEEDED. "+
 		"unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is "+
 		"400 INVALID_ISSUE and creates nothing. A null assignee is allowed; an unknown person is "+
@@ -57,18 +59,20 @@ var _ = declareRoute(routeDecl{
 		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
 		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
 		"an import.",
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
-		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
+		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
+		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler:    (*server).createIssue,
-	Successor:  successorIs(http.MethodPost, "/issues"),
-	WriteClass: scopeProjectInBody,
-	Shape: routeShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
-		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
-		Refusals: []routeAnswer{
-			{Status: http.StatusConflict, Body: issueDuplicateError{}},
-			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).createIssue(arg0, arg1)
+	},
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
+	WriteClass: core.ScopeProjectInBodyForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
+		Refusals: []core.RouteAnswer{
+			{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},
 })

@@ -287,8 +287,12 @@ func (r *handoffRecordsLive) a3Refused() {
 		t.Fatalf("the planner's completion with no report = %d %+v, want 400 HANDOFF_REPORT_REQUIRED", status, failure)
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with no report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	r.holdPhase(r.a3, phase.Planning)
-	if listed := r.dispatch.handoffs(r.a3); len(listed) != 0 {
+	var listed []handoffRecord
+	r.holdPhase(r.a3, phase.Planning, func() bool {
+		listed = r.dispatch.handoffs(r.a3)
+		return len(listed) != 0
+	})
+	if len(listed) != 0 {
 		t.Fatalf("after the refusal GET /api/v1/issues/%s/handoffs = %+v, want no record", r.a3, listed)
 	}
 	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
@@ -540,14 +544,14 @@ func (r *handoffRecordsLive) recorded(key, word string, version int, session, re
 	return latest
 }
 
-func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
+func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase, forbidden ...func() bool) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(key).Phase; got != want {
-			r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got phase.Phase
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		got = r.issue(key).Phase
+		return got != want || slices.ContainsFunc(forbidden, func(came func() bool) bool { return came() })
+	}) && got != want {
+		r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
 	}
 	r.note("read back: %s is still in %s", key, want)
 }
@@ -1024,7 +1028,11 @@ type handoffDispatch struct {
 
 func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
-	options := scratchDispatchOptions{root: root}
+	return startHandoffDispatchOn(t, scratchDispatchOptions{root: root})
+}
+
+func startHandoffDispatchOn(t *testing.T, options scratchDispatchOptions) *handoffDispatch {
+	t.Helper()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}

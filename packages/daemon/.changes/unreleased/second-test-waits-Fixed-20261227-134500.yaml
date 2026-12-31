@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
     More of the daemon's tests wait for the event itself, or watch for their whole span, in
-    place of a fixed sleep, and a helper process ends with the test that started it.
+    place of a fixed sleep, and most helper processes end with the test that started them.
 time: 2026-12-27T13:45:00Z
 custom:
     Issue: INFRA-7828

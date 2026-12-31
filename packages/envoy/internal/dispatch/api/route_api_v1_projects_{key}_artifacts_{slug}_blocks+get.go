@@ -3,17 +3,20 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/projects/{key}/artifacts/{slug}/blocks",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
-	Description: "A project document's blocks and tokens, by slug or unambiguous filename.",
-	Handler:     (*server).getArtifactBlocks,
-	Successor:   deletedFor(http.MethodGet, "/projects/{key}/artifacts?issue=none&slug={slug}&include=blocks"),
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfBlocksAtACut, WriteNote: docsCompactionNote},
-	Shape:       routeShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: asOfQuery{}},
+var _ = core.DeclareRoute(core.RouteDecl{
+	Method:       http.MethodGet,
+	Pattern:      "/api/v1/projects/{key}/artifacts/{slug}/blocks",
+	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:        core.SightPathForAPI,
+	Description:  "A project document's blocks and tokens, by slug or unambiguous filename.",
+	Handler:      (*core.Server).GetArtifactBlocks,
+	Successor:    core.DeletedFor(http.MethodGet, "/projects/{key}/artifacts?issue=none&slug={slug}&include=blocks"),
+	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: core.AsOfQuery{}},
+	AbsentFields: asof.BlockFields("/*"),
 })

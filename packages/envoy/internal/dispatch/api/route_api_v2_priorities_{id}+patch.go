@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+
@@ -33,12 +34,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"expected writes over whatever is stored. Answers the priority and appends priority.updated. A "+
 			"credential scoped to one project is refused. 404 PRIORITY_NOT_FOUND for an id no priority carries, or "+
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
-		Handler:  s.patchPriorityV2,
-		Resource: "priorities", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},
+		Handler:  (&server{Server: s}).patchPriorityV2,
+		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, core.RankInvalidRefusal, priorityWrittenRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

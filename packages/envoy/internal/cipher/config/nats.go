@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -67,6 +68,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	sessionPaths, err := loadNATSSessionPaths(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	settings := NATSCallout{
 		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
 		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
@@ -74,16 +79,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Services:         services,
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
+		SessionPaths:     sessionPaths,
 	}
-	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if refusal := hubURLRefusal(entry); refusal != "" {
-			return NATSCallout{}, fmt.Errorf("BROKER_NATS_URLS entry %d %s", index+1, refusal)
-		}
-		settings.URLs = append(settings.URLs, entry)
+	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
+		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
@@ -92,7 +91,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
@@ -147,12 +146,12 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 }
 
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
-	switch value := strings.TrimSpace(getenv("BROKER_NATS_HOLD_READ")); value {
-	case "", "false":
-	case "true":
-		settings.HoldRead = true
-	default:
-		return fmt.Errorf("BROKER_NATS_HOLD_READ must be true or false, got %q", value)
+	var err error
+	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
+		return err
+	}
+	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
 	if err != nil {
@@ -160,6 +159,59 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
+}
+
+// NATSLoginDatabaseVariable names the database of the login's own tables (internal/cipher/logindb).
+const NATSLoginDatabaseVariable = "BROKER_NATS_LOGIN_DATABASE_URL"
+
+func loadNATSLoginDatabase(getenv func(string) string, settings *NATSCallout) (err error) {
+	settings.LoginDatabaseURL = strings.TrimSpace(getenv(NATSLoginDatabaseVariable))
+	if err := databasePlaceholderNamed(NATSLoginDatabaseVariable, settings.LoginDatabaseURL); err != nil {
+		return err
+	}
+	settings.LoginDatabaseIAM, err = databaseIAM(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
+	return err
+}
+
+func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
+	const setting = "BROKER_NATS_HOLD_READERS"
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var readers []identity.Account
+	seen := make(map[identity.Account]bool)
+	for _, text := range strings.Split(raw, ",") {
+		text = strings.TrimSpace(text)
+		account, err := boot.ParseAccount(setting, text, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if !boot.IsHoldReaderKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name a Google service account", setting, text)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		seen[account] = true
+		readers = append(readers, account)
+	}
+	return readers, nil
+}
+
+// natsSwitch reads setting as true, false or unset, which is false, and refuses any other value,
+// naming the setting: a misspelled value must refuse the start rather than leave the switch off.
+func natsSwitch(getenv func(string) string, setting string) (bool, error) {
+	switch value := strings.TrimSpace(getenv(setting)); value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", setting, value)
+	}
 }
 
 func (n NATSCallout) edgeEntries() []NATSService {
@@ -172,7 +224,22 @@ func (n NATSCallout) edgeEntries() []NATSService {
 	return edges
 }
 
-func hubURLRefusal(entry string) string {
+func parseHubURLs(setting, raw, credential string) ([]string, error) {
+	var urls []string
+	for index, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if refusal := hubURLRefusal(entry, credential); refusal != "" {
+			return nil, fmt.Errorf("%s entry %d %s", setting, index+1, refusal)
+		}
+		urls = append(urls, entry)
+	}
+	return urls, nil
+}
+
+func hubURLRefusal(entry, credential string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry
 	}
@@ -181,9 +248,9 @@ func hubURLRefusal(entry string) string {
 	case err != nil:
 		return "is not a URL nats.go can dial"
 	case parsed.User != nil || natsurl.UserinfoPastHost(parsed):
-		return "carries user info: the NATS auth service connects as the user BROKER_NATS_SEED_FILE names, so name the hub by its address alone"
+		return "carries user info: the broker connects with the credential in " + credential + ", so name the hub by its address alone"
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(entry, "#"):
-		return "carries a query or a fragment: the NATS auth service needs neither to dial the hub, so name the hub by its address alone"
+		return "carries a query or a fragment: the broker needs neither to dial the hub, so name the hub by its address alone"
 	}
 	return ""
 }

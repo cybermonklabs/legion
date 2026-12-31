@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/agents/{session_id}/artifacts",
-	Caller:  callerRule{Kind: callerOwnSession},
-	Sight:   sightPath,
+	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: core.ProjectPathSessionForAPI,
+	Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI},
+	Sight:  core.SightPathForAPI,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
 		"dispatch://agent/<session_id>/artifact/<slug>. It holds files and images only: a markdown document " +
@@ -33,11 +35,15 @@ var _ = declareRoute(routeDecl{
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
 		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
 		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
-	Handler:    (*server).uploadAgentArtifact,
-	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
-	WriteClass: scopeSession,
-	Shape: routeShape{
-		Status: http.StatusCreated, Response: artifactUploadResponse{},
-		Request: jsonAgentArtifactUpload{}, Multipart: true,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).uploadAgentArtifact(arg0, arg1)
+	},
+	Replay:     core.UploadReplayV1,
+	BodyLimit:  core.UploadBodyLimit,
+	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
+	WriteClass: core.ScopeSessionForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
+		Request: core.JsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

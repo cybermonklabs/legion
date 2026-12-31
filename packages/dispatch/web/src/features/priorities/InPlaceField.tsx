@@ -1,35 +1,29 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import {
-  type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { heldPress } from "../../components/held-press";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
+import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  bgTransparent,
   borderStrongHover,
-  focusBorder,
   surfaceMutedStrongBg,
-  textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   focusVisibleRing,
-  inputClasses,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { useTextareaHistory } from "../conversation/textarea-history";
 import {
   answered,
   arrival,
@@ -65,17 +59,24 @@ export function ChangedMeanwhile({
         <>
           <span className="block">Another person changed this while you wrote. Your text:</span>
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
-          <span className="flex flex-wrap gap-3">
-            <button
-              className="font-semibold underline"
-              {...heldPress(false, () => onUse(mine[0]))}
-              type="button"
+          <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onUse(mine[0]);
+              }}
             >
               Use my text
-            </button>
-            <button className="underline" {...heldPress(false, onKeepTheirs)} type="button">
+            </Button>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onKeepTheirs();
+              }}
+              variant="link"
+            >
               Keep their text
-            </button>
+            </Button>
           </span>
         </>
       ) : (
@@ -86,18 +87,29 @@ export function ChangedMeanwhile({
           {mine.map((text) => (
             <span className="block space-y-1" key={text}>
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
-              <button
-                className="font-semibold underline"
-                {...heldPress(false, () => onUse(text))}
-                type="button"
-              >
-                Use this text
-              </button>
+              <span className="flex items-center xl:any-pointer-coarse:min-h-11">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onUse(text);
+                  }}
+                >
+                  Use this text
+                </Button>
+              </span>
             </span>
           ))}
-          <button className="block underline" {...heldPress(false, onKeepTheirs)} type="button">
-            Keep their text
-          </button>
+          <span className="flex items-center xl:any-pointer-coarse:min-h-11">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                onKeepTheirs();
+              }}
+              variant="link"
+            >
+              Keep their text
+            </Button>
+          </span>
         </>
       )}
     </span>
@@ -114,13 +126,7 @@ function heldText(draft: string, base: string, required: boolean): string {
   return required && typed === "" ? base : typed;
 }
 
-function oneLine(text: string): string {
-  return text.replace(/[\r\n]/g, "");
-}
-
-const TITLE_TYPE = "text-[22px] leading-7 font-semibold tracking-tight";
-
-export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
+export const HEADING_BOX = `-mx-2 ${headingBox}`;
 
 export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
@@ -163,10 +169,9 @@ export function InPlaceField({
   const setKept = onKeptChange ?? setOwnKept;
   const timer = useRef<number | undefined>(undefined);
   const noticeId = useId();
-  const fieldId = useId();
   const [opened, setOpened] = useState(false);
   const returningFocus = useRef(false);
-  const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const box = useRef<HTMLInputElement>(null);
   const base = useRef(value);
   const sent = useRef<readonly SentText[]>([]);
   const made = useRef(value);
@@ -228,13 +233,6 @@ export function InPlaceField({
     node.setSelectionRange(node.value.length, node.value.length);
   }, [opened]);
 
-  useLayoutEffect(() => {
-    const node = box.current;
-    if (closed !== "heading" || node === null) return;
-    node.style.height = "auto";
-    node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
-  }, [closed, draft, opened]);
-
   const putBack = (text: string) => {
     stopTimer(timer);
     setKept(NOTHING_KEPT);
@@ -267,23 +265,13 @@ export function InPlaceField({
     returningFocus.current = false;
   };
   const took = (text: string) => {
-    changeDraft(oneLine(text));
+    changeDraft(text);
     stopTimer(timer);
     timer.current = window.setTimeout(save, SAVE_AFTER_MS);
   };
-  const headingBox = useTextareaHistory({
-    hostRef: box,
-    normalize: oneLine,
-    value: draft,
-    write: took,
-  });
   const typing = {
-    "aria-describedby": describedBy,
-    "aria-label": label,
     maxLength,
     onBlur: saveAndClose,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      took(event.target.value),
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
@@ -295,9 +283,6 @@ export function InPlaceField({
       }
     },
     placeholder,
-    ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
-      box.current = node;
-    },
     value: draft,
   };
 
@@ -305,12 +290,12 @@ export function InPlaceField({
     return (
       <>
         {opened ? (
-          <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
-            <textarea
+          <h1 className="-mx-2 min-w-0">
+            <HeadingEditor
               {...typing}
-              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-              ref={headingBox}
-              rows={1}
+              aria-describedby={describedBy}
+              label={label}
+              onWrite={took}
             />
           </h1>
         ) : (
@@ -340,24 +325,25 @@ export function InPlaceField({
 
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
   const field = (
-    <input
-      {...typing}
-      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md border px-2 text-sm text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
-      id={fieldId}
-      list={listId}
-      title={draft === "" ? undefined : draft}
-      type="text"
-    />
+    <Field describedBy={describedBy} label={label} labelHidden>
+      <Input
+        {...typing}
+        list={listId}
+        onChange={(event) => took(event.target.value)}
+        ref={box}
+        title={draft === "" ? undefined : draft}
+      />
+    </Field>
   );
   return (
     <>
       {closed === undefined ? (
         field
       ) : opened ? (
-        <span className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
-          <label htmlFor={fieldId}>{label}</label>
-          {field}
-        </span>
+        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+          <span aria-hidden="true">{label}</span>
+          <div className="w-48 max-w-full">{field}</div>
+        </div>
       ) : (
         <button
           aria-describedby={describedBy}
@@ -366,7 +352,7 @@ export function InPlaceField({
           ref={focusClosed}
           type="button"
         >
-          <span className="font-normal">{label}</span>
+          <span className="shrink-0 font-normal">{label}</span>
           <span>{draft === "" ? placeholder : draft}</span>
         </button>
       )}

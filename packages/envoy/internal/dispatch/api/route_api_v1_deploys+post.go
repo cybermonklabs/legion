@@ -5,14 +5,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1Deploys = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/deploys",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightOpenOnly,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightOpenOnlyForAPI,
 	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact." +
 		"\n\n" +
 		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?, generation?, image_digest?, " +
@@ -56,12 +57,14 @@ var _ = declareRoute(routeDecl{
 		"recording issue and check owner of each unretracted stored live result in that repository for this " +
 		"program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does " +
 		"not give a check verdict.",
-	Handler:      (*server).createDeploy,
-	Successor:    successorIs(http.MethodPost, "/deploys"),
-	WriteClass:   scopeDeployment,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).createDeploy(arg0, arg1)
+	},
+	Successor:    core.SuccessorIs(http.MethodPost, "/deploys"),
+	WriteClass:   core.ScopeDeploymentForAPI,
 	DeploysScope: true,
-	Shape: routeShape{
+	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},
-		Also: []routeAnswer{{Status: http.StatusOK, Body: deployResponse{}}},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: deployResponse{}}},
 	},
 })

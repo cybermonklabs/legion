@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,6 +47,15 @@ const ProcUnsupported = "unsupported"
 
 func ProcWaitError(err error) *Error {
 	return classifyProc(ProcAlive, procWait, err)
+}
+
+func ProcEntries(entries []os.DirEntry) []os.DirEntry {
+	return slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
+}
+
+func ProcNames(names []string) []string {
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func ProcDescendantWaitError(err error) *Error {

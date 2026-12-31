@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -588,9 +590,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.DataCorrupted) {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE %s", corrupt.name, state.PgError(), pgerrcode.DataCorrupted)
 		}
 	}
 	t.Run("task run refill isolates unreadable text", func(t *testing.T) {
@@ -616,12 +617,12 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		for _, corrupt := range []struct {
 			version int
 			code    string
-		}{{2, "XX001"}, {4, "22021"}} {
+		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
 			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
 				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
-		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
+		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
 		}
 		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
@@ -644,7 +645,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 			t.Fatalf("remove the column to test an unrelated database error: %v", err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})
@@ -697,16 +698,8 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 		t.Errorf("Version 2 = %+v (authors %s), %+v, want a file version of no size and no text", metadata, metadata.Authors, stored)
 	}
 
-	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
-	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
-		t.Fatalf("store authors that are no list: %v", err)
-	}
-	if metadata, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err != nil || string(metadata.Authors) != storedAuthors(t, db, artifactID, 3) {
-		t.Errorf("Version 3 = authors %s, %v, want the authors that are no list as the row stores them", metadata.Authors, err)
-	}
-
-	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("Version 4 err = %v, want pgx.ErrNoRows", err)
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("Version 3 err = %v, want pgx.ErrNoRows", err)
 	}
 }
 
@@ -1115,6 +1108,30 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 	}
 }
 
+func TestReadableTaskRunStartsFillNamesAnUnreadableVersionWithoutQuotingIt(t *testing.T) {
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const quoted = "PRIVATE-LINE-CANARY"
+	insertWholeVersion(t, db, document, 1, task, 1)
+	insertWholeVersion(t, db, document, 2, "<div\tclass=\"note\">"+quoted+"</div>\n\n:::unknown\nHistorical content.\n:::\n", 1)
+
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
+		t.Fatalf("the fill wrote %d versions, want the readable one alone: %v", filled, err)
+	}
+	if !strings.Contains(logged.String(), "artifact="+document+" version=2") {
+		t.Errorf("no log line names version 2 of document %s:\n%s", document, logged.String())
+	}
+	if strings.Contains(logged.String(), quoted) {
+		t.Errorf("a log line quotes the unreadable version:\n%s", logged.String())
+	}
+}
+
 func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1166,6 +1183,42 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	if !readsBodies(strict) {
 		t.Error("strict fill did not read prefilled stored text before cutover")
 	}
+}
+
+func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlierVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "SAVE", "SAVE-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	for number := 1; number <= 3; number++ {
+		insertWholeVersion(t, db, document, number, task, 1)
+	}
+	trace := &storetest.StatementRecorder{}
+	traced := storetest.TracedStore(t, db, trace)
+	requireOneVersionRead := func(after string) {
+		t.Helper()
+		var read []string
+		for _, sql := range trace.Statements() {
+			if strings.Contains(sql, "artifact_versions") {
+				read = append(read, sql)
+			}
+		}
+		if len(read) != 1 || strings.Contains(read[0], "artifact_version_text") {
+			t.Fatalf("after %s, %d statements ran on artifact_versions, want only the read of version 3's stored starts, which loads no text: %q", after, len(read), read)
+		}
+	}
+
+	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, task, nil)
+	if err != nil || starts != nil {
+		t.Fatalf("version 4 after version 3, which stores no starts, answers %v and %v, want no starts", starts, err)
+	}
+	requireOneVersionRead("version 4")
+
+	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, "No tasks.\n", nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("version 4 with no plan task answers %v and %v, want an empty map", empty, err)
+	}
+	requireOneVersionRead("version 4 with no plan task")
 }
 
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {

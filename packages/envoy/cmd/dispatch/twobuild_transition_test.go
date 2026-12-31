@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -12,16 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	fleetDepartureSlack = 5 * time.Second
-	fleetPollInterval   = 200 * time.Millisecond
-)
-
-func fleetDepartureBound() time.Duration {
-	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
-}
+const fleetDepartureSlack = 5 * time.Second
 
 const readOnlyEditSettle = 4 * time.Second
 
@@ -41,18 +37,8 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	if _, err := editor.AwaitAuthentication(t, page.token); err != nil {
 		t.Fatalf("authenticate the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
-	deadline := time.After(10 * time.Second)
-	for markdown(editor) != want {
-		if err := editor.AskForDocument(); err != nil {
-			t.Fatalf("ask the room for the document: %v", err)
-		}
-		select {
-		case <-editor.Answers:
-		case <-editor.Ended:
-			t.Fatalf("the editor's connection closed before the room sent the document:\n%s", server.Output.String())
-		case <-deadline:
-			t.Fatalf("the room never sent the editor the document:\n%s", server.Output.String())
-		}
+	if err := editor.AwaitText(t, markdown, want); err != nil {
+		t.Fatalf("the page editor (%s): %v:\n%s", page, err, server.Output.String())
 	}
 	return editor
 }
@@ -60,16 +46,16 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
 	t.Helper()
 	started := time.Now()
-	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
-		fleet := builds.fleet(t)
-		if fleet.live == 1 {
-			return time.Since(started)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the "+builds.previousName()+" to leave the fleet: the registry to hold one live row", func() (string, bool) {
+		fleet, err := builds.tryFleet(reading)
+		if err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
-				builds.previousName(), time.Since(started), fleet.live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
-		}
-	}
+		return fmt.Sprintf("%d live rows %s after its stop", fleet.live, time.Since(started)), fleet.live == 1
+	})
+	return time.Since(started)
 }
 
 func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want, when string) {
@@ -83,17 +69,15 @@ func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want,
 
 func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, when string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		got := server.documentText(t, artifactID)
-		if got == want {
-			return
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the edit made through the writable socket %s to land: the current build to render %q", when, want), func() (string, bool) {
+		got, err := server.tryDocumentText(reading, artifactID)
+		if err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the edit made through the writable socket %s never landed: the current build renders\n%q\nwant\n%q", when, got, want)
-		}
-		time.Sleep(fleetPollInterval)
-	}
+		return got, got == want
+	})
 }
 
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
@@ -129,8 +113,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 
 	stop(t, builds.previous())
 	waited := waitForThePreviousBuildToLeaveTheFleet(t, builds)
-	t.Logf("the %s left the fleet %s after its stop, inside the bound of %s (a live window, a heartbeat and %s of slack)",
-		builds.previousName(), waited.Round(time.Millisecond), fleetDepartureBound(), fleetDepartureSlack)
+	t.Logf("the %s left the fleet %s after its stop", builds.previousName(), waited.Round(time.Millisecond))
 
 	reloaded := openDocumentSocket(t, current, artifactID, page)
 	if reloaded.scope != writableScope {
@@ -172,5 +155,115 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	if alone := builds.fleet(t); alone.minVersion != this.manifest.Version || alone.maxCreatable != this.page.creatable {
 		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but its manifest reads %d and creates up to %d: the row compared the fleet with numbers this build does not register",
 			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
+	}
+}
+
+// A page of each build is open at each server while the previous release serves beside this build,
+// and stays open after either has gone: this build once the roll has ended, the previous release
+// once the roll was taken back. Each page writes all the time. A server that serves alone holds a
+// page read-only that creates more than the server does, so a build that creates more than the
+// release before it loses its open pages when a roll is taken back.
+func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		staying  func(*twoBuilds) *dispatchProcess
+		departed func(*twoBuilds) *dispatchProcess
+	}{
+		{"the roll ends", (*twoBuilds).current, (*twoBuilds).previous},
+		{"the roll is taken back", (*twoBuilds).previous, (*twoBuilds).current},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			b := newTwoBuilds(t)
+			dispatchSlots.reserve(t, 2)
+			b.startPrevious(t, nil)
+			b.startCurrent(t, nil)
+			sides := b.documentSides(t)
+			fleet := b.fleet(t)
+			t.Logf("the %s reads version %d and its page sends schema_creatable %d; this build reads %d and its page sends %d; the fleet reads %d and creates up to %d",
+				b.previousName(), sides[0].manifest.Version, sides[0].page.creatable, sides[1].manifest.Version, sides[1].page.creatable, fleet.minVersion, fleet.maxCreatable)
+			project := uniqueProjectKey(t, "BOTH")
+			b.current().createProject(t, project, "Two builds and their pages")
+
+			type openPage struct {
+				server         *dispatchProcess
+				writer         documentSide
+				document, text string
+				editor         *docstest.Peer
+			}
+			var pages []*openPage
+			writes := func(page *openPage, when string) {
+				t.Helper()
+				select {
+				case <-page.editor.Ended:
+					t.Fatalf("%s, the %s has closed the open page of the %s (%s) with code %d, and whoever types loses the cursor",
+						when, b.buildName(page.server), page.writer.name, page.writer.page, page.editor.CloseCode())
+				default:
+				}
+				next := "typed " + when
+				replaceText(t, page.editor, page.text, next)
+				requireEditLands(t, page.server, page.document, next+"\n", when)
+				page.text = next
+			}
+			staying, departed := row.staying(b), row.departed(b)
+			own := sides[slices.IndexFunc(sides, func(side documentSide) bool { return side.process == staying })]
+			for _, server := range []*dispatchProcess{staying, departed} {
+				for _, writer := range sides {
+					_, document := createDocument(t, b.current(), project, "A document open at the "+b.buildName(server)+" on a page of the "+writer.name, transitionRender)
+					if scope := openDocumentSocket(t, server, document, writer.page).scope; scope != writableScope {
+						t.Fatalf("while both serve, the %s admits a page of the %s (%s) as %q, want %q: a page writes where every server reads what it creates, and it reads what every server creates. "+
+							"Let this release read what is new and leave its creation to the next one: raise that element's creatable_since in pmdoc/schema/blocks.json.",
+							b.buildName(server), writer.name, writer.page, scope, writableScope)
+					}
+					page := &openPage{server: server, writer: writer, document: document, text: transitionSeed, editor: openPageEditor(t, server, document, writer.page, transitionRender)}
+					writes(page, "while both serve")
+					pages = append(pages, page)
+				}
+			}
+
+			stop(t, departed)
+			waitForThePreviousBuildToLeaveTheFleet(t, b)
+			time.Sleep(admissionRecheck())
+			for _, page := range pages {
+				if page.writer.page.creatable > own.page.creatable {
+					if scope := openDocumentSocket(t, staying, page.document, page.writer.page).scope; scope != readOnlyScope {
+						t.Errorf("once it serves alone, the %s admits a page of the %s (%s), which creates more than it, as %q, want %q", own.name, page.writer.name, page.writer.page, scope, readOnlyScope)
+					}
+					continue
+				}
+				if page.server != staying {
+					page.server, page.editor = staying, openPageEditor(t, staying, page.document, page.writer.page, page.text+"\n")
+				}
+				writes(page, "after more than a live window of one server alone")
+			}
+		})
+	}
+}
+
+// A document that holds the link around a picture is read-only for a page of the previous release
+// that does not know the link, since the page would drop it. A page of this build writes there.
+func TestADocumentThatHoldsALinkedPictureIsReadOnlyForAPageThatWouldDropTheLink(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "LPG")
+	current.createProject(t, project, "A linked picture and two pages")
+	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
+	current.createImageLinks(t, true)
+	_, artifactID := createDocument(t, current, project, "A document that holds a linked picture", linked)
+	current.createImageLinks(t, false)
+	for _, side := range builds.documentSides(t) {
+		want := readOnlyScope
+		if side.manifest.readsLinkedImages() {
+			want = writableScope
+		}
+		if held := openDocumentSocket(t, current, artifactID, side.page); held.scope != want {
+			t.Errorf("this build admits a page of the %s (%s) to a document that holds a linked picture as %q, want %q", side.name, side.page, held.scope, want)
+		}
+	}
+	if text := current.documentText(t, artifactID); text != linked {
+		t.Errorf("the document that holds a linked picture reads %q at the end, want %q", text, linked)
 	}
 }

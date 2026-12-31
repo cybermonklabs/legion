@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: goingCataloguePath,
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightDeployment,
+	Pattern: "/api/v1/going/catalogue",
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightDeploymentForAPI,
 	Description: goingCatalogueDescription() +
 		" The catalogue uses Dispatch tool specs from packages/contracts/src/dispatch-tools.ts. The response " +
 		"lists the actions and returns their count as total, as does v2. The description lists excluded tools " +
@@ -21,8 +23,10 @@ var _ = declareRoute(routeDecl{
 		"placeholder, or a relation outside both edge families. The catalogue test reports writes that no " +
 		"action performs. Such writes do not stop the server from mounting the catalogue. The excluded tools' " +
 		"writes, dispatch_api aside, and the document header's review route are intentionally absent.",
-	Handler:   (*server).getGoingCatalogue,
-	Successor: successorIs(http.MethodGet, "/going-actions"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: goingCatalogueBody{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getGoingCatalogue(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/going-actions"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: goingCatalogueBody{}},
 })

@@ -123,13 +123,14 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
-// With no layout step the render is default-render-main.golden but the barrier deny and Dispatch's
-// two reads of the control store: the render of defaultRenderInput differs from that frozen text
-// only by the entries of its publish denies that name a barrier, which are the frozen text's one
-// omission, and by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's. It declares no account and carries no step tag, and no
-// rendered grant takes a flow-control entry. no-roll: the render with the two reads and without them carries the same
-// pod-template annotations, so the reads roll no pod.
+func accountReplies(machineID string) []string {
+	var replies []string
+	for _, word := range natslayout.StoreAccountWords() {
+		replies = append(replies, natsgrant.ListenerAccountReplyPrefix(machineID, word)+".>")
+	}
+	return replies
+}
+
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -144,9 +145,37 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
-	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
-	requireSameText(t, main, strings.Replace(withoutBarriers, reads, "]", 1))
+	lines := strings.Split(withoutBarriers, "\n")
+	for i := 1; i < len(lines); i++ {
+		switch strings.TrimSpace(lines[i-1]) {
+		case "# example-listener", "# example-listener-host", "# example-edge":
+			lines[i] = strings.Replace(lines[i], `, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`, "", 1)
+		case "# example-webhook":
+			lines[i] = strings.Replace(lines[i],
+				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`,
+				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"`, 1)
+			lines[i] = strings.Replace(lines[i],
+				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`,
+				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`, 1)
+		}
+	}
+	withoutCopyInfo := strings.Join(lines, "\n")
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
+	require.Equal(t, 1, strings.Count(withoutCopyInfo, reads), "the render's lists that hold the two reads")
+	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
+	require.Equal(t, 1, strings.Count(withoutCopyInfo, replies), "the render's subscribes of Dispatch's reply prefix")
+	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
+	for _, listener := range listeners {
+		own := `, "` + strings.Join(accountReplies(listener), `", "`) + `"`
+		require.Equal(t, 1, strings.Count(withoutCopyInfo, own), "the render's subscribes of %s's account replies", listener)
+		withoutCopyInfo = strings.Replace(withoutCopyInfo, own, "", 1)
+	}
+	defaultText := strings.Replace(strings.NewReplacer(reads, "", replies, "").Replace(withoutCopyInfo), "  timeout: 2\n", "", 1)
+	if *updateStepGoldens {
+		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
+		main = defaultText
+	}
+	requireSameText(t, main, defaultText)
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
@@ -171,12 +200,24 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		publish := *without.Users[at].Publish
 		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(controlReads, s) })
 		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(controlReads), "Dispatch's user holds the two reads")
-		without.Users[at].Publish = &publish
+		subscribe := *without.Users[at].Subscribe
+		subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == natsgrant.DispatchReplyPrefix("example-dispatch")+".>" })
+		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
+		without.Users[at].Publish, without.Users[at].Subscribe = &publish, &subscribe
+		for i, u := range without.Users {
+			if !slices.Contains(listeners, u.Name) {
+				continue
+			}
+			own, bare := accountReplies(u.Name), *u.Subscribe
+			bare.Allow = slices.DeleteFunc(slices.Clone(bare.Allow), func(s string) bool { return slices.Contains(own, s) })
+			require.Len(t, bare.Allow, len(u.Subscribe.Allow)-len(own), "%s subscribes its account replies", u.Name)
+			without.Users[i].Subscribe = &bare
+		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the reads and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads, the reply prefix and the account replies and without them")
 	})
 }
 
@@ -389,18 +430,6 @@ type mutatedLayoutRow struct {
 	mutate  func(t *testing.T, l *natslayout.Layout, a *core.Authorization)
 	rule    verify.Rule
 	subject string
-}
-
-func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
-	t.Helper()
-	exporter := layoutAccount(t, l, from)
-	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
-		exporter.ServiceExports[i].To = append(exporter.ServiceExports[i].To, to)
-	} else {
-		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
-	}
-	importer := layoutAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
 }
 
 func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {

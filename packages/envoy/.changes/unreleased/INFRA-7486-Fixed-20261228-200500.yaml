@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues/{key}/tree` answers 404 `ISSUE_NOT_FOUND` for a key no issue has, in every
+  form, as its document says and as it already answers a caller who does not see the issue. A
+  caller who sees every project got `NOT_FOUND`, or an empty tree with `view=plan`,
+  `comments_before` or a `branch` that names the issue itself.
+time: 2026-12-28T20:05:00Z
+custom:
+  Issue: INFRA-7486

@@ -3,20 +3,24 @@ package docs
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -75,7 +79,6 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -116,12 +119,31 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom and LoadForEdit open the same held window for room loads and cold writes.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
+	s.afterRead(room, err)
+	return result, err
+}
+
+func (s *insideFirstLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	s.afterRead(room, err)
+	return loaded, err
+}
+
+func (s *insideFirstLoadStore) afterRead(room string, err error) {
 	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
 		s.during()
 	}
-	return result, err
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
@@ -140,6 +162,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			deps.Persistence, deps.Settle = store, stagedAhead
 			service := New(deps)
 			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
@@ -197,6 +220,61 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			closeDocumentRoom(t, service, artifactID)
 			requireText(t, service, artifactID, want)
 		})
+	}
+}
+
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the fork, which every goroutine's allocations move.
+func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
+	const versions, added = 8, 512
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	writer := crdt.New()
+	fragment := writer.GetXmlFragment(fragmentName)
+	var tree *pmdoc.Node
+	var history [][]byte
+	for version := 1; version <= versions; version++ {
+		next, err := pmdoc.ParseForWrite(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
+		if err != nil {
+			t.Fatalf("parse version %d: %v", version, err)
+		}
+		held := writer.StateVector()
+		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
+			t.Fatalf("write version %d: %v", version, err)
+		}
+		tree = next
+		history = append(history, crdt.EncodeStateAsUpdateV1(writer, held))
+	}
+	appendUpdates(t, NewPgVersioned(database), artifactID, history...)
+
+	allocated := func(work func()) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		work()
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	client := crdt.NewClientID()
+	once := allocated(func() {
+		decoded := crdt.New(forkOptions(client)...)
+		for _, update := range history {
+			if err := decodeStoredState(decoded, update); err != nil {
+				t.Errorf("decode the stored history: %v", err)
+			}
+		}
+	})
+	service := &Service{srv: newRoomServer(websocket.NewServer()), persistence: NewPgVersioned(database)}
+	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
+	var fork *crdt.Doc
+	var err error
+	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
+	if err != nil || fork == nil || !write.cold {
+		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
+	}
+	if forked >= 2*once {
+		t.Errorf("the cold edit's fork allocated %d bytes, %.1f times the %d bytes of one decode of the stored history: it decoded the history more than once", forked, float64(forked)/float64(once), once)
+	}
+	if read, err := treeOf(fork); err != nil || len(read.Children) != versions*added {
+		t.Fatalf("the fork reads %v (%v), want the %d paragraphs of the stored history", read, err, versions*added)
 	}
 }
 

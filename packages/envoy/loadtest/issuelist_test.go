@@ -46,7 +46,7 @@ const (
 	issueListV2PriorityGateMixName = "routes-INFRA-7548-v2-priority-gate.txt"
 )
 
-var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName, issueListV1TenfoldMixName}
 
 var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
 
@@ -56,7 +56,7 @@ type issueListForm struct {
 	name, template string
 	class          int
 	rate           float64
-	identity       identity
+	identity       requestReader
 	gzip, trees    bool
 }
 
@@ -128,6 +128,9 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	for n := range 100 {
 		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
 	}
+	for place := 2; place <= issueListPriorities; place++ {
+		c.Priorities = append(c.Priorities, issuelistseed.PriorityList{ID: fmt.Sprintf("priority-%02d", place), Issues: 3000 - 200*place})
+	}
 	return c
 }
 
@@ -169,7 +172,7 @@ func checkIssueListMix(t *testing.T, name string) routeMix {
 		t.Fatal(err)
 	}
 	for _, rt := range mix.Routes {
-		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", "")
+		path := rt.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", nil, "")
 		if strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", rt.Name, path)
 		}
@@ -636,7 +639,7 @@ func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
 			a := newAPI(srv.URL, "token", 4)
 			var recs []reqRec
 			for range c.sends {
-				res, outcome := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				res, outcome := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 				recs = append(recs, requestRecord(rt, res, outcome))
 			}
 			if sent := server.sent(); !slices.Equal(sent, c.want) {
@@ -721,7 +724,7 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 	a := newAPI(srv.URL, "token", 4)
 	var recs []reqRec
 	for range pages {
-		res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+		res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 		recs = append(recs, requestRecord(rt, res, outcome))
 	}
 	seed := strconv.FormatInt(corpus.ChangedAfter, 10)
@@ -1292,8 +1295,8 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", "")
-			res := a.callForm(ctx, path, as, rt.form)
+			path := rt.render(seedIssue{}, "", nil, "")
+			res := rt.call(ctx, a, path, as, "")
 			var page struct {
 				Total *int64 `json:"total"`
 			}
@@ -1310,14 +1313,14 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 
 // TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or
 // gzip and then trees alone, and a fixed person's identity a login as the stack's people are
-// named; any other word, trees with no encoding, a word past trees, person: with no login or a
+// named; any other word, trees before an encoding, a word past trees, person: with no login or a
 // malformed one and a placeholder the issue list does not fill are refused by their line. A corpus
 // that holds no value of a placeholder a line uses is refused naming it, and so is a pinned=true
 // line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
 func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
-		"trees with no encoding":   "1 v1-x token GET /api/v1/issues trees",
+		"trees before an encoding": "1 v1-x token GET /api/v1/issues trees identity",
 		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
 		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
 		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
@@ -1353,6 +1356,47 @@ func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	}
 	if err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, "1 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees\n")); err != nil {
 		t.Fatalf("the pinned line read as the corpus's pinner was refused: %v", err)
+	}
+}
+
+func TestANumberedRequestOfAFormReachesBothJudges(t *testing.T) {
+	t.Parallel()
+	var agents []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agents = append(agents, r.UserAgent())
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"offset":0}`))
+	}))
+	defer srv.Close()
+	mix := mustMix(t, "1 v2-list token GET /api/v2/issues?limit=50 identity\n"+
+		"1 v2-level token GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority\n")
+	corpus := testIssueListCorpus()
+	if err := bindIssueList(corpus, "corpus.json", mix); err != nil {
+		t.Fatal(err)
+	}
+	a := newAPI(srv.URL, "token", 1)
+	window := &requestWindow{requests: map[uint64]windowRequest{}, lines: map[string]latencyWindowRoute{}}
+	for i := range mix.Routes {
+		rt := mix.Routes[i].nextRequest()
+		seq := uint64(i + 1)
+		window.requests[seq] = windowRequest{name: rt.Name, answered: true}
+		rt.send(t.Context(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token"}, "loadgen/1 issue-lists "+strconv.FormatUint(seq, 10))
+	}
+	forms := []string{"v2-list", "v2-level/0/0/-1/2"}
+	if len(agents) != len(forms) {
+		t.Fatalf("the server got %d requests, want %d", len(agents), len(forms))
+	}
+	for i, agent := range agents {
+		if form, ok := issueListFormOf(agent); !ok || form != forms[i] {
+			t.Errorf("the access log's judge reads %q as the form %q (%t), want %q", agent, form, ok, forms[i])
+		}
+		if in, err := window.match(requestLine{agent: agent}); err != nil || !in {
+			t.Errorf("the window's judge does not count %q: in %t, %v", agent, in, err)
+		}
+	}
+	for _, agent := range []string{"loadgen/1 issue-lists 3", "loadgen/1 issue-lists 3 " + conditionalAgent, "curl/8.5"} {
+		if form, ok := issueListFormOf(agent); ok {
+			t.Errorf("the access log's judge reads %q as the form %q, want none", agent, form)
+		}
 	}
 }
 
@@ -1551,7 +1595,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		if rt.Caller == "v1-gone" {
 			client = gone
 		}
-		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", ""), cfg.requestIdentity(rt, rng))
+		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", nil, ""), cfg.requestIdentity(rt, rng), "")
 		if cursor != "" {
 			t.Errorf("%s has no cursor, and its answer moved one: %q", rt.Name, cursor)
 		}
@@ -1734,7 +1778,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		a := newAPI(srv.URL, "token", 4)
 		var recs []reqRec
 		for range pages {
-			res, cursor := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+			res, cursor := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 			recs = append(recs, requestRecord(rt, res, cursor))
 		}
 		want := []string{seed}
@@ -1956,15 +2000,99 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 	rt := &mix.Routes[0]
 	rt.form.keep = true
 	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
-	res := newAPI(base, issueListAgentToken, 4).callForm(context.Background(), rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
+	res := rt.call(context.Background(), newAPI(base, issueListAgentToken, 4), rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
 	var items []json.RawMessage
 	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != issues {
-		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", ""), res.status, len(items), res.err, issues)
+		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", nil, ""), res.status, len(items), res.err, issues)
 	}
 	if perIssue := res.bytes / int64(len(items)); perIssue < 1100 || perIssue > 1350 {
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheIssueListSeedsPlanIsRefusedWithNoDatabase holds `loadgen seed-issue-lists -plan-only`, by
+// which stack.sh asks whether a corpus can be written before it drops a seed: LOADTEST_ROOT names no
+// stack, so a call that read one would fail where the plan can be written.
+func TestTheIssueListSeedsPlanIsRefusedWithNoDatabase(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-issues", "178440"}, ""},
+		{[]string{"-profile", "tenfold"}, ""},
+		{nil, ""},
+		{[]string{"-issues", "400000"}, "the most whose ranks keep their numbers' order"},
+		{[]string{"-profile", "tenfold", "-issues", "178440"}, "takes no -profile tenfold"},
+		{[]string{"-profile", "nosuch"}, `-profile "nosuch" is none of`},
+	} {
+		err := runSeedIssueLists(append([]string{"-plan-only"}, c.args...))
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("seed-issue-lists -plan-only %v ended with %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
+// (issueListProfile, then seedIssueLists): with no --issues it seeds the profile -profile names,
+// Production by default, with a positive count issuelistseed.ProductionAt of that count, and a
+// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 1000, the
+// counts it reads back by SQL hold production's 25 projects, each at its size scaled from 17,502 to
+// 1,000, within one, summing to 1,000, the largest P01, as the corpus it answers and the corpus file
+// it writes both say.
+func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
+	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
+	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
+		t.Errorf("seed-issue-lists with no --issues takes %s (%v), want Production", profile, err)
+	}
+	if profile, err := issueListProfile(tenfold, 0); err != nil || profile != issuelistseed.Tenfold {
+		t.Errorf("seed-issue-lists -profile tenfold takes %s (%v), want Tenfold", profile, err)
+	}
+	if profile, err := issueListProfile(production, -1); err == nil {
+		t.Errorf("seed-issue-lists --issues -1 took %s, want a refusal", profile)
+	}
+	if profile, err := issueListProfile(tenfold, 100); err == nil {
+		t.Errorf("seed-issue-lists -profile tenfold --issues 100 took %s, want a refusal", profile)
+	}
+	const issues = 1000
+	profile, err := issueListProfile(production, issues)
+	if err != nil || profile != issuelistseed.ProductionAt(issues) {
+		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
+	}
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, profile, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		got, scaled := counts.Projects[i], size*issues/17502
+		if got.Issues < scaled || got.Issues > scaled+1 || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want production's %d scaled to %d, within one, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, scaled, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != issues || corpus.Issues != issues || counts.Events != corpus.Events || counts.Open != corpus.Open {
+		t.Errorf("%d issues (%d open) and %d events read back, want %d and the corpus's %d open and %d events", counts.Issues, counts.Open, counts.Events, issues, corpus.Open, corpus.Events)
+	}
+	if corpus.LargestProject != "P01" || counts.Projects[0].Key != "P01" {
+		t.Errorf("the corpus names %s its largest project and %s holds the most issues, want P01", corpus.LargestProject, counts.Projects[0].Key)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Profile != "production-at(1000)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(1000) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	}
 }
 
 // TestTheIssueListSeedReadsBackItsCorpus seeds Tenth's corpus, Production's shape at a tenth of
@@ -2340,7 +2468,7 @@ func TestTheV2FilterCyclesKeepOriginalValuesAndIndependentPages(t *testing.T) {
 			var recs []reqRec
 			for range len(tc.want) * 2 {
 				rt := mix.Routes[0].nextRequest()
-				res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 				recs = append(recs, requestRecord(rt, res, outcome))
 			}
 			var want []string
@@ -2385,24 +2513,24 @@ func TestTheV2FilterCycleLateResponsesUpdateOnlyTheirOwnPager(t *testing.T) {
 	defer srv.Close()
 	a := newAPI(srv.URL, "token", 4)
 	first := mix.Routes[0].nextRequest()
-	path := first.render(seedIssue{}, "", "")
+	path := first.render(seedIssue{}, "", nil, "")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		first.send(context.Background(), a, path, who{token: "dsp_token_of_person-0"})
+		first.send(context.Background(), a, path, who{token: "dsp_token_of_person-0"}, "")
 	}()
 	<-started
 	second := mix.Routes[0].nextRequest()
-	second.send(context.Background(), a, second.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+	second.send(context.Background(), a, second.render(seedIssue{}, "", nil, ""), who{token: "dsp_token_of_person-0"}, "")
 	for range 6 {
 		mix.Routes[0].nextRequest()
 	}
 	close(release)
 	<-done
-	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=0&") || !strings.HasSuffix(next, "offset=2") {
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", nil, ""); !strings.Contains(next, "priority=0&") || !strings.HasSuffix(next, "offset=2") {
 		t.Fatalf("late original response left its next request at %s, want priority=0 offset=2", next)
 	}
-	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=none&") || !strings.HasSuffix(next, "offset=0") {
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", nil, ""); !strings.Contains(next, "priority=none&") || !strings.HasSuffix(next, "offset=0") {
 		t.Fatalf("original response changed the none pager: %s", next)
 	}
 }
@@ -2572,16 +2700,15 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 	if !found {
 		t.Fatal("cannot load the harness functions")
 	}
-	const ended = `{"table":"issue_resolved_fill","done":true,"when":"after the pass"}`
 	for _, tc := range []struct {
-		name, elapsed, status, lost, fills, verdict, referred string
+		name, elapsed, status, lost, verdict, referred, form string
 	}{
-		{"one read over the bound beside two within it", "400 250 310 260", "200", "", ended, "pass", "1"},
-		{"a median at the referral line", "400 230 235 240", "200", "", ended, "pass", "0"},
-		{"a build that runs no boot fill", "400 230 235 240", "200", "", "", "pass", "0"},
-		{"the median over the bound", "250 250 305 320", "200", "", ended, "fail", "1"},
-		{"a judged read not answered 200", "250 250 260 270", "500", "", ended, "fail", "1"},
-		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", ended, "fail", "0"},
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass", "1", "json"},
+		{"a median at the referral line", "400 230 235 240", "200", "", "pass", "0", "json"},
+		{"the median over the bound", "250 250 305 320", "200", "", "fail", "1", "json"},
+		{"the median over the bound, in a base build's text lines", "250 250 305 320", "200", "", "fail", "1", "text"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail", "1", "json"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0", "json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2612,16 +2739,18 @@ curl() {
     elapsed=${times[n]}
     [ "$n" != 2 ] || status=$TEST_STATUS
   fi
-  [ "$form" = "$TEST_LOST" ] ||
+  [ "$form" != "$TEST_LOST" ] || return 0
+  if [ "$TEST_FORM" = text ]; then
     printf 'level=INFO msg="dispatch: request" method=GET user_agent=%s status=%s elapsed_ms=%s db_ms=1 db_calls=1\n' "$agent" "$status" "$elapsed" >>"$log"
+  else
+    printf '{"severity":"INFO","message":"dispatch: request","method":"GET","user_agent":"%s","status":%s,"elapsed_ms":%s,"db_ms":1,"db_calls":1}\n' "$agent" "$status" "$elapsed" >>"$log"
+  fi
 }
 log=$out/explain-dispatch.log
 v2_gate_reads "$out/explain"
-printf '%s' "$TEST_FILLS" >"$out/explain-done-fills.jsonl"
 printf '{"profile":"tenfold","issues":1,"open":1,"events":1,"largest_project":"P01","projects":[{"issues":1}],"largest_project_reader":"person-11"}' >"$out/issue-list-corpus.json"
 printf 'version: PostgreSQL 18\n' >"$out/database.txt"
 v2_explain_report
-grep -c 'this build runs no boot fill' "$out/explain-v2.md"
 jq -r '[.priority_gate.reads[] | select(.referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
@@ -2630,7 +2759,7 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FILLS="+tc.fills)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FORM="+tc.form)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("harness: %v\n%s", err, output)
@@ -2641,111 +2770,6 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 			}
 			if referred := lines[len(lines)-2]; referred != tc.referred {
 				t.Fatalf("the gate named %s reads apart over 235 ms, want %s:\n%s", referred, tc.referred, output)
-			}
-			if noFill := lines[len(lines)-3] == "1"; noFill != (tc.fills == "") {
-				t.Fatalf("the report says that the build runs no boot fill: %t, want %t:\n%s", noFill, tc.fills == "", output)
-			}
-		})
-	}
-}
-
-// dispatchTree is a packages/envoy tree. A build that runs no boot fill still names their tables in
-// its migrations, its seed command, its tests and its comments.
-func dispatchTree(t *testing.T, runsFills bool) string {
-	t.Helper()
-	tree := t.TempDir()
-	files := map[string]string{
-		"cmd/dispatch/main.go":                    "package main\n",
-		"cmd/dispatch-seed/settle.go":             "package main\n\nconst settled = `update priority_members_fill set done = true`\n",
-		"internal/dispatch/store/members.go":      "package store\n\n// priority_members_fill stays for the build before this one.\n",
-		"internal/dispatch/store/members_test.go": "package store\n\nconst kept = \"issue_resolved_fill\"\n",
-		"internal/dispatch/store/migrations/20261203101734_priority_members_fill.up.sql": "create table priority_members_fill (done boolean not null);\n",
-	}
-	if runsFills {
-		files["internal/dispatch/store/fill.go"] = "package store\n\nvar fills = []cursorFill{{table: \"priority_members_fill\"}, {table: \"issue_resolved_fill\"}}\n"
-	}
-	for name, content := range files {
-		path := filepath.Join(tree, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return tree
-}
-
-func TestTheIssueListJobNeedsDoneOnlyTheBootFillsItsBuildRuns(t *testing.T) {
-	t.Parallel()
-	source, err := os.ReadFile(heapOnlyScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
-	if !found {
-		t.Fatal("cannot load the harness functions")
-	}
-	loadtest, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name      string
-		runsFills bool
-		record    string
-		done      string
-		status    int
-		want      []string
-	}{
-		{
-			"a build that runs no boot fill", false, `{boot_fills: $fills}`, "f", 0,
-			[]string{"priority_members_fill: this build runs no such fill", "issue_resolved_fill: this build runs no such fill", "read done after the pass: []"},
-		},
-		{
-			"a build whose boot fill has not ended", true, `{boot_fills: $fills}`, "f", 4,
-			[]string{"the seeded template holds the fill priority_members_fill not done"},
-		},
-		{
-			"a build whose boot fills have ended", true, `{boot_fills: $fills}`, "t", 0,
-			[]string{"priority_members_fill: done in the seeded template", "issue_resolved_fill: done in the seeded template", `read done after the pass: ["priority_members_fill","issue_resolved_fill"]`},
-		},
-		{"a build record that names no boot fills", false, `{}`, "t", 4, []string{"stack.sh setup"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			work := t.TempDir()
-			script := definitions + `
-mode=v2-explain out=$TEST_WORK/out lt=$TEST_LOADTEST LOADTEST_ROOT=$TEST_WORK/root
-mkdir -p "$out" "$LOADTEST_ROOT/bin"
-(source "$lt/common.sh"; jq -n --arg fills "$(tree_boot_fills "$TEST_TREE")" "$TEST_RECORD") >"$LOADTEST_ROOT/bin/envoy-dispatch.json"
-upload() { :; }
-stack_psql() {
-  case "$*" in
-    *' -c select to_regclass('*) echo t ;;
-    'dispatch_seed -c select done from '*) echo "$TEST_DONE" ;;
-    "dispatch -c select json_build_object('cursor', cursor, 'done', done) from "*) echo '{"cursor":"c","done":true}' ;;
-    *) printf 'unexpected SQL: %s\n' "$*" >&2; return 1 ;;
-  esac
-}
-fills_done "${fills_v2[@]}"
-v2_fill_states
-printf 'read done after the pass: %s\n' "$(jq -s -c 'map(.table)' "$out/explain-done-fills.jsonl")"
-`
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_LOADTEST="+loadtest, "TEST_TREE="+dispatchTree(t, tc.runsFills), "TEST_RECORD="+tc.record, "TEST_DONE="+tc.done)
-			output, _ := cmd.CombinedOutput()
-			if status := cmd.ProcessState.ExitCode(); status != tc.status {
-				t.Fatalf("the job exited %d, want %d:\n%s", status, tc.status, output)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(string(output), want) {
-					t.Errorf("the job did not say %q:\n%s", want, output)
-				}
 			}
 		})
 	}
@@ -2894,7 +2918,7 @@ func TestTheV2OriginalValuePagesInOrderWithinItsWeightedSlots(t *testing.T) {
 		if request.value != "0" {
 			continue
 		}
-		path := request.render(seedIssue{}, "", "")
+		path := request.render(seedIssue{}, "", nil, "")
 		u, err := url.Parse(path)
 		if err != nil {
 			t.Fatal(err)

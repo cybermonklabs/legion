@@ -21,7 +21,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/message-refused-rig.sh     # → "message refused rig e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent` at ERROR, and is never retried (`permanentRefusal`, `messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`).
+The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message is refused for what it holds and dropped; it is not sent again, since it is refused however often it is sent` at ERROR, and is never retried (`permanentRefusal`, `messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`).
 The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
@@ -53,7 +53,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 | `proof` | the six steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it, and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
-The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
+The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig `startRig` ([`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) starts.
 It seeds one root in `merging`, its merger's claim mid-launch with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, and its architect's claim mid-launch with no task, as an architect's start leaves it.
 It sets `controller: daemon`, so the daemon launches the project's controller through the rig's runtime itself.
 Every row addressed to a worker goes to the merger, the notice to the architect and the controller notice to the controller.

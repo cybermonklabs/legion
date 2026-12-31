@@ -416,7 +416,7 @@ func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *
 			r2 := secondRuntime(t, g, configured)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if moved := r2.movedInPod(g.pod(loc.Sandbox.Name), claim.RoleController); len(moved) > 0 {
@@ -454,7 +454,7 @@ func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	for name, store := range map[string]ompsessions.Store{
 		"postgres": postgresStore, "cloudsql-iam": cloudSQLImpersonatingStore, "cloudsql-iam with a writer audience": cloudSQLWriterStore,
 	} {
-		if err := CheckPod(pod, claim.Roles, nil, testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, store, NoExchange); err == nil || err.Error() != want {
+		if err := CheckPod(pod, claim.Roles, nil, testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, store, NoExchange, false); err == nil || err.Error() != want {
 			t.Errorf("under %s, CheckPod = %v, want %q", name, err, want)
 		}
 	}

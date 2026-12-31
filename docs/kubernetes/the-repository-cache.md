@@ -28,12 +28,21 @@ A cache pod of a release before the annotation runs another image, so the daemon
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
+The first fill's fetch runs under a bound of two hours (`CacheFetchTimeout`), into a clone beside the cache's (`<repo>.git.clone-*`) that becomes the cache's clone only once the fetch ends.
+Git receives the whole pack before it resolves the pack's deltas, and writes the pack's checksum only after that, so on a large repository at a small CPU limit the resolving alone can outlast the bound.
+A first fill that its bound cuts, or that ends with its process, keeps the one pack git was writing and the default branch's commit that GitHub named when the fill began, in `<repo>.git.download` beside the clone, and logs `kept the <n> bytes of pack that the fill in <clone> downloaded, at <dir>, …`; a fill that finds the clone of a killed fill keeps its pack the same way before it removes that clone.
+The next first fill indexes that pack with `git index-pack` under a bound of its own, 12 hours (`CacheIndexTimeout`), in place of a download: it appends the checksum where git had not written it, points the default branch at the kept commit, makes that clone the cache's, and then fetches only what GitHub added since, as a refresh does.
+An index that its bound cuts keeps the pack again.
+The fill drops the kept pack, logs `dropped the download kept at <dir>: <why>`, and downloads the whole branch where its kept tip cannot be read, where the pack is of another branch, where git cannot index it (a download cut before its last byte), where `git rev-list --objects` on the kept commit finds an object missing from it (a pack that lacks part of that commit's history), or where it does not hold the kept commit.
+That history check runs before the clone becomes the cache's, under a 12-hour bound of its own, so the index and the check together can take 24 hours; a check that its bound cuts, or that the pod's stop interrupts, keeps the pack again, and a check that a signal stops (an out-of-memory kill) drops the pack and logs that a signal stopped git, so the fill downloads the branch rather than indexing the same pack again.
+When the default branch no longer reaches the kept commit after that fetch (a force-push between the two fills), the cache narrows the clone with `git repack -a -d` before it serves it, as after a force-push on a refresh, so no pod receives objects of the history the force-push dropped.
+A release without this behaviour neither reads nor removes `<repo>.git.download`: before a rollback to one, remove that directory, since a repository-sized kept pack beside a full download can fill the volume.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:
 one `git update-ref --stdin` removes those refs, then `git repack -a -d` runs under
 `repackTimeout` and `repackMemory`, and the cache logs
 `workspace-init cache: narrowed <dir> <bytes before> <bytes after>`.
-A first fill, or a marked clone that already holds only that branch, needs no
+A first fill that downloads its pack, a first fill whose kept commit the default branch still reaches after its fetch, and a marked clone that already holds only that branch need no
 repack; the marker beside `.legion-last-repack` records the successful default-branch-only state.
 A cache without that marker is unready and serves no tar and no `/packs`.
 A narrowing that repacks a clone the cache already serves makes it unready until the repack ends, and a pod waits for it as for a cache not yet narrowed: after a force-push or a rename of the default branch, or after a fetch that failed once it had written its pack, whose objects no ref reaches.
@@ -305,7 +314,7 @@ Kubernetes reports the bytes available on each claim through the kubelet's `kube
 The kube-prometheus alert on that metric is `KubePersistentVolumeFillingUp` ([its runbook](https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepersistentvolumefillingup/)).
 These standard signals see the cache's claim as they see any other claim.
 Legion's own signal is the `repository-cache-room` row of [The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report).
-While the row is open, the controller's `tick` notice names it in `openCapabilities`, and the project's controller names it in the day's report.
+While the row is open, the daemon's log and `legion state` name it.
 `legion state` shows the room in that row alone: a cache under `repositories` carries no room field.
 
 The remedy is to grow the cache's claim in place ([Expanding Persistent Volumes Claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)).

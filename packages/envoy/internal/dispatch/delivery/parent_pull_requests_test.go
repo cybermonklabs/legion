@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -22,14 +23,24 @@ const (
 	forkRepo   = "acme/widgets"
 )
 
+// parentPullJSON is the parent's pull request as GitHub answers it, with GitHub's ids: its own id,
+// its base repository's (the parent's) and its head repository's (the fork's), the id the fork's
+// project records for the fork (testRepositoryID, recordProjectRepositoryIDs).
 func parentPullJSON(number int, title, headRef, headSHA, state string) map[string]any {
 	return map[string]any{
+		"id":     testPullRequestID(parentRepo, number),
 		"number": number, "title": title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number),
 		"state":    state, "merged": false, "updated_at": "2026-12-10T05:13:17Z",
-		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": map[string]any{"full_name": forkRepo}},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": parentRepo}},
+		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": repositoryJSON(forkRepo, testRepositoryID(forkRepo))},
+		"base": map[string]any{"ref": "main", "repo": repositoryJSON(parentRepo, testRepositoryID(parentRepo))},
 	}
+}
+
+// repositoryJSON is a repository as a pull request's head or base names it: its name and GitHub's
+// id of it. A rename keeps the id, so a renamed repository is named with its old id.
+func repositoryJSON(name string, id int64) map[string]any {
+	return map[string]any{"full_name": name, "id": id}
 }
 
 type parentRow struct {
@@ -110,13 +121,15 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 			})
 			pull := parentPullJSON(22415, "Fix the popup", "legion/HEAD-3", sha, "open")
 			if tc.renamed != "" {
+				pull["id"] = testPullRequestID(forkRepo, 22415)
 				pull["html_url"] = "https://github.com/" + tc.renamed + "/pull/22415"
-				pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": tc.renamed}
-				pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.renamed}
+				pull["head"].(map[string]any)["repo"] = repositoryJSON(tc.renamed, testRepositoryID(forkRepo))
+				pull["base"].(map[string]any)["repo"] = repositoryJSON(tc.renamed, testRepositoryID(forkRepo))
 			}
 			if tc.sibling != "" {
+				pull["id"] = testPullRequestID(tc.sibling, 22415)
 				pull["html_url"] = "https://github.com/" + tc.sibling + "/pull/22415"
-				pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.sibling}
+				pull["base"].(map[string]any)["repo"] = repositoryJSON(tc.sibling, testRepositoryID(tc.sibling))
 			}
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{pull})
@@ -398,6 +411,38 @@ func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	}
 }
 
+func TestPreReleaseMergedHeadsWithoutIdentityAreOfferedToTheirReader(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	checked := time.Now().Add(-2 * time.Hour)
+	for _, row := range []struct {
+		repo, via string
+		number    int
+	}{
+		{repo: forkRepo, number: 84},
+		{repo: parentRepo, via: forkRepo, number: 85},
+	} {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+				attribution_source, title, url, read_via, checked_at, attribution_rule, attribution_complete)
+			values ($1, $2, $3, 'legion/work', 'main', 'merged', $4, 'branch', 'the work', $5, nullif($6, ''), $7, 18, true)
+		`, row.repo, row.number, fmt.Sprintf("%040x", row.number), issue,
+			fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number), row.via, checked); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	heads, err := ListStalePullRequestHeads(ctx, pool, 100)
+	if err != nil || len(heads) != 1 || heads[0].Repo != forkRepo || heads[0].Number != 84 {
+		t.Errorf("head pass got %+v, %v, want only %s#84", heads, err, forkRepo)
+	}
+	parents, err := listDueParentPullRequests(ctx, pool, checked, 100)
+	if err != nil || len(parents) != 1 || parents[0].Repo != parentRepo || parents[0].Number != 85 {
+		t.Errorf("parent pass got %+v, %v, want only %s#85", parents, err, parentRepo)
+	}
+}
+
 func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -436,7 +481,7 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 			}
 			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
 			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
-			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 61), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{parentPullJSON(60, "the work", "legion/"+issue, sha, "open"), own})
 			})
@@ -515,7 +560,7 @@ func TestARateLimitOnTheParentsReadsStopsTheReadThrough(t *testing.T) {
 			})
 			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
 			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
-			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 61), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{own,
 					parentPullJSON(66, "the work", "legion/"+issue, sha, "open"),
@@ -561,7 +606,7 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	}
 	own := edited(parentPullJSON(41, "", "legion/"+branched, ownHead, "open"))
 	own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/41", forkRepo)
-	own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+	own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 41), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	serveForkOf(t, fake, forkRepo, parentRepo)
@@ -665,7 +710,7 @@ func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	renamed := parentPullJSON(72, "the work", "legion/"+issue, head, "open")
-	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/omp"}
+	renamed["head"].(map[string]any)["repo"] = repositoryJSON("acme/omp", testRepositoryID(forkRepo))
 	renamed["updated_at"] = "2026-12-14T00:00:00Z"
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#72": renamed})
@@ -721,4 +766,376 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 			t.Errorf("%s: the heads of %s = %+v, want the fork's own #%d ranked 1 and the parent's ranked 2", tc.name, issue, heads, tc.number)
 		}
 	}
+}
+
+// parentHeadCase is one head repository a parent's pull request names, by GitHub's id of it.
+type parentHeadCase struct {
+	name     string
+	headID   int64
+	credited bool
+}
+
+// parentHeadCases are the heads a parent's pull request read through the fork can name: in the
+// fork whose id the fork's project recorded, in another repository that took the fork's name and
+// so has another id, and with no id at all. Only the first holds the fork's issue.
+func parentHeadCases() []parentHeadCase {
+	forkID := testRepositoryID(forkRepo)
+	return []parentHeadCase{
+		{name: "a head in the fork its project recorded", headID: forkID, credited: true},
+		{name: "a head in another repository of the fork's name", headID: forkID + 1},
+		{name: "a head GitHub names no repository id of"},
+	}
+}
+
+// heldRepositoryIDOf is the repository id the head row of repo#number holds its pull request by
+// (held_repository_id), 0 where it stores none.
+func heldRepositoryIDOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(ctx, `select coalesce(held_repository_id, 0) from pull_request_heads where repo = $1 and number = $2`,
+		repo, number).Scan(&id); err != nil {
+		t.Fatalf("read the held repository id of (%s, %d): %v", repo, number, err)
+	}
+	return id
+}
+
+// TestAParentPullRequestIsHeldByItsHeadRepositorysID shows the read of a parent's pull request
+// through its fork holding the fork's issue by GitHub's id of the pull request's head repository:
+// the pull request's own repository id is the parent's, which the fork's project does not record.
+// The read-through of the fork's commit and the reconcile's read of the row each credit the issue
+// by its branch where the head repository's id is the one the fork's project recorded, and credit
+// nobody where another repository took the fork's name or GitHub names no id of the head. The row
+// stores the id it is held by (held_repository_id).
+func TestAParentPullRequestIsHeldByItsHeadRepositorysID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range parentHeadCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const number = 73
+			head := fmt.Sprintf("%040x", number)
+			pull := parentPullJSON(number, "the work", "legion/"+issue, head, "open")
+			headRepo := map[string]any{"full_name": forkRepo}
+			if tc.headID != 0 {
+				headRepo["id"] = tc.headID
+			}
+			pull["head"].(map[string]any)["repo"] = headRepo
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var pullReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				pullReads.Add(1)
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
+			})
+			client := fake.newTestClient()
+			check := func(read string) {
+				t.Helper()
+				row, stored := readParentRow(t, ctx, pool, parentRepo, number)
+				if !stored || row.readViaText() != forkRepo || !row.complete {
+					t.Fatalf("after %s (%s, %d) = %+v (stored %v), want it read via %s and complete", read, parentRepo, number, row, stored, forkRepo)
+				}
+				want, wantSource := "", string(sourceNone)
+				if tc.credited {
+					want, wantSource = issue, string(sourceBranch)
+				}
+				if creditedTo(row.issueKey) != want || row.source != wantSource {
+					t.Fatalf("after %s (%s, %d) credits %q by %q, want %q by %q: its head repository's id is %d, the fork's project recorded %d",
+						read, parentRepo, number, creditedTo(row.issueKey), row.source, want, wantSource, tc.headID, testRepositoryID(forkRepo))
+				}
+				if got := heldRepositoryIDOf(t, ctx, pool, parentRepo, number); got != tc.headID {
+					t.Fatalf("after %s (%s, %d) stores held_repository_id %d, want its head repository's id %d", read, parentRepo, number, got, tc.headID)
+				}
+			}
+
+			if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, time.Now()); err != nil || written != 1 {
+				t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+			}
+			check("the read-through of the fork's commit")
+
+			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $3 where repo = $1 and number = $2`,
+				parentRepo, number, time.Now().Add(-2*time.Hour)); err != nil {
+				t.Fatalf("age the read of (%s, %d): %v", parentRepo, number, err)
+			}
+			if err := NewReconcile(pool, client, nil, NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+				t.Fatalf("read the parent pull requests: %v", err)
+			}
+			if reads := pullReads.Load(); reads != 1 {
+				t.Fatalf("control: the reconcile read %s#%d %d times, want once", parentRepo, number, reads)
+			}
+			check("the reconcile's read")
+		})
+	}
+}
+
+// TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID shows the pass over stored rows
+// (AttributePullRequests) holding a parent's pull request by the head repository id its head row
+// stores (held_repository_id), not by the pull request's own repository id (pull_repository_id,
+// the parent's). The row is the one a read-through keys under the fork where the App is installed
+// on the parent (readThroughRowKey): its head is in the fork, its pull request is the parent's.
+// Where the stored id is the one the fork's project recorded, the pass keeps the head's issue and
+// gives it to the stored row; where it is another repository's, or the head named none, the pass
+// holds nothing and moves the head's issue off.
+func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range parentHeadCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const number = 74
+			merged := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: forkRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(number), MergeCommitSHA: fmt.Sprintf("%040x", 0xa000+number), MergedAt: &merged,
+				EventAt: &merged, CheckedAt: &merged,
+				PullRepositoryID: testRepositoryID(parentRepo), PullRequestID: testPullRequestID(parentRepo, number),
+				HeldRepositoryID: tc.headID,
+			}); err != nil {
+				t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
+			}
+			if got := heldRepositoryIDOf(t, ctx, pool, forkRepo, number); got != tc.headID {
+				t.Fatalf("premise: (%s, %d) stores held_repository_id %d, want %d", forkRepo, number, got, tc.headID)
+			}
+			headRepo := forkRepo
+			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+				Repo: forkRepo, Number: number, Title: "the work", URL: parentURL(number), Author: "octocat",
+				CreatedAt: &merged, MergedAt: &merged,
+				Attribution: &AttributionInputs{BranchKeys: []string{issue}, HeadRepo: &headRepo},
+			}); err != nil {
+				t.Fatalf("store the delivery row of (%s, %d): %v", forkRepo, number, err)
+			}
+
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+				t.Fatalf("attribute the stored rows: %v", err)
+			}
+			want := ""
+			if tc.credited {
+				want = issue
+			}
+			if row, _ := readParentRow(t, ctx, pool, forkRepo, number); creditedTo(row.issueKey) != want {
+				t.Fatalf("after the stored pass the head of (%s, %d) credits %q, want %q: its held repository id is %d, the fork's project recorded %d",
+					forkRepo, number, creditedTo(row.issueKey), want, tc.headID, testRepositoryID(forkRepo))
+			}
+			var stored *string
+			if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo = $1 and number = $2`,
+				forkRepo, number).Scan(&stored); err != nil {
+				t.Fatalf("read the delivery row of (%s, %d): %v", forkRepo, number, err)
+			}
+			if creditedTo(stored) != want {
+				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
+			}
+		})
+	}
+}
+
+func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
+	t.Helper()
+	for _, repo := range []string{parentRepo, forkRepo} {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5)
+		`, repo, number, formerH1, at, parentURL(number)); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	return parentRepo, forkRepo
+}
+
+func moveOntoTheParentsRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo}); err != nil || !moved {
+		t.Fatalf("move %s#%d onto %s#%d = %v, %v; want a move", forkRepo, number, parentRepo, number, moved, err)
+	}
+}
+
+func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
+	t.Parallel()
+	t0, t1, t2, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
+	for _, row := range []struct {
+		name                           string
+		droppedOpened, survivingOpened *time.Time
+		droppedFormer                  []string
+	}{
+		{"the reopen on the dropped row", &t2, nil, nil},
+		{"the reopen on the surviving row", nil, &t2, []string{formerH0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 540
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
+					t.Fatalf("reopen %s#%d: %v", repo, number, err)
+				}
+			}
+			for _, former := range row.droppedFormer {
+				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+					dropped, number, former, t1); err != nil {
+					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
+				}
+			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
+			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
+				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want none: each is from before the reopen", number, got)
+			}
+			delayed := foldHead(surviving, number, formerH1)
+			delayed.EventAt, delayed.FromEvent, delayed.Before = &t1, true, formerH0
+			if err := UpsertPullRequestHead(ctx, pool, nil, delayed); err != nil {
+				t.Fatalf("deliver the delayed push of #%d: %v", number, err)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after a push from before the reopen, want none", number, got)
+			}
+			after := foldHead(surviving, number, formerH2)
+			after.EventAt, after.FromEvent, after.Before = &t3, true, formerH1
+			if err := UpsertPullRequestHead(ctx, pool, nil, after); err != nil {
+				t.Fatalf("deliver the push of #%d after the reopen: %v", number, err)
+			}
+			if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{formerAt(formerH1, t3)}; !slices.Equal(got, want) {
+				t.Fatalf("#%d keeps the former heads %v after a push after the reopen, want %v", number, got, want)
+			}
+		})
+	}
+}
+
+func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
+	t.Parallel()
+	t0, bound := formerHeadsAt(0), formerHeadsAt(10)
+	for _, row := range []struct {
+		name                           string
+		droppedClosed, survivingClosed *time.Time
+		want                           []string
+	}{
+		{"neither row holds a bound", nil, nil, []string{formerH0 + "@-"}},
+		{"the dropped row was closed", &bound, nil, nil},
+		{"the surviving row was closed", nil, &bound, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 541
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+				dropped, number, formerH0); err != nil {
+				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
+			}
+			for repo, closed := range map[string]*time.Time{dropped: row.droppedClosed, surviving: row.survivingClosed} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at = $3 where repo = $1 and number = $2`, repo, number, closed); err != nil {
+					t.Fatalf("bound %s#%d: %v", repo, number, err)
+				}
+			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); !slices.Equal(got, row.want) {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want %v", number, got, row.want)
+			}
+			if got := formerHeadsKeyedUnder(t, ctx, pool, number); len(row.want) > 0 && !slices.Equal(got, []string{surviving + "@" + formerH0}) {
+				t.Fatalf("the former heads of #%d after the rekey are %v, want %.7s under %s, the exact key of the row that stays", number, got, formerH0, surviving)
+			}
+		})
+	}
+}
+
+func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 542
+	t0, reopened, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+
+	write := func(head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
+		}
+	}
+
+	reopen := foldHead(surviving, number, formerH1)
+	reopen.EventAt, reopen.FromEvent, reopen.Reopened = &reopened, true, true
+	write(reopen)
+	push := foldHead(surviving, number, formerH2)
+	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
+	write(push)
+
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha, event_at)
+		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
+		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
+	}
+
+	merge := foldHead(surviving, number, formerH2)
+	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
+	write(merge)
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{
+		dropped + "@" + formerH0, dropped + "@" + formerH3, surviving + "@" + formerH1,
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
+	}
+
+	moveOntoTheParentsRow(t, ctx, pool, number)
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
+	}
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 543
+	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+		dropped, number, formerH0, pushed); err != nil {
+		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', event_at = $3 where repo = $1 and number = $2`,
+		dropped, number, merged); err != nil {
+		t.Fatalf("merge %s#%d: %v", dropped, number, err)
+	}
+
+	moveOntoTheParentsRow(t, ctx, pool, number)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+		t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+	}
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	return heads
 }

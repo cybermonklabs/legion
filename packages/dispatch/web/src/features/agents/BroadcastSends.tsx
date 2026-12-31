@@ -1,11 +1,11 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   borderDefault,
@@ -13,7 +13,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -97,7 +96,7 @@ function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): 
   if (failed > 0) return ` — not delivered to ${agentCount(failed)}`;
   const queued = count("queued");
   if (queued > 0) return ` — queued for ${agentCount(queued)} not running`;
-  return " — delivered";
+  return "";
 }
 
 function endedReason(error: Error, count: string): string {
@@ -188,39 +187,51 @@ export function BroadcastSends({
                 <StopTrying onStop={() => onStop(row)} stopping={row.stopping} />
               ) : null}
               {row.status === "queued" ? (
-                <button
-                  className={secondaryButtonCompact}
-                  onClick={() => onDiscard(row)}
-                  type="button"
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onDiscard(row);
+                  }}
+                  variant="secondary-compact"
                 >
                   {DISCARD_LABEL}
-                </button>
+                </Button>
               ) : null}
               {row.status === "failed" ? (
                 <>
-                  <button
-                    className={secondaryButtonCompact}
-                    {...heldPress(false, () => onRetry(row))}
-                    type="button"
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onRetry(row);
+                    }}
+                    variant="secondary-compact"
                   >
                     Retry
-                  </button>
-                  <RefusableButton
-                    look="secondary-compact"
-                    onPress={() => onRestore(row)}
-                    refusal={restoreRefusal}
-                    refusalShownBy={restoreReasonId}
+                  </Button>
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onRestore(row);
+                    }}
+                    refused={
+                      restoreRefusal === null
+                        ? undefined
+                        : { id: restoreReasonId, words: restoreRefusal }
+                    }
+                    variant="secondary-compact"
                   >
                     Restore draft
-                  </RefusableButton>
+                  </Button>
                   {row.error instanceof SendStoppedError ? (
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => onDiscard(row)}
-                      type="button"
+                    <Button
+                      onClick={(event) => {
+                        armHeldClick(event);
+                        onDiscard(row);
+                      }}
+                      variant="secondary-compact"
                     >
                       {DISCARD_LABEL}
-                    </button>
+                    </Button>
                   ) : null}
                   {restoreRefusal === null ? null : (
                     <span

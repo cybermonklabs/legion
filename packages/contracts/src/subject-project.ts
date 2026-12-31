@@ -26,7 +26,9 @@ import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  DISPATCH_RECORD_TOPIC_PREFIX,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   ROLE_TOPIC_PREFIX,
   SUBJECT_MAX_BYTES,
 } from "./subject";
@@ -34,6 +36,14 @@ import {
 const NOTIFICATIONS = "notifications.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
 const KEPT_PREFIX = "notifications.envoy.kept.";
+
+function cutExceptions(topic: string): { lead: string; wrapped: string } {
+  let end = 0;
+  while (topic.length - end > EXCEPTION_PREFIX.length && topic.startsWith(EXCEPTION_PREFIX, end)) {
+    end += EXCEPTION_PREFIX.length;
+  }
+  return { lead: topic.slice(0, end), wrapped: topic.slice(end) };
+}
 
 function isLiteral(token: string | undefined): token is string {
   return token !== undefined && token !== "" && token !== "*" && token !== ">";
@@ -124,18 +134,13 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.ghostwispr.>", read: none },
   { family: "notifications.whatsapp.>", read: none },
   { family: "notifications.team.>", read: none },
-  {
-    family: "notifications.envoy.exceptions.>",
-    read: (rest) => {
-      const wrapped = subjectProject(rest.join("."));
-      return wrapped.ok
-        ? { project: wrapped.project, repo: wrapped.repo }
-        : { project: NO_PROJECT };
-    },
-  },
+  { family: "notifications.envoy.exceptions.>", read: none },
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
+      if (rest[0] === "daemon" && rest.length >= 3) {
+        return { project: projectOfToken(rest[1]) };
+      }
       const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
       return rest[start] === "role" || rest[start] === "cursor"
         ? { project: roleLaneProject(rest.slice(start + 1)) }
@@ -183,7 +188,87 @@ function familyRest(family: string, subject: string): string | undefined {
     : undefined;
 }
 
+export function splitPrivate(name: string): { project: string; subject: string } | undefined {
+  if (!name.startsWith(PRIVATE_PREFIX)) return undefined;
+  const rest = name.slice(PRIVATE_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot < 0) return undefined;
+  const project = rest.slice(0, dot);
+  const subject = rest.slice(dot + 1);
+  return PROJECT_KEY_PATTERN.test(project) &&
+    subject.startsWith(NOTIFICATIONS) &&
+    subject.length > NOTIFICATIONS.length
+    ? { project, subject }
+    : undefined;
+}
+
+export function publicForm(name: string): string {
+  return splitPrivate(name)?.subject ?? name;
+}
+
+export function dispatchRecordSubjectParts(subject: string):
+  | {
+      project: string;
+      issueKey: string;
+      eventType: string;
+    }
+  | undefined {
+  const wrapped = splitPrivate(subject);
+  if (subject.startsWith(PRIVATE_PREFIX) && wrapped === undefined) return undefined;
+  const canonical = wrapped?.subject ?? subject;
+  if (!canonical.startsWith(DISPATCH_RECORD_TOPIC_PREFIX)) return undefined;
+  const [project = "", issueKey = "", kind, verb, ...extra] = canonical
+    .slice(DISPATCH_RECORD_TOPIC_PREFIX.length)
+    .split(".");
+  if (
+    !PROJECT_KEY_PATTERN.test(project) ||
+    !ISSUE_EVENT_KEY.test(issueKey) ||
+    (wrapped !== undefined && wrapped.project !== project) ||
+    (kind !== "plan" && kind !== "step") ||
+    verb !== "recorded" ||
+    extra.length !== 0
+  ) {
+    return undefined;
+  }
+  return { project, issueKey, eventType: `${kind}.${verb}` };
+}
+
 export function subjectProject(subject: string): SubjectProject {
+  const { topic, project, exception } = unwrap(subject);
+  const read = topic === undefined ? { project: "", repo: "", ok: false } : topicProject(topic);
+  if (project !== undefined) return { project, repo: read.repo, ok: true };
+  return exception && !read.ok ? { project: NO_PROJECT, repo: "", ok: true } : read;
+}
+
+function unwrap(subject: string): {
+  topic?: string;
+  project: string | undefined;
+  exception: boolean;
+} {
+  let topic = subject;
+  let project: string | undefined;
+  let exception = false;
+  for (;;) {
+    const hidden = splitPrivate(topic);
+    if (hidden === undefined) {
+      const { lead, wrapped } = cutExceptions(topic);
+      if (lead === "") return { topic, project, exception };
+      topic = wrapped;
+      exception = true;
+      continue;
+    }
+    if (
+      hidden.subject.startsWith(DISPATCH_RECORD_TOPIC_PREFIX) &&
+      dispatchRecordSubjectParts(topic) === undefined
+    ) {
+      return { project, exception };
+    }
+    project ??= hidden.project;
+    topic = hidden.subject;
+  }
+}
+
+function topicProject(subject: string): SubjectProject {
   for (const row of SUBJECT_PROJECT_ROWS) {
     const rest = familyRest(row.family, subject);
     if (rest !== undefined) {
@@ -279,11 +364,10 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
       ? { canonical: `${ROLE_TOPIC_PREFIX}${roleProject(rest[0])}.${rest[0]}`, legacy: true }
       : unchanged;
   }
-  if (topic.startsWith(EXCEPTION_PREFIX)) {
-    const wrapped = canonicalTopic(topic.slice(EXCEPTION_PREFIX.length));
-    return wrapped.legacy
-      ? { canonical: `${EXCEPTION_PREFIX}${wrapped.canonical}`, legacy: true }
-      : unchanged;
+  const { lead, wrapped } = cutExceptions(topic);
+  if (lead !== "") {
+    const inner = canonicalTopic(wrapped);
+    return inner.legacy ? { canonical: `${lead}${inner.canonical}`, legacy: true } : unchanged;
   }
   const kept = keptLane(topic);
   if (kept !== undefined && kept.rest.length === 1 && isLiteral(kept.rest[0])) {
@@ -316,9 +400,10 @@ export function legacyTwin(canonical: string): string | undefined {
         : undefined;
     }
   }
-  if (canonical.startsWith(EXCEPTION_PREFIX)) {
-    const twin = legacyTwin(canonical.slice(EXCEPTION_PREFIX.length));
-    return twin === undefined ? undefined : `${EXCEPTION_PREFIX}${twin}`;
+  const { lead, wrapped } = cutExceptions(canonical);
+  if (lead !== "") {
+    const twin = legacyTwin(wrapped);
+    return twin === undefined ? undefined : `${lead}${twin}`;
   }
   const kept = keptLane(canonical);
   if (kept !== undefined && kept.rest.length === 2 && isProjectPosition(kept.rest[0])) {

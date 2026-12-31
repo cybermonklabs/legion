@@ -3,8 +3,8 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -21,6 +21,8 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
+
+export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
@@ -143,7 +145,11 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className="pl-3" data-inbox-pane-content="" ref={content}>
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
             {children}
           </div>
         </div>
@@ -165,7 +171,7 @@ interface DocumentAtBlock {
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
   readonly skipToBlock: () => void;
-  readonly user: AuthenticatedUser | undefined;
+  readonly user: SignedInUser | undefined;
 }
 
 function useDocumentAtBlock({
@@ -260,6 +266,7 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, showsDocument]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -304,7 +311,7 @@ function PaneDocument({
   artifact: Artifact;
   document: DocumentAtBlock;
   onAskAnswered?: AskAnswered;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   return (
     <ProofDocument
@@ -377,7 +384,9 @@ export function DocumentPane({
     }
     const drawn =
       !document.ready || artifact === undefined || user === undefined ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
+        <div data-inbox-document-loading="">
+          <LoadingSkeleton label={`Opening ${loadingName}`} />
+        </div>
       ) : (
         <PaneDocument
           anchoredThread={anchoredThread}

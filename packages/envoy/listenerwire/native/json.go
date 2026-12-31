@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"unicode/utf8"
 )
+
+const notWrittenText = "not the one text of what it holds"
 
 func checkJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
@@ -91,4 +94,62 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 	}
 	return append(dst, '"')
+}
+
+type markObject struct {
+	out []byte
+}
+
+func newMarkObject() *markObject {
+	return &markObject{out: []byte{'{'}}
+}
+
+func (o *markObject) key(name string) *markObject {
+	if len(o.out) > 1 {
+		o.out = append(o.out, ',')
+	}
+	o.out = append(appendJSONString(o.out, name), ':')
+	return o
+}
+
+func (o *markObject) text(name, value string) *markObject {
+	o.key(name).out = appendJSONString(o.out, value)
+	return o
+}
+
+func (o *markObject) number(name string, value uint64) *markObject {
+	o.key(name).out = strconv.AppendUint(o.out, value, 10)
+	return o
+}
+
+func (o *markObject) boolean(name string, value bool) *markObject {
+	o.key(name).out = strconv.AppendBool(o.out, value)
+	return o
+}
+
+func (o *markObject) raw(name string, value []byte) *markObject {
+	o.key(name).out = append(o.out, value...)
+	return o
+}
+
+func (o *markObject) bytes() []byte {
+	return append(o.out, '}')
+}
+
+func markList[T any](items []T, write func(T) []byte) []byte {
+	out := []byte{'['}
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, write(item)...)
+	}
+	return append(out, ']')
+}
+
+func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
+	if _, err := decode(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

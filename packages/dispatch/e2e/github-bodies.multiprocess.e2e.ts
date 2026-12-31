@@ -6,7 +6,8 @@
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
-import type { NatsConnection } from "nats";
+import { githubSubject } from "@legion/contracts";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 import {
   deliveryEnvelopes,
@@ -23,6 +24,8 @@ import {
 } from "./github-events";
 import { githubBodiesRun } from "./harness-github-events";
 import { expect, test } from "./test";
+
+const repositoryCacheSubject = "notifications.github.repository_cache";
 
 function ownRepository(label: string): string {
   return `ebc-${randomBytes(4).toString("hex")}/${label}`;
@@ -68,33 +71,88 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
   expect(typeof payload.kind, `${subject}'s payload kind`).toBe("string");
 }
 
-function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
+function pushedBranch(delivery: SignedDelivery): string | undefined {
+  if (delivery.event !== "push") return undefined;
+  const { ref } = JSON.parse(delivery.body.toString("utf8")) as { ref: string };
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : undefined;
+}
+
+function expectRepositoryCacheNotification(
+  { envelope, subject }: StoredDeliveryEnvelope,
+  fullName: string,
+  branch: string
+) {
+  expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);
+  expect(JSON.parse(envelope.payload as string), `${subject}'s payload`).toEqual({
+    repository: fullName,
+    branch,
+  });
+}
+
+function nonCIDeliveries(
+  fullName: string
+): { delivery: SignedDelivery; ownSubject: string; repository: boolean }[] {
+  const [owner = "", name = ""] = fullName.split("/");
   const over = repositoryOverrides(fullName);
-  const rows: [GithubEvent, string, boolean][] = [
-    ["pull_request", "recorded/pull_request-opened.json", true],
-    ["pull_request", "recorded/pull_request-synchronize.json", true],
-    ["pull_request", "pull_request.edited.mutated.json", true],
-    ["pull_request", "recorded/pull_request-closed.json", true],
-    ["pull_request", "pull_request.dequeued.mutated.json", true],
-    ["pull_request_review", "recorded/pull_request_review-submitted.json", true],
-    ["pull_request_review", "pull_request_review.submitted.head-moved.mutated.json", true],
-    ["pull_request_review_comment", "recorded/pull_request_review_comment-created.json", true],
-    ["issue_comment", "recorded/issue_comment-created.json", true],
-    ["issue_comment", "issue_comment.created.session-id.mutated.json", true],
-    ["issue_comment", "issue_comment.created.session-after-lt.mutated.json", true],
-    ["issue_comment", "issue_comment.created.session-past-cut.mutated.json", true],
-    ["issue_comment", "issue_comment.created.emoji.mutated.json", true],
-    ["issues", "recorded/issues-opened.json", true],
-    ["push", "recorded/push.json", true],
-    ["push", "push.commits.mutated.json", true],
-    ["merge_group", "recorded/merge_group-checks_requested.json", true],
-    ["repository", "repository.privatized.provider-example.json", true],
-    ["installation_repositories", "installation_repositories.removed.provider-example.json", false],
-    ["installation", "installation.deleted.provider-example.json", false],
-    ["github_app_authorization", "github_app_authorization.revoked.provider-example.json", false],
+  const rows: [GithubEvent, string, string, boolean, Record<string, unknown>?][] = [
+    ["pull_request", "recorded/pull_request-opened.json", "pr.2", true],
+    ["pull_request", "recorded/pull_request-synchronize.json", "pr.2", true],
+    ["pull_request", "pull_request.edited.mutated.json", "pr.2", true],
+    ["pull_request", "recorded/pull_request-closed.json", "pr.2", true],
+    ["pull_request", "pull_request.dequeued.mutated.json", "pr.2", true],
+    ["pull_request_review", "recorded/pull_request_review-submitted.json", "pr.2.review", true],
+    [
+      "pull_request_review",
+      "pull_request_review.submitted.head-moved.mutated.json",
+      "pr.2.review",
+      true,
+    ],
+    [
+      "pull_request_review_comment",
+      "recorded/pull_request_review_comment-created.json",
+      "pr.2.comment",
+      true,
+    ],
+    ["issue_comment", "recorded/issue_comment-created.json", "issue.1.comment", true],
+    ["issue_comment", "issue_comment.created.session-id.mutated.json", "issue.1.comment", true],
+    [
+      "issue_comment",
+      "issue_comment.created.session-after-lt.mutated.json",
+      "issue.1.comment",
+      true,
+    ],
+    [
+      "issue_comment",
+      "issue_comment.created.session-past-cut.mutated.json",
+      "issue.1.comment",
+      true,
+    ],
+    ["issue_comment", "issue_comment.created.emoji.mutated.json", "issue.1.comment", true],
+    ["issues", "recorded/issues-opened.json", "issue.1", true],
+    ["push", "recorded/push.json", "push.tag.simple-tag", true],
+    ["push", "push.commits.mutated.json", "push.branch.main", true],
+    ["push", "recorded/push.json", "push.tag.body", true, { ref: "refs/tags/body" }],
+    ["merge_group", "recorded/merge_group-checks_requested.json", "merge_group", true],
+    ["repository", "repository.privatized.provider-example.json", "repository", true],
+    [
+      "installation_repositories",
+      "installation_repositories.removed.provider-example.json",
+      "installation_repositories",
+      false,
+    ],
+    ["installation", "installation.deleted.provider-example.json", "installation", false],
+    [
+      "github_app_authorization",
+      "github_app_authorization.revoked.provider-example.json",
+      "github_app_authorization",
+      false,
+    ],
   ];
-  return rows.map(([event, example, repository]) => ({
-    delivery: githubDelivery(event, example, repository ? over : {}),
+  return rows.map(([event, example, kind, repository, more = {}]) => ({
+    delivery: githubDelivery(event, example, { ...(repository ? over : {}), ...more }),
+    ownSubject: repository
+      ? githubSubject(owner, name, kind)
+      : githubSubject("unknown", "unknown", kind),
     repository,
   }));
 }
@@ -102,12 +160,30 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
 test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
+  const [owner = "", name = ""] = fullName.split("/");
+  const bodySubject = githubSubject(owner, name, "body");
   const nc = await stackBusConnection();
   try {
-    for (const { delivery, repository } of nonCIDeliveries(fullName)) {
+    for (const { delivery, ownSubject, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
+        const branch = pushedBranch(delivery);
+        const carries =
+          githubBodiesRun &&
+          ["pull_request", "pull_request_review", "push"].includes(delivery.event);
+        expect(
+          stored.map((copy) => copy.subject),
+          `the subjects of the ${delivery.event} delivery`
+        ).toEqual([
+          ownSubject,
+          ...(branch === undefined ? [] : [repositoryCacheSubject]),
+          ...(carries ? [bodySubject] : []),
+        ]);
         for (const copy of stored) {
+          if (branch !== undefined && copy.subject === repositoryCacheSubject) {
+            expectRepositoryCacheNotification(copy, fullName, branch);
+            continue;
+          }
           expectBodyAsTheRunAsks(copy, delivery);
           if (repository) {
             const payload = JSON.parse(copy.envelope.payload as string) as Record<string, unknown>;
@@ -131,37 +207,49 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
   const nc = await stackBusConnection();
   try {
     const stored = await postAndRead(nc, delivery);
+    const repository = `notifications.github.${fullName.replace("/", ".")}`;
     expect(stored.map((copy) => copy.subject)).toEqual([
-      `notifications.github.${fullName.replace("/", ".")}.push.branch.main`,
+      `${repository}.push.branch.main`,
+      repositoryCacheSubject,
+      ...(githubBodiesRun ? [`${repository}.body`] : []),
     ]);
-    const [{ envelope }] = stored as [StoredDeliveryEnvelope];
-    if (githubBodiesRun) {
-      expect(envelope.github_event).toBe("push");
-      expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
-      expect(envelope.github_body_omitted).toMatchObject({
-        body_bytes: delivery.body.length,
-        delivery: delivery.delivery,
-        event: "push",
-        repository: fullName,
-        object_name: "refs/heads/main",
-        head_sha: "5555555555555555555555555555555555555555",
-        before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
-        pusher: "scrubbed-login-1",
-        sender: "scrubbed-login-1",
+    const [own, cache, copy] = stored;
+    expectRepositoryCacheNotification(cache, fullName, "main");
+    for (const { envelope } of githubBodiesRun ? [own, copy] : [own]) {
+      if (githubBodiesRun) {
+        expect(envelope.github_event).toBe("push");
+        expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
+        expect(envelope.github_body_omitted).toMatchObject({
+          body_bytes: delivery.body.length,
+          delivery: delivery.delivery,
+          event: "push",
+          repository: fullName,
+          object_name: "refs/heads/main",
+          head_sha: "5555555555555555555555555555555555555555",
+          before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+          pusher: "scrubbed-login-1",
+          sender: "scrubbed-login-1",
+          head_subject: "Third change, the head",
+        });
+        expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
+          expect.any(String)
+        );
+      } else {
+        expect(githubFields(envelope)).toEqual([]);
+      }
+      const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
+      expect(payload).toMatchObject({
         head_subject: "Third change, the head",
+        kind: "push",
+        repo: fullName,
       });
-      expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
-        expect.any(String)
-      );
-    } else {
-      expect(githubFields(envelope)).toEqual([]);
     }
-    const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
-    expect(payload).toMatchObject({
-      head_subject: "Third change, the head",
-      kind: "push",
-      repo: fullName,
-    });
+    if (githubBodiesRun) {
+      expect(
+        { ...copy.envelope, topic: own.envelope.topic },
+        "the body copy's marker envelope beside its push's, past their subjects"
+      ).toEqual(own.envelope);
+    }
   } finally {
     await nc.close();
   }

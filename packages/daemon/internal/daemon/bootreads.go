@@ -195,8 +195,8 @@ func chooseNATSConnection(credential natsauth.Credential, paneUser string) (nats
 	}
 }
 
-func (c natsConnection) log(log *slog.Logger) {
-	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()))
+func (c natsConnection) log(log *slog.Logger, scopedIntake bool) {
+	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()), "scopedIntake", scopedIntake)
 }
 
 type tmuxReads struct {

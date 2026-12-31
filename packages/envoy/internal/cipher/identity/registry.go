@@ -120,12 +120,16 @@ func (r *Registry) ReadSubject(subject string) Subject {
 	return Subject{Kind: SubjectOther}
 }
 
-func (r *Registry) ProjectsForAccount(account string) ([]string, bool) {
+// ProjectsForAccount is the projects that the exchange maps account to, while its entry names
+// issuer (exchange.Set.MappedProjectsFrom).
+func (r *Registry) ProjectsForAccount(account, issuer string) ([]string, bool) {
 	for _, p := range r.providers {
-		if principal := p.Principal(account); principal != "" {
-			if _, projects, ok := r.policy.MappedProjects(principal); ok {
-				return projects, true
-			}
+		principal := p.Principal(account)
+		if principal == "" {
+			continue
+		}
+		if _, projects, ok := r.policy.MappedProjectsFrom(principal, issuer); ok {
+			return projects, true
 		}
 	}
 	return nil, false
