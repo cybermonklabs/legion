@@ -19,6 +19,18 @@ import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+async function cursorIndexes(): Promise<unknown> {
+  return JSON.parse(await sql(`
+    select json_agg(row_to_json(s) order by s.indexrelname)
+    from (
+      select t.relname, t.indexrelname, i.indisvalid, i.indisready,
+             t.idx_scan, t.idx_tup_read, t.idx_tup_fetch,
+             pg_get_indexdef(t.indexrelid) as definition
+      from pg_stat_user_indexes t join pg_index i on i.indexrelid = t.indexrelid
+      where t.relname in ('comments', 'user_threads', 'asks', 'graph_tuples')
+    ) s`));
+}
+
 async function expectEmptyInbox(login: string): Promise<void> {
   const [{ total }, asks] = await Promise.all([
     listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }, { login }),
@@ -45,6 +57,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
           from pg_stat_user_tables
           where relname in ('user_threads', 'comments', 'comment_list_marks', 'issue_facts',
                             'artifact_approval_requests', 'asks', 'graph_nodes', 'graph_tuples')) t`) : null;
+  const beforeIndexes = profiling ? await cursorIndexes() : null;
   if (profiling) {
     await sql(`select pg_stat_statements_reset(0,
       (select oid from pg_database where datname = current_database()), 0)`);
@@ -77,7 +90,12 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   )
     `));
     await testInfo.attach("dismissed cursor SQL profile", {
-      body: JSON.stringify({ beforeTables: JSON.parse(beforeTables ?? "null"), ...profile }),
+      body: JSON.stringify({
+        beforeTables: JSON.parse(beforeTables ?? "null"),
+        beforeIndexes,
+        afterIndexes: await cursorIndexes(),
+        ...profile,
+      }),
       contentType: "application/json",
     });
     expect(profile.observedQueries, "the profile covered the cursor database").toBeGreaterThan(0);

@@ -127,7 +127,14 @@ async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
       "shared_preload_libraries=pg_textsearch,pg_stat_statements",
       "pg_stat_statements.track=all",
       "pg_stat_statements.track_planning=on",
-      "track_io_timing=on"
+      "track_io_timing=on",
+      "session_preload_libraries=auto_explain",
+      "auto_explain.log_min_duration=50ms",
+      "auto_explain.log_analyze=on",
+      "auto_explain.log_buffers=on",
+      "auto_explain.log_timing=off",
+      "auto_explain.log_nested_statements=on",
+      "auto_explain.log_format=json"
     );
   }
   return configured;
