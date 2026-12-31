@@ -17,7 +17,6 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
-# The selection step runs this script of the tested checkout.
 SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
@@ -193,7 +192,7 @@ case "$*" in
         esac
         case "$*" in
             *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
-                printf '%s\n' '{"type":"RULE","rule":{"name":"//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test","ruleClass":"sh_test"}}'
+                if [ -f notes ]; then emit notes; fi
                 ;;
         esac
         ;;
@@ -212,6 +211,8 @@ exit "${STATUS:-0}"
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
             self.write(path)
         self.results('sh_test rule //:gazelle_test', path='gazelle')
+        notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
 
     def write(self, path, data=''):
@@ -732,6 +733,20 @@ sh_test rule //pkg/nested:unit
         self.results('source file //:BUILD.bazel\n' + renamed, path='present')
         result = self.select(head, rows + renamed, fails=True)
         self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
+
+    def test_an_architecture_notes_label_that_names_no_test_fails_selection(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        root = 'source file //:BUILD.bazel\n'
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        (self.root / 'notes').unlink()
+        head = self.commit()
+        self.comparison(root)
+        result = self.select(head, root, fails=True)
+        self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
 
     def test_a_gazelle_test_that_fails_on_main_is_omitted_not_stopped(self):
         path = '.github/scripts/ci-required.py'
@@ -1346,7 +1361,6 @@ class NativeVetTest(RequiredFixture):
 
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guards_outside_changed_packages(self):
-        # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile', 'go.work')
         gazelle_reads = {'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum', 'go.work'}
@@ -1899,8 +1913,6 @@ sh_test rule //pkg/new:moved
         runner = self.root / 'runner'
         runner.mkdir()
         self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
-        # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
-        # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
         build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
                                      {'secrets': {'BUILD_SERVICE': build_service_secret}})
         self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
@@ -1912,7 +1924,6 @@ sh_test rule //pkg/new:moved
                                          LEGION_BASE_SHA=self.base, TESTED_SHA=head))
         self.assertEqual(0, result.returncode, result.stderr)
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        # The change selects no docs package, so only the workflow can list the docs labels.
         docs = 1 if build_service_secret else 0
         for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
                               ('//docs/site:typecheck', docs), ('//docs/site:build', docs),

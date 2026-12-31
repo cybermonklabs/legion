@@ -420,8 +420,9 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
-        if gazelle and GAZELLE_TEST not in labels:
-            sys.exit(f'Required test is not a small nonmanual test rule: {GAZELLE_TEST}')
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
