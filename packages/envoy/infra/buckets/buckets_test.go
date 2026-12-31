@@ -427,9 +427,9 @@ func TestTheCommandNeedsAnInventory(t *testing.T) {
 	}
 	_, diagnostic, found := strings.Cut(stderr, strconv.Quote(rejected))
 	diagnostic, _, _ = strings.Cut(diagnostic, "\n")
-	_, offered, opened := strings.Cut(diagnostic, "(")
-	names, _, closed := strings.Cut(offered, ")")
-	if !found || !opened || !closed || names == "" {
+	open := strings.LastIndexByte(diagnostic, '(')
+	names, closed := strings.CutSuffix(diagnostic[open+1:], ")")
+	if !found || open < 0 || !closed || names == "" {
 		t.Fatalf("check --bucket %s did not identify the input and offer bucket names: %s", rejected, stderr)
 	}
 	args := []string{"check", "--nats", uri, "--this-machine"}

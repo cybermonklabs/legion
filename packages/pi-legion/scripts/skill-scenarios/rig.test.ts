@@ -1687,6 +1687,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     return {
       code: result.code,
       stderr: result.stderr,
+      stdout: result.stdout,
       psqlRan: existsSync(log),
       written: readdirSync(services),
     };
@@ -1759,7 +1760,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
           ? withPassword("x:4222").replace("x:4222", ":4222")
           : withPassword(hostPort)
       }/a/path?q=1#frag`;
-      const { code, stderr, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+      const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
       expect({ hostPort, code, psqlRan, written }).toEqual({
         hostPort,
         code: 1,
@@ -1767,8 +1768,9 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         written: [],
       });
       expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
-      expect(stderr).not.toContain(natsUser);
-      expect(stderr).not.toContain(natsPassword);
+      const output = stdout + stderr;
+      expect(output).not.toContain(natsUser);
+      expect(output).not.toContain(natsPassword);
     }
   });
 
@@ -1781,11 +1783,12 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const firstToken = fixtureSecret("first");
     const secondToken = fixtureSecret("second");
     const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
-    const { code, stderr, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+    const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
     expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
     expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
-    expect(stderr).not.toContain(firstToken);
-    expect(stderr).not.toContain(secondToken);
+    const output = stdout + stderr;
+    expect(output).not.toContain(firstToken);
+    expect(output).not.toContain(secondToken);
   });
 
   function provision(natsUrl: string, provisions = false) {

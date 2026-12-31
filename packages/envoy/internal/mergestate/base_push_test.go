@@ -11,10 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -599,27 +599,32 @@ func TestPushWatchBacksOffAfterFailedAttachments(t *testing.T) {
 	t.Cleanup(watcher.Close)
 	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
 
-	logs := &logtest.Recorder{}
-	listener.Log = slog.New(logs)
+	retries := clocktest.New(time.Now())
 	blocked := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
 	defer blocked.Drop()
-	startTestPushWatch(t, listener, watcher)
-	waits := testwait.Until(t, "two failed attachments to schedule retries", func() ([]time.Duration, bool) {
-		var delays []time.Duration
-		for _, entry := range logs.Records() {
-			entry.Attrs(func(attr slog.Attr) bool {
-				if attr.Key == "retry_in" && attr.Value.Kind() == slog.KindDuration {
-					delays = append(delays, attr.Value.Duration())
-				}
-				return true
-			})
-		}
-		return delays, len(delays) >= 2 || blocked.Requests() >= 3
+	runTestPushWatch(t, func(ctx context.Context) {
+		listener.watchPushes(ctx, watcher, retries)
 	})
-	if len(waits) < 2 || waits[0] != time.Second || waits[1] != 2*time.Second {
-		t.Fatalf("failed attachments scheduled retry delays %v, want 1s then 2s", waits)
+	var previous time.Duration
+	for attempt := 1; attempt <= 2; attempt++ {
+		due := retries.AwaitArmed(t, "failed attachment retry", 1)
+		if len(due) != 1 {
+			t.Fatalf("retry %d armed %d timers, want one", attempt, len(due))
+		}
+		delay := due[0].Sub(retries.Now())
+		if delay <= previous {
+			t.Fatalf("retry %d due in %s, want a longer delay than %s", attempt, delay, previous)
+		}
+		previous = delay
+		retries.Advance(delay - time.Nanosecond)
+		if requests := blocked.Requests(); requests != attempt {
+			t.Fatalf("watch sent %d attachment requests before retry %d was due, want %d", requests, attempt, attempt)
+		}
+		if attempt == 2 {
+			blocked.Drop()
+		}
+		retries.Advance(time.Nanosecond)
 	}
-	blocked.Drop()
 	waitForPushIndex(t, listener)
 	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
 		t.Fatal(err)
@@ -677,13 +682,19 @@ func TestABasePushDropsTheOldIndexWhenTheBucketIsRecreated(t *testing.T) {
 	proxy := testnats.StartProxy(t, client.Connection().ConnectedUrl())
 	watcher := connect(t, proxy.URL(), noEnvironment)
 	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "release"})
-	startTestPushWatch(t, listener, watcher)
+	retries := clocktest.New(time.Now())
+	runTestPushWatch(t, func(ctx context.Context) {
+		listener.watchPushes(ctx, watcher, retries)
+	})
 	old := waitForPushIndex(t, listener)
 	_, oldStream := old.watcher.StreamHandle()
+	gone := proxy.WithholdDelivery("", fmt.Sprintf(`"err_code":%d`, nats.JSErrCodeStreamNotFound))
+	defer gone.Drop()
 
 	if err := client.JS().DeleteKeyValue(bus.MergeStateBucket); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Receive(t, "JetStream's reply that the old stream disappeared", gone.Held())
 	if err := Open(t.Context(), client, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -691,7 +702,13 @@ func TestABasePushDropsTheOldIndexWhenTheBucketIsRecreated(t *testing.T) {
 	held := holdPushDelivery(proxy, last)
 	defer held.Drop()
 	createPushRecord(t, bucket, Record{PullRequest: last, Base: "main"})
-	testwait.Receive(t, "the proxy to withhold the recreated bucket's snapshot record", held.Held())
+	gone.Release()
+	if seen := testwait.Until(t, "the recreated bucket's snapshot or a retry timer", func() (bool, bool) {
+		snapshot := held.Count() != 0
+		return snapshot, snapshot || retries.Arms() != 0
+	}); !seen {
+		t.Fatal("the completed watch backed off after its bucket was recreated")
+	}
 	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
 		t.Fatal(err)
 	}
@@ -813,11 +830,18 @@ func requirePushReads(t *testing.T, b *pushBucketReads, scans, scanned, gets int
 
 func startTestPushWatch(t *testing.T, listener *Listener, client Watched, opts ...kvwatch.Option) {
 	t.Helper()
+	runTestPushWatch(t, func(ctx context.Context) {
+		listener.watchPushes(ctx, client, clock.Real(), opts...)
+	})
+}
+
+func runTestPushWatch(t *testing.T, watch func(context.Context)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		listener.WatchPushes(ctx, client, opts...)
+		watch(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -827,8 +851,8 @@ func startTestPushWatch(t *testing.T, listener *Listener, client Watched, opts .
 
 func startPushWatchWithHeldTimers(t *testing.T, listener *Listener, client Watched) {
 	t.Helper()
-	timers := clocktest.Held()
-	startTestPushWatch(t, listener, client, kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
+	timers := clocktest.New(time.Now())
+	startTestPushWatch(t, listener, client, kvwatch.WithNow(timers.Now), kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
 		return timers.AfterFunc(d, f)
 	}))
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -26,6 +28,7 @@ type pushIndex struct {
 	refill     chan struct{}
 	refillOnce sync.Once
 	repair     sync.Mutex
+	completed  atomic.Bool
 
 	mu      sync.RWMutex
 	read    uint64
@@ -36,7 +39,11 @@ type pushIndex struct {
 }
 
 // WatchPushes follows the merge-state bucket for base pushes until ctx ends.
-func (l *Listener) WatchPushes(ctx context.Context, client Watched, opts ...kvwatch.Option) {
+func (l *Listener) WatchPushes(ctx context.Context, client Watched) {
+	l.watchPushes(ctx, client, clock.Real())
+}
+
+func (l *Listener) watchPushes(ctx context.Context, client Watched, retryClock clock.Clock, opts ...kvwatch.Option) {
 	wait := watchFirstRetry
 	for ctx.Err() == nil {
 		changed := client.ConnectionChanged()
@@ -54,12 +61,12 @@ func (l *Listener) WatchPushes(ctx context.Context, client Watched, opts ...kvwa
 				l.log().Warn("merge-state push index could not follow the bucket", "error", err, "retry_in", wait)
 			}
 		}
-		retry := time.NewTimer(wait)
+		retry := retryClock.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 		case <-changed:
 			wait = watchFirstRetry
-		case <-retry.C:
+		case <-retry.C():
 			wait = min(2*wait, watchLastRetry)
 		}
 		retry.Stop()
@@ -91,6 +98,9 @@ func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *n
 			return nil
 		case <-repair.C:
 			if i.watcher.NeedsRead() {
+				if i.completed.Load() {
+					return nil
+				}
 				return errWatchEnded
 			}
 		}
@@ -235,6 +245,7 @@ func (i *pushIndex) CompleteRead(read kvwatch.Read) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.applied = max(i.applied, read.LastSeq)
+	i.completed.Store(true)
 }
 
 func (i *pushIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
