@@ -1,3 +1,6 @@
+-- replaces: 20261231044551_controller_feeds.up.sql sha256:e5635f8db0e4bb43a86aaa04560e2d7851116f84d2adfac007877db17f65f1aa
+-- A database that ran the first text has the same functions and triggers: only the wait for the
+-- lock differs.
 -- 20261231044551_controller_feeds.up.sql: the triggers that write a project controller's three
 -- automatic feeds: an issue of its project created, an issue of its project closed, and a priority
 -- change that touches its project.
@@ -31,7 +34,11 @@
 -- row from its numbering to its own commit, which takes the same advisory lock: a feed that waited
 -- for the row only at the commit would wait for the create while the create waited for it.
 --
--- Locks: SHARE ROW EXCLUSIVE on events alone, for this short transaction.
+-- Locks: SHARE ROW EXCLUSIVE on events alone, for this short transaction. Every write that appends
+-- an event waits behind a try that waits for that lock, so a try gives up after 500 ms and the
+-- runner tries again.
+set local lock_timeout = '500ms';
+
 create function public.events_controller_feed_lock() returns trigger
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
