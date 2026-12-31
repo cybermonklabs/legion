@@ -1605,20 +1605,33 @@ func compareBothBuildsOnShared(
 
 func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	lap := started
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("roll phase %s: %s elapsed; %s total", name, now.Sub(lap), now.Sub(started))
+		lap = now
+	}
+	t.Cleanup(func() { phase("cleanup") })
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	phase("mixed database template and clone")
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := builds.build.commit == currentCommit
 
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
+	phase("previous-only clone and schema check")
 	dispatchSlots.reserve(t, 3)
+	phase("test process slots")
 	twin.launch(t)
 
 	prev := builds.startPrevious(t, referenceIndexWakeEnv())
+	phase("previous shared server startup")
 	curr := builds.startCurrent(t, referenceIndexWakeEnv())
 	waitTwoBuildHealthy(t, twin.process)
+	phase("current shared server and twin startup")
 
 	targetProject := uniqueProjectKey(t, "RLT")
 	holderProject := uniqueProjectKey(t, "RLH")
@@ -1669,6 +1682,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v1 upload by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit}, map[string]string{tKeep: keepText, tEdit: editV1})
+	phase("initial projects and version 1 comparison")
 
 	postBoth := func(writer *dispatchProcess, sharedPath, twinPath, sharedBody, twinBody string) (httpAnswer, httpAnswer) {
 		t.Helper()
@@ -1709,11 +1723,14 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	drainSharedAndWaitForBoth := func(releaseShared func()) {
 		t.Helper()
 		releaseShared()
+		phase("resume shared drain")
 		waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
+		phase("wait for shared settlement")
 		if !sameSource {
 			waitTwoBuildHealthy(t, twin.process)
 		}
 		waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
+		phase("wait for twin readiness and settlement")
 	}
 
 	readyKeep := "Ready original cites dispatch://" + tReadyKeep + "."
@@ -1748,6 +1765,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	editExcerptDoc(t, twin.process, readyTwin.ID, readyUncited, "Uncited edit after ready additions")
 	releaseReady()
 	releaseReadyTwin()
+	phase("ready document writes and comparisons")
 
 	v2Ops := []map[string]any{{"op": "replace", "find": "Uncited paragraph alpha.", "with": "Uncited paragraph beta."}}
 	editBoth(curr, v2Ops, "Edit uncited block on current")
@@ -1766,12 +1784,14 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v4 cited edit by current", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit}, map[string]string{tKeep: keepText, tEdit: editV4})
+	phase("versions 2 through 4")
 
 	v5MD := "# Roll\n\n" + keepText + "\n\n" + editV5 + "\n\n" + secondV5 + "\n\nUncited large marker five.\n\n" + largeListTail(excerptItemsOverBlockBound)
 	releaseShared := holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
 	releaseTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadBoth(v5MD, v5MD)
 	twin.startIndexDrain(t, releaseTwin, sameSource)
+	phase("version 5 upload and twin drain start")
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
 		t.Fatalf("v5 large upload indexed at %d before drains, want nil", *idx)
 	}
@@ -1803,6 +1823,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v6 large edit by previous", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV6, tSecond: secondV5})
+	phase("versions 5 and 6 after settlement")
 
 	v7Ops := []map[string]any{{"op": "replace", "find": "version six.", "with": "version seven."}}
 	editBoth(curr, v7Ops, "Edit large document on current")
@@ -1826,6 +1847,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	releaseTwin = holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadBoth(v7MDShared, v7MDTwin)
 	twin.startIndexDrain(t, releaseTwin, sameSource)
+	phase("version 7 comparison and version 8 upload")
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
 		t.Fatalf("v8 unrendered upload indexed at %d before drains, want nil", *idx)
 	}
@@ -1841,6 +1863,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v8 unrendered upload after drains", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
+	phase("version 8 after settlement")
 
 	v9Ops := []map[string]any{{"op": "replace", "find": "Uncited large marker five.", "with": "Uncited large marker nine."}}
 	v9Num, v9TwinNum := editBoth(curr, v9Ops, "Uncited edit leaving older stamps")
@@ -1859,18 +1882,22 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "v9 rendered version changing no excerpt", builds.database, prev, curr,
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, map[string]string{tKeep: keepText, tEdit: editV7, tSecond: secondV5})
+	phase("version 9")
 
 	stop(t, prev, curr, twin.process)
+	phase("stop all three servers for restart")
 	twin.launch(t)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	writeBackoffOneHour(t, "shared ready document", builds.database, readyDoc.ID, 4)
 	prev = builds.startPrevious(t, referenceEnv())
 	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	phase("restart previous and its first excerpt pass")
 	curr = builds.startCurrent(t, referenceEnv())
 	curr.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	waitTwoBuildHealthy(t, twin.process)
 	twin.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	phase("restart current and twin and their first excerpt passes")
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string
@@ -1895,6 +1922,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "ready additions after previous restart while backoff holds reconciliation",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		readyDoc.RefKey, readyDoc.ID, readyTargets, nil)
+	phase("comparisons while reconciliation is held")
 
 	clearBackoffAndNotify(t, "shared database", builds.database, rollDoc.ID)
 	clearBackoffAndNotify(t, "shared ready document", builds.database, readyDoc.ID)
@@ -1906,8 +1934,10 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	compareBothBuildsOnShared(t, "ready additions after previous restart settled",
 		builds.database, prev, curr, builds.previousName(), builds.currentName(),
 		readyDoc.RefKey, readyDoc.ID, readyTargets, readyCuts)
+	phase("reconciliation and its comparisons")
 
 	stop(t, curr)
+	phase("stop current for rollback")
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
 		database:    builds.database,
@@ -1986,11 +2016,13 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	editBoth(prev, v10Ops, "Rollback edit changing one excerpt")
 	compareRollbackAgainstTwin("rollback v10 changing one excerpt",
 		map[string]string{tKeep: keepText, tEdit: editV10, tSecond: secondV5})
+	phase("rollback version 10")
 
 	v11Ops := []map[string]any{{"op": "replace", "find": "Uncited large marker nine.", "with": "Uncited large marker eleven."}}
 	editBoth(prev, v11Ops, "Rollback edit changing no excerpt")
 	compareRollbackAgainstTwin("rollback v11 changing no excerpt",
 		map[string]string{tKeep: keepText, tEdit: editV10, tSecond: secondV5})
+	phase("rollback version 11")
 }
 
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
