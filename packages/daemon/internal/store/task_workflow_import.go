@@ -102,6 +102,12 @@ func (r LegacyTaskRun) ID(issue string) string {
 // 0 with no record is only the end of an uncounted run.
 func (r LegacyTaskRun) Counted() bool { return r.Starts >= 1 || r.Record.ID != "" }
 
+// EndedBy reports whether the run had ended when the later run started, as far as their times tell:
+// a run whose end, or the later run's start, is unknown counts as ended.
+func (r LegacyTaskRun) EndedBy(later LegacyTaskRun) bool {
+	return r.Record.EndedAt == nil || later.StartedAt == nil || !r.Record.EndedAt.After(*later.StartedAt)
+}
+
 type LegacyTaskClaim struct {
 	Token             string           `json:"token"`
 	Session           string           `json:"session"`
@@ -993,10 +999,11 @@ func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, 
 }
 
 // WithLeftRunStarts gives each run the earlier release left open at a running task's position, counted
-// or not, that names no commit it started at, the commit at which the latest earlier step of its task
-// ended: the head the earlier release gave that step. The earlier release kept no start commit on a
-// run (step_starts took start_commit later), and the runs WithUncountedRuns opens name none. A review
-// then names the commit it reviews, and a step that attests the work before it finds that work as its
+// or not, that names no commit it started at, the commit of the input it attests: the head the
+// earlier release gave the latest earlier step of its task that did not fail and that had started and
+// ended when the run started (EndedBy). The earlier release kept no start commit on a run
+// (step_starts took start_commit later), and the runs WithUncountedRuns opens name none. A review then
+// names the commit it reviews, and a step that attests the work before it finds that work as its
 // input.
 func (s LegacyTaskSource) WithLeftRunStarts() LegacyTaskSource {
 	var runs []LegacyTaskRun
@@ -1011,7 +1018,8 @@ func (s LegacyTaskSource) WithLeftRunStarts() LegacyTaskSource {
 		for j := range s.Runs {
 			earlier := &s.Runs[j]
 			if earlier.Kind != "step" || earlier.Generation != run.Generation || earlier.Task != run.Task || earlier.Place >= run.Place ||
-				cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" || earlier.StartedAt == nil {
+				earlier.Record.Result != "" && earlier.Record.Result != "passed" || cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" ||
+				earlier.StartedAt == nil || run.StartedAt != nil && earlier.StartedAt.After(*run.StartedAt) || !earlier.EndedBy(run) {
 				continue
 			}
 			if before == nil || earlier.StartedAt.After(*before.StartedAt) {

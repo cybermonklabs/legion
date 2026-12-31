@@ -558,7 +558,10 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 			return a.SourceHead != "" && a.SourceHead == end
 		}
 	}
-	return check.StartCommit == "" || check.StartCommit == end
+	if check.StartCommit == "" {
+		return input.EndedBy(check)
+	}
+	return check.StartCommit == end
 }
 
 func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, run store.LegacyTaskRun) *report.Placement {
