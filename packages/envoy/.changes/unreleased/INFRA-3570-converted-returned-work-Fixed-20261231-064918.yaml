@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A converted issue whose review had sent the work back continues at the implementer. Before, the import kept the reviewer's failed decision without opening its failure round, so the implementer's earlier pass still stood and the reviewer became ready again instead of the implementer.
+  When an earlier release's review or test failed and sent the work back to an earlier step, the converted issue now continues at the task of that step. Before, the import kept the failed decision without opening its failure round, so the earlier task's pass still stood and the failed checker became ready again. A return to a step that has no imported task changes nothing.
 time: 2026-12-31T06:49:18Z
 custom:
   Issue: INFRA-3570

@@ -193,10 +193,14 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 		}
 		receipt := *attempt.Report
 		if converted.Decision != "" {
-			if converted.Decision != string(report.TaskFail) || !attempt.Current || !workflow.Open || receipt.ReturnTo == nil {
+			if converted.Decision != string(report.TaskFail) || !attempt.Current || !workflow.Open || converted.Report == nil || converted.Report.ReturnTo == nil {
 				continue
 			}
-			failed, valid := workflowstore.TaskFailureTargets(workflow, attempt, importedReturnTargets(attempt, converted, imported, receipt.Facts))
+			target := importedReturnTarget(attempt, converted, imported, *converted.Report.ReturnTo)
+			if target == "" {
+				continue
+			}
+			failed, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
 			if !valid {
 				continue
 			}
@@ -229,7 +233,9 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 		}
 		facts := receipt.Facts
 		if facts.ReturnTo != nil {
-			facts.FailedTasks = importedReturnTargets(attempt, converted, imported, facts)
+			if target := importedReturnTarget(attempt, converted, imported, *facts.ReturnTo); target != "" {
+				facts.FailedTasks = []string{target}
+			}
 			facts.ReturnTo = nil
 		}
 		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
@@ -243,12 +249,12 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 	return nil
 }
 
-func importedReturnTargets(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, facts report.Facts) []string {
-	named := facts.FailedTasks
+func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
+	named := ""
 	for _, input := range attempt.Inputs {
 		for _, target := range imported {
-			if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == *facts.ReturnTo {
-				named = []string{target.Task}
+			if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == place {
+				named = target.Task
 			}
 		}
 	}

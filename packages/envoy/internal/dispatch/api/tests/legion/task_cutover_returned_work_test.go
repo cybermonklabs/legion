@@ -16,15 +16,21 @@ import (
 
 func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		resumed bool
+		name               string
+		resumed            bool
+		savedReceipt       bool
+		returnToAcceptance bool
 	}{
 		{name: "before the implementer resumed"},
 		{name: "after the implementer resumed", resumed: true},
+		{name: "with a saved receipt that omitted the return place", savedReceipt: true},
+		{name: "when the tester returned work to acceptance", returnToAcceptance: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
-			review := f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]
+			plan := f.body["plan"].(map[string]any)
+			tasks := plan["tasks"].([]map[string]any)
+			review := tasks[1]
 			delete(review, "repository")
 			delete(review, "pull_request")
 			review["attests"] = []string{"i"}
@@ -34,10 +40,33 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 			delete(f.queued, "prepared_placement")
 			f.queued["inputs"] = []map[string]any{{"attempt": implemented, "attests": true}}
 			f.queued["role"], f.queued["legacy_task"], f.queued["legacy_place"], f.queued["decision"] = "reviewer", "i", 2, "fail"
-			f.queued["launches"] = []map[string]any{{"number": 1, "session": reviewer.Token, "retired": true, "binding_id": uuid.NewString(),
+			binding := uuid.NewString()
+			f.queued["launches"] = []map[string]any{{"number": 1, "session": reviewer.Token, "retired": true, "binding_id": binding,
 				"placement": report.Placement{Workspace: "issue", PlaceKey: f.Issue.Key, Repository: apitest.PreparedFixtureRepo}}}
-			f.queued["report"] = map[string]any{"id": uuid.NewString(), "issue": f.Issue.Key, "run": f.attempt, "launch": 1,
+			convertedReport := map[string]any{"id": uuid.NewString(), "issue": f.Issue.Key, "run": f.attempt, "launch": 1,
 				"session": reviewer.Token, "status": report.Applied, "verdict": "fail", "commit": apitest.PreparedFixtureI, "return_to": 1}
+			f.queued["report"] = convertedReport
+			var savedReceipt string
+			if tc.savedReceipt {
+				savedReceipt = uuid.NewString()
+				handoff := uuid.NewString()
+				apitest.SeedExec(t, f.Database, "keep the original reviewer launch", `
+					insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+					values ($1, $2::uuid, 1, 'i', 'step', 2, 1, $3, $4::uuid)`, f.Issue.Key, f.attempt, reviewer.Token, binding)
+				apitest.SeedExec(t, f.Database, "keep the original reviewer handoff", `
+					insert into handoffs (id, issue_key, phase, version, body, author)
+					values ($1, $2, 'review', 1, '{}', jsonb_build_object('kind', 'session', 'id', $3::text))`, handoff, f.Issue.Key, reviewer.Token)
+				apitest.SeedExec(t, f.Database, "keep the original failure without an explicit return place", `
+					insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state)
+					values ($1, $2, $3, 1, 'Changes requested', 'fail', $4, '{}', $5, 'applied')`,
+					savedReceipt, f.Issue.Key, f.attempt, apitest.PreparedFixtureI, handoff)
+				convertedReport["handoff_id"] = handoff
+			}
+			if tc.returnToAcceptance {
+				plan["tasks"] = append(tasks, map[string]any{"id": "acceptance", "role": "acceptance", "needs": []string{"i"}, "merges": false})
+				review["role"], review["type"], review["needs"] = "tester", "testing", []string{"acceptance"}
+				f.queued["role"], f.queued["legacy_place"], convertedReport["return_to"] = "tester", 3, 2
+			}
 			resumed := ""
 			if tc.resumed {
 				resumed = uuid.NewString()
@@ -55,6 +84,19 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 			}
 			after := read()
 			work := apitest.TaskSlotIn(t, after, "i")
+			if tc.returnToAcceptance {
+				if work.Attempt != implemented {
+					t.Fatalf("the tester returned work to acceptance, but the import replaced implementer attempt %s with %s",
+						implemented, work.Attempt)
+				}
+				return
+			}
+			if savedReceipt != "" {
+				got := apitest.TaskAttemptIn(t, after, f.attempt)
+				if got.Report == nil || got.Report.ID != savedReceipt || got.Report.ReturnTo != nil {
+					t.Fatalf("the import did not keep the original reviewer receipt %s without a return place: %+v", savedReceipt, got.Report)
+				}
+			}
 			next := apitest.TaskAttemptIn(t, after, work.Attempt)
 			if work.Attempt == implemented || next.Previous != implemented || next.Report != nil || !work.LaunchReady ||
 				tc.resumed && work.Attempt != resumed {
