@@ -1,7 +1,7 @@
 -- 20261231222745_issue_blocker_deliveries.up.sql: the database judges what blockers have delivered.
 -- issue_blocker_deliveries answers three of the facts that issue_unmet_blockers takes for each issue of blockers: how many
--- planned merges the issue's plan holds, how many of them are delivered, and how much still holds the wait. The comment of
--- store.IssueBlockerDeliveryJoin, which calls it, says what each of these means.
+-- planned merges the issue's plan holds, how many of them are delivered, and how much still holds the wait. An issue with none
+-- of these has no row. The comment of store.IssueBlockerDeliveryJoin, which calls it, says what each of them means.
 -- The rule was a part of each statement that reads blockers. PostgreSQL plans such a statement again for each page of an issue
 -- list, also while issue_planned_blocker_delivery_enabled() is false and the page never runs that part. The function's own
 -- statement is planned once in a connection. The function is strict: with no array it does not run at all.
@@ -166,19 +166,24 @@ begin
       from slots slot
      where slot.merging or slot.unstamped
   )
-  select asked.key,
-         count(*) filter (where slot.merging),
-         count(*) filter (where slot.merging and slot.delivered),
-         count(*) filter (where slot.merging and not slot.delivered or slot.unstamped)
-           + (select count(*) from pull_request_heads head
-               where head.issue_key = asked.key and head.state = 'open'
-                 and not exists (select from workflow_task_pull_requests binding
-                       where lower(binding.repo) = lower(head.repo) and binding.number = head.number)
-                 and not exists (select from slots reporter
-                       where reporter.issue_key = asked.key
-                         and reporter.reported_repo = lower(head.repo) and reporter.reported_number = head.number))
-    from (select distinct unnest(blockers) as key) asked
-    left join judged slot on slot.issue_key = asked.key
-   group by asked.key;
+  select fact.issue_key,
+         count(*) filter (where fact.merging),
+         count(*) filter (where fact.merging and fact.delivered),
+         count(*) filter (where fact.owed)
+    from (
+      select slot.issue_key, slot.merging, slot.delivered,
+             slot.merging and not slot.delivered or slot.unstamped as owed
+        from judged slot
+      union all
+      select head.issue_key, false, false, true
+        from pull_request_heads head
+       where head.issue_key = any(blockers) and head.state = 'open'
+         and not exists (select from workflow_task_pull_requests binding
+               where lower(binding.repo) = lower(head.repo) and binding.number = head.number)
+         and not exists (select from slots reporter
+               where reporter.issue_key = head.issue_key
+                 and reporter.reported_repo = lower(head.repo) and reporter.reported_number = head.number)
+    ) fact
+   group by fact.issue_key;
 end
 $$;
