@@ -449,7 +449,7 @@ function summarizeCpu(events: readonly TraceEvent[], origin: number) {
 }
 
 test("time until the decision's card is on the screen", async ({ browser }) => {
-  test.setTimeout(3_600_000);
+  test.setTimeout(Number(process.env.CARD_TIME_TIMEOUT_MS ?? "3600000"));
   FRONT = PROTOCOL === "h2" ? await h2Front() : undefined;
   await seedInbox();
   await createProject({ key: "CORE", name: "Core" });
