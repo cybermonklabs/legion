@@ -160,6 +160,11 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
+func (s *server) seesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.agentRosterVisibility(ctx, []string{session}, false)
+	return visibility.seen[session], err
+}
+
 func (s *server) requireReadReplyParent(ctx context.Context, id string) error {
 	reads, err := s.ReadsRow(ctx, core.ProjectPathMessageForAPI, core.StepPath{"id": id})
 	if err == nil && !reads {

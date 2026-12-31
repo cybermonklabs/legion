@@ -64,6 +64,11 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	testcleanup.Add(t, listener.Close)
 	fixture := &agentRoutesFixture{stream: agentstream.NewMemory(), files: map[string]string{}}
 	fixture.stream.SetInterrupt(privateAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
+	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
+		fixture.stream.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[`+
+			`{"v":1,"kind":"message","seq":1,"message":{"id":"u1","role":"user","at":1,"streaming":false,"parts":[{"type":"text","text":"%s turn"}]}}]}`,
+			agent, word)))
+	}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, AgentStream: fixture.stream, Relay: true, Files: filestest.NewMemory(),
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
@@ -253,6 +258,10 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		{"/api/v2/artifacts/%s/versions", f.files[publicAgent], "", []string{privateAgent}, []string{`"number":1`}, ""},
 		{"/api/v1/agents/%s" + publicSlug + "/versions/1", publicAgent, "", nil, []string{openWord + " text"}, ""},
 		{"/api/v2/artifacts/%s/versions/1", f.files[publicAgent], "", nil, []string{openWord + " text"}, ""},
+		{"/api/v1/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
+		{"/api/v2/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
+		{"/api/v1/agents/%s/stream/history?before=cursor", publicAgent, "", nil, []string{openWord + " turn"}, ""},
+		{"/api/v2/agents/%s/stream/history?before=cursor", publicAgent, "", nil, []string{openWord + " turn"}, ""},
 		{"/api/v1/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v2/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v1/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
