@@ -61,7 +61,6 @@ func ownerTurnLocks(owners []Owner) []turnLock {
 
 var (
 	errTurnBusy    = errors.New("store: a lock of this write is busy, and the write waits for its turn")
-	errLineUnnamed = fmt.Errorf("%w; the line does not say which of its locks", errTurnBusy)
 	errTurnExpired = errors.New("store: the write waited for its turn as long as it may")
 )
 
@@ -259,7 +258,7 @@ type turnWriter struct {
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	w.started = time.Now()
 	if w.step != nil {
-		w.turn = w.joinStep()
+		w.turn = w.joinStep(ctx)
 	} else {
 		w.turn = w.queue.join(w.request, w.load)
 	}
@@ -280,9 +279,6 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	inLine := false
 	for {
 		tx, elsewhere, err := w.try(ctx, inLine)
-		if errors.Is(err, errLineUnnamed) {
-			tx, elsewhere, err = w.try(ctx, false)
-		}
 		if err == nil {
 			granted = true
 			return tx, nil
@@ -437,16 +433,17 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 		for end < len(known) && known[end].inOneCallWith(known[start]) {
 			end++
 		}
-		take := w.standFor
 		if !inLine {
-			take = tx.tryKnown
-		}
-		if err := take(ctx, tx.Tx, known[start:end]); err != nil {
-			if inLine && errors.Is(err, errTurnBusy) {
-				if end-start > 1 {
-					return errLineUnnamed
+			if err := tx.tryKnown(ctx, tx.Tx, known[start:end]); err != nil {
+				return err
+			}
+		} else if held, busy, err := w.standFor(ctx, tx.Tx, known[start:end]); err != nil {
+			if errors.Is(err, errTurnBusy) {
+				for _, want := range known[:start] {
+					held = append(held, want.lock)
 				}
-				tx.elsewhere = known[start].lock
+				tx.elsewhere = busy
+				w.queue.noteStood(w.turn, held, busy)
 			}
 			return err
 		}
@@ -455,37 +452,71 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 	return nil
 }
 
-func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) error {
-	alone, shared := byMode(wants)
-	locks := slices.Concat(alone, shared)
-	statement, args := turnStatement(locks, wants[0].mode)
-	if len(alone) > 0 && len(shared) > 0 {
-		statement, args = mixedTurnStatement(alone, shared)
-	}
-	batch := &LockBatch{}
+func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (held []turnLock, busy turnLock, err error) {
 	left, limited := w.left()
 	if w.step != nil {
-		left, limited = w.partialLeft(len(locks))
+		left, limited = w.partialLeft(len(wants))
 	}
+	if limited && left <= 0 {
+		return nil, turnLock{}, errTurnBusy
+	}
+	statement, args := turnStatement([]turnLock{wants[0].lock}, wants[0].mode)
+	if len(wants) > 1 {
+		statement, args = lineStatement(wants)
+	}
+	batch := &LockBatch{}
+	var line *pgx.QueuedQuery
 	if limited {
-		if left <= 0 {
-			return errLineUnnamed
-		}
 		restore := QueueStatementTimeout(&batch.batch, left)
-		batch.Queue(statement, args...)
+		line = batch.Queue(statement, args...)
 		restore()
 	} else {
-		QueueLockWait(batch, "", statement, args...)
+		line = QueueLockWait(batch, "", statement, args...)
 	}
-	err := SendBatch(ctx, tx, batch)
+	var names []string
+	if len(wants) > 1 {
+		line.Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					return err
+				}
+				names = append(names, name)
+			}
+			return rows.Err()
+		})
+	}
+	err = SendBatch(ctx, tx, batch)
 	switch {
 	case err == nil:
 		w.noteHeld()
-		return nil
-	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
-		return errTurnBusy
+		return nil, turnLock{}, nil
+	case ctx.Err() != nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+		return nil, turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
+	case len(wants) == 1:
+		return nil, wants[0].lock, errTurnBusy
 	}
-	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
+	held, busy = stoodFor(wants, names)
+	return held, busy, errTurnBusy
+}
+
+// names are those of all the locks in the order in which lineStatement takes them, and after them
+// those that it got.
+func stoodFor(wants []turnWant, names []string) (held []turnLock, busy turnLock) {
+	if len(names) < len(wants) {
+		return nil, turnLock{}
+	}
+	named := func(name string) turnLock {
+		return wants[slices.IndexFunc(wants, func(want turnWant) bool { return want.lock.tryAnswer() == name })].lock
+	}
+	order, got := names[:len(wants)], names[len(wants):]
+	for _, name := range got {
+		held = append(held, named(name))
+	}
+	if len(got) < len(order) {
+		busy = named(order[len(got)])
+	}
+	return held, busy
 }
 
 func byMode(wants []turnWant) (alone, shared []turnLock) {
@@ -499,25 +530,34 @@ func byMode(wants []turnWant) (alone, shared []turnLock) {
 	return alone, shared
 }
 
+// Each statement of a line answers the names of its locks in the order in which it takes them, and
+// then the name of each lock once it has it. PostgreSQL sends the rows that it has before the error
+// that ends the wait, so they tell which locks it got and which one was busy.
 const (
-	mixedOwners = "select locked.locked_key from (select wanted.key, wanted.mode from rows from (" +
-		"pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) as wanted(key, mode)" +
-		" order by pg_catalog.hashtext(wanted.key), wanted.mode offset 0) one" +
-		" cross join lateral public.owner_lock(one.mode, $1, array[one.key], 0, 0) as locked"
-	mixedAdvisories = "select case when keys.alone then pg_advisory_xact_lock(keys.key) else pg_advisory_xact_lock_shared(keys.key) end" +
-		" from (select (%s)::bigint as key, bool_or(listed.alone) as alone from rows from (" +
+	lineOfOwners = "with wanted as materialized (select listed.key, listed.mode from rows from (" +
+		"pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) as listed(key, mode)" +
+		" order by pg_catalog.hashtext(listed.key), listed.mode)" +
+		" select wanted.key from wanted union all select wanted.key from wanted" +
+		" cross join lateral public.owner_lock(wanted.mode, $1, array[wanted.key], 0, 0) as locked"
+	lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, (%s)::bigint as key from rows from (" +
 		"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
-		" group by 1 order by 1 offset 0) keys"
+		" order by key, listed.alone desc)" +
+		" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
+		" then pg_advisory_xact_lock(wanted.key)::text else pg_advisory_xact_lock_shared(wanted.key)::text end is not null"
 )
 
-func mixedTurnStatement(alone, shared []turnLock) (string, []any) {
-	locks := slices.Concat(alone, shared)
-	if locks[0].ofOwner() {
-		modes := slices.Concat(slices.Repeat([]string{"exclusive"}, len(alone)), slices.Repeat([]string{"shared"}, len(shared)))
-		return mixedOwners, []any{OwnerLockNamespace, ownerKeysOf(locks), modes}
+func lineStatement(wants []turnWant) (string, []any) {
+	locks, modes, alone := make([]turnLock, len(wants)), make([]string, len(wants)), make([]bool, len(wants))
+	for index, want := range wants {
+		locks[index], modes[index], alone[index] = want.lock, "exclusive", want.mode != turnShared
+		if !alone[index] {
+			modes[index] = "shared"
+		}
 	}
-	isAlone := slices.Concat(slices.Repeat([]bool{true}, len(alone)), slices.Repeat([]bool{false}, len(shared)))
-	return fmt.Sprintf(mixedAdvisories, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), isAlone)
+	if locks[0].ofOwner() {
+		return lineOfOwners, []any{OwnerLockNamespace, ownerKeysOf(locks), modes}
+	}
+	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
 }
 
 func ownerKeysOf(locks []turnLock) []string {
