@@ -240,8 +240,12 @@ func rowsHidingOthers(families []Family) []string {
 
 func TestEachMailboxRowExcludesItsBarriers(t *testing.T) {
 	const all, role = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"
-	const barrier, roleBarrier = "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"
-	for _, row := range [][2]string{{all, barrier}, {all, roleBarrier}, {role, roleBarrier}} {
+	const barrier = "notifications.envoy.mailbox.hold.barrier"
+	rows := [][2]string{{all, barrier}}
+	for _, n := range []string{"0", "1", "2", "3"} {
+		rows = append(rows, [2]string{all, role[:len(role)-1] + n + ".hold.barrier"}, [2]string{role, role[:len(role)-1] + n + ".hold.barrier"})
+	}
+	for _, row := range rows {
 		if err := rowExcludesBarrier(Families(), row[0], row[1]); err != nil {
 			t.Error(err)
 		}

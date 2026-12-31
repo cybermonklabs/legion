@@ -60,6 +60,7 @@ go_test(
         "//packages/envoy/presence",
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -307,16 +307,13 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
-// stream, the one it stores in the mailbox stream and the one it stores in the role mailboxes'
-// stream, each to mark where the hold began. Only the held operator publishes them (natsgrant's
-// operatorHeldRows). Every grant built on the listener grant denies the first two: Dispatch's
-// through natsgrant.FamilyDeny, each other one from listenerGrant. FamilyDeny denies the third with
-// all role mail. It lies under the prefix of the role mailboxes and is no copy: a copy has three
-// tokens after the prefix, the barrier two.
+// stream and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes them (natsgrant's operatorHeldRows). Every grant built on the listener
+// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
+// Each stream of role mail has a barrier of its own (topology.RoleMailStream.HoldBarrier).
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
-	RoleMailboxHoldBarrier   = native.RoleMailboxPrefix + "hold.barrier"
 )
 
 // The protected families of fan-out in the notification stream, each written by fan-out alone: its

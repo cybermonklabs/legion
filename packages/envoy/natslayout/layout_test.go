@@ -25,7 +25,10 @@ var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES":        "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_0":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_1":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_2":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_3":      "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
 	"KV_envoy_known_sessions":     "LEGACY",
@@ -1143,7 +1146,10 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.authority.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.retire.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
-	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.0.*.*.*", "ENVOY_ROLE_MAILBOXES_0", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.1.*.*.*", "ENVOY_ROLE_MAILBOXES_1", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.2.*.*.*", "ENVOY_ROLE_MAILBOXES_2", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
@@ -1220,9 +1226,6 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
 	want := map[string]string{
 		"$JS.API.INFO": "ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES":      "ENVOY_ROLE_MAILBOXES",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES":       "ENVOY_ROLE_MAILBOXES",
-		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES":    "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
@@ -1231,7 +1234,6 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$KV.envoy_role_succession.>":                    "KV_envoy_role_succession",
 		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
 		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
-		"notifications.envoy.mailbox.role.*.*.*":         "ENVOY_ROLE_MAILBOXES",
 		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.kept.daemon.>":              "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.notice.*.*":                 "ENVOY_NOTIFICATIONS",
@@ -1248,6 +1250,19 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	} {
 		want["$JS.API.STREAM.INFO."+stream] = stream
 		want["$JS.API.STREAM.MSG.GET."+stream] = stream
+	}
+	owns := []string{
+		"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
+		"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
+		"$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
+	}
+	for _, n := range []string{"0", "1", "2", "3"} {
+		stream := "ENVOY_ROLE_MAILBOXES_" + n
+		for _, call := range []string{"INFO", "MSG.GET", "PURGE"} {
+			want["$JS.API.STREAM."+call+"."+stream] = stream
+		}
+		want["notifications.envoy.mailbox.role."+n+".*.*.*"] = stream
+		owns = append(owns, "$JS.API.*.*."+stream, "$JS.API.*.*."+stream+".>", "$JS.API.STREAM.MSG.*."+stream, "$JS.FC."+stream+".>")
 	}
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -1269,12 +1284,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 					continue
 				}
 				for _, i := range a.ServiceImports {
-					for _, own := range []string{
-						"$JS.API.*.*.ENVOY_ROLE_MAILBOXES", "$JS.API.*.*.ENVOY_ROLE_MAILBOXES.>", "$JS.API.STREAM.MSG.*.ENVOY_ROLE_MAILBOXES",
-						"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
-						"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
-						"$JS.FC.ENVOY_ROLE_MAILBOXES.>", "$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
-					} {
+					for _, own := range owns {
 						require.False(t, natsgrant.SubjectsOverlap(i.Subject, own), "%s imports %s, which reaches %s", a.Name, i.Subject, own)
 					}
 				}

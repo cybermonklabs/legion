@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // inMemory is a service with its stores in memory, on a NATS server that needs none. The side serves every role.
@@ -625,11 +626,12 @@ func TestAServiceWithoutItsStoresTakesNoRequest(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	url := cluster.Servers[0].URL()
+	mailboxes := topology.RoleMailStreamOf("INFRA", "reviewer").Name()
 	admin := testnats.Connect(t, url)
 	rolestoretest.Provision(t, cluster, admin)
 	rolestoretest.Private(t, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
-	rolestoretest.Delete(t, admin, native.RoleMailboxStream)
+	rolestoretest.Delete(t, admin, mailboxes)
 
 	beside, stopBeside, besideEnded := runShifts(t, inMemory(url, roleservice.SideService))
 	awaitReady(t, beside, http.StatusOK)
@@ -652,20 +654,20 @@ func TestAServiceWithoutItsStoresTakesNoRequest(t *testing.T) {
 			t.Fatal("the service is ready without its stores")
 		}
 	}
-	takesNothing("read stream " + native.RoleMailboxStream)
-	spoiled := rolestoretest.Configs()[native.RoleMailboxStream]
+	takesNothing(mailboxes)
+	spoiled := rolestoretest.Configs()[mailboxes]
 	spoiled.MaxAge = time.Hour
 	rolestoretest.Make(t, cluster, admin, spoiled)
-	takesNothing("stream " + native.RoleMailboxStream + " drops an unread message after 1h0m0s")
+	takesNothing(mailboxes + " drops an unread message after 1h0m0s")
 
-	rolestoretest.Lose(t, cluster, admin, native.RoleMailboxStream)
+	rolestoretest.Lose(t, cluster, admin, mailboxes)
 	awaitReady(t, base, http.StatusOK)
 	stopBeside()
 	require.NoError(t, testwait.Receive(t, "the other replica to stop", besideEnded))
 	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	mail, err := js.StreamInfo(native.RoleMailboxStream)
+	mail, err := js.StreamInfo(mailboxes)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, mail.State.Msgs, "the send is in the store that was made right")
 }
