@@ -353,10 +353,10 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
 		made = append(made, changes...)
-		if err == nil {
-			var absent []string
-			changes, absent, err = reconcile.ApplyReaders(g.held.work, g.held, topology.FanoutLogReaders())
+		if reconcile.OnlyRefusals(err) {
+			changes, absent, readers := reconcile.ApplyReaders(g.held.work, g.held, topology.FanoutLogReaders())
 			made = append(made, changes...)
+			err = errors.Join(err, readers)
 			for _, stream := range absent {
 				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
 			}

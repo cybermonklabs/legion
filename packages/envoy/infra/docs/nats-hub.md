@@ -540,7 +540,7 @@ forward.
 
 The fan-out service has two logins under one Kubernetes ServiceAccount: the entries `fanout/-/*=system:serviceaccount:<namespace>:<name>` and `fanout-answer/-/*=` with the same account.
 A connection names its kind as its CONNECT user.
-The broker does not start with a second entry of either kind, or with two different accounts.
+The broker does not start with a second entry of either kind, or with two entries that differ in the account or its issuers.
 `fanout` gets `natsgrant.Fanout()`, which stores mail and the service's own keys and answers nobody.
 `fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
 Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
@@ -2458,7 +2458,9 @@ The role service's storage login, in `ROLE`, can aim deliveries the same way, si
 With no step every client sits in one account, where the grants alone keep the records, and an aimed answer can land in them.
 
 `FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
-Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and no call of the two crosses into `CLIENTS`.
+Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
+At the first hold `CLIENTS` imports `$JS.API.>`, `$JS.ACK.>` and `$JS.FC.>` from `JETSTREAM`, so each call on the two stores crosses, and the grants and denies alone hold a client back.
+At the containment cut only the flow-control replies of the two cross into `CLIENTS`.
 The answering login sits in `CLIENTS`, where Dispatch asks it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.

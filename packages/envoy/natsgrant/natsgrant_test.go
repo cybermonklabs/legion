@@ -446,36 +446,13 @@ func TestStepDownSubscribesOnlyItsOwnInbox(t *testing.T) {
 }
 
 func TestStepDownPublishesOnlyTheLeaderStepDownsOfNotificationsAndFanout(t *testing.T) {
-	forbidden := []string{
-		"$JS.API.STREAM.INFO.*",
-		"$JS.API.STREAM.NAMES",
-		"$JS.API.STREAM.LIST",
-		"$JS.API.CONSUMER.INFO.>",
-		"$JS.API.DIRECT.GET.>",
-		"$JS.API.STREAM.MSG.GET.*",
-		"$JS.API.CONSUMER.CREATE.>",
-		"$JS.API.CONSUMER.DURABLE.CREATE.>",
-		"$JS.API.STREAM.CREATE.*",
-		"$JS.API.STREAM.UPDATE.*",
-		"$JS.API.STREAM.DELETE.*",
-		"$JS.API.STREAM.PURGE.*",
-		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_sessions",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_sessions.>",
-		"$JS.API.META.LEADER.STEPDOWN",
-		"notifications.>",
-	}
-	require.NotEmpty(t, natsgrant.StepDown().Publish, "StepDown() publishes nothing, so no entry can collide")
-	require.Empty(t, collisions(natsgrant.StepDown(), forbidden), "StepDown() publishes a subject past the leader step-downs of the notification stream and of fan-out's stores")
-	requireTheWholeJetStreamAPICollides(t, forbidden)
-	for _, moved := range []string{
+	require.ElementsMatch(t, []string{
 		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.fanout-log-0",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.fanout-rows-0",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
 		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness",
-	} {
-		require.NotEmpty(t, collisions(natsgrant.StepDown(), []string{moved}), "StepDown() cannot move the leader by %s", moved)
-	}
+	}, natsgrant.StepDown().Publish)
 }
 
 // If this test fails because it is brittle, delete it.

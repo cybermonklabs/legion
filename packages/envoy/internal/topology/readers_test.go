@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -44,9 +45,29 @@ func TestApplyReadersLeavesTheStreamsConfigurationUntouched(t *testing.T) {
 	differences, err = reconcile.CheckReaders(testwait.Context(t), h.api, readers)
 	require.NoError(t, err)
 	require.Empty(t, differences)
+	for range 3 {
+		_, err := h.admin.Publish("fixture.selected", nil, nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+	}
+	reads, err := h.admin.PullSubscribe("", "fixed", nats.Bind("FIXED", "fixed"))
+	require.NoError(t, err)
+	_, err = reads.Fetch(2, nats.Context(testwait.Context(t)))
+	require.NoError(t, err)
+	keepsItsPlace := func() {
+		t.Helper()
+		info, err := h.admin.ConsumerInfo("FIXED", "fixed", nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.EqualValues(t, 2, info.Delivered.Stream, "the last number that the reader delivered")
+	}
+	keepsItsPlace()
+	changes, _, err = apply(readers)
+	require.NoError(t, err)
+	require.Empty(t, changes)
+	keepsItsPlace()
 	readers[0].Consumer.Config.FilterSubject = "fixture.selected"
 	changes, _, err = apply(readers)
 	require.NoError(t, err)
+	keepsItsPlace()
 	require.Equal(t, []reconcile.Change{{Stream: "FIXED", Consumer: "fixed", Field: "filter_subject", From: `""`, To: `"fixture.selected"`}}, changes)
 	info, err := h.admin.ConsumerInfo("FIXED", "fixed", nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
@@ -73,4 +94,21 @@ func TestReadersOfAStreamTheHubLacks(t *testing.T) {
 	require.Equal(t, []reconcile.Difference{{Stream: "MISSING", Consumer: "one"}, {Stream: "MISSING", Consumer: "two"}}, differences)
 	_, err = h.admin.StreamInfo("MISSING", nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
+}
+
+func TestOnlyRefusals(t *testing.T) {
+	t.Parallel()
+	refusal, other := &reconcile.Refusal{}, errors.New("no answer")
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no error", nil, true},
+		{"two refusals", errors.Join(refusal, refusal), true},
+		{"a refusal beside another error", errors.Join(refusal, other), false},
+		{"another error", other, false},
+	} {
+		require.Equal(t, row.want, reconcile.OnlyRefusals(row.err), row.name)
+	}
 }
