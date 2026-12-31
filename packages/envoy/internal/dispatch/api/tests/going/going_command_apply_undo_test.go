@@ -212,6 +212,9 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		res = w.Review(t, path, fresh, apitest.CommandTick{Row: 0, Tick: true})
 		apitest.RequireCommandStatus(t, "approve the refreshed version", res, http.StatusOK)
+		// The listener checks for work before waiting on its timer. Let an empty
+		// claim expire so ApplyCommandRows can report a missing release.
+		claimClock.MoveAtEachArm(t)
 		apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 		apitest.E4IssueTitle(t, w.Alice, issue, "", "Published tide chart")
 	})
