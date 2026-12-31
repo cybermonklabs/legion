@@ -2,22 +2,33 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
+import {
+  CODEGRAPH_ENGINE_COMMAND,
+  CODEGRAPH_SOURCE_COMMAND,
+  CODEGRAPH_USAGES,
+  type CodegraphCommand,
+  codegraphHelp,
+} from "./dispatch-codegraph-command-help";
 import { codegraphReleaseTag, resolveCodegraphRelease } from "./dispatch-codegraph-release";
 import { REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { DispatchClient, DispatchUnreachableError } from "./dispatch-http";
 import { messageFor } from "./errors";
 
-export const CODEGRAPH_SOURCE_COMMAND = "codegraph-source";
-export const CODEGRAPH_ENGINE_COMMAND = "codegraph-engine";
+export {
+  CODEGRAPH_ENGINE_COMMAND,
+  CODEGRAPH_ENGINE_SENTENCE,
+  CODEGRAPH_SOURCE_COMMAND,
+  CODEGRAPH_SOURCE_SENTENCE,
+  codegraphHelp,
+} from "./dispatch-codegraph-command-help";
 
-type Command = typeof CODEGRAPH_SOURCE_COMMAND | typeof CODEGRAPH_ENGINE_COMMAND;
+type Command = CodegraphCommand;
 type FlagValues = Readonly<Record<string, string | boolean | (string | boolean)[] | undefined>>;
 type Body = Record<string, unknown>;
 
 interface OperatorAction {
   readonly route: string | ((values: FlagValues) => string);
-  readonly usage: string;
   readonly flags?: ParseArgsConfig["options"];
   readonly body?: (values: FlagValues, positional?: string) => Body;
   readonly query?: (values: FlagValues) => URLSearchParams;
@@ -29,10 +40,6 @@ const switchFlag = { type: "boolean" } as const;
 const FAULTS = ["invariant", "hold-publish", "hold-publish-until", "fail-upload"];
 const PROBE_WAIT_MS = (2_700 + 300) * 1_000;
 const PROBE_POLL_MS = 2_000;
-
-export const CODEGRAPH_SOURCE_SENTENCE =
-  "Manage the repositories that receive shared CodeGraph bases.";
-export const CODEGRAPH_ENGINE_SENTENCE = "Manage the engines that build shared CodeGraph bases.";
 
 function required(values: FlagValues, key: string): string {
   const value = values[key];
@@ -65,7 +72,6 @@ function settingsOf(value: FlagValues[string]): Record<string, string> {
 function engineChange(route: string, action: string): OperatorAction {
   return {
     route,
-    usage: `${action} --hash SHA256 [--test]`,
     flags: { hash: flag },
     body(values) {
       const hash = required(values, "hash");
@@ -101,7 +107,6 @@ function holdSelection(kind: HoldKind, values: FlagValues) {
 function holdStatus(kind: HoldKind): OperatorAction {
   return {
     route: "codegraph-test-hold-status",
-    usage: `fault-status --test --hash SHA256${kind === replacement ? " --repository-id ID" : ""}`,
     flags: kind === replacement ? { hash: flag, "repository-id": flag } : { hash: flag },
     query(values) {
       const query = new URLSearchParams();
@@ -116,17 +121,16 @@ function holdStatus(kind: HoldKind): OperatorAction {
 function clearHold(kind: HoldKind): OperatorAction {
   return {
     route: "codegraph-test-hold-clears",
-    usage: `fault-clear --test --hash SHA256${kind === replacement ? " --repository-id ID" : ""}`,
     flags: kind === replacement ? { hash: flag, "repository-id": flag } : { hash: flag },
     body: (values) => holdSelection(kind, values),
   };
 }
 
-const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
+// Each command has exactly the verbs whose usage its help lists.
+const verbs = {
   "codegraph-source": {
     add: {
       route: "codegraph-sources",
-      usage: "add REPO [--branch BRANCH] [--test] [--authorization-only --repository-id ID]",
       positional: true,
       flags: { repo: flag, branch: flag, "authorization-only": switchFlag, "repository-id": flag },
       body(values, positional) {
@@ -159,7 +163,6 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
     },
     remove: {
       route: "codegraph-source-removals",
-      usage: "remove REPO [--test]",
       positional: true,
       flags: { repo: flag },
       body: (values, positional) => ({
@@ -167,10 +170,9 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
         test: values.test === true,
       }),
     },
-    list: { route: "codegraph-sources", usage: "list [--test]" },
+    list: { route: "codegraph-sources" },
     withdraw: {
       route: "codegraph-withdrawals",
-      usage: "withdraw --generation UUID [--test]",
       flags: { generation: flag },
       body: (values) => ({
         generation: required(values, "generation"),
@@ -182,8 +184,6 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
     fault: {
       route: (values) =>
         values.kind === replacement ? "codegraph-test-holds" : "codegraph-source-faults",
-      usage:
-        "fault --repo REPO --kind KIND [--bucket REGION] [--seconds N] [--every-attempt]\n      dispatch codegraph-source fault --test --kind hold-replacement --repository-id ID --hash SHA256 --seconds N",
       flags: {
         repo: flag,
         kind: flag,
@@ -235,7 +235,6 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
     },
     probe: {
       route: "codegraph-fetch-probes",
-      usage: "probe --test --repo REPO --worker WORKER",
       flags: { repo: flag, worker: flag },
       body(values) {
         if (values.test !== true) throw new Error("probe requires --test");
@@ -246,7 +245,6 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
   "codegraph-engine": {
     fault: {
       route: "codegraph-test-holds",
-      usage: "fault --test --kind hold-retirement --hash SHA256 --seconds N --disposable",
       flags: { hash: flag, kind: flag, seconds: flag, disposable: switchFlag },
       body(values) {
         if (required(values, "kind") !== retirement)
@@ -263,7 +261,6 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
     "fault-clear": clearHold(retirement),
     add: {
       route: "codegraph-engines",
-      usage: "add --release TAG [--setting NAME=VALUE ...] [--test]",
       flags: { release: flag, setting: { ...flag, multiple: true } },
       body(values) {
         const release = required(values, "release");
@@ -275,26 +272,13 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
     activate: engineChange("codegraph-engine-activations", "activate"),
     retry: engineChange("codegraph-engine-retries", "retry"),
     retire: engineChange("codegraph-engine-retirements", "retire"),
-    list: { route: "codegraph-engines", usage: "list [--test]" },
+    list: { route: "codegraph-engines" },
   },
-};
+} satisfies { readonly [C in Command]: Record<keyof (typeof CODEGRAPH_USAGES)[C], OperatorAction> };
+const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = verbs;
 
 export function isCodegraphCommand(name: string | undefined): name is Command {
   return name === CODEGRAPH_SOURCE_COMMAND || name === CODEGRAPH_ENGINE_COMMAND;
-}
-
-export function codegraphHelp(command: Command): string {
-  return [
-    ...Object.values(actions[command]).map(
-      ({ usage }, index) => `${index === 0 ? "Usage:" : "      "} dispatch ${command} ${usage}`
-    ),
-    "",
-    command === CODEGRAPH_SOURCE_COMMAND ? CODEGRAPH_SOURCE_SENTENCE : CODEGRAPH_ENGINE_SENTENCE,
-    "",
-    "Use --test to select the test scope. Faults always apply to the test scope.",
-    "For a write, --request-key KEY reuses the Idempotency-Key from an earlier attempt.",
-    "Use Dispatch credentials for an administrator scoped to the configured CodeGraph owner project.",
-  ].join("\n");
 }
 
 interface OperatorIO {

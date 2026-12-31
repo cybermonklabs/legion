@@ -721,6 +721,7 @@ filegroup(
 filegroup(
     name = "docs_reference_inputs",
     srcs = [
+        "src/dispatch-codegraph-command-help.ts",
         "src/dispatch-command.ts",
         "src/dispatch-command-help.ts",
         "src/dispatch-envoy-credential-command.ts",

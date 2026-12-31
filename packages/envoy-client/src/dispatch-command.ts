@@ -7,7 +7,7 @@ import {
   CODEGRAPH_SOURCE_COMMAND,
   CODEGRAPH_SOURCE_SENTENCE,
   codegraphHelp,
-} from "./dispatch-codegraph-command";
+} from "./dispatch-codegraph-command-help";
 import {
   type CommandFlagRow,
   renderCommandHelp,
