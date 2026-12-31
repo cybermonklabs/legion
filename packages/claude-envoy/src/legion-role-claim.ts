@@ -20,7 +20,7 @@ export function refuseLegionRoleMove(
   role: string,
 ): void {
   const given = legionRoles.get(session)
-  if (given === undefined || listenerRoleKey(given) === role.toUpperCase()) return
+  if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return
   throw new Error(legionRoleStaysText(given))
 }
 

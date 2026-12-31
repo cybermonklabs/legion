@@ -4142,7 +4142,7 @@ function installRoleRecord(
     return {
       role: recorded.role,
       session_id: recorded.session_id,
-      left_by: recorded.client_instance_id,
+      left_by: recorded.client_instance_id === askedBy ? askedBy : undefined,
     }
   }
 
@@ -4191,14 +4191,6 @@ function installRoleRecord(
       const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
       if (holding?.holder !== leftUnder) return true
       if (vars.shuttingDown) return false
-      const claim = await options.client.setRole({
-        sessionID: leftUnder,
-        role,
-        soft: true,
-        clientInstanceID: options.clientInstanceID,
-      })
-      if (!claim.claimed) return claim.holder !== leftUnder
-      logRoleClaimWarnings(warnOnStderr, role, leftUnder, claim.warnings)
     }
     for (const sessionID of new Set([leftUnder, identity.id])) {
       if (vars.shuttingDown) return false
@@ -4218,7 +4210,7 @@ function installRoleRecord(
       if (left.length === 0) return
       const file = roleStateFile(options.stateDirectory, identity.id)
       const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
-      const wanted = [vars.heldRole, recorded?.role, requestedRole]
+      const wanted = recorded === undefined ? [vars.heldRole, requestedRole] : []
       const owed: LeftRole[] = []
       for (const each of left) {
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))
@@ -4315,13 +4307,13 @@ function installRoleRecord(
       await removeRoleRecord(file)
       return undefined
     }
-    if (claim.claimed) logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
-    const released = await moveToRole(role, asked.client_instance_id, claim.claimed)
+    if (!claim.claimed) return "pending"
+    logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
+    const released = await moveToRole(role, asked.client_instance_id, true)
     if (released !== undefined && toldRole !== role) {
       toldRole = role
       tellOfRole(role, heldRoleText(role, released))
     }
-    if (!claim.claimed) return "pending"
     await removeRoleRecord(file)
     return "settled"
   }
@@ -4336,7 +4328,6 @@ function installRoleRecord(
       }
     }
     let settled: "settled" | "pending" | undefined
-    await restoreHeld()
     try {
       settled = await claimAskedRole(previousSessionID)
     } catch (error) {
@@ -5303,7 +5294,7 @@ export async function executeEnvoyTool(
         await runtime.session.rememberRole(args.role)
         return {
           ...result.interest,
-          ...(released === undefined ? {} : { released: args.role }),
+          ...(released === undefined ? {} : { released }),
           ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
         }
       })
