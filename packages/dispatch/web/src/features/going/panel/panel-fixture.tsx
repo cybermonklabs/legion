@@ -4,7 +4,6 @@ import { act, render, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { tick } from "../../../__tests__/fake-clock";
 import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
@@ -17,6 +16,7 @@ import { GoingOnPage } from "../page/GoingOnPage";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
+import type { RunLevel } from "../RunControls";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
 import { usePanelOpen } from "./side-panel-loader";
@@ -43,6 +43,11 @@ export interface Shell {
   readonly sent: Sent[];
   readonly streams: readonly HeldStream[];
   readonly user: UserEvent;
+}
+
+function levelOf(body: unknown): RunLevel {
+  const level = typeof body === "object" && body !== null ? Reflect.get(body, "level") : undefined;
+  return level === "fast" || level === "deep" ? level : "standard";
 }
 
 function wordsOf(body: unknown): string {
@@ -117,6 +122,7 @@ export function openShell({
       const made = changeRun({
         id,
         issues: ["DEMO-7", "DEMO-10"],
+        level: levelOf(body),
         line: "ask",
         words: wordsOf(body),
       });
