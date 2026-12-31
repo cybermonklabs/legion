@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []searchItemKey {
+func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []SearchItemKey {
 	t.Helper()
 	seedSearchItemsProject(t, database)
 	spec := seedSearchItemsIssue(t, database, 1, `Write "The Spec" for Dispatch/Legion/Envoy`)
@@ -23,30 +23,30 @@ func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Stor
 		values ('SRCH', 'plans-rollout-md', 'plans/rollout.md', 'doc', $1) returning id::text`, searchItemsBob)
 	seedSearchItemsVersion(t, database, plans, 1, "The rollout plan.")
 	drainSearchItems(t, database)
-	old := map[searchItemKey]string{
-		{kind: "issue", id: spec}:     `srch 1 write "the spec" for dispatch/legion/envoy`,
-		{kind: "document", id: plans}: "plans/rollout plans rollout md",
+	old := map[SearchItemKey]string{
+		{Kind: "issue", ID: spec}:     `srch 1 write "the spec" for dispatch/legion/envoy`,
+		{Kind: "document", ID: plans}: "plans/rollout plans rollout md",
 	}
-	keys := make([]searchItemKey, 0, len(old))
+	keys := make([]SearchItemKey, 0, len(old))
 	for key, name := range old {
-		execFixture(t, ctx, database, "the name the build before wrote for "+key.id,
-			`update search_items set name = $3 where kind = $1 and id = $2`, key.kind, key.id, name)
+		execFixture(t, ctx, database, "the name the build before wrote for "+key.ID,
+			`update search_items set name = $3 where kind = $1 and id = $2`, key.Kind, key.ID, name)
 		keys = append(keys, key)
 	}
 	return keys
 }
 
-func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) map[searchItemKey]bool {
+func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) map[SearchItemKey]bool {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select kind, item_id from search_items_queue`)
 	if err != nil {
 		t.Fatalf("read the queue: %v", err)
 	}
 	defer rows.Close()
-	queued := map[searchItemKey]bool{}
+	queued := map[SearchItemKey]bool{}
 	for rows.Next() {
-		var key searchItemKey
-		if err := rows.Scan(&key.kind, &key.id); err != nil {
+		var key SearchItemKey
+		if err := rows.Scan(&key.Kind, &key.ID); err != nil {
 			t.Fatalf("read a queue row: %v", err)
 		}
 		queued[key] = true
@@ -93,7 +93,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	stored, expected := storedSearchItems(t, database), expectedSearchItems(t, database)
 	for _, key := range slashed {
 		if stored[key][searchItemName] == expected[key][searchItemName] {
-			t.Fatalf("control: %s %s is stored as this build names it, %q, before the requeue", key.kind, key.id, stored[key][searchItemName])
+			t.Fatalf("control: %s %s is stored as this build names it, %q, before the requeue", key.Kind, key.ID, stored[key][searchItemName])
 		}
 	}
 
@@ -104,7 +104,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	inQueue := queuedSearchItemKeys(t, ctx, database)
 	for _, key := range slashed {
 		if !inQueue[key] {
-			t.Errorf("%s %s, named with a '/', is not queued", key.kind, key.id)
+			t.Errorf("%s %s, named with a '/', is not queued", key.Kind, key.ID)
 		}
 	}
 	if len(inQueue) != len(slashed) {
@@ -118,7 +118,7 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 		t.Errorf("the receipt names build %q (%v), want build-a", build, err)
 	}
 	execFixture(t, ctx, database, "a name with a '/' again", `update search_items set name = $3 where kind = $1 and id = $2`,
-		slashed[0].kind, slashed[0].id, "srch 1 a/b")
+		slashed[0].Kind, slashed[0].ID, "srch 1 a/b")
 	if queued, err := requeueSlashNamesIn(t, ctx, database, "build-b"); err != nil || queued != 0 {
 		t.Errorf("a second requeue queued %d rows (%v), want none", queued, err)
 	}

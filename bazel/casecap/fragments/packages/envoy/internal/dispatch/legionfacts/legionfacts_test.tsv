@@ -22,7 +22,6 @@
 ["TestAParentGainingLegionStandingMovesEveryIssueBeneathIt"]	300
 ["TestAParentLosingLegionStandingMovesEveryIssueBeneathItBack"]	300
 ["TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites"]	300
-["TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon"]	300
 ["TestAPassDrainsTheChangesItsWriteLeftPending"]	300
 ["TestAPassHoldsTheFreshnessRequirement"]	300
 ["TestAPassKeepsMainsOtherStatements"]	300

@@ -1133,8 +1133,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return 0, err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into check_state_serials (issue_key, serial) values ($1, $2)
-				on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
+				insert into check_state_serials (issue_key, serial, verification_serial) values ($1, $2, 0)
+				on conflict (issue_key) do update set serial = excluded.serial,
+					verification_serial = coalesce(check_state_serials.verification_serial, 0)`, issue, serial); err != nil {
 				return 0, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 			}
 			if err := commit(); err != nil {
