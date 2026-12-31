@@ -200,19 +200,19 @@ new file mode 100644
 diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/record-runtime.ts
 --- a/packages/pi-envoy/src/record-runtime.ts
 +++ b/packages/pi-envoy/src/record-runtime.ts
-@@ -25,2 +25,3 @@ import type {
+@@ -27,2 +27,3 @@ import type {
    RecordView,
 +  RowReference,
    Unavailable,
-@@ -40,2 +41,7 @@ import {
- import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
+@@ -46,2 +47,7 @@ import {
+ } from "./host-records";
 +import {
 +  type HostRecordsProofOperation,
 +  hostRecordsProof,
 +  provenRecords,
 +} from "./host-records-proof";
  import type { HeldReplayNotice } from "./missed-messages";
-@@ -95,2 +101,7 @@ export interface RecordRuntime {
+@@ -107,2 +113,7 @@ export interface RecordRuntime {
    takeBack(work: DeliveryWork<unknown>): boolean;
 +  reach(
 +    step: HostRecordsProofOperation,
@@ -220,12 +220,22 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
 +    row?: RowReference
 +  ): Promise<void>;
    shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
-@@ -120,3 +131,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
-   const { host, log } = options;
--  const records = createEntryRecords(host, options.manager);
-+  const records = provenRecords(createEntryRecords(host, options.manager));
+@@ -140,7 +151,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+   let release: (() => void) | undefined;
+-  const records = createEntryRecords(host, options.manager, {
+-    slice: options.slice ?? (() => new RecordLoopSlice()),
+-    yielded: () => release?.(),
+-    stopped: () => signal.aborted,
+-  });
++  const records = provenRecords(
++    createEntryRecords(host, options.manager, {
++      slice: options.slice ?? (() => new RecordLoopSlice()),
++      yielded: () => release?.(),
++      stopped: () => signal.aborted,
++    })
++  );
    const { binding, store } = records;
-@@ -205,2 +216,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -214,2 +227,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
  
 +  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
 +    await settled(
@@ -235,11 +245,11 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
 +  };
 +
    const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
-@@ -211,2 +229,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -220,2 +240,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
        if (listed.kind === "found") {
 +        await reach("after-confirmRow", identity, row.value);
          return { kind: "conversation", shown: true, effect: listed.value };
-@@ -288,2 +307,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -336,2 +357,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
      takeBack: (work) => coordinator.takeBack(work),
 +    reach,
      shown,

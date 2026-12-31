@@ -46,7 +46,6 @@ later_pin=$(pin_of legion-envoy-v9.9.3)
 git -C "$source" push -q "$origin" "$older_pin:refs/heads/keep/older" "$later_pin:refs/heads/keep/later"
 
 printf '#!/bin/sh\necho "gh was asked: $*" >&2\nexit 1\n' > "$work/bin/gh"
-printf '#!/bin/sh\ncat > /dev/null\n' > "$work/bin/leak-engine"
 cat > "$work/bin/origin-upload-pack" <<'UPLOAD'
 #!/bin/sh
 if [ -n "$(find "$TMPDIR" -type f -name key)" ]; then echo key; else echo no-key; fi >> "$ORIGIN_READS"
@@ -88,7 +87,7 @@ job() {
   git -C "$origin" update-ref refs/heads/main "$2"
   [ "$2" != "$later" ] || git -C "$origin" update-ref refs/tags/legion-envoy-v9.9.3 "$later"
   rc=0
-  out=$("${run[@]}" DEPLOY_KEY=fixture-key RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine" \
+  out=$("${run[@]}" DEPLOY_KEY=fixture-key \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$origin.insteadOf" GIT_CONFIG_VALUE_0=git@github.com:example/repo.git \
     "$script_dir/release-push.sh" push-pin legion-envoy-v9.9.2 2>&1) || rc=$?
   head=$(git -C "$origin" rev-parse -q --verify refs/heads/release-pin || echo none)

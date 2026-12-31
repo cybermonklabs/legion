@@ -113,7 +113,7 @@ func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
 				return ctx.Err()
 			}
 		}}
-		s := &supervision{runtime: rt, plan: plan{orphanSweep: time.Hour, release: mark}, log: quietLogger()}
+		s := &supervision{runtime: rt, supervisor: &supervisor{podRounds: make(chan struct{}, 1)}, plan: plan{orphanSweep: time.Hour, release: mark}, log: quietLogger()}
 		go func() {
 			defer close(stopped)
 			s.reconcileOrphans(ctx)
