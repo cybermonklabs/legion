@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -262,6 +265,66 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		waiting := childOf(apitest.DecodeAnswer[issue](t, []byte(body)), reads.waitingChild)
 		if waiting == nil || len(waiting.Blockers) != 1 || waiting.Blockers[0].Key != reads.belowHidden {
 			t.Errorf("GET %s answers an outsider the child %+v, want it with the blocker %s alone", target, waiting, reads.belowHidden)
+		}
+	}
+}
+
+func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const other = "SEALED"
+	apitest.RequireTaken(t, "file a second project", reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": other, "name": "A second hidden project"}), http.StatusCreated)
+	const sealedTitle = "Blocks from a second hidden project"
+	sealed := apitest.CreatedIssue(t, sealedTitle, reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": other, "title": sealedTitle, "parent": reads.Seen.Issue, "force": true})).Key
+	waiting := "/api/v2/issues/" + reads.waitingChild
+	apitest.RequireTaken(t, "the second project's issue blocks too", reads.Rig.AsPerson(t, http.MethodPatch, waiting,
+		map[string]any{"needs_add": []string{sealed}}), http.StatusOK)
+	apitest.AccessWrite(t, reads.Rig.Database, "make "+other+" private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, reads.Rig.Deps.Events, other, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	if own := reads.Rig.AsPerson(t, http.MethodGet, waiting, nil); !strings.Contains(own.Body.String(), sealed) {
+		t.Fatalf("the owner of %s does not read %s among the blockers: %.600s", other, sealed, own.Body)
+	}
+
+	caller := testserver.NewBrokerCaller(t)
+	daemon, agent := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightHidden), apitest.LiveNamedToken(caller.Jkt)
+	daemon.Person, agent.Person, agent.Projects = apitest.SightOutsider, apitest.SightOutsider, []string{apitest.SightHidden}
+	const daemonToken, agentToken = "the-daemon-of-the-hidden-project", "an-outsiders-agent-that-names-it"
+	reads.Rig.Broker.Says(daemonToken, daemon)
+	reads.Rig.Broker.Says(agentToken, agent)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, read := range []struct{ target, names string }{
+		{"/api/v1/issues", reads.HiddenChild},
+		{"/api/v1/issues?include=steps", reads.HiddenChild},
+		{"/api/v1/issues?project=" + apitest.SightHidden + "&limit=1&offset=1", apitest.SightHidden + "-"},
+		{"/api/v1/issues?project=" + apitest.SightSeen, reads.Hidden.Issue},
+		{"/api/v1/issues?advances=" + hiddenReadsPriority + "&limit=20", reads.Hidden.Issue},
+		{"/api/v1/issues?parent=" + reads.Seen.Issue, reads.HiddenChild},
+		{"/api/v1/issues?" + past, reads.HiddenChild},
+		{"/api/v1/issues?" + past + "&parent=" + reads.Seen.Issue, reads.HiddenChild},
+		{"/api/v1/issues/" + reads.waitingChild, reads.Hidden.Issue},
+		{"/api/v1/issues/" + reads.waitingChild + "?" + past, reads.Hidden.Issue},
+		{waiting, reads.Hidden.Issue},
+		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
+		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
+		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
+	} {
+		for _, reader := range []struct {
+			token string
+			sees  bool
+		}{{daemonToken, true}, {agentToken, false}} {
+			answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, read.target, reader.token, nil))
+			apitest.RequireTaken(t, "GET "+read.target+" with "+reader.token, answer, http.StatusOK)
+			body := answer.Body.String()
+			if strings.Contains(body, read.names) != reader.sees {
+				t.Errorf("GET %s names %s to %s: %t, want %t: %.600s", read.target, read.names, reader.token, !reader.sees, reader.sees, body)
+			}
+			if strings.Contains(body, other+"-") {
+				t.Errorf("GET %s names an issue of %s, which the token does not name, to %s: %.600s", read.target, other, reader.token, body)
+			}
 		}
 	}
 }

@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -222,11 +221,9 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 		if answer.Code != http.StatusOK {
 			t.Errorf("%s %s by the unlisted person's token: %d %s, want 200", write.method, write.path, answer.Code, strings.TrimSpace(answer.Body.String()))
 		}
-		linkedKeys := fmt.Sprintf(`"blocked_by":[%q],"needs":[%q]`, hidden.Issue, hidden.Issue)
-		rest := strings.ReplaceAll(answer.Body.String(), linkedKeys, "")
 		for _, word := range []string{hidden.Issue, child, title} {
-			if strings.Contains(rest, word) {
-				t.Errorf("%s %s by the unlisted person's token names %q of the private project: %s", write.method, write.path, word, strings.TrimSpace(rest))
+			if strings.Contains(answer.Body.String(), word) {
+				t.Errorf("%s %s by the unlisted person's token names %q of the private project: %s", write.method, write.path, word, strings.TrimSpace(answer.Body.String()))
 			}
 		}
 	}
@@ -381,6 +378,26 @@ func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testi
 			t.Errorf("%s by the daemon's token: %d %s, want %d", write.name, sent.Code, strings.TrimSpace(sent.Body.String()), write.status)
 		}
 	}
+}
+
+func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	parent := map[string]any{"parent": rig.Private.Issue}
+	asked := rig.Send(t, daemon, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+		"command": "dispatch_issue_update", "targets": map[string]any{"issue": rig.Public.Issue}, "policy": parent,
+	})
+	apitest.RequireTaken(t, "the daemon asks the check", asked, http.StatusOK)
+	step := apitest.OneStep(t, daemon, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
+	if step.Verdict != "at-call" || step.Reason != "TARGET_NOT_READABLE" {
+		t.Errorf("the check of a hidden parent by the daemon's token: %+v, want at-call TARGET_NOT_READABLE", step)
+	}
+	apitest.RequireTaken(t, "the daemon puts the public issue under the hidden parent",
+		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, parent), http.StatusOK)
 }
 
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {

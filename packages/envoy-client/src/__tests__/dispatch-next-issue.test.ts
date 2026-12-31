@@ -269,20 +269,17 @@ describe("dispatch next-issue through the real CLI", () => {
     expectRankRequest(issues.map((issue) => issue.key));
   });
 
-  test.each(["/api/v1/asks/open", LIST])(
-    "a refusal from %s stops the read",
-    async (path) => {
-      failures.set(path, {
-        status: 404,
-        body: { code: "NOT_FOUND", error: "The issue is not readable." },
-      });
-      const result = await run(["--project", "CORE"]);
-      expect(result.code).toBe(1);
-      expect(result.stdout).toContain("NOT_FOUND");
-      expect(result.stdout).toContain("The issue is not readable.");
-      expect(rankRequests()).toEqual([]);
-    }
-  );
+  test.each(["/api/v1/asks/open", LIST])("a refusal from %s stops the read", async (path) => {
+    failures.set(path, {
+      status: 404,
+      body: { code: "NOT_FOUND", error: "The issue is not readable." },
+    });
+    const result = await run(["--project", "CORE"]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("NOT_FOUND");
+    expect(result.stdout).toContain("The issue is not readable.");
+    expect(rankRequests()).toEqual([]);
+  });
 
   test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {
     status = 503;
