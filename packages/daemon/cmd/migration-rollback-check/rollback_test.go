@@ -523,6 +523,17 @@ func TestARecordWhoseFileTheCandidateLacksFailsTheCheck(t *testing.T) {
 	}
 }
 
+// TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsTheCheck runs check on a candidate that holds a
+// directory, not a file, at the recorded path: the check fails as it does when the path is absent.
+func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsTheCheck(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{recordedProbe + "/probe.sql": probeSQL})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have as a regular file"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the refusal %q", err, want)
+	}
+}
+
 // TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses runs check twice on one
 // candidate whose new migration has the recorded bytes. Neither previous commit has the migration,
 // as 41.28.0, 41.29.0 and 41.30.0 do not have the taskway migration. Against the commit the record
