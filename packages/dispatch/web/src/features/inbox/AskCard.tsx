@@ -122,6 +122,7 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,

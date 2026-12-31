@@ -35,7 +35,6 @@
 ["TestAProcessCreatesAStagedElementOnlyWhenTold"]	120
 ["TestAProcessDoesNotRegisterWhileItsAssetsAreGone"]	120
 ["TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild"]	120
-["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]	120
 ["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]	120
 ["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]	120
 ["TestAProcessThatExitsBeforeItIsHealthySaysWhy"]	120
@@ -76,7 +75,6 @@
 ["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120
 ["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120
 ["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120
-["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120

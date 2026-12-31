@@ -328,7 +328,7 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
-			if entry.Part == record.PartReturned && !entry.ReadyTaskWork {
+			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
 				returnsAhead[entry.Band]++
 			}
 		}
@@ -546,7 +546,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			continue
 		}
 		entry, known := listed[current.Issue]
-		if !known {
+		if ShowsUnrecorded(known, claimsByIssue[current.Issue]) {
 			unrecorded = append(unrecorded, current.Issue)
 			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
 			entry.observed = record.IssueObservation{Phase: api.Unrecorded}

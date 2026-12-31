@@ -165,3 +165,16 @@ func (state *State) restoreRuns(packed *packedRuns) {
 		}
 	}
 }
+
+// readBackRunMarks gives state the marks of its runs (RunsWhole, runsMissing) that restoreRuns
+// reads back from the record MarshalJSON writes of it, for a state that is not overflowed and holds
+// no suite's trim, as a write's is. A record whose runs are whole reads back with no mark of missing
+// runs, and one that carries that mark keeps it. Where the runs are not whole and the state has no
+// such mark, the record reads back with it only where MarshalJSON packed the runs, which the state
+// does not tell: it answers false there, and true otherwise.
+func (state *State) readBackRunMarks() bool {
+	if state.RunsWhole {
+		state.runsMissing = false
+	}
+	return state.RunsWhole || state.runsMissing
+}

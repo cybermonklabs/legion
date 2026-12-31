@@ -1203,6 +1203,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
+	summary, err := a.heldAtListedTodo(ctx, tx, *stored, summary)
+	if err != nil {
+		return err
+	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
@@ -1283,6 +1287,26 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return err
 	}
 	return a.engine.ReenterChild(ctx, tx, *refreshed, workflow.RecordedFact(*refreshed))
+}
+
+func (a *Admission) heldAtListedTodo(ctx context.Context, tx pgx.Tx, stored record.Issue, summary intake.DispatchIssue) (intake.DispatchIssue, error) {
+	if stored.StoppedBy == "" || summary.Status != "todo" || !stored.Behind(summary.Seq) {
+		return summary, nil
+	}
+	if stored.DispatchStatus == "todo" {
+		applied, err := a.store.DispatchIssueApplied(ctx, tx, stored.Key)
+		if err != nil {
+			return summary, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", stored.Key, err)
+		}
+		if applied < stored.LastDispatchSeq {
+			summary.Seq = stored.LastDispatchSeq
+			return summary, nil
+		}
+	}
+	if move := summary.StatusMoveSeq; move > stored.LastDispatchSeq && move < summary.Seq {
+		summary.Seq = move
+	}
+	return summary, nil
 }
 
 // stampMovePastQueuedClose records on the child's stored wait a move that is not the daemon's and
@@ -1368,6 +1392,11 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 	return true
 }
 
+// applyObservation applies one Dispatch event of a recorded issue. An event the record already
+// passed applies only as the listed resume of a stopped issue (workflow.DispatchResumeAtListedSeq).
+// Where that todo is older than the record, a listing recorded the root after it: the root runs again
+// on the todo's move, and keeps the newer title, parent, ancestry, rank, priority, resolution and
+// sequence the listing recorded.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
@@ -1380,6 +1409,10 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, PrioritySeq: observation.Seq,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+	}
+	if observation.Seq > 0 && observation.Seq < stored.LastDispatchSeq {
+		o.Title, o.Parent, o.Ancestry = stored.Title, intake.ParentKey(stored.Parent), stored.Ancestry
+		o.Rank, o.Priority, o.Resolved, o.Seq = stored.Rank, stored.Priority, stored.Resolved, stored.LastDispatchSeq
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status

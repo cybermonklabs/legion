@@ -378,7 +378,7 @@ func TestTheLastFormOfAnOverflowedRecordFitsForAnyHeadAKeyCanName(t *testing.T) 
 	st := State{Owner: name, Repo: name, Number: name, SHA: name, RepositoryID: long, RepositoryNodeID: long,
 		Checks: map[string]Check{"test": {CheckRunID: 1, URL: long}}, LastEventAt: math.MinInt64, Generation: math.MaxUint64,
 		EmittedCount: math.MaxUint64, SettledEmitted: true, Webhook: true, WebhookAt: math.MinInt64}
-	raw, err := encodeOverflowed(&st)
+	raw, err := encodeOverflowed(&st, maxRecordBytes)
 	if err != nil || len(raw) > maxOverflowedBytes || !st.Overflowed {
 		t.Fatalf("the last form has %d bytes (%v), overflowed %t, want it marked within %d bytes", len(raw), err, st.Overflowed, maxOverflowedBytes)
 	}
@@ -965,7 +965,7 @@ func TestARunListThatPackingCannotFitIsRefused(t *testing.T) {
 	for i := range 2600 {
 		st.Runs["test"] = append(st.Runs["test"], Check{CheckRunID: checkRunID(i + 1), URL: strings.Repeat("x", 1700), Status: "completed"})
 	}
-	if _, err := sealRecord("past the cap", &st, false, "", 0); !errors.Is(err, bus.ErrTooLarge) {
+	if _, err := sealRecord("past the cap", &st, false, "", 0, maxRecordBytes); !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("a run list past what a read unpacks answered %v, want a size refusal", err)
 	}
 

@@ -60,7 +60,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
 	run := newAcknowledgedEditsRun(t, 2)
 	run.sendWhileTheAgentWrites(t)
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
 	burst := run.sendUnansweredBurst(t)
 	roomAppendsWaitingOnTheLock(t, run.pair)
@@ -94,7 +94,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		var probed time.Time
 		if err := run.pair.database.Pool.QueryRow(reading, `
 			select coalesce(max(query_start), 'epoch') from pg_stat_activity
-			where datname = current_database() and application_name = 'dispatch-health'`).Scan(&probed); err != nil {
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-health'`).Scan(&probed); err != nil {
 			t.Fatalf("read when a process last probed Postgres: %v", err)
 		}
 		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
@@ -260,7 +260,7 @@ func killWithAnAppendHeld(t *testing.T) {
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
 	}
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
 	held := run.browser.send(t, run.ledger.marker(browserWriter))
 	waiting := roomAppendsWaitingOnTheLock(t, run.pair)
@@ -303,7 +303,7 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	ledger := newMarkerLedger()
 	browser := openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	other := pair.a.openEditorAs(t, "bob", artifactID, "Held edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
@@ -352,9 +352,9 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 
 // edit with no 1, the store holds no D, Q never received D, and A's room counters show the drop - a
 // room failure in the two failure rows, and in the two closed-issue rows a room close with no
-// notification of the issue's close applied, since the row closes the issue with that notification
-// off. In the two failure rows P then reconnects to the room loaded again and sends D again: D
-// reads 1 and is stored once.
+// notification of the issue's close applied, since the row closes the issue by SQL alone, which
+// sends no signal, while A's reread is off. In the two failure rows P then reconnects to the room
+// loaded again and sends D again: D reads 1 and is stored once.
 func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -480,7 +480,7 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	r := &droppedEditRoom{pair: pair, issue: issue, artifactID: artifactID, ledger: newMarkerLedger()}
 	r.browser = openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	r.other = pair.a.openEditorAs(t, "bob", artifactID, "Dropped edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	return r
 }
 
@@ -1144,24 +1144,12 @@ func awaitReceived(t *testing.T, editor *docstest.Peer, marker string) {
 	})
 }
 
-func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's owed settlement to commit", func() (string, bool) {
-		owed, err := trySettlementOwed(reading, pair.database, artifactID)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "owed", !owed
-	})
-}
-
 func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	t.Helper()
 	return testwait.Until(t, "a room append to wait on doc_updates' lock", func() ([]int32, bool) {
 		rows, err := pair.database.Pool.Query(context.Background(), `
 			select pid from pg_stat_activity
-			where datname = current_database() and application_name = 'dispatch-room-appends'
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-room-appends'
 				and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
 			order by pid`)
 		if err != nil {
@@ -1233,7 +1221,7 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 	if _, err := pair.database.Pool.Exec(ctx, fmt.Sprintf(`
 		create constraint trigger fail_document_update_commit after insert on doc_updates
 		deferrable initially deferred for each row
-		when (new.artifact_id = '%s' and current_setting('application_name') %s 'dispatch-room-appends')
+		when (new.artifact_id = '%s' and split_part(current_setting('application_name'), ' ', 1) %s 'dispatch-room-appends')
 		execute function fail_document_update_commit()
 	`, artifactID, writers)); err != nil {
 		t.Fatalf("create the commit-failing trigger: %v", err)
@@ -1251,27 +1239,10 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 
 func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Duration) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the issue's close: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
+	closed, err := pair.database.Pool.Exec(context.Background(),
+		`update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", key, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the issue's deferred triggers before restoring its notification: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn the issue-open notification on again: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the issue's close: %v", err)
 	}
 }
 

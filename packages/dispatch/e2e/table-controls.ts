@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+import type { SearchResultKind } from "../web/src/api/types";
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import {
@@ -24,6 +25,7 @@ import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import { assertPageFits } from "./unclipped";
@@ -153,6 +155,7 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
     "Lease handover",
   ];
   const keys: string[] = [];
+  const searched: [SearchResultKind, string][] = [];
   for (const [index, title] of titles.entries()) {
     const issue = await createIssue({ project: "CORE", title });
     await patchIssue(issue.key, {
@@ -166,15 +169,23 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
         "It moved to the weekend."
       );
     }
-    await createAsk(issue.key, { question: `${title}: what is the rule?` }, SURFACE_SESSION);
+    const ask = await createAsk(
+      issue.key,
+      { question: `${title}: what is the rule?` },
+      SURFACE_SESSION
+    );
+    if (title.toLowerCase().includes(SURFACE_SEARCH_TERM)) {
+      searched.push(["issue", issue.key], ["ask", ask.id]);
+    }
     keys.push(issue.key);
   }
   const issue = keys[0] ?? "";
   for (const name of ["plan.md", "notes.md", "budget.md"]) {
-    await createIssueArtifact(issue, {
+    const { artifact } = await createIssueArtifact(issue, {
       content: `# ${name}\n\nThe rollout note this file holds.\n`,
       name,
     });
+    searched.push(["document", artifact.id]);
   }
   await createProject({ key: "BOOKS", name: "Books" }).catch((cause: unknown) => {
     if (!String(cause).includes("PROJECT_EXISTS")) throw cause;
@@ -186,6 +197,7 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
   await patchIssue(loose.key, { status: "in_progress" });
   const parked = await createIssue({ project: "BOOKS", title: SURFACE_PARKED_WORK.title });
   await patchIssue(parked.key, { advances: [priority.id], status: "backlog" });
+  for (const [kind, id] of searched) await searchable(SURFACE_SEARCH_TERM, kind, id);
   return { issue, priority: priority.id, project: "CORE" };
 }
 
