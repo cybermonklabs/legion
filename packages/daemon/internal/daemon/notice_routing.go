@@ -202,7 +202,7 @@ func (r *outbox) childArchitectFailureHolds(ctx context.Context, tx pgx.Tx, chil
 	}
 	held := run.Claim
 	ownTreeFailure := held != nil && held.Tree == child.Key && held.State == supervise.StateFailed
-	if held == nil || held.Tree != child.Tree && !ownTreeFailure || held.Launch != failure.Launch ||
+	if held == nil || held.Tree != child.Tree || held.Launch != failure.Launch ||
 		held.StopHolds() || workflow.ActingStop(run, root) != 0 {
 		return errChildArchitectFailureEnded
 	}
