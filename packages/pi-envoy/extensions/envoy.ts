@@ -9075,9 +9075,8 @@ function installReconcile(
   ): Promise<void> => {
     const branch = branchOrWholeJournal(vars.activeSessionContext);
     const mayLeaveRole =
-      roleToLeave(host, branch, role) !== undefined ||
-      openNote(host, branch, holdsOwnRole()) !== undefined;
-    if (mayLeaveRole || host !== "") {
+      roleToLeave(host, branch, role) !== undefined;
+    if (mayLeaveRole) {
       await claimNotedRole(handle, host, role, options);
       return;
     }

@@ -4274,7 +4274,7 @@ function installRoleRecord(
 
   const endAskedRole = async (file: string): Promise<void> => {
     requestedRole = undefined
-    await readPersistedRole(file)
+    await removeRoleRecord(file)
   }
 
   const takeRole = async (role: string): Promise<void> => {
