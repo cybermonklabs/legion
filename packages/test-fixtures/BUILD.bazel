@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
@@ -46,6 +47,20 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+# INFRA-9347 plants for the re-run check (#16927). Never merge.
+sh_test(
+    name = "rerun_plant_flaky",
+    size = "small",
+    srcs = ["rerun-plant-flaky.sh"],
+    env_inherit = ["GITHUB_RUN_ATTEMPT"],
+)
+
+sh_test(
+    name = "rerun_plant_steady",
+    size = "small",
+    srcs = ["rerun-plant-steady.sh"],
 )
 
 all_files()
