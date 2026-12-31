@@ -47,12 +47,10 @@ func (m Migration) perBlock() float64 {
 
 // Record is one calibration. Set is the migration of the set as built, from its newest baseline.
 // Replay is the migration of every file of the set but the baselines, and Newest the part of Replay
-// that the newest files took, whose blocks can cost more time than those of the whole. Runner is the
-// class of the machines that ran the measurement, and Race whether the measured binary was built
-// with the race detector: a faster machine or build would raise the bound. Machines of one class can
-// have different processors, and the other work on a machine makes a measurement slower. Processor and
-// Load, the machine's load average before the measurement, tell a reader both, and no program compares
-// them.
+// that the newest files took, whose blocks can cost more time than those of the whole. Race is
+// whether the measured binary was built with the race detector: a build without it would raise the
+// bound. Runner, the class of the machine that ran the measurement, Processor and Load, its load
+// average before the measurement, tell a reader where it ran, and no program compares them.
 type Record struct {
 	Baseline  string    `json:"baseline"`
 	Commit    string    `json:"commit"`

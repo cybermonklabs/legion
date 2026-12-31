@@ -426,7 +426,6 @@ func TestACheckoutThatCannotBeReadIsRefused(t *testing.T) {
 				c.t.Fatal(err)
 			}
 		}, nil, []string{pinsPath + ": is a directory"}},
-		{"three records, and no workflow that names their machine", func(c *baselinedCheckout) { c.lose(workflowPath) }, []string{"--calibration", three}, []string{workflowPath, "no such file"}},
 		{"a calibrated cut, and no build file with the count of shards", func(c *baselinedCheckout) {
 			c.calibratedCut()
 			c.lose(storeBuildPath)
@@ -592,26 +591,6 @@ func TestEachCallOfGitThatFailsStopsTheRun(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestTheClassOfTheCalibrationsRunnerIsReadOnce(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, workflow, class, says string
-	}{
-		{"one class", nextWorkflow, nextRunner, ""},
-		{"two classes", strings.Replace(nextWorkflow, nextRunner, nextRunner+", faster-runner", 1), "", "2 runner classes"},
-		{"a text that is no workflow", "jobs: [", "", "yaml: "},
-	} {
-		file := filepath.Join(t.TempDir(), "calibration.workflow.yaml")
-		if err := os.WriteFile(file, []byte(row.workflow), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		class, err := runnerClass(file)
-		if class != row.class || (err == nil) != (row.says == "") || err != nil && !strings.Contains(err.Error(), row.says) {
-			t.Errorf("%s: the calibration runs on %q, %v; want %q and the cause %q", row.name, class, err, row.class, row.says)
-		}
-	}
 }
 
 func TestATextThatTheParserCannotReadIsComparedAsAWhole(t *testing.T) {

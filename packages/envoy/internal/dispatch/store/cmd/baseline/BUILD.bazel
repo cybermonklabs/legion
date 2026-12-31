@@ -46,7 +46,6 @@ go_library(
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_google_protobuf//proto",
     ],
 )

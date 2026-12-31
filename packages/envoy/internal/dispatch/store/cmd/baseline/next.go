@@ -19,7 +19,6 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
@@ -704,10 +703,6 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 	if err != nil {
 		return calibration.Record{}, fmt.Errorf("--calibration: %w", err)
 	}
-	class, err := runnerClass(c.path(workflowPath))
-	if err != nil {
-		return calibration.Record{}, err
-	}
 	var records []calibration.Record
 	jobs := map[string]bool{}
 	for _, entry := range entries {
@@ -720,8 +715,6 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 			return calibration.Record{}, fmt.Errorf("the record in %s measured the baseline %s, and the newest baseline of the checkout is %s", entry.Name(), record.Baseline, baseline)
 		case !record.Race:
 			return calibration.Record{}, fmt.Errorf("the record in %s measured a binary without the race detector, which takes less time than the store's tests do", entry.Name())
-		case record.Runner != class:
-			return calibration.Record{}, fmt.Errorf("the record in %s measured a runner of the class %s, and %s names %s", entry.Name(), record.Runner, workflowPath, class)
 		case len(records) > 0 && record.Commit != records[0].Commit:
 			return calibration.Record{}, fmt.Errorf("the records measured two commits, %s and %s: give the directory of one run", records[0].Commit, record.Commit)
 		}
@@ -732,7 +725,7 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 		return calibration.Record{}, fmt.Errorf("--calibration holds %d records of %d jobs, and a calibration is 3 records of 3 jobs: give the directory that `gh run download` filled", len(records), len(jobs))
 	}
 	for _, record := range records {
-		c.printf("cut: the 20 s figure is %d blocks in %s on %s, at a load average of %s\n", record.Figure(20), record.Job, record.Processor, record.Load)
+		c.printf("cut: the 20 s figure is %d blocks in %s on %s (%s), at a load average of %s\n", record.Figure(20), record.Job, record.Runner, record.Processor, record.Load)
 	}
 	return slices.MinFunc(records, func(a, b calibration.Record) int { return int(a.Figure(20) - b.Figure(20)) }), nil
 }
@@ -752,32 +745,6 @@ func (c *nextCut) commitsThatRecord(ctx context.Context, main *trunk, wanted fun
 		record, _ := calibration.Read([]byte(text))
 		return !wanted(record)
 	}), err
-}
-
-func runnerClass(workflow string) (string, error) {
-	text, err := os.ReadFile(workflow)
-	if err != nil {
-		return "", err
-	}
-	var read struct {
-		Jobs struct {
-			Calibrate struct {
-				Strategy struct {
-					Matrix struct {
-						Runner []string `yaml:"runner"`
-					} `yaml:"matrix"`
-				} `yaml:"strategy"`
-			} `yaml:"calibrate"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(text, &read); err != nil {
-		return "", fmt.Errorf("%s: %w", workflowPath, err)
-	}
-	classes := read.Jobs.Calibrate.Strategy.Matrix.Runner
-	if len(classes) != 1 {
-		return "", fmt.Errorf("the job calibrate of %s names %d runner classes, and a calibration is of one", workflowPath, len(classes))
-	}
-	return classes[0], nil
 }
 
 type changesInCovered struct {

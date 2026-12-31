@@ -3,9 +3,10 @@
 # It is the workflow of the cold migration's calibration (main.go's --calibrate, beside this file).
 # A scratch branch so named copies it to .github/workflows/cold-migration-calibration.yaml and
 # pushes; the push runs three jobs. Each runs calibration_run_test, race-built as store_test is, on
-# the build service that runs the store's tests in the job ci, and never on the runner itself: a
-# faster machine would raise the bound. Of the three runs, the one whose 20 s figure is the lowest
-# sets the bound (calibration.json, which baseline cut writes). The text stays here, outside
+# the build service while the repository holds its secret, else on the runner, as the job ci runs the
+# store's tests. A faster machine raises no bound, because each record is corrected to the machine of
+# the reference (calibration/calibration.go). Of the three runs, the one whose 20 s figure is the
+# lowest sets the bound (calibration.json, which baseline cut writes). The text stays here, outside
 # .github/, so the next cut repeats the calibration from it; the scratch branch and its copy never
 # merge. No route of ci.yaml runs on such a branch: its push trigger is the merge bot's branches
 # alone.
@@ -34,7 +35,6 @@ jobs:
       # Each run reports its own figures, whatever another's does.
       fail-fast: false
       matrix:
-        runner: [build-service]
         run: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,22 +67,21 @@ jobs:
       - name: Calibrate
         env:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
-          CLASS: ${{ matrix.runner }}
           JOB_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           signed_in=$(bash .github/scripts/build-service.sh sign-in)
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
-          if [[ -z $signed_in ]]; then
-            echo '::error::This job may not sign in to the build service, and a calibration on the runner itself would give too high a bound.'
-            exit 1
+          remote=() class=ubuntu-24.04
+          if [[ -n $signed_in ]]; then
+            mapfile -t remote <<< "$signed_in"
+            class=build-service
           fi
-          mapfile -t remote <<< "$signed_in"
           target=//packages/envoy/internal/dispatch/store/cmd/coldmigration:calibration_run_test
           status=0
           bazel test --config=ci "${remote[@]}" --nocache_test_results --test_output=all \
             '--remote_download_regex=.*testlogs/.*/test[.]outputs/.*' \
-            "--test_arg=-commit=$GITHUB_SHA" "--test_arg=-class=$CLASS" \
+            "--test_arg=-commit=$GITHUB_SHA" "--test_arg=-class=$class" \
             "--test_arg=-job=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$JOB_ID" \
             "$target" || status=$?
           kept="$RUNNER_TEMP/calibration"

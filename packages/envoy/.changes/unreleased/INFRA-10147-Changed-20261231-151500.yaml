@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The calibration of Dispatch's cold migration runs where `ci` runs the store's tests, and its figures no longer depend on how busy the machine was: each record is corrected by the time that its replay took for a block, so a quiet machine does not raise the bound. The three jobs of the workflow run `calibration_run_test` on the build service. Each record names the processor and the load average of its machine, and `baseline cut --calibration` prints both beside the 20 s figure of each record. It refuses a record of the old class `ubuntu-24.04`. The bound in force stays 1,382,000 blocks.
+  The calibration of Dispatch's cold migration no longer depends on the machine that runs it: each record is corrected by the time that its replay took for a block, so a fast or a quiet machine does not raise the bound. The three jobs of the workflow run `calibration_run_test` where `ci` runs the store's tests, on the build service or on the GitHub runner. Each record names the class, the processor and the load average of its machine, and `baseline cut --calibration` prints them beside the 20 s figure of each record. The bound in force stays 1,382,000 blocks.
 time: 2026-12-31T15:15:00Z
 custom:
   Issue: INFRA-10147

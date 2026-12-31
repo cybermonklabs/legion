@@ -135,8 +135,8 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), more))
 	c.hold(pinsPath, c.rightPins())
 	c.committed()
-	raceless, faster, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
-	raceless.Race, faster.Runner, otherCommit.Commit = false, "faster-runner", strings.Repeat("d", 40)
+	raceless, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
+	raceless.Race, otherCommit.Commit = false, strings.Repeat("d", 40)
 	for _, row := range []struct {
 		name    string
 		records []calibration.Record
@@ -148,7 +148,6 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"3 records of 1 jobs"}},
 		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
 		{"records of two commits", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), otherCommit}, []string{"two commits", otherCommit.Commit}},
-		{"another runner class", []calibration.Record{faster, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"faster-runner", nextRunner}},
 	} {
 		code, _, stderr := c.run("--calibration", recordsIn(t, row.records...))
 		if code != exitNoAnswer {
@@ -211,13 +210,13 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	lowest := recordOf(nextName, 2, 300_000)
-	lowest.Processor, lowest.Load = "Quiet CPU", "0.31"
+	lowest.Runner, lowest.Processor, lowest.Load = "quiet-runner", "Quiet CPU", "0.31"
 	lowest.Set.Time, lowest.Replay.Time, lowest.Newest.Time = lowest.Set.Time/2, lowest.Replay.Time/2, lowest.Newest.Time/2
 	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 400_000)))
 	if code != exitDone {
 		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
 	}
-	requireWords(t, stdout, "job/1 on "+nextProcessor+", at a load average of 59.84\n", "job/2 on Quiet CPU, at a load average of 0.31\n")
+	requireWords(t, stdout, "job/1 on "+nextRunner+" ("+nextProcessor+"), at a load average of 59.84\n", "job/2 on quiet-runner (Quiet CPU), at a load average of 0.31\n")
 	recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path)))
 	if err != nil {
 		t.Fatal(err)

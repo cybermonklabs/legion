@@ -194,14 +194,15 @@ It fails too while that calibration measured another baseline than the newest of
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration in three CI jobs, on the build service that runs the store's tests in `ci`, with the race detector on as in those tests (`calibration_run_test`); the job with the lowest 20 s figure counts.
+A calibration times the migration in three CI jobs, with the race detector on as in the store's tests (`calibration_run_test`); the job with the lowest 20 s figure counts.
+The jobs run where `ci` runs those tests: on the build service while the repository holds its secret, else on the GitHub runner.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
 Both T and c count for a machine as busy as that of the reference, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
 The reference is a replay on the busiest machine that a calibration met, at a load average of 112: 1,241,008 blocks in 26.65 s, on which the set as built took 10.35 s for 1,037,501 blocks (`reference` in `cmd/coldmigration/calibration/calibration.go`).
 A record's T and c are multiplied by the reference's time for a block divided by that of the record's own replay, and never by less than 1.
 The replay runs no baseline, so a new baseline does not change this factor; but it grows with each migration, so files whose blocks cost another time than those before them move the factor too.
 Measure the reference again after a change of the machines or of the tests' PostgreSQL that changes the time of a block, or when a race-built cold migration of the store's tests in `ci` takes longer than the reference's machine would for the same set.
-Each record names the processor and the load average before the measurement, for a reader: no program compares them.
+Each record names the class of its machine, the processor and the load average before the measurement, for a reader: no program compares them.
 A new baseline needs a new calibration, and so does a change of the machines, of the calibration's test or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
 A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
