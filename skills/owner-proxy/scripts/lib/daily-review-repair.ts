@@ -99,6 +99,8 @@ export async function repairDailyReviewAct(
     const confirmed = savedRepairReceipt(done?.repair);
     const notified = savedRepairReceipt(done?.notice);
     if (confirmed && notified) return { state: "confirmed", repair: confirmed, notice: notified };
+    const refusal = journal.find((row) => row.stage === "refused");
+    if (typeof refusal?.reason === "string") return { state: "refused", reason: refusal.reason };
     if (!(await authenticated(ctx, records)))
       throw new RepairRefused("The current review comment is not the owner's comment on this act");
     const checkpoint = journal.find((row) => row.stage === "repaired");

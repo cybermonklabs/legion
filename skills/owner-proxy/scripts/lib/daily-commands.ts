@@ -17,6 +17,7 @@ import {
   unfinishedDailyReviews,
   windowForDay,
 } from "./daily-schedule.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -413,6 +414,9 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
           (row.key !== undefined && row.key !== key)
         )
           continue;
+        if (row.state === "dispatch_refused" && typeof row.refusal_code === "string") {
+          throw new DispatchCreateRefused(row.refusal_code);
+        }
         if (row.state === "posting") attempts.set(row.session, Date.parse(row.at));
         else if (row.state === "post_refused") attempts.delete(row.session);
         else if (row.state === "post_committed") committed = true;
@@ -420,13 +424,17 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
       const senders = new Set(attempts.keys());
       const firstAttempt = Math.min(...attempts.values());
       const alreadyAttempted = attempts.has(session);
-      const recordPostingState = (state: "posting" | "post_refused" | "post_committed") =>
+      const recordPostingState = (
+        state: "posting" | "post_refused" | "post_committed" | "dispatch_refused",
+        refusalCode?: string
+      ) =>
         ledger.append(
           newEntry({
             ...common,
             state,
             destination,
             key,
+            ...(refusalCode && { refusal_code: refusalCode }),
             feedback_event_ids: saved.feedback_event_ids ?? [],
           }),
           { ifRunning: state === "posting" }
@@ -441,6 +449,9 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
         },
         async recordRefusal() {
           if (!alreadyAttempted) await recordPostingState("post_refused");
+        },
+        async recordNativeRefusal(code) {
+          await recordPostingState("dispatch_refused", code);
         },
         async recordCommitted() {
           await recordPostingState("post_committed");

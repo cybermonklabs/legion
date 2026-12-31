@@ -8,6 +8,7 @@ import {
 import type { ProxyConfig } from "./config.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { type ReviewComment, readReviewComments } from "./daily-review-comments.ts";
+import { DispatchCreateRefused, decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
 import { asObject, field } from "./json.ts";
 import { readDocumentText } from "./record-doc.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
@@ -94,16 +95,20 @@ async function create(
       result.dispatchRefusal?.reason ?? "Dispatch publication omitted by the wake limit"
     );
   }
-  const outcome = dispatchApiAnswer(result.code, result.stdout, result.stderr).body;
-  switch (field(outcome, "status")) {
+  const outcome = decodeDispatchCreateOutcome(result);
+  switch (outcome.status) {
     case "created":
     case "replayed":
       await journal.recordCommitted();
-      return field(outcome, "receipt");
+      return outcome.receipt;
     case "committed_no_receipt":
       await journal.recordCommitted();
       return;
+    case "refused":
+      await journal.recordRefusal(outcome.code, forgetUnsentAttempt ? sender : undefined);
+      throw new DispatchCreateRefused(outcome.code);
     case "in_flight":
+    case "uncertain":
       return;
   }
 }
@@ -276,6 +281,7 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
         beforePost(): Promise<void>;
         recordRefusal(): Promise<void>;
         recordCommitted(): Promise<void>;
+        recordNativeRefusal(code: string): Promise<void>;
       }
     ) {
       if (!issue) throw new Error("Daily report delivery requires report_to");
@@ -297,13 +303,16 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
             result.dispatchRefusal?.reason ?? "Dispatch publication omitted by the wake limit"
           );
         }
-        const outcome = dispatchApiAnswer(result.code, result.stdout, result.stderr).body;
-        const status = field(outcome, "status");
-        const id = field(field(outcome, "receipt"), "id");
-        if ((status === "created" || status === "replayed") && typeof id === "string") {
-          return { link: `${base}/comment/${id}` };
+        const outcome = decodeDispatchCreateOutcome(result);
+        if (outcome.status === "refused") {
+          await delivery.recordNativeRefusal(outcome.code);
+          throw new DispatchCreateRefused(outcome.code);
         }
-        if (status !== "committed_no_receipt" && status !== "created" && status !== "replayed")
+        if (outcome.status === "created" || outcome.status === "replayed") {
+          const id = field(outcome.receipt, "id");
+          if (typeof id === "string") return { link: `${base}/comment/${id}` };
+        }
+        if (outcome.status === "uncertain" || outcome.status === "in_flight")
           throw new Error(`Cannot confirm the report on ${issue}`);
         await delivery.recordCommitted();
       }

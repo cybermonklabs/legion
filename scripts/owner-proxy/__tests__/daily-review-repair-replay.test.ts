@@ -77,7 +77,12 @@ const correction: ProxyEntry = {
 };
 
 type Operation = "repair" | "notice";
-type Loss = "before apply" | "after apply" | "in flight" | "committed before readback";
+type Loss =
+  | "before apply"
+  | "after apply"
+  | "in flight"
+  | "committed before readback"
+  | "native refusal";
 type InvalidProof = "unreadable" | "mismatched" | "different token";
 type Scenario = {
   operation: Operation;
@@ -316,6 +321,9 @@ async function exercise({
         return new Response(null, { status: 409 });
       if (stage === operation && !faultRaised) {
         faultRaised = true;
+        if (loss === "native refusal") {
+          return Response.json({ code: "FORBIDDEN" }, { status: 403 });
+        }
         if (loss === "after apply") {
           apply(write);
           failRead = true;
@@ -410,6 +418,10 @@ if (typed && response.ok) {
   console.log(JSON.stringify({ status, receipt: await response.json() }));
   process.exit(0);
 }
+if (typed && response.status === 403 && (await response.clone().json().catch(() => null))?.code === 'FORBIDDEN') {
+  console.log(JSON.stringify({ status: 'refused', code: 'FORBIDDEN' }));
+  process.exit(1);
+}
 if (!response.ok) {
   console.error('dispatch: status: ' + response.status);
   process.exit(1);
@@ -484,6 +496,17 @@ credentials: {dispatch: FIXTURE_OWNER}
     if (unattested) {
       expect(writes).toEqual([]);
       expect(first.state).not.toBe("confirmed");
+      return;
+    }
+    if (loss === "native refusal") {
+      const replay = await run();
+      expect(writes.map((write) => write.operation)).toEqual(
+        operation === "repair" ? ["repair"] : ["repair", "notice"]
+      );
+      expect(first).toEqual({ state: "refused", reason: expect.stringContaining("FORBIDDEN") });
+      expect(replay).toEqual(first);
+      expect(notices).toEqual([]);
+      expect(repairs).toHaveLength(operation === "repair" ? 0 : 1);
       return;
     }
     expect(first.state).toBe("unknown");
@@ -694,6 +717,12 @@ test(
 test(
   "an artifact-backed notice uses a keyed POST scoped to its ask and document",
   () => exercise({ operation: "notice", loss: "before apply", artifact: true }),
+  30_000
+);
+
+test.each(["repair", "notice"] as const)(
+  "a typed Dispatch refusal stays terminal for the %s across retries",
+  (operation) => exercise({ operation, loss: "native refusal" }),
   30_000
 );
 

@@ -3,6 +3,7 @@ import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProxyConfig } from "./config.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { asObject } from "./json.ts";
 
 export interface DailyRunReport {
@@ -281,7 +282,11 @@ export function readDailyAskAttempts(identityPrefix: string, completedDays: Read
         if (!day || completedDays.has(day)) continue;
         const senders = attempts.get(day) ?? new Set<string>();
         if (row.type === "daily_ask_attempt") senders.add(row.sender);
-        else if (row.type === "daily_publication_unsent") senders.delete(row.sender);
+        else if (
+          row.type === "daily_publication_unsent" ||
+          row.type === "daily_publication_refused"
+        )
+          senders.delete(row.sender);
         else continue;
         attempts.set(day, senders);
       }
@@ -296,6 +301,7 @@ export interface DailyPublicationJournal {
   senders: ReadonlySet<string>;
   committed: boolean;
   recordAttempt(sender: string): Promise<(() => Promise<void>) | undefined>;
+  recordRefusal(code: string, sender?: string): Promise<void>;
   recordCommitted(): Promise<void>;
 }
 
@@ -310,6 +316,9 @@ export function withDailyPublicationDelivery<T>(
       let committed = false;
       for (const row of await readReportRows(file)) {
         if (row?.identity !== identity) continue;
+        if (row.type === "daily_publication_refused" && typeof row.code === "string") {
+          throw new DispatchCreateRefused(row.code);
+        }
         if (row.type === "daily_publication_committed") committed = true;
         if (
           (row.type !== "daily_ask_attempt" && row.type !== "daily_publication_unsent") ||
@@ -342,6 +351,9 @@ export function withDailyPublicationDelivery<T>(
             await append({ type: "daily_publication_unsent", sender });
             senders.delete(sender);
           };
+        },
+        async recordRefusal(code, sender) {
+          await append({ type: "daily_publication_refused", code, sender });
         },
         async recordCommitted() {
           if (committed) return;

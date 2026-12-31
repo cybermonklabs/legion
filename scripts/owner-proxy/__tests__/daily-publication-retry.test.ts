@@ -19,16 +19,18 @@ const client = new URL(
   "../../../skills/owner-proxy/scripts/lib/daily-review-dispatch.ts",
   import.meta.url
 ).pathname;
-const wakeLimit = new URL(
-  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
+const reportBudget = new URL(
+  "../../../skills/owner-proxy/scripts/lib/report-post-budget.ts",
   import.meta.url
 ).pathname;
+const fixtureTime = Date.parse("2026-11-06T12:01:00Z");
 
 type Interruption =
   | "503 before any write"
   | "write accepted but response lost"
   | "first request in flight"
-  | "committed without a receipt";
+  | "committed without a receipt"
+  | "native refusal";
 
 const operations = {
   "daily review ask": {
@@ -119,6 +121,9 @@ async function fixture(operation: Operation, interruption: Interruption) {
       attempts.push(attempted);
       if (attempts.length === 1) {
         if (interruption === "503 before any write") return unavailable();
+        if (interruption === "native refusal") {
+          return Response.json({ code: "FORBIDDEN" }, { status: 403 });
+        }
         if (interruption === "committed without a receipt") {
           write(attempted);
           return Response.json({ code: "KEY_COMMITTED_NO_RECEIPT" }, { status: 409 });
@@ -179,6 +184,10 @@ if (args.includes('--keyed-outcome')) {
     console.log(JSON.stringify({status}));
     process.exit(0);
   }
+  if (code === 'FORBIDDEN') {
+    console.log(JSON.stringify({status:'refused',code}));
+    process.exit(1);
+  }
 }
 if (answer.ok || text.startsWith('ARTIFACT_NOT_FOUND:')) console.log(text);
 else console.error('dispatch: status: ' + answer.status);
@@ -189,17 +198,17 @@ process.exitCode = answer.ok ? 0 : 1;
   await writeFile(
     entry,
     `import { dailyReviewDispatch } from ${JSON.stringify(client)};
-import { sendWakeReportPost, withWakeReportLimit } from ${JSON.stringify(wakeLimit)};
-const delivery = dailyReviewDispatch({report_to:${JSON.stringify(`dispatch://${issue}`)},owner:{email:${JSON.stringify(recipient)}}}, process.env.OMP_SESSION_ID, []);
+import { claimReportPost } from ${JSON.stringify(reportBudget)};
+Date.now = () => Number(process.env.OWNER_PROXY_FIXTURE_TIME);
+const delivery = dailyReviewDispatch({report_to:${JSON.stringify(`dispatch://${issue}`)},owner:{email:${JSON.stringify(recipient)}}}, process.env.OMP_SESSION_ID);
 const publish = () => ${source};
-const noop = async () => {};
 try {
-  const result = process.env.OWNER_PROXY_FIXTURE_OMIT === '1'
-    ? await withWakeReportLimit(async () => {
-        for (let i = 0; i < 3; i++) await sendWakeReportPost(noop, noop);
-        return publish();
-      })
-    : await publish();
+  if (process.env.OWNER_PROXY_FIXTURE_OMIT === '1') {
+    for (let i = 0; i < 3; i++) {
+      await claimReportPost({destination:${JSON.stringify(`dispatch://${issue}`)}});
+    }
+  }
+  const result = await publish();
   console.log(JSON.stringify(result));
 }
 catch (error) { console.log(JSON.stringify({error:error.message})); }
@@ -219,7 +228,7 @@ catch (error) { console.log(JSON.stringify({error:error.message})); }
       write(pending);
       pending = undefined;
     },
-    async publish(publisher = session, omit = false) {
+    async publish(publisher = session, omit = false, at = fixtureTime) {
       const child = Bun.spawn([process.execPath, entry], {
         env: {
           ...process.env,
@@ -228,6 +237,7 @@ catch (error) { console.log(JSON.stringify({error:error.message})); }
           XDG_STATE_HOME: directory,
           OMP_SESSION_ID: publisher,
           OWNER_PROXY_FIXTURE_OMIT: omit ? "1" : undefined,
+          OWNER_PROXY_FIXTURE_TIME: String(at),
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -311,6 +321,24 @@ test.each(Object.keys(operations) as Operation[])(
   120_000
 );
 
+test.each(Object.keys(operations) as Operation[])(
+  "%s keeps a typed native refusal terminal across publishers",
+  async (operation) => {
+    const f = await fixture(operation, "native refusal");
+    try {
+      const first = await f.publish();
+      const restarted = await f.publish("replacement-publisher", false, fixtureTime + 300_000);
+      expect(f.attempts).toHaveLength(1);
+      expect(f.attempts[0]?.key).toBeTruthy();
+      expect(f.rows).toHaveLength(0);
+      expect(first).toEqual({ error: expect.stringContaining("FORBIDDEN") });
+      expect(restarted).toEqual(first);
+    } finally {
+      await f.close();
+    }
+  }
+);
+
 test.each([false, true])(
   "a pre-send omission keeps only earlier ambiguous senders (%p)",
   async (earlierAttempt) => {
@@ -330,7 +358,7 @@ test.each([false, true])(
         question: `Read the isolated review.\n\n<!-- owner-proxy:daily-review-${day} -->`,
         asked_of: recipient,
       });
-      const result = await f.publish("replacement-publisher");
+      const result = await f.publish("replacement-publisher", false, fixtureTime + 300_000);
       if (earlierAttempt) {
         expect(result).toEqual({ id: "source-ask", link: `dispatch://${issue}/ask/source-ask` });
       } else {

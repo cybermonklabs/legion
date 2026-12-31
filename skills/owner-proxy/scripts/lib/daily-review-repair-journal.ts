@@ -42,15 +42,30 @@ export function repairWriteCommitted(records: readonly ProxyEntry[], attempt: Pr
   );
 }
 
-export async function recordRepairCommit(ledger: Ledger, attempt: ProxyEntry) {
+export function repairWriteRefusal(records: readonly ProxyEntry[], attempt: ProxyEntry) {
+  const row = records.find(
+    (entry) =>
+      entry.type === journalType &&
+      entry.stage === "refused" &&
+      entry.attempt_id === attempt.id &&
+      entry.session === attempt.session
+  );
+  if (typeof row?.reason === "string") return row.reason;
+}
+
+export async function recordRepairOutcome(
+  ledger: Ledger,
+  attempt: ProxyEntry,
+  outcome: { stage: "committed" } | { stage: "refused"; reason: string }
+) {
   const { id, at: _at, write_request: _writeRequest, ...fields } = attempt;
-  const commit = newEntry({ ...fields, stage: "committed", attempt_id: id });
+  const entry = newEntry({ ...fields, ...outcome, attempt_id: id });
   for (let retry = 0; retry < 5; retry++) {
     const records = await ledger.readDays();
-    if (repairWriteCommitted(records, attempt)) return;
+    if (repairWriteCommitted(records, attempt) || repairWriteRefusal(records, attempt)) return;
     const latest = records.findLast((row) => row.type !== "cover_act" && sameItem(row, attempt));
     try {
-      await ledger.append(commit, { ifLatest: latest?.id ?? null });
+      await ledger.append(entry, { ifLatest: latest?.id ?? null });
       return;
     } catch (error) {
       if (!(error instanceof LedgerConflictError) || retry === 4) throw error;

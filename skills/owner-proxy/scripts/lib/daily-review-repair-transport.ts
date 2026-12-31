@@ -8,10 +8,12 @@ import {
   type ReviewRepairRequest,
 } from "./daily-review-repair-contract.ts";
 import {
-  recordRepairCommit,
+  recordRepairOutcome,
   repairWriteCommitted,
+  repairWriteRefusal,
   replayRepairWrite,
 } from "./daily-review-repair-journal.ts";
+import { decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject, stringField } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -35,33 +37,25 @@ async function dispatchRepairPost(
   if (result.dispatchRefusal) throw new RepairRefused(result.dispatchRefusal.reason);
   if (result.dispatchPostOmitted)
     throw new Error("Dispatch repair write omitted by the wake limit");
-  let answer: Record<string, unknown> | null;
-  try {
-    answer = asObject(JSON.parse(result.stdout));
-  } catch {
-    throw new Error("Dispatch repair write has no proven outcome");
-  }
-  const status = answer?.status;
-  if (result.code === 0) {
-    if (status === "in_flight") return null;
-    const receipt = answer?.receipt;
-    if (
-      status === "committed_no_receipt" ||
-      ((status === "created" || status === "replayed") && receipt !== undefined)
-    ) {
-      await recordRepairCommit(ledger, attempt);
-      return status === "committed_no_receipt" ? null : receipt;
+  const outcome = decodeDispatchCreateOutcome(result);
+  switch (outcome.status) {
+    case "created":
+    case "replayed":
+      await recordRepairOutcome(ledger, attempt, { stage: "committed" });
+      return outcome.receipt;
+    case "committed_no_receipt":
+      await recordRepairOutcome(ledger, attempt, { stage: "committed" });
+      return null;
+    case "refused": {
+      const reason = `Dispatch refused the repair write (${outcome.code})`;
+      await recordRepairOutcome(ledger, attempt, { stage: "refused", reason });
+      throw new RepairRefused(reason);
     }
+    case "in_flight":
+      return null;
+    case "uncertain":
+      throw new Error("Dispatch repair write has no proven outcome");
   }
-  const code = answer?.code;
-  if (
-    result.code === 1 &&
-    status === "refused" &&
-    typeof code === "string" &&
-    /^[A-Z0-9_]+$/.test(code)
-  )
-    throw new RepairRefused(`Dispatch refused the repair write (${code})`);
-  throw new Error("Dispatch repair write has no proven outcome");
 }
 
 export function dailyReviewRepairDelivery(
@@ -84,15 +78,16 @@ export function dailyReviewRepairDelivery(
         const repo = /^\/repos\/([\w.-]+\/[\w.-]+)\//.exec(input.path)?.[1];
         const secret = credentialFor(config, input.source, "write", repo?.split("/")[0]);
         const history = await ledger.readDays();
-        const boundSession =
+        const attempt =
           input.source === "dispatch"
             ? history.find(
                 (row) =>
                   row.type === "review_repair_attempt" &&
                   row.stage === "repair" &&
                   row.id === input.key
-              )?.session
-            : session;
+              )
+            : undefined;
+        const boundSession = input.source === "dispatch" ? attempt?.session : session;
         const start = history.findLast((row) => row.type === "start");
         const status = history.findLast(
           (row) =>
@@ -124,8 +119,11 @@ export function dailyReviewRepairDelivery(
             stdin: JSON.stringify({ ...input, session: boundSession, configPath: config.path }),
           }
         );
-        if (result.code !== 0)
+        if (result.code !== 0) {
+          const refusal = attempt && repairWriteRefusal(await ledger.readDays(), attempt);
+          if (refusal) throw new RepairRefused(refusal);
           throw new Error(`Broker repair write has no response (exit ${result.code ?? "timeout"})`);
+        }
         return JSON.parse(result.stdout);
       }
       if (input.source === "dispatch") {
@@ -145,6 +143,8 @@ export function dailyReviewRepairDelivery(
             stopIsCurrent(records)
           )
             throw new Error("No bound Dispatch notice attempt for this write");
+          const refusal = repairWriteRefusal(records, attempt);
+          if (refusal) throw new RepairRefused(refusal);
           if (repairWriteCommitted(records, attempt)) return null;
           const env = {
             ...process.env,
@@ -246,6 +246,8 @@ async function withOwnerCredential(
   if (input.source === "dispatch") {
     if (input.method !== undefined && input.method !== "POST")
       throw new RepairRefused("A Dispatch owner repair must use its keyed POST");
+    const refusal = repairWriteRefusal(fresh, attempt);
+    if (refusal) throw new RepairRefused(refusal);
     if (repairWriteCommitted(fresh, attempt)) return null;
     const env: NodeJS.ProcessEnv = {
       ...process.env,

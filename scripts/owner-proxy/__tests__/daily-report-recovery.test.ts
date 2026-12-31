@@ -189,6 +189,12 @@ if ((command === 'artifact' && flag('--issue') === 'TEST-7') ||
       if (!key || !args.includes('--keyed-outcome')) process.exit(5);
       state.reportWrites ??= [];
       state.reportWrites.push({ key, body: input.body, session: process.env.OMP_SESSION_ID });
+      if (state.refuseNextReport) {
+        delete state.refuseNextReport;
+        save();
+        console.log(JSON.stringify({ status: 'refused', code: 'FORBIDDEN' }));
+        process.exit(1);
+      }
       const previous = state.reportReceipts?.[key];
       if (previous) {
         save();
@@ -826,6 +832,24 @@ test.each([false, true])(
     }, "12:00Z"),
   30_000
 );
+
+test("a typed refusal of the daily report prevents a replacement publisher from resending", () =>
+  withDailyFixture(async (f) => {
+    await roundSixStart(f.ledger);
+    await writeFile(
+      f.statePath,
+      JSON.stringify({ asks: [], comments: [], refuseNextReport: true })
+    );
+    const first = await f.invoke("report", roundSixReviewTime);
+    const retry = await f.invoke("report", `${roundSixDay}T12:06:00Z`, {
+      publisher: "00000000-0000-0000-0000-000000000002",
+    });
+    const { comments, reportWrites } = JSON.parse(await readFile(f.statePath, "utf8"));
+    expect(reportWrites).toHaveLength(1);
+    expect(comments).toEqual([]);
+    expect(first).toMatchObject({ code: 1, json: { error: expect.stringContaining("FORBIDDEN") } });
+    expect(retry).toMatchObject({ code: 1, json: first.json });
+  }, "12:00Z"));
 
 test(
   "round 6 wake schedules missing reports from the recorded start across midnight",
