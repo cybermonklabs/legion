@@ -1238,36 +1238,14 @@ const failureNotice = (timestamp: number): AgentStreamEvent => ({
   timestamp,
 });
 
-const LONG_ERROR = "e".repeat(12_000);
-
-for (const restarted of [false, true]) {
-  test.each([
-    ["on the first screen", LONG_ERROR, 0, 0, [["a1", "a2"]]],
-    ["on an earlier page", LONG_ERROR, 32, 0, [["a1", "a2"]]],
-    [
-      "that a first screen full of model names has no room for",
-      "502 Bad Gateway",
-      0,
-      100,
-      [["e:failed:2"], ["a1", "a2"]],
-    ],
-  ] as const)(
-    `a failed reply too large to share one answer with its notice takes no extra press %s (after a restart: ${restarted})`,
-    async (_name, error, later, models, expected) => {
-      const parts = Array.from({ length: 32 }, () => ({
-        text: "x".repeat(partChars),
-        type: "text" as const,
-      }));
-      const reply = {
-        ...assistant(2, ""),
-        content: [...parts, { text: "x".repeat(8_800), type: "text" as const }],
-      };
-      const rows: (AssistantMessage | AgentStreamEvent)[] = [
-        assistant(1, "earlier"),
-        reply,
-        { ...failureNotice(2), content: error },
-        ...Array.from({ length: later }, (_, index) => assistant(index + 3, "x".repeat(partChars))),
-      ];
+test.each([false, true])(
+  "a failed reply comes in the same answer as it would without its notice, which stands beside it or is left out for lack of room (after a restart: %s)",
+  async (restarted) => {
+    const notice = "e:failed:2";
+    const answers = async (
+      rows: readonly (AssistantMessage | AgentStreamEvent)[],
+      models: number
+    ) => {
       const stream = publisher();
       stream.attachHistory(SESSION, { read: () => materializedHistory(rows) });
       stream.noteViewer();
@@ -1281,18 +1259,78 @@ for (const restarted of [false, true]) {
         });
       }
       const replay = stream.replay(SESSION);
-      const answers = [ids(replay.frames)];
+      const read = [replay.frames];
       let cursor = replay.earlier;
       while (typeof cursor === "string") {
         const page = await older(stream, cursor);
-        answers.push(ids(page.frames));
+        read.push(page.frames);
         cursor = page.earlier;
       }
-      if (later > 0) expect(answers.shift()).toHaveLength(later);
-      expect(answers).toEqual(expected.map((answer) => [...answer]));
+      return read;
+    };
+    const sized = (bytes: number) => ({
+      ...assistant(2, ""),
+      content: Array.from({ length: Math.ceil(bytes / partChars) }, (_, index) => ({
+        text: "x".repeat(Math.min(partChars, bytes - index * partChars)),
+        type: "text" as const,
+      })),
+    });
+    const seen = { alone: 0, beside: 0, leftOut: 0 };
+    for (const bytes of [4, 260_000, 490_000, 504_000, 510_000, 518_000, 522_000]) {
+      for (const error of [14, 2_000, 12_000]) {
+        for (const [later, words] of [
+          [0, 0],
+          [1, 4],
+          [1, 8_000],
+          [1, 16_000],
+          [3, 6_000],
+          [32, 16_000],
+          [33, 15_800],
+          [historyMessages - 2, 4],
+          [historyMessages - 1, 4],
+          [historyMessages, 4],
+          [historyMessages * 2 - 1, 4],
+        ] as const) {
+          for (const models of [0, 100]) {
+            const before = [assistant(1, "earlier"), sized(bytes)];
+            const after = Array.from({ length: later }, (_, index) =>
+              assistant(index + 3, "y".repeat(words))
+            );
+            const failure = { ...failureNotice(2), content: "e".repeat(error) };
+            const plain = (await answers([...before, ...after], models)).map(ids);
+            const read = await answers([...before, failure, ...after], models);
+            const pages = read.map(ids);
+            const name = JSON.stringify({ bytes, error, later, models, words });
+            const at = pages.findIndex((page) => page.includes("a2"));
+            expect([name, at]).toEqual([name, plain.findIndex((page) => page.includes("a2"))]);
+            expect([name, pages.slice(1).filter((page) => page.length === 0)]).toEqual([name, []]);
+            expect([
+              name,
+              pages
+                .toReversed()
+                .flat()
+                .filter((id) => id !== notice),
+            ]).toEqual([name, plain.toReversed().flat()]);
+            const page = pages[at] ?? [];
+            if (page.includes(notice)) {
+              expect([name, page[page.indexOf(notice) - 1]]).toEqual([name, "a2"]);
+              seen.beside += 1;
+            } else if (pages.flat().includes(notice)) {
+              expect([name, pages[0], plain[0]]).toEqual([name, [notice], []]);
+              seen.alone += 1;
+            } else {
+              const full =
+                page.length === historyMessages || wireBytes(read[at]) + error + 100 > historyBytes;
+              expect([name, full]).toEqual([name, true]);
+              seen.leftOut += 1;
+            }
+          }
+        }
+      }
     }
-  );
-}
+    expect(Math.min(seen.alone, seen.beside, seen.leftOut)).toBeGreaterThan(0);
+  }
+);
 
 for (const [limit, later, lastFailure, words] of [
   ["the byte limit", 60, 60, 16_000],
@@ -1325,10 +1363,13 @@ for (const [limit, later, lastFailure, words] of [
           cursor = page.earlier;
         }
         const notice = `e:failed:${failedAt}`;
-        const holding = pages.find((page) => page.includes(notice)) ?? [];
-        expect(holding[holding.indexOf(notice) - 1]).toBe(`a${failedAt}`);
-        expect(pages.reverse().flat()).toHaveLength(transcript.length);
-        if (pages.some((page) => page.at(-1) === notice)) cuts += 1;
+        const holding = pages.find((page) => page.includes(`a${failedAt}`)) ?? [];
+        const beside = holding[holding.indexOf(`a${failedAt}`) + 1] === notice;
+        const shown = pages.reverse().flat();
+        expect(shown.includes(notice)).toBe(beside);
+        expect(shown).toHaveLength(transcript.length - (beside ? 0 : 1));
+        if (!beside) expect(holding).toHaveLength(historyMessages);
+        if (!beside || holding.at(-1) === notice) cuts += 1;
       }
     }
     expect(cuts).toBeGreaterThan(0);
