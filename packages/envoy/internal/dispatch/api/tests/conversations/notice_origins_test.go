@@ -62,15 +62,19 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 			} {
 				apitest.SeedExec(t, database, "place an agent in the other project", statement)
 			}
+			token := "agent-token"
 			if test.ownPrivate {
-				apitest.SeedExec(t, database, "make the project of the posts private", `update projects set visibility = 'private' where key = 'OPEN'`)
+				minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+					map[string]any{"name": "a token for OPEN", "projects": []string{"OPEN"}}, "alice")
+				token = apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint a token for OPEN", minted, http.StatusCreated)).Token
+				apitest.SeedExec(t, database, "make the project of the posts private", `update projects set visibility = 'private', owner = 'alice' where key = 'OPEN'`)
 			}
 			post := func(author, path string, body map[string]any) string {
 				t.Helper()
 				body["actor"] = map[string]any{"kind": "session", "id": author, "origin": map[string]any{
 					"session_title": "title of " + author, "cwd": "/folder/" + author, "machine": "machine-" + author,
 				}}
-				response := apitest.BearerRequest(t, handler, http.MethodPost, issue+path, body)
+				response := apitest.AgentRequest(t, handler, http.MethodPost, issue+path, body, token)
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s posts to %s: status=%d body=%s", author, path, response.Code, response.Body.String())
 				}
