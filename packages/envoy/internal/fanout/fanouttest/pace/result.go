@@ -52,8 +52,6 @@ const ControlMedian = 31600 * time.Microsecond
 type Result struct {
 	Args            []string               `json:"args"`
 	Commit          string                 `json:"commit,omitempty"`
-	Fault           string                 `json:"fault,omitempty"`
-	Excluded        []Excluded             `json:"excluded"`
 	Arrangement     fanouttest.Arrangement `json:"arrangement"`
 	QuietOpen       int                    `json:"quiet_open"`
 	Repeated        bool                   `json:"repeated"`
@@ -88,12 +86,6 @@ type Result struct {
 type DiskWrites struct {
 	PerSecond int    `json:"per_second"`
 	Name      string `json:"name"`
-}
-
-// Excluded is a patch a measured run applies to its scratch commit, with the reason it does.
-type Excluded struct {
-	Patch  string `json:"patch"`
-	Reason string `json:"reason"`
 }
 
 // PlaceCores are the cores that one process's container and its machine took on average.
@@ -209,8 +201,8 @@ func (r *Result) measured() bool { return r.Arrangement.Name != fanouttest.Smoke
 // messages late.
 const HotShare = 0.8
 
-// Settle sets r's failures, its outcome and what it must show, and is nil where it shows that: a pass,
-// for a fault's measured run a miss, and for a control run ControlShown.
+// Settle sets r's failures, its outcome and what it must show, and is nil where it shows that: a pass, and
+// for a control run ControlShown.
 //
 // A record that lacks a setting of the servers, the replica's bound or a process's cores gives no
 // result whatever else it shows, since the run then measured something else. A miss goes before every other
@@ -283,9 +275,6 @@ func (r *Result) Settle(processes []string) error {
 		return errors.New(strings.Join(slices.Concat([]string{"a short play is no trial and no run, and never a pass"}, r.NoResult, r.Failures), "\n"))
 	}
 	r.Expected = Passed
-	if r.Fault != "" && r.measured() {
-		r.Expected = Missed
-	}
 	if r.Outcome == r.Expected {
 		return nil
 	}
@@ -293,7 +282,7 @@ func (r *Result) Settle(processes []string) error {
 	if r.Outcome == OnceMore {
 		reasons = append(reasons, r.Again)
 	}
-	return fmt.Errorf("%s, want a %s under fault %q: %s", r.Outcome, r.Expected, r.Fault, strings.Join(reasons, "\n"))
+	return fmt.Errorf("%s, want a %s: %s", r.Outcome, r.Expected, strings.Join(reasons, "\n"))
 }
 
 func (r *Result) settleControl() error {
@@ -363,6 +352,11 @@ func (r *Result) shownNothing() []string {
 	}
 	if sent := j.Sent.Copies * int64(r.Arrangement.Sets); toItsEnd && r.minutes() > 0 && sent < j.Messages {
 		none("the record lacks when the loader sent %d of the window's %d messages", j.Messages-sent, j.Messages)
+	}
+	for _, s := range r.Run.Slices {
+		if r.Arrangement.Bars == fanouttest.BurstBars && s.Done && len(s.Reads) == 0 {
+			none("the record lacks when slice %d had the window's messages", s.Slice)
+		}
 	}
 	if r.Signal != nil && r.Run.Seconds == 0 {
 		none("the replica left no record of what it read")
@@ -438,40 +432,6 @@ func (r *Result) room() (hot *fanouttest.MinuteUse, had bool) {
 	return nil, whole && len(minutes) > 0
 }
 
-// Applied reports whether the tree that read reads holds patch: each line the patch adds is a line
-// of the file it adds it to, read by its path from the repository's root.
-func Applied(patch []byte, read func(path string) ([]byte, error)) (bool, error) {
-	added := map[string][]string{}
-	var order []string
-	file := ""
-	for line := range strings.Lines(string(patch)) {
-		line = strings.TrimSuffix(line, "\n")
-		switch {
-		case strings.HasPrefix(line, "+++ "):
-			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
-			order = append(order, file)
-		case strings.HasPrefix(line, "+") && file != "":
-			added[file] = append(added[file], line[1:])
-		}
-	}
-	if len(added) == 0 {
-		return false, errors.New("the patch adds no line")
-	}
-	for _, path := range order {
-		data, err := read(path)
-		if err != nil {
-			return false, fmt.Errorf("read %s, which the patch changes: %w", path, err)
-		}
-		lines := strings.Split(string(data), "\n")
-		for _, want := range added[path] {
-			if !slices.Contains(lines, want) {
-				return false, nil
-			}
-		}
-	}
-	return true, nil
-}
-
 func busiest(minutes []fanouttest.MinuteUse) *fanouttest.MinuteUse {
 	var most *fanouttest.MinuteUse
 	for i := range minutes {
@@ -487,10 +447,6 @@ func busiest(minutes []fanouttest.MinuteUse) *fanouttest.MinuteUse {
 func Summarize(r Result) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	fault := "none"
-	if r.Fault != "" {
-		fault = r.Fault
-	}
 	a, j := r.Arrangement, r.Judged
 	if clocks := r.Servers.clocksLine(); clocks != "" {
 		line("%s", clocks)
@@ -498,7 +454,7 @@ func Summarize(r Result) string {
 	if a.Short {
 		line("SHORT PLAY of %s: NO TRIAL AND NO RUN. It judges nothing and never passes. It shows only that a run with these arguments starts, and that its record can be read.", a.Span)
 	}
-	line("pace %s (expected: %s): %s, %d sets, quiet copies judged %v, fault %s, %s to %s of the day", strings.ToUpper(r.Outcome), r.Expected, a.Name, a.Sets, a.JudgeQuiet, fault, r.From.Format(time.RFC3339), r.End.Format(time.RFC3339))
+	line("pace %s (expected: %s): %s, %d sets, quiet copies judged %v, %s to %s of the day", strings.ToUpper(r.Outcome), r.Expected, a.Name, a.Sets, a.JudgeQuiet, r.From.Format(time.RFC3339), r.End.Format(time.RFC3339))
 	if r.Signal != nil {
 		line("%s; the replica had ended %.1f s later", strings.ToUpper(r.Signal.Error()), r.Run.StoppedOutside.Sub(r.Signal.At).Seconds())
 	}
@@ -533,9 +489,6 @@ func Summarize(r Result) string {
 	if r.Commit != "" {
 		line("commit %s, args %s", r.Commit, strings.Join(r.Args, " "))
 	}
-	for _, e := range r.Excluded {
-		line("excluded: %s (%s)", e.Patch, e.Reason)
-	}
 	if l := r.Limits; l.Before != nil && l.After != nil {
 		swap := "unread"
 		if l.SwapTotal != nil {
@@ -547,7 +500,7 @@ func Summarize(r Result) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Limits.Cores)) {
 		p := r.Limits.Procs[name]
-		line("cores of %s: %s, GOMAXPROCS %d, %d visible", name, r.Limits.Cores[name], p.GOMAXPROCS, p.Visible)
+		line("cores of %s: %s, GOMAXPROCS %d, %d visible", name, cmp.Or(r.Limits.Cores[name], "not recorded"), p.GOMAXPROCS, p.Visible)
 	}
 	if r.Program.SHA256 != "" {
 		line("program: %s, sha256 %s", r.Program.Path, r.Program.SHA256)
@@ -589,6 +542,11 @@ func Summarize(r Result) string {
 	r.disksSummary(line)
 	line("copies: %d owed, %d stored, %d missing, %d too late, %d doubled, %d out of order, %d not owed; before the window %d owed, %d stored; %.1f a second",
 		j.Copies.Owed, j.Copies.Stored, j.Copies.Missing, j.Copies.TooLate, j.Copies.Doubled, j.Copies.OutOfOrder, j.Copies.Unowed, j.Lead.Owed, j.Lead.Stored, j.CopiesPerSecond)
+	rights := fmt.Sprintf("%d under another session's rights", j.Copies.OtherContext+j.Lead.OtherContext)
+	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
+		rights += fmt.Sprintf("; under whose rights is not recorded for %d", unknown)
+	}
+	line("rights: of the stored copies, %s", rights)
 	line("direct mail that the day owes and this load does not, since its session ended before the load: %d messages, %d copies", j.EndedBefore.Messages, j.EndedBefore.Copies)
 	for _, mail := range j.EndedBefore.Mail {
 		line("  message %d of the day to %s, %d to %d in the log", mail.Message, mail.Session, mail.LogFirst, mail.LogLast)
@@ -772,8 +730,12 @@ func (r *Result) useSummary(line func(string, ...any)) {
 			break
 		}
 		m, name := use.Machine, use.Process.Process
-		line("  container of %-11s %5.2f cores (peak %5.2f) under cpu.max %s on %d cores; its machine %.1f of %d cores busy (peak %.1f)", name, m.Cores, m.PeakCores, m.CPUMax, m.Usable, m.NodeBusy, m.NodeCores, m.PeakNodeBusy)
-		if i < len(s.Cores) {
+		took := fmt.Sprintf("%5.2f cores (peak %5.2f)", m.Cores, m.PeakCores)
+		if m.NoTime {
+			took = "its CPU is not recorded,"
+		}
+		line("  container of %-11s %s under cpu.max %s on %d cores; its machine %.1f of %d cores busy (peak %.1f)", name, took, cmp.Or(m.CPUMax, "(not recorded)"), m.Usable, m.NodeBusy, m.NodeCores, m.PeakNodeBusy)
+		if i < len(s.Cores) && !m.NoTime {
 			c, replica, of := s.Cores[i], 0.0, "it"
 			if i == 0 && r.Replica.Beside && r.Limits.Use != nil {
 				replica, of = r.Limits.WindowCores, "it and the replica"

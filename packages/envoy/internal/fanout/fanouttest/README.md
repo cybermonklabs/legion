@@ -1,12 +1,11 @@
 # Fan-out pace harness
 
 The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it the mail of 23 December 2026.
-It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge: `pace:pace_test` runs all of it on one machine with Docker, and `pace run` runs it on [several machines](#on-several-machines).
-`pace:pace_test` runs the replica in a container with 2 CPUs and 8 GiB.
-Without arguments it is a smoke: the day's first minute, with every copy stored once.
-`-full-measurement -arrangement=<name>` runs and judges one of the measured loads below, at a commit that carries `pace/full-run-timeout.patch`.
-Such a run also takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that or than the test's own limit.
-`-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play` and the test fails, so it is never a pass, and its summary and `result.json` hold no time of a copy.
+It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge.
+`pace:pace_test` is a smoke on one machine with Docker: it plays the day's first minute against a replica in a container with 2 CPUs and 8 GiB, and asks that every copy is stored once.
+`pace run` plays and judges the measured loads below, on one machine or on [several](#on-several-machines).
+It takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
+Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
 
 ## Loads
 
@@ -35,7 +34,9 @@ Such a run also takes `-job-ends=<time>`, the earliest time at which its Job may
 `Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the staged day names for its message.
 Those are the sessions that the listener had for it on the day. A session's own end ends its topics only, so its direct mail names it for 72 hours more.
 A load holds no own end from before its first entry. So it owes nobody the direct mail of a session whose own end came before then, where there is no list between the own end and the message. The summary gives the number of these messages and names each, as `ended_before` in `result.json` does. Every other session that the day names stays owed, also where the load holds no entry of it.
-Every load is judged by this: each copy is stored once and in order, and each stored copy is owed to the session whose mailbox holds it.
+Every load is judged by this: each copy is stored once and in order, each stored copy is owed to the session whose mailbox holds it, and it is stored under that session's own rights, which the mailbox's name holds.
+A record from before the judge kept these rights says in its summary that they are not recorded.
+A copy of the two minutes before the window that is stored behind one of the window's is the window's fault.
 The judge measures each message's text itself, as a JSON string. Above 1,000,000 bytes only the notice `too_large` is the message's copy, and otherwise only the ordinary copy is. The wrong one of the two is a copy that nobody is owed, and the owed one is then missing.
 A copy that comes more than 5 minutes after the window's last message is missing. For the `day` it is one that comes more than 8,640 seconds after its slice had its first message.
 
@@ -48,11 +49,13 @@ A run ends as `pass`, `miss`, `once more` or `no result` (`Settle` in `pace/resu
 
 - A record that lacks the servers' `sync_interval: always`, their leaders' wait, the replica's CPU or memory bound, or a process's number of cores gives no result.
 - Otherwise these are a miss: a missing, doubled or misplaced copy, a copy that nobody is owed, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time. No other reason for no result goes before a miss.
+- A machine whose cgroup shows no `cpu.max` or no `cpu.stat` stops no play. The summary then says "not recorded", and a measured load that missed nothing gives no result.
 - The loader is on time when it sent 99% of the window's messages within one second of their time. The time that its publish calls were blocked does not count against it.
-- Where nothing was missed, a run gives no result when the loader was not on time, when something outside stopped it, when the replica stopped itself for its memory, or when the record lacks a figure: the CPU of one of its machines in a minute of the window, who led the streams at one of its three readings, what a server's disk did in the window, or how far the machines' clocks differed.
+- Where nothing was missed, a run gives no result when the loader was not on time, when something outside stopped it, when the replica stopped itself for its memory, or when the record lacks a figure: when a slice of a burst had the window's messages, the CPU of one of its machines in a minute of the window, who led the streams at one of its three readings, what a server's disk did in the window, or how far the machines' clocks differed.
 - The log stores a message late when it stores it more than one second after the loader was ready to send it. That is when the loader sent it, less the time for which a server had blocked its publish calls. So a time in which a server holds up the loader counts as late storing. With more than 1% of the window's messages late, the CPU of the loader's machine decides; a server's machine excuses nothing. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when the loader was ready to send each message: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss. A run that gives no result for another reason has its first time too: `again` in `result.json` and a line `once more` in the summary say so.
 - A run whose streams were to stay with one server (`-lead`) and that missed nothing gives no result where a lead moved during the play.
 - Of a run that something stopped, only what was missed by then counts: a bar of 99% once the late ones are over 1% of the slice's whole window. A copy that is missing when its time is over is missed by then, whoever stops the run afterwards. For the log only the messages due more than one second before the stop count, and one that it had not stored by then is late. Where the replica left no record of when the log stored a message, the end of a load that the log took whole counts as that time.
+- A load that ends because its replica had ended by itself stops nothing: the slices that did not pass the log's end are misses.
 - A run that a signal to `pace run` stopped is held to its bars by what stands before the signal: the copies and reads whose messages were stored more than 2 seconds before it, stored and read or not, and the rate until the slice's end. Without a missed bar it gives no result.
 - A replica whose container is killed by hand cannot be told from one that crashed, so it is a miss.
 
@@ -81,6 +84,11 @@ A quiet copy that got no answer counts with the time until the replica's end.
 - `TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop` fails under `faults/late-storing-before-a-stop-is-not-counted.patch`.
 - `TestSettleGivesEachRunItsOutcome` fails under `pace/faults/moved-lead-excuses-a-missed-bar.patch`, `pace/faults/missing-disks-give-a-result.patch` and `pace/faults/server-without-room-excuses-late-storing.patch`.
 - `TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime` fails under `pace/faults/late-storing-is-noted-only-alone.patch`.
+- `TestSettleGivesEachRunItsOutcome` fails under `pace/faults/burst-without-its-reads-passes.patch` too.
+- `TestAWatchGoesOnWhereTheContainerShowsNoCPU` fails under `faults/missing-cpu-figure-ends-the-play.patch`.
+- `TestALoadThatEndsWithItsReplicaStoppedNothing` fails under `pace/faults/own-end-counts-as-a-stop.patch`.
+- `TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault` fails under `faults/disorder-in-the-window-is-the-leads.patch`.
+- `TestJudgeNamesWhatEachRunMissed` fails under `faults/copy-under-another-context-passes.patch`.
 - `TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar` fails under `pace/faults/control-with-fast-answers-is-shown.patch`.
 - `TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring` fails under `faults/held-up-loader-is-late-by-no-rule.patch`.
 - `TestTheKindOfACopyIsThatOfItsTextsLength` fails under `faults/text-above-the-limit-counts-as-it-is.patch` and `faults/text-within-the-limit-counts-as-too-large.patch`.
@@ -101,7 +109,7 @@ The outputs also hold `summary.txt`, `result.json`, and two tables of times:
 
 ## Servers
 
-The rig runs the hub's build of `nats-server`, or the release archive that `-server-input=<input>` names; `-server-commit=<commit>` refuses any other build.
+`pace:pace_test` runs the hub's build of `nats-server`, `pace run` the binary or the release archive that it is given; its `-server-commit=<commit>` refuses any other build.
 Each member has `sync_interval: always`, as the hub's have, and the rig refuses a member that does not report it.
 Before its first request the rig waits until each member has all its routes to the other two: a server sends an answer once, and without a route it is lost.
 Two members that dial each other at once can each drop the other's route as a second one. The servers' votes and JetStream's answers take the route of the system account, which is beside the pool of the other accounts.
@@ -153,7 +161,7 @@ A run without a filling plays nothing where the mailboxes hold a copy already.
 ## Filled stores
 
 A server that stores a copy looks up the newest copy on the same subject. After some days that copy lies in an old block, which the server must read from its disk.
-`pace run -mailboxes=filled` makes such stores before the replica starts. `-mailboxes=empty` is the default, and `pace:pace_test` always starts on empty stores.
+`pace run -mailboxes=filled` makes such stores before the replica starts. `-mailboxes=empty` is the default, and `pace:pace_test` starts on empty stores.
 
 The steps, all without a restart of a server:
 

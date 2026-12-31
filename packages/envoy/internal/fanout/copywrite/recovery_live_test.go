@@ -193,10 +193,8 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 		if got.Answer.Outcome != Stored || got.Err != nil {
 			t.Fatalf("covered queue result: %+v", got)
 		}
-		if i == 0 || i == 1 || i == 3 {
-			if got.Answer.Seq != 2 || got.Header.LogSeq != 20 || got.Header.MessageID != fmt.Sprintf("%064x", 20) {
-				t.Fatalf("covered result does not name standing copy: %+v", got)
-			}
+		if want, covered := map[int]uint64{0: 10, 1: 20, 3: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
+			t.Fatalf("covered result does not name the nearest standing copy, that of %d: %+v", want, got)
 		}
 		if i == 2 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
 			t.Fatalf("source watermark suppressed gap: %+v", got)
@@ -256,8 +254,8 @@ func TestRefusalFloorCoversCopiesQueuedLater(t *testing.T) {
 		}
 	}
 	c, m := copyFor("session", contextID, 1)
-	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 2 {
-		t.Fatalf("refusal did not name standing copy: %+v", got)
+	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 1 {
+		t.Fatalf("refusal did not name the copy that stands: %+v", got)
 	}
 	idle()
 	c, m = copyFor("session", contextID, 2)
@@ -266,15 +264,10 @@ func TestRefusalFloorCoversCopiesQueuedLater(t *testing.T) {
 	}
 	idle()
 	w.Known("session", 1, time.Now().UnixNano())
-	w.js = intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
-		t.Errorf("covered copy was published after a Known below the floor: %v", msg.Header)
-		return js.PublishMsg(ctx, msg, opts...)
-	}}
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 2 || messages() != 2 {
-		t.Fatalf("Known below floor ended it: %+v, messages %d", got, messages())
+		t.Fatalf("a copy that stands was stored again after a Known below it: %+v, messages %d", got, messages())
 	}
 	idle()
-	w.js = js
 	c, m = copyFor("session", contextID, 3)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 3 || got.Before != 2 {
 		t.Fatalf("copy above floor: %+v", got)

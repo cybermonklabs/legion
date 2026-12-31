@@ -46,7 +46,7 @@ func newMeasuredRun() *measuredRun {
 		for set := range 2 {
 			m.run.LogTimes = append(m.run.LogTimes, at.Nanoseconds())
 			for _, to := range message.To {
-				m.stored = append(m.stored, StoredCopy{Session: SetName(m.window.Sessions[to], set, 2), Seq: uint64(len(m.stored) + 1), Kind: native.SessionMailCopyKindMessage,
+				m.stored = append(m.stored, StoredCopy{Session: SetName(m.window.Sessions[to], set, 2), Context: FixtureContext(SetName(m.window.Sessions[to], set, 2)), Seq: uint64(len(m.stored) + 1), Kind: native.SessionMailCopyKindMessage,
 					LogSeq: uint64(1 + 2*i + set), LogTime: started.Add(at).UnixNano(), StoredAt: started.Add(at + 20*time.Millisecond).UnixNano()})
 				m.run.Writes = append(m.run.Writes, CopyWrite{Session: SetName(m.window.Sessions[to], set, 2), LogSeq: uint64(1 + 2*i + set), At: (at + 2*time.Millisecond).Nanoseconds(), Took: 19 * time.Millisecond.Nanoseconds()})
 			}
@@ -108,6 +108,7 @@ func TestJudgeNamesWhatEachRunMissed(t *testing.T) {
 		{"two copies stored in the wrong order", func(m *measuredRun) {
 			m.stored[0].LogSeq, m.stored[4].LogSeq = m.stored[4].LogSeq, m.stored[0].LogSeq
 		}, "1 of 400 copies were stored out of order"},
+		{"a copy under the rights of another session", func(m *measuredRun) { m.stored[7].Context = FixtureContext("a-0") }, "1 of 400 copies were stored under another session's rights"},
 		{"a copy stored after the wait for the last one", func(m *measuredRun) { m.delay("a-0", 1, LostAfter+3*time.Second) }, "1 of 400 copies were stored too late"},
 		{"too many late copies", func(m *measuredRun) { m.delay("a-0", 50, 3*time.Second) }, sliceOf("a-0") + "stored 50 of"},
 		{"a slice that reads too slowly", func(m *measuredRun) { m.window.Arrangement.ReadBar = 300 }, "slice 0 read 201.0 messages a second, want at least 300"},
@@ -668,6 +669,25 @@ func TestJudgeCountsTheLeadApart(t *testing.T) {
 	judged := m.judge()
 	if len(judged.missed()) != 0 || judged.Messages != 360 || judged.Copies.Owed != 360 || judged.Lead.Owed != 40 || judged.Lead.Missing != 1 || judged.Lead.Unowed != 1 {
 		t.Fatalf("a run whose lead alone lost a copy, was late and has one that nobody is owed: failures %q, %d messages, copies %+v and in the lead %+v; want a pass over the window's 360", judged.missed(), judged.Messages, judged.Copies, judged.Lead)
+	}
+}
+
+func TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault(t *testing.T) {
+	for what, again := range map[string]bool{"were stored out of order": false, "were stored twice": true} {
+		m := newMeasuredRun()
+		m.window.LeadMessages, m.window.From = 20, stageDay.Add(200*time.Millisecond)
+		for i := range m.run.Slices {
+			m.run.Slices[i].Marks = append(m.run.Slices[i].Marks, MarkPass{Seq: 41, Had: 0.3, Seconds: 0.4})
+		}
+		last := m.stored[0]
+		last.Seq = 1000
+		if !again {
+			m.stored = m.stored[1:]
+		}
+		m.stored = append(m.stored, last)
+		if judged := m.judge(); !slices.Equal(judged.missed(), []string{"1 of 360 copies " + what}) {
+			t.Errorf("a copy of the lead behind the window's last one: failures %q, want that 1 of 360 copies %s", judged.missed(), what)
+		}
 	}
 }
 
