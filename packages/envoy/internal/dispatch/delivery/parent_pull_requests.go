@@ -440,7 +440,10 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			return false, failed(err)
 		}
 	}
+	// The guard read is the pull request the url names now. Where the survivor holds no id of its
+	// own, the dropped fork row's id still tells a replacement from the original.
 	keepStored := !fromStored && (differentPullRequestIDs(payload.ID, locked.pullID) ||
+		differentPullRequestIDs(payload.ID, droppedHead.pullID) ||
 		row.observedVersion != "" && (row.observedRepo != storedRepo || row.observedVersion != version))
 	out := identityOut{refusedID: locked.refusedID}
 	if fromStored {

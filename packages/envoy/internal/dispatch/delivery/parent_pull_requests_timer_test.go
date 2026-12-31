@@ -857,11 +857,15 @@ func TestAMoveOntoAnUncreditedParentRowRecordsTheLostAttribution(t *testing.T) {
 func TestAParentMoveKeepsTheOriginalPullRequestsForkIdentity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		survivor bool
+		name      string
+		survivor  bool
+		unknownID bool
 	}{
 		{name: "without a parent survivor"},
 		{name: "with a parent survivor", survivor: true},
+		// Only the fork's row holds the original's id; the replacement's head must not land on the
+		// survivor (Gemini r19 finding 3).
+		{name: "with a parent survivor that holds no pull request id", survivor: true, unknownID: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -885,6 +889,11 @@ func TestAParentMoveKeepsTheOriginalPullRequestsForkIdentity(t *testing.T) {
 				`, repo, number, fmt.Sprintf("%040x", number), issue, parentURL(number), readAt,
 					AttributionRuleVersion, fmt.Sprintf("%040x", 0xa000+number), forkRepo); err != nil {
 					t.Fatalf("store the original pull request under %s#%d: %v", repo, number, err)
+				}
+			}
+			if tc.unknownID {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set pull_request_id = null where repo = $1 and number = $2`, parentRepo, number); err != nil {
+					t.Fatal(err)
 				}
 			}
 
@@ -911,22 +920,26 @@ func TestAParentMoveKeepsTheOriginalPullRequestsForkIdentity(t *testing.T) {
 				t.Fatalf("%s#%d is still stored under the fork after the move", forkRepo, number)
 			}
 
-			var pullID, headRepoID int64
+			var pullID, headRepoID, refusedID int64
 			var credit string
 			if err := pool.QueryRow(ctx, `
-				select coalesce(pull_request_id, 0), coalesce(head_repo_id, 0), coalesce(issue_key, '')
+				select coalesce(pull_request_id, 0), coalesce(head_repo_id, 0), coalesce(issue_key, ''), coalesce(head_repository_refused_id, 0)
 				from pull_request_heads where repo = $1 and number = $2
-			`, parentRepo, number).Scan(&pullID, &headRepoID, &credit); err != nil {
+			`, parentRepo, number).Scan(&pullID, &headRepoID, &credit, &refusedID); err != nil {
 				t.Fatalf("read the parent row of %s after the move: %v", key, err)
 			}
-			if pullID != 101 {
-				t.Errorf("%s pull_request_id = %d, want 101", key, pullID)
+			wantPullID := int64(101)
+			if tc.unknownID {
+				wantPullID = 0
+			}
+			if pullID != wantPullID {
+				t.Errorf("%s pull_request_id = %d, want %d", key, pullID, wantPullID)
 			}
 			if credit != "HEAD-3" {
 				t.Errorf("%s issue_key = %q, want HEAD-3", key, credit)
 			}
-			if headRepoID != 11 {
-				t.Errorf("%s head_repo_id = %d, want 11 (the original pull request's fork)", key, headRepoID)
+			if headRepoID != 11 || refusedID != 0 {
+				t.Errorf("%s head_repo_id = %d and head_repository_refused_id = %d, want 11 (the original pull request's fork) and none", key, headRepoID, refusedID)
 			}
 		})
 	}
