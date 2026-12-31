@@ -94,6 +94,9 @@ pub struct Names {
     turned: HashMap<Vec<u8>, bool>,
 }
 
+/// What a look found, or its error.
+pub type There = Result<stat64, i32>;
+
 /// What a call can do to the directory at a name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
@@ -117,6 +120,12 @@ impl Names {
 
     /// The place to which a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.place_with(path, follow).0
+    }
+
+    /// The same, and what is at the path itself, where that took a look. So who asks for that next needs no other one.
+    pub fn place_with(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
+        let mut found = None;
         // Nearly every path has no link on its way. Then the closest directory that is there says so by its text.
         if !path.split(|byte| *byte == b'/').any(|name| name == b"..") {
             let (mut up, mut rest) = (split(path).0, path);
@@ -128,13 +137,19 @@ impl Names {
                 }
             };
             let goes_on = follow || rest.len() < path.len();
-            if is_plain && !(goes_on && is_link(rest)) {
+            let mut is_link = || {
+                let there = answer::stat(rest, false);
+                let is_link = there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
+                found = (rest.len() == path.len()).then_some(there);
+                is_link
+            };
+            if is_plain && !(goes_on && is_link()) {
                 // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
                 let by = if rest.len() < path.len() { vec![rest.to_vec()] } else { Vec::new() };
-                return Place { name: path.to_vec(), by };
+                return (Place { name: path.to_vec(), by }, found);
             }
         }
-        self.walk(path, follow)
+        (self.walk(path, follow), found)
     }
 
     /// The same, name by name as the kernel does it.
@@ -155,6 +170,10 @@ impl Names {
                 at = next;
                 break;
             }
+            if self.is_known(&next) {
+                at = next;
+                continue;
+            }
             match answer::stat(&next, false).map(|there| there.st_mode & S_IFMT) {
                 Ok(S_IFLNK) if links < LINKS => {
                     links += 1;
@@ -165,7 +184,10 @@ impl Names {
                     rest.extend(names(&to));
                     by.push(next);
                 }
-                Ok(S_IFDIR) => at = next,
+                Ok(S_IFDIR) => {
+                    self.dir(&next); // the next path finds it known
+                    at = next;
+                }
                 _ if rest.is_empty() => at = next,
                 // Nothing leads on from here.
                 _ => {
@@ -210,7 +232,7 @@ impl Names {
 
     /// The one text of a directory that is there, and whether this is its path without a link on the way.
     pub fn dir(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
-        if self.plain.get(dir).is_some_and(|had| had.at == self.now) {
+        if self.is_known(dir) {
             return Some((dir.to_vec(), true));
         }
         let found = self.look_at(dir);
@@ -224,6 +246,11 @@ impl Names {
             }
         }
         found
+    }
+
+    /// Whether a directory is at its own text by a look that is still good.
+    fn is_known(&self, dir: &[u8]) -> bool {
+        self.plain.get(dir).is_some_and(|had| had.at == self.now)
     }
 
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
@@ -277,10 +304,6 @@ impl Names {
         self.dirs.insert(number, text.clone());
         Some(text)
     }
-}
-
-fn is_link(path: &[u8]) -> bool {
-    answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
 }
 
 /// Whether what this look found of a directory was the middle of a change, in which a name came there or went. The kernel sets the two
