@@ -15,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
-			"A task's child_issue binds the existing child named in the plan document. " +
+			"A task's child_issue binds an existing child of the issue; for a plan selected from a document, it must match the child " +
+			"that the document's task block names. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
 			"To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], " +
 			"or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. " +
@@ -44,13 +45,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"task's current holder can: the holding team's proven daemon, relaying the current plan_attempt and architect_session, " +
 			"or that architect's own proven session in the holding team's project, while the holding team's issue is an active " +
 			"Legion issue with a proven current architect. After the record, a 409 RUN_REPORT_CONFLICT from the plan task's custody " +
-			"check means the custody that the write names or that Dispatch read is no longer current, for example while the plan task " +
+			"check means the custody that the write names or that Dispatch read is not current, for example while the plan task " +
 			"has no current holder or when plan_attempt names another attempt: read the plan task again before you retry. Its 403 " +
 			"RUN_REPORT_FORBIDDEN means the writer does not act for the plan task's current holder, or that holder cannot write the " +
 			"plan now, for example when another project's team holds the plan task and the issue's own daemon writes. " +
-			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
-			"A 409 RUN_REPORT_CONFLICT from the graph check means the plan's task graph changed while the write was being selected: " +
-			"read the plan again. " +
+			"A positional plan cannot replace the selected task workflow: the issue's proven daemon that sends one gets 400 PLAN_INPUT, " +
+			"and any other writer that the route's earlier checks admit gets 403 STEP_WRITER. " +
+			"A 409 RUN_REPORT_CONFLICT from the graph check means the selected plan or its task graph changed while the write was " +
+			"being selected: read the plan again. " +
 			dependencyConflictText +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
@@ -58,8 +60,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session proof, with 403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
 			"change this requirement. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
-			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
-			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
+			"and version null for a default plan. A value outside its form, and in a positional record a need or an attester that names no task " +
+			"of the plan, an attester's place below 1 or an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
 			"issue's 409 PLAN_OTHER_ISSUE; 403 PROJECT_SCOPE for an issue that does not exist: the writer's broker token names its project, and the write resolves to none.",
 		Handler:  (&server{Server: s}).putIssuePlanV2,
