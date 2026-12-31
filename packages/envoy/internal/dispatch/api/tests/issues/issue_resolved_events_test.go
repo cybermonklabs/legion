@@ -337,7 +337,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 }
 
 // TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction (E5): a root at P2 with 2,600
-// issues under it, made by direct SQL in one statement, none with a priority of its own. A
+// issues under it, seeded together with their inherited priority, none with a priority of its own. A
 // person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
 // exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
 // carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
@@ -354,14 +354,25 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 	if want := fmt.Sprintf("WIDE-%d", root.Number); root.Key != want {
 		t.Fatalf("the root's key is %s, want %s: the statement below names each issue by its number", root.Key, want)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	seedStarted := time.Now()
+	seedIssuesWithBatchedProjections(t, database, "WIDE", `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'WIDE-' || ($1::int + i - 1), 'WIDE', $1::int + i - 1, 'Under the root ' || i,
 		       'WIDE-' || ($1::int + i / 2 - 1), '{"kind":"user","id":"alice"}', lpad(($1::int + i - 1)::text, 8, '0')
 		from generate_series(2, $2::int + 1) i
 		order by i
-	`, root.Number, descendants); err != nil {
-		t.Fatalf("insert %d issues under %s: %v", descendants, root.Key, err)
+	`, root.Number, descendants)
+	t.Logf("seeded the %d descendants of %s in %s", descendants, root.Key, time.Since(seedStarted))
+	var inherited int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*)
+		from issues i join issue_resolved r on r.issue_key = i.key
+		where i.project_key = 'WIDE' and i.priority is null and r.priority = 2 and r.priority_source = $1
+	`, root.Key).Scan(&inherited); err != nil {
+		t.Fatalf("read the seeded priority projection: %v", err)
+	}
+	if inherited != descendants {
+		t.Fatalf("%d of %d seeded descendants inherit priority 2 from %s", inherited, descendants, root.Key)
 	}
 
 	head := apitest.EventHead(t, database)
@@ -524,8 +535,8 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 		{Key: m, Resolved: new(0), From: r},
 		{Key: mc, Resolved: new(0), From: r},
 	} {
-		read := apitest.ReadResolved(t, handler, want.Key)
-		names.RequireResolvedAs(t, "GET /api/v1/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+		read := apitest.ReadIssue(t, handler, want.Key, "alice")
+		names.RequireResolvedAs(t, "GET /api/v2/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		event := newest[want.Key]
 		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || core.DerefForTest(event.Payload.PriorityFrom) != core.DerefForTest(read.PriorityFrom) {
 			t.Errorf("%s's newest event, its %s, says resolved_priority %s from %s, and its read answers %s from %s: a reader that follows its events holds a priority the tree no longer gives it",

@@ -1892,6 +1892,7 @@ interface PickList {
   readonly value: () => Promise<string>;
   readonly word: string;
   readonly left: readonly (string | RegExp)[];
+  readonly key?: string;
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
@@ -2172,8 +2173,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the List's Priority of a row",
       trigger: listPriority,
       value: shown(listPriority),
-      word: "p1",
-      left: ["P1"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "1",
       picked: /^P1$/,
     },
     {
@@ -2185,8 +2187,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: cardPriority,
       value: shown(cardPriority),
-      word: "p2",
-      left: ["P2"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "2",
       picked: /^P2$/,
     },
     {
@@ -2233,8 +2236,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
-      word: "p0",
-      left: ["P0"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "0",
       picked: /^P0$/,
     },
     {
@@ -2605,9 +2609,12 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
           list.left
         );
-        await page.keyboard.press("Enter");
+        const pick = list.key ?? "Enter";
+        await page.keyboard.press(pick);
         await expect
-          .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
+          .poll(list.value, {
+            message: `${at}: ${pick} did not pick an option "${list.word}" left`,
+          })
           .toMatch(list.picked);
         if (list.focusAfterPick !== null) {
           await expect(

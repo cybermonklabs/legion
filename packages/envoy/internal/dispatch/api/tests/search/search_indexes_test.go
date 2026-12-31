@@ -471,3 +471,62 @@ func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
 		t.Fatalf("after the graph loop's second pass %q stand, want the search index and the partition's %d graphs", names, len(store.MeaningGraphKinds))
 	}
 }
+
+func TestTheSearchIndexBuildLoopLogsNoFailureForAGiveWay(t *testing.T) {
+	t.Parallel()
+	const index = "search_items_kind_written_at"
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, "drop index "+index); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	if _, err := holder.Exec(ctx, "begin isolation level repeatable read; select 1"); err != nil {
+		t.Fatal(err)
+	}
+	records := &logtest.Recorder{}
+	fake := clocktest.New(time.Now())
+	loop, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		apiMoveSearch.RunSearchIndexBuildOnForTest(loop, fake, slog.New(records), database, time.Minute)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the loop to end with the test", done)
+	})
+	testwait.Until(t, "the build to wait for the snapshot and be cancelled", func() (bool, bool) {
+		var cancelled bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select pg_cancel_backend(pid) from pg_stat_progress_create_index
+			where index_relid = to_regclass($1) and phase = 'waiting for old snapshots'), false)`, "public."+index).Scan(&cancelled); err != nil {
+			t.Fatal(err)
+		}
+		return cancelled, cancelled
+	})
+	fake.AwaitArmed(t, "the loop's wait after the give-way", 1)
+	gaveWay := 0
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelWarn {
+			t.Errorf("the loop wrote %q at %s for a give-way; want nothing at WARN or above", record.Message, record.Level)
+		}
+		if record.Level == slog.LevelInfo && strings.Contains(record.Message, "gave way to a migration") {
+			gaveWay++
+		}
+	}
+	if gaveWay != 1 {
+		t.Errorf("the loop wrote %d give-way lines at INFO; want 1", gaveWay)
+	}
+	if _, err := holder.Exec(ctx, "rollback"); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the loop to end once the index stands", done)
+	if found, _ := apitest.IndexStands(t, database, index); !found {
+		t.Fatalf("%s does not stand after the next round", index)
+	}
+}
