@@ -51,7 +51,11 @@ func goingFilingProposal(ctx context.Context, q Queryer, run string, step int, p
 	if len(proposal.Changes) != 1 {
 		return once
 	}
-	if _, ok := goingFiledCall(proposal.Changes[0]); !ok {
+	call, ok := goingFiledCall(proposal.Changes[0])
+	if !ok {
+		return once
+	}
+	if _, labelled := call.Body["labels"]; labelled {
 		return once
 	}
 	var earlier bool
@@ -143,36 +147,62 @@ func (a *AgentListener) filingNote(ctx context.Context, request agentwire.CallRe
 	return refusal
 }
 
-// routeFiled routes the issue a File line run created to the session that takes new issues, once
-// its create landed. A failure that may pass goes back to the agent while it has tries left, so
-// that the row's next try routes it; on the last try the run notes that the route was left out.
-func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry, landing goingplan.Landing) *agentwire.Error {
+func (a *AgentListener) filedRouteWaits(ctx context.Context, q Queryer, run string, landing goingplan.Landing) (string, bool, error) {
 	if landing.Effect == nil || landing.Effect.Kind != "create" || landing.Effect.Item == "" {
-		return nil
+		return "", false, nil
 	}
-	pool := a.S.Deps.Store.Pool
-	filed, err := goingFiledPlan(ctx, pool, request.Run)
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	if !filed {
-		return nil
+	filed, err := goingFiledPlan(ctx, q, run)
+	if err != nil || !filed {
+		return "", false, err
 	}
 	set, err := a.S.ConfiguredNewIssue(ctx)
+	if err != nil || set.Session == "" {
+		return "", false, err
+	}
+	noted, err := goingFilingNoted(ctx, q, run, goingFiledRoute)
+	if err != nil || noted {
+		return "", false, err
+	}
+	return set.Session, true, nil
+}
+
+func (a *AgentListener) unroutedFiledRows(ctx context.Context, run string, plan *goingplan.Plan, rows []agentwire.PlanRun) ([]agentwire.PlanRun, error) {
+	pool := a.S.Deps.Store.Pool
+	filed, err := goingFiledPlan(ctx, pool, run)
+	if err != nil || !filed {
+		return rows, err
+	}
+	landings, err := goingplan.Landings(ctx, pool, run)
+	if err != nil {
+		return rows, err
+	}
+	for _, landing := range landings {
+		if landing.Plan != plan.Number || landing.Row < 0 || landing.Row >= len(plan.Rows) {
+			continue
+		}
+		_, waits, err := a.filedRouteWaits(ctx, pool, run, landing)
+		if err != nil || !waits {
+			return rows, err
+		}
+		row := plan.Rows[landing.Row]
+		if slices.ContainsFunc(rows, func(pending agentwire.PlanRun) bool { return pending.Row == row.Number }) {
+			return rows, nil
+		}
+		return append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments}), nil
+	}
+	return rows, nil
+}
+
+func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry, landing goingplan.Landing) *agentwire.Error {
+	session, waits, err := a.filedRouteWaits(ctx, a.S.Deps.Store.Pool, request.Run, landing)
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if set.Session == "" {
-		return nil
-	}
-	if noted, err := goingFilingNoted(ctx, pool, request.Run, goingFiledRoute); err != nil || noted {
-		if err != nil {
-			return goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
+	if !waits {
 		return nil
 	}
 	key := landing.Effect.Item
-	body, err := json.Marshal(map[string]string{"route": "session:" + set.Session})
+	body, err := json.Marshal(map[string]string{"route": "session:" + session})
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, request.Run, err)
 	}

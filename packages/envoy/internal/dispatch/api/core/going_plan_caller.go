@@ -48,8 +48,11 @@ func LockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
 func (a *AgentListener) pendingGoingRows(ctx context.Context, caller ResolvedCaller, run string) ([]agentwire.PlanRun, error) {
 	pool := a.S.Deps.Store.Pool
 	plan, err := goingplan.PlanOf(ctx, pool, run, model.CanonicalLogin(caller.Actor.ID))
-	if err != nil || plan == nil || plan.State != "approved" {
+	if err != nil || plan == nil {
 		return nil, err
+	}
+	if plan.State != "approved" {
+		return a.unroutedFiledRows(ctx, run, plan, nil)
 	}
 	if err := a.S.renewGoingApproval(ctx, run, plan.Number, caller.Actor.ID, nil); err != nil {
 		return nil, err
@@ -77,7 +80,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller ResolvedCal
 		}
 		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments})
 	}
-	return rows, nil
+	return a.unroutedFiledRows(ctx, run, plan, rows)
 }
 
 type goingTry struct {
@@ -221,6 +224,18 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 				return none, refusal
 			}
 			return l.Answer, nil
+		}
+		if sameRow && !sameKey {
+			_, waits, err := a.filedRouteWaits(ctx, guard, request.Run, l)
+			if err != nil {
+				return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+			if waits {
+				if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
+					return none, refusal
+				}
+				return l.Answer, nil
+			}
 		}
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")

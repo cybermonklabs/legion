@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const (
@@ -26,10 +28,27 @@ const (
 	newIssueTitle  = "Write down the sextant rota"
 	newIssueSpec   = "The rota for the sextant is nowhere written down."
 	newIssueWriter = `{"title":"` + newIssueTitle + `","spec":"` + newIssueSpec + `"}`
+	newIssuePath   = "/api/v2/issues"
 )
 
 func fileIssueInput(words string, chip *api.GoingContextInputForTest) api.GoingRunInputForTest {
 	return api.GoingRunInputForTest{Words: words, Line: "file", Kind: "new_issue", Context: chip}
+}
+
+func fileIssueCall(t *testing.T, fields map[string]any) agentwire.PlanChange {
+	t.Helper()
+	return apitest.CommandCall(t, http.MethodPost, newIssuePath, fields)
+}
+
+func filedCount(t *testing.T, w testserver.CommandWitness, title string) int {
+	t.Helper()
+	filed := 0
+	for _, issue := range w.Issues(t) {
+		if issue.Title == title {
+			filed++
+		}
+	}
+	return filed
 }
 
 func TestTheBarFilesANewIssueAtOnceAndOffersUndo(t *testing.T) {
@@ -42,22 +61,20 @@ func TestTheBarFilesANewIssueAtOnceAndOffersUndo(t *testing.T) {
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Issue: page, Project: apitest.CommandWitnessProject}))
 	run := w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
-	if run.Plan == nil || run.Plan.State != "done" || len(run.Plan.Rows) != 1 || run.Plan.Rows[0].State != "done" {
+	if run.Plan == nil || run.Plan.State != "done" || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run's plan is not one carried-out row: %+v", run.Plan)
+	}
+	if row := run.Plan.Rows[0]; row.State != "done" || row.Class != "create_plain" || row.Created != made.Key {
+		t.Fatalf("the run's row is %s %s and made %q, want the create done that made %s", row.State, row.Class, row.Created, made.Key)
 	}
 	if made.Parent != page {
 		t.Fatalf("the filed issue's parent is %q, want the page's issue %s", made.Parent, page)
 	}
-	spec := w.SpecOf(t, made.Key)
-	if !strings.Contains(spec, newIssueSpec) {
+	if spec := w.SpecOf(t, made.Key); !strings.Contains(spec, newIssueSpec) {
 		t.Fatalf("the spec of %s is %q, want the written spec", made.Key, spec)
 	}
 	if labels := w.LabelsOf(t, made.Key); len(labels) != 1 || labels[0] != "from-the-bar" {
 		t.Fatalf("the filed issue carries %v, want the deployment's label", labels)
-	}
-	frame := w.EndFrame(t, path)
-	if !strings.Contains(frame, `"issue":"`+made.Key+`"`) || !strings.Contains(frame, `"undo"`) {
-		t.Fatalf("the end of the run is %s, want the issue it filed and the undo offer", frame)
 	}
 	if !run.Undoable {
 		t.Fatalf("the run that filed %s is not undoable", made.Key)
@@ -110,8 +127,7 @@ func TestTheSpecOfAFiledIssueIsLeftOutWhenItRunsLong(t *testing.T) {
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
-	spec := w.SpecOf(t, made.Key)
-	if strings.Contains(spec, "a rota line") {
+	if spec := w.SpecOf(t, made.Key); strings.Contains(spec, "a rota line") {
 		t.Fatalf("the long spec was filed on %s: %q", made.Key, spec)
 	}
 	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the spec") {
@@ -119,50 +135,31 @@ func TestTheSpecOfAFiledIssueIsLeftOutWhenItRunsLong(t *testing.T) {
 	}
 }
 
-func TestARefusedCreateFilesNothingAndTheRunSaysWhy(t *testing.T) {
+func TestACreateThatCopiesAnIssueFailsItsRowAndNamesTheIssue(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	earlier := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, newIssueTitle)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	copied := apitest.CreateIssueRequest(t, w.Alice, map[string]any{"project": apitest.CommandWitnessProject, "title": newIssueTitle, "spec": newIssueSpec})
+	apitest.RequireCommandStatus(t, "file the issue the new one copies", copied, http.StatusCreated)
+	earlier := apitest.DecodeBody[struct{ Key string }](t, copied).Key
 	before := w.Issues(t)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-	run := w.Reaches(t, path, "failed")
-	want := core.GoingNewIssueDuplicateForTest + ": " + core.GoingEndWords[core.GoingNewIssueDuplicateForTest]
-	if run.StopReason == nil || *run.StopReason != want {
-		t.Fatalf("the run's reason is %v, want %q, which Dispatch writes", run.StopReason, want)
+	run := w.Ends(t, path)
+	if run.Plan == nil || len(run.Plan.Rows) != 1 {
+		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
 	}
-	if run.Plan == nil || len(run.Plan.Rows) != 1 || !strings.Contains(run.Plan.Rows[0].Reason, earlier) {
-		t.Fatalf("the run's plan is %+v, want its one row to say which issue the new one copies", run.Plan)
+	if row := run.Plan.Rows[0]; row.State != "failed" || !strings.Contains(row.Reason, earlier) || row.Created != "" {
+		t.Fatalf("the create row is %s with %q, want it failed with words that name %s", row.State, row.Reason, earlier)
+	}
+	if run.StopReason != nil && strings.Contains(*run.StopReason, "NEW_ISSUE") {
+		t.Fatalf("the run's reason is %q, want no code of its own for a filing", *run.StopReason)
 	}
 	w.Unchanged(t, before)
 }
 
-func TestAFilingEndNamesACodeAndDispatchWritesItsWords(t *testing.T) {
-	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-	client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	end := func(reason string) error {
-		return client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed, Reason: reason})
-	}
-	written := core.GoingNewIssueNotFiledForTest + ": " + core.GoingEndWords[core.GoingNewIssueNotFiledForTest]
-	for _, told := range []string{core.GoingNewIssueNotFiledForTest + ": the upstream call broke", written, "NEW_ISSUE_LOST"} {
-		var refusal *agentwire.Error
-		if err := end(told); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
-			t.Errorf("an end that names %q answered %v, want %s", told, err, agentwire.CodeBadRequest)
-		}
-	}
-	if err := end(core.GoingNewIssueNotFiledForTest); err != nil {
-		t.Fatalf("an end that names the code %s: %v", core.GoingNewIssueNotFiledForTest, err)
-	}
-	run := w.Ends(t, path)
-	if run.StopReason == nil || *run.StopReason != written {
-		t.Fatalf("the run's reason is %v, want %q, which Dispatch writes", run.StopReason, written)
-	}
-}
-
-func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
+func TestAFiledIssueTakesTheDeploymentsRouteAndNoMessage(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
@@ -175,6 +172,9 @@ func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	made := w.Filed(t, newIssueTitle)
 	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want {
 		t.Fatalf("the filed issue's route is %q, want %q", got, want)
+	}
+	if notes := w.Notes(t, path); strings.Count(notes, "Routed "+made.Key) != 1 {
+		t.Fatalf("the run's notes are %q, want the route noted once", notes)
 	}
 	if labels := w.LabelsOf(t, made.Key); len(labels) != 1 || labels[0] != "from-the-bar" {
 		t.Fatalf("the filed issue carries %v, want the deployment's label", labels)
@@ -199,7 +199,7 @@ func TestARefusedRouteLeavesTheIssueFiledWithANote(t *testing.T) {
 	if route := w.RouteOf(t, made.Key); route != "" {
 		t.Fatalf("the filed issue's route is %q, want none after Dispatch refused it", route)
 	}
-	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the route of "+made.Key) {
+	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the route of "+made.Key+" to the session that takes new issues, which Dispatch refused") {
 		t.Fatalf("the run's notes are %q, want the route said to be left out", notes)
 	}
 }
@@ -220,46 +220,35 @@ func TestTwoEntersFileOneIssue(t *testing.T) {
 		t.Fatalf("two Enters started the runs %s and %s, want one run", one, two)
 	}
 	w.Reaches(t, apitest.CommandBarRuns+"/"+one, "done")
-	filed := 0
-	for _, issue := range w.Issues(t) {
-		if issue.Title == newIssueTitle {
-			filed++
-		}
-	}
-	if filed != 1 {
+	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
 		t.Fatalf("two Enters filed %d issues, want 1", filed)
 	}
 }
 
-func TestAFiledRunWhoseAnswerWasLostFilesNoSecondIssue(t *testing.T) {
+func TestACreateWhoseAnswerWasLostAfterItsCommitStillNamesTheIssueItFiled(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	var lost atomic.Int32
+	w.LoseAnswers(func(req *http.Request) bool {
+		return req.Method == http.MethodPost && req.URL.Path == newIssuePath && lost.Add(1) == 1
+	})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-	w.Reaches(t, path, "done")
+	run := w.Ends(t, path)
+	if lost.Load() < 1 {
+		t.Fatal("control: no answer of a create was lost")
+	}
 	made := w.Filed(t, newIssueTitle)
-	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
-	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set state = 'queued', finished_at = null,
-		lease_owner = null, lease_token = null, lease_ends_at = null where id = $1::uuid`, id); err != nil {
-		t.Fatal(err)
+	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
+		t.Fatalf("the run filed %d issues after the answer of its create was lost, want 1", filed)
 	}
-	if _, err := w.Db.Pool.Exec(t.Context(), `select pg_notify('going_runs', $1)`, id); err != nil {
-		t.Fatal(err)
+	if run.State != "done" || run.Plan == nil || len(run.Plan.Rows) != 1 {
+		t.Fatalf("the run is %s with the plan %+v, want it done with its one create", run.State, run.Plan)
 	}
-	w.Reaches(t, path, "done")
-	filed := 0
-	for _, issue := range w.Issues(t) {
-		if issue.Title == newIssueTitle {
-			filed++
-		}
-	}
-	if filed != 1 {
-		t.Fatalf("the run filed %d issues after its answer was lost, want 1", filed)
-	}
-	if frame := w.EndFrame(t, path); !strings.Contains(frame, `"issue":"`+made.Key+`"`) {
-		t.Fatalf("the second end is %s, want the issue the first one filed", frame)
+	if row := run.Plan.Rows[0]; row.State != "done" || row.Created != made.Key {
+		t.Fatalf("the create row is %s and made %q, want it done and naming %s", row.State, row.Created, made.Key)
 	}
 }
 
@@ -289,15 +278,13 @@ func TestAFilingPlanIsApprovedAtStartWithNoReview(t *testing.T) {
 		t.Fatalf("the run holds the person steps %q, want one approval at its start", decisions)
 	}
 	plan := w.ReadPlan(t, path)
-	if plan.State != "done" || len(plan.Rows) != 1 || plan.Rows[0].Tool != core.GoingNewIssueToolForTest {
-		t.Fatalf("the stored plan is %+v, want one create carried out", plan)
+	if plan.State != "done" || len(plan.Rows) != 1 || plan.Rows[0].Tool != agentwire.ToolDispatch {
+		t.Fatalf("the stored plan is %+v, want one call carried out", plan)
 	}
-}
-
-type writerFunc func(ctx context.Context, system, input string) (string, int, error)
-
-func (f writerFunc) Write(ctx context.Context, system, input string) (string, int, error) {
-	return f(ctx, system, input)
+	call, err := goingapi.ParseCall(plan.Rows[0].Arguments)
+	if err != nil || call.Method != http.MethodPost || call.Path != newIssuePath {
+		t.Fatalf("the stored row calls %s %s (%v), want POST %s", call.Method, call.Path, err, newIssuePath)
+	}
 }
 
 func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
@@ -320,9 +307,6 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 		}
 		return agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan}
 	}
-	create := func(fields map[string]string) agentwire.PlanChange {
-		return agentwire.PlanChange{Tool: core.GoingNewIssueToolForTest, Arguments: apitest.CommandJSON(t, fields)}
-	}
 	refused := func(what string, err error) {
 		t.Helper()
 		var refusal *agentwire.Error
@@ -330,38 +314,42 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 			t.Errorf("%s: the plan call answered %v, want %s", what, err, agentwire.CodeCallRefused)
 		}
 	}
-	wanted := map[string]string{"title": newIssueTitle, "project": apitest.CommandWitnessProject}
-	second := map[string]string{"title": "A second new issue", "project": apitest.CommandWitnessProject}
+	wanted := map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject}
+	second := map[string]any{"title": "A second new issue", "project": apitest.CommandWitnessProject}
+	needed := fileIssueCall(t, wanted)
+	needed.Needs = []int{0}
 	for _, tc := range []struct {
 		name    string
 		changes []agentwire.PlanChange
 	}{
 		{"a close of another issue", []agentwire.PlanChange{apitest.GoingClose(t, other)}},
-		{"another change beside the new issue", []agentwire.PlanChange{create(wanted), apitest.GoingClose(t, other)}},
-		{"two new issues", []agentwire.PlanChange{create(wanted), create(second)}},
-		{"a new issue that is closed at once", []agentwire.PlanChange{create(map[string]string{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "status": "done"})}},
+		{"another change beside the new issue", []agentwire.PlanChange{fileIssueCall(t, wanted), apitest.GoingClose(t, other)}},
+		{"two new issues", []agentwire.PlanChange{fileIssueCall(t, wanted), fileIssueCall(t, second)}},
+		{"a new issue that is closed at once", []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "status": "done"})}},
+		{"a new issue with labels of the agent's own", []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "labels": []string{"urgent"}})}},
+		{"a new issue that needs another change", []agentwire.PlanChange{needed}},
 	} {
 		request := lease(newIssueWords + ", " + tc.name)
 		request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: tc.changes}
 		_, err := client.Call(t.Context(), request)
 		refused(tc.name, err)
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: request.Run, LeaseToken: request.LeaseToken, State: agentwire.StateFailed,
-			Reason: core.GoingNewIssueNotFiledForTest}); err != nil {
+			Reason: agentwire.CodeCallRefused}); err != nil {
 			t.Fatalf("%s: end the run: %v", tc.name, err)
 		}
 	}
 	request := lease(newIssueWords)
-	request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{create(wanted)}}
+	request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}}
 	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK {
 		t.Fatalf("control: the plan of one new issue answered HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
 	request.Kind, request.Step, request.Proposal = agentwire.KindRoute, 2, nil
-	request.Row, request.Tool, request.Arguments = &agentwire.PlanRow{Plan: 1, Row: 0}, core.GoingNewIssueToolForTest, apitest.CommandJSON(t, wanted)
+	request.Row, request.Tool, request.Arguments = &agentwire.PlanRow{Plan: 1, Row: 0}, agentwire.ToolDispatch, fileIssueCall(t, wanted).Arguments
 	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusCreated {
 		t.Fatalf("control: the create of the new issue answered HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
 	request.Kind, request.Step, request.Row, request.Tool, request.Arguments = agentwire.KindPlan, 3, nil, "", nil
-	request.Proposal = &agentwire.PlanProposal{Summary: "File one more issue", Changes: []agentwire.PlanChange{create(second)}}
+	request.Proposal = &agentwire.PlanProposal{Summary: "File one more issue", Changes: []agentwire.PlanChange{fileIssueCall(t, second)}}
 	_, err := client.Call(t.Context(), request)
 	refused("a second plan of the run", err)
 	for _, issue := range w.Issues(t) {
@@ -369,93 +357,22 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 			t.Errorf("a filing run changed what it may not: %+v", issue)
 		}
 	}
-}
-
-func TestAFilingThatStopsAfterItsCreateWritesTheDraftedSpecOnce(t *testing.T) {
-	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
-	path := w.FileByHand(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-	made := w.Filed(t, newIssueTitle)
-	testserver.RunChangePlanner(t, w.Server)
-
-	w.Ends(t, path)
-	if spec := w.SpecOf(t, made.Key); !strings.Contains(spec, newIssueSpec) {
-		t.Fatalf("the spec of %s is %q after the run started again, want the drafted spec", made.Key, spec)
-	}
-	versions := func() int {
-		t.Helper()
-		var versions int
-		if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
-			where a.issue_key = $1`, made.Key).Scan(&versions); err != nil {
-			t.Fatal(err)
-		}
-		return versions
-	}
-	written := versions()
-	w.Requeue(t, path)
-	testwait.Until(t, "the second end of the run", func() (int, bool) { ends := w.EndCount(t, path); return ends, ends == 2 })
-	if notes := w.Notes(t, path); strings.Count(notes, "Wrote the spec of "+made.Key) != 1 {
-		t.Fatalf("the run's notes are %q, want the spec written once", notes)
-	}
-	if again := versions(); again != written {
-		t.Fatalf("the documents of %s hold %d versions after the run started again, want the %d it wrote", made.Key, again, written)
+	if made := w.Filed(t, newIssueTitle); len(w.LabelsOf(t, made.Key)) != 0 {
+		t.Errorf("control: the one new issue carries the labels %v, want none", w.LabelsOf(t, made.Key))
 	}
 }
 
-func TestAFilingWritesNoSpecOverTheSpecItsIssueHolds(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, held, note string }{
-		{"the drafted spec", newIssueSpec, "Wrote the spec of "},
-		{"another spec", "A spec that someone else wrote.\n", "Left out: the spec of "},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-			testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
-			path := w.FileByHand(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-			made := w.Filed(t, newIssueTitle)
-			written := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+made.Key+"/artifacts", map[string]string{"name": "spec.md", "content": tc.held}, "")
-			apitest.RequireCommandStatus(t, "write the spec of the filed issue by hand", written, http.StatusCreated)
-			versions := func() int {
-				t.Helper()
-				var versions int
-				if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
-					where a.issue_key = $1`, made.Key).Scan(&versions); err != nil {
-					t.Fatal(err)
-				}
-				return versions
-			}
-			held := versions()
-			testserver.RunChangePlanner(t, w.Server)
-
-			w.Ends(t, path)
-			if after := versions(); after != held {
-				t.Fatalf("the documents of %s hold %d versions after the run, want the %d it held", made.Key, after, held)
-			}
-			if spec := w.SpecOf(t, made.Key); strings.TrimSpace(spec) != strings.TrimSpace(tc.held) {
-				t.Fatalf("the spec of %s is %q, want the spec it held, %q", made.Key, spec, tc.held)
-			}
-			if notes := w.Notes(t, path); strings.Count(notes, tc.note+made.Key) != 1 {
-				t.Fatalf("the run's notes are %q, want %q once", notes, tc.note+made.Key)
-			}
-		})
-	}
-}
-
-func TestAFilingTriesItsSpecAndItsRouteAgainWhileDispatchFailsForATime(t *testing.T) {
+func TestAFilingTriesItsCreateAndItsRouteAgainWhileDispatchFailsForATime(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	session := "ses-0000000000000000000000000001"
 	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
-	var specs, routes atomic.Int32
+	var creates, routes atomic.Int32
 	w.FailWrites(func(req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts"):
-			return specs.Add(1) == 1
+		case req.Method == http.MethodPost && req.URL.Path == newIssuePath:
+			return creates.Add(1) == 1
 		case req.Method == http.MethodPatch:
 			return routes.Add(1) == 1
 		}
@@ -464,44 +381,48 @@ func TestAFilingTriesItsSpecAndItsRouteAgainWhileDispatchFailsForATime(t *testin
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-	w.Ends(t, path)
-	made := w.Filed(t, newIssueTitle)
-	notes := w.Notes(t, path)
-	if spec := w.SpecOf(t, made.Key); !strings.Contains(spec, newIssueSpec) || !strings.Contains(notes, "Wrote the spec of "+made.Key) {
-		t.Fatalf("the spec of %s is %q and the notes are %q, want the spec written on a later try", made.Key, spec, notes)
+	if run := w.Ends(t, path); run.State != "done" {
+		t.Fatalf("the run is %s %v, want it done", run.State, run.StopReason)
 	}
-	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want || !strings.Contains(notes, "Routed "+made.Key) {
+	made := w.Filed(t, newIssueTitle)
+	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
+		t.Fatalf("the run filed %d issues, want 1", filed)
+	}
+	notes := w.Notes(t, path)
+	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want || strings.Count(notes, "Routed "+made.Key) != 1 {
 		t.Fatalf("the route of %s is %q and the notes are %q, want %q on a later try", made.Key, got, notes, want)
 	}
-	if specs.Load() < 2 || routes.Load() < 2 {
-		t.Fatalf("the spec was tried %d times and the route %d times, want each tried again", specs.Load(), routes.Load())
+	if creates.Load() < 2 || routes.Load() < 2 {
+		t.Fatalf("the create was tried %d times and the route %d times, want each tried again", creates.Load(), routes.Load())
 	}
 }
 
-func TestASpecThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
+func TestARouteThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-	var specs atomic.Int32
+	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: "ses-0000000000000000000000000001"})
+	var routes atomic.Int32
 	w.FailWrites(func(req *http.Request) bool {
-		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts") {
-			specs.Add(1)
+		if req.Method == http.MethodPatch {
+			routes.Add(1)
 			return true
 		}
 		return false
 	})
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter, func(a *core.AgentListener) { (*core.AgentListenerRowTimeForTest(a)) = 0 })
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter,
+		func(agent *goingagent.Agent, _ *core.AgentListener) { agent.RowTime = time.Nanosecond })
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	if run := w.Ends(t, path); run.State != "done" {
 		t.Fatalf("the run is %s %v, want it done with the issue it filed", run.State, run.StopReason)
 	}
 	made := w.Filed(t, newIssueTitle)
-	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the spec of "+made.Key+", which Dispatch could not store") {
-		t.Fatalf("the run's notes are %q, want the spec left out on the last try", notes)
+	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the route of "+made.Key+" to the session that takes new issues, which Dispatch could not store") {
+		t.Fatalf("the run's notes are %q, want the route left out on the last try", notes)
 	}
-	if specs.Load() < 3 {
-		t.Fatalf("the spec was tried %d times, want a try in each of the run's three turns", specs.Load())
+	if routes.Load() < 1 {
+		t.Fatal("control: the route was never tried")
 	}
 }
 
@@ -531,51 +452,54 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	w.Unchanged(t, before)
 }
 
+type revokeBeforeRow struct {
+	goingagent.Wire
+	revoke func()
+	once   *sync.Once
+}
+
+func (r revokeBeforeRow) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+	if request.Kind == agentwire.KindRoute && request.Row != nil {
+		r.once.Do(r.revoke)
+	}
+	return r.Wire.Call(ctx, request)
+}
+
 func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
-	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`)
+	var revoked atomic.Bool
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{},
+		`{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`,
+		func(agent *goingagent.Agent, _ *core.AgentListener) {
+			agent.Wire = revokeBeforeRow{Wire: agent.Wire, once: new(sync.Once), revoke: func() {
+				revoke(t.Errorf)
+				revoked.Store(true)
+			}}
+		})
+	before := w.Issues(t)
+
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	planner, claim := w.PlannerClaims(t, time.Minute)
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: claim})
-	if state, err := core.ChangeWorkProposeFilingForTest(work, t.Context(), apitest.CommandWitnessAlice); state != "" || err != nil {
-		t.Fatalf("propose the filing: state %q, %v", state, err)
-	}
-	revoke(t.Fatalf)
-	before := w.Issues(t)
-	w.Requeue(t, path)
-	testserver.RunChangePlanner(t, w.Server)
-
 	run := w.Ends(t, path)
-	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWords[core.GoingNewIssueSourceGoneForTest]
-	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {
-		t.Fatalf("the run is %s %v, want it failed with %q", run.State, run.StopReason, want)
+	if !revoked.Load() {
+		t.Fatalf("control: the run reached no create to lose its record before: %s %v", run.State, run.StopReason)
+	}
+	if run.Plan == nil || len(run.Plan.Rows) != 1 {
+		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
+	}
+	if row := run.Plan.Rows[0]; row.State != "skipped" || row.Reason != core.GoingWordsHidden {
+		t.Fatalf("the create row is %s with %q, want it skipped for the record alice lost", row.State, row.Reason)
 	}
 	w.Unchanged(t, before)
 }
 
-func TestAFiledIssueGetsNoSpecOfARecordThePersonLostAfterItsCreate(t *testing.T) {
-	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
-	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"Change the launch code","spec":"The launch code is violet-tide."}`)
-	path := w.FileByHand(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
-		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
-	made := w.Filed(t, "Change the launch code")
-	revoke(t.Fatalf)
-	testserver.RunChangePlanner(t, w.Server)
+type writerFunc func(ctx context.Context, system, input string) (string, int, error)
 
-	w.Ends(t, path)
-	if spec := w.SpecOf(t, made.Key); strings.Contains(spec, "violet-tide") {
-		t.Fatalf("%s holds the text of a record alice can no longer read: %q", made.Key, spec)
-	}
-	if notes := w.Notes(t, path); !strings.Contains(notes, "Left out: the spec of "+made.Key+", which came from a record you can no longer read") {
-		t.Fatalf("the run's notes are %q, want the spec left out", notes)
-	}
+func (f writerFunc) Write(ctx context.Context, system, input string) (string, int, error) {
+	return f(ctx, system, input)
 }
 
 func TestAFilingLeavesOutWhatNeitherTheWordsNorTheRecordsSay(t *testing.T) {

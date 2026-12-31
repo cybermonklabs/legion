@@ -3,10 +3,9 @@
 package testserver
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -27,21 +26,6 @@ func (w CommandWitness) Filed(t *testing.T, title string) apitest.CommandIssue {
 	}
 	t.Fatalf("no issue titled %q was filed: %+v", title, w.Issues(t))
 	return apitest.CommandIssue{}
-}
-
-func (w CommandWitness) EndFrame(t *testing.T, path string) string {
-	t.Helper()
-	var frame string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(data::text, '')
-		from going_run_events where run_id = $1::uuid and name = 'end' order by sequence desc limit 1`,
-		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&frame); err != nil {
-		t.Fatal(err)
-	}
-	var tight bytes.Buffer
-	if err := json.Compact(&tight, []byte(frame)); err != nil {
-		t.Fatalf("the end of the run is no JSON: %s", frame)
-	}
-	return tight.String()
 }
 
 func (w CommandWitness) Notes(t *testing.T, path string) string {
@@ -97,14 +81,6 @@ func (w CommandWitness) Ends(t *testing.T, path string) api.GoingRunWithPlanForT
 	})
 }
 
-func (w CommandWitness) Requeue(t *testing.T, path string) {
-	t.Helper()
-	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
-	apitest.SeedExec(t, w.Db, "give the run back to the queue", `update going_runs set state = 'queued', finished_at = null,
-		lease_owner = null, lease_token = null, lease_ends_at = null where id = $1::uuid`, id)
-	apitest.SeedExec(t, w.Db, "wake the planner", `select pg_notify('going_runs', $1)`, id)
-}
-
 func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
 	routes, intercept := (*api.ServerGoingWritesForTest(w.Server)), http.NewServeMux()
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
@@ -117,14 +93,19 @@ func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
 	(*api.ServerGoingWritesForTest(w.Server)) = intercept
 }
 
-func (w CommandWitness) EndCount(t *testing.T, path string) int {
-	t.Helper()
-	var ends int
-	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1::uuid and name = 'end'`,
-		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&ends); err != nil {
-		t.Fatal(err)
-	}
-	return ends
+// LoseAnswers carries out each write that lost matches and then answers it with 503, as a server
+// that stopped right after the write committed would.
+func (w CommandWitness) LoseAnswers(lost func(*http.Request) bool) {
+	routes, intercept := (*api.ServerGoingWritesForTest(w.Server)), http.NewServeMux()
+	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {
+		if lost(req) {
+			routes.ServeHTTP(httptest.NewRecorder(), req)
+			core.WriteJSON(out, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "Dispatch stopped"})
+			return
+		}
+		routes.ServeHTTP(out, req)
+	})
+	(*api.ServerGoingWritesForTest(w.Server)) = intercept
 }
 
 func (w CommandWitness) VaultBlock(t *testing.T, spec string) (string, func(func(string, ...any))) {
