@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report` reads the request under
+  the caller's sight where its credential proves no session, as the list of requests does: a
+  request of a project the caller cannot see answers 404 `UNSUBSCRIBE_REQUEST_NOT_FOUND`, as an
+  unknown id does, and stays open. Before, such a caller closed it and learned that it exists.
+time: 2026-12-31T05:06:14Z
+custom:
+  Issue: INFRA-10248
