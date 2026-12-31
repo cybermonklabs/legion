@@ -120,7 +120,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
 	}
 	conn := testserver.NewFakeLiveConn()
@@ -132,7 +132,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	success := delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("finish the production job: %v", err)
 	}
 	deliverytest.ShipAsALinearHistory(t, rig.Database.Pool)
