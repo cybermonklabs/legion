@@ -641,10 +641,25 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		}
 	}
 
+	commentOn := func(what, column, target string) string {
+		return readerSeedRow(t, database, what, `insert into comments (`+column+`, author, body) values ($1, '{"kind":"user","id":"alice"}'::jsonb, 'A note.') returning id::text`, target)
+	}
+	deletedDoc := apitest.UploadVersionsTo(t, handler, issues[4], "proof-gone.md", "A note of the count.")
+	onDeletedDoc := commentOn("a comment on a document to delete", "artifact_id", deletedDoc)
+	apitest.SeedExec(t, database, "mark the document deleted, as a newer release's DELETE /api/v1/artifacts/{id} does",
+		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1::uuid, now(), '{"kind":"user","id":"alice"}'::jsonb, 1)`, deletedDoc)
+	hiddenDoc := apitest.UploadVersionsTo(t, handler, issues[2], "proof-hidden.md", "A note of the count.")
+	onHiddenDoc := commentOn("a comment on a document of the issue to hide", "artifact_id", hiddenDoc)
+	onHiddenIssue := commentOn("a comment on the issue to hide", "issue_key", issues[2])
+	cleanDoc := apitest.UploadVersionsTo(t, handler, issues[5], "proof-clean.md", "A note of the count.")
+	onCleanDoc := commentOn("a comment on a clean document", "artifact_id", cleanDoc)
 	apitest.SeedExec(t, database, "delete the clean comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, cleanComment)
 	apitest.SeedExec(t, database, "hide an issue's node", `update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, issues[2])
 	absent := "comment/00000000-0000-4000-8000-0000000000aa"
-	asked := []string{"issue/" + issues[0], "comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue}
+	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc}
+	gone := []string{"comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue, "document/" + deletedDoc, "comment/" + onDeletedDoc,
+		"document/" + hiddenDoc, "comment/" + onHiddenDoc, "comment/" + onHiddenIssue}
+	asked := append(slices.Clone(present), gone...)
 	query, err := os.ReadFile(filepath.Join(readerSQLDir(t), "gone.sql"))
 	if err != nil {
 		t.Fatal(err)
@@ -654,13 +669,17 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantGone := []string{}
-	for _, item := range asked[1:] {
+	for _, item := range gone {
 		wantGone = append(wantGone, "gone\t"+strings.Replace(item, "/", "\t", 1))
 	}
 	slices.Sort(wantGone)
 	got := strings.Split(strings.TrimSpace(readerPsql(t, database, controlQuery)), "\n")
-	t.Logf("CONTROL of the query: one deleted, one hidden, one absent and one left-out item, and one clean issue: %q", got)
-	if want := append(wantGone, "checked\t5\t4"); !slices.Equal(got, want) {
+	t.Logf("CONTROL of the query: a deleted comment, a hidden issue, an absent id, a left-out issue, a deleted document and its comment, a document of the hidden issue and its comment, a comment on the hidden issue; and a clean issue, document and comment: %q", got)
+	sorted := slices.Clone(got)
+	if len(sorted) > 1 {
+		slices.Sort(sorted[:len(sorted)-1])
+	}
+	if want := append(wantGone, fmt.Sprintf("checked\t%d\t%d", len(asked), len(gone))); !slices.Equal(sorted, want) {
 		t.Errorf("CONTROL: the query found %q, want %q", got, want)
 	}
 }
