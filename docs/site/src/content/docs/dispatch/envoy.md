@@ -712,7 +712,28 @@ they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent 
 `notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
 a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
 covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
-well as its comments and checks.
+well as its comments and checks. Removing `<subject>.>` also removes `<subject>`, unless the agent
+subscribed to `<subject>` by its own name: that subscription stays until the agent names it. A
+person who removes a subscription in Dispatch ends the same topics.
+
+Both tools answer with the same fields in Oh My Pi, Claude Code and Codex.
+
+| Tool | Field | What it holds |
+| --- | --- | --- |
+| `envoy_subscribe` | `added` | The topics that the session follows from now on. |
+| `envoy_subscribe` | `already` | The named topics that the session followed before. |
+| `envoy_subscribe` | `refused` | Each `topic` that the listener refuses for the session's projects, with its `reason`. The session does not follow it. |
+| `envoy_subscribe` | `warnings` | What is wrong with a named topic, for example that no stream captures it, or that it is empty. |
+| `envoy_unsubscribe` | `removed` | The topics that the session no longer follows. |
+| `envoy_unsubscribe` | `kept` | The topics that stay: the session's own inbox and the topics of its role. |
+| both | `registration_error` | Why the listener did not take the change. The session saves the change and tries again. Without this field, the listener took it. |
+
+Where the session's records do not hold the change yet, a restart can undo it. Claude Code and Codex
+then say so in `warnings`, which `envoy_unsubscribe` has only in that case. Oh My Pi answers
+`saved: false` instead.
+
+Both tools are refused while the session stops, and `envoy_subscribe` is refused while inbound
+messages are off. A refused call changes nothing.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
