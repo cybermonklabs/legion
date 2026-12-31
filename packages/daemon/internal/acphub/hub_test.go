@@ -1718,6 +1718,20 @@ func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
 	})
 }
 
+func TestTheLinesFollowNoSymlink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "journal")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		hub := acphub.New(link, &stops{}, slog.New(slog.DiscardHandler))
+		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
+		if open := hub.OpenFiles(); open != 0 {
+			t.Fatalf("a hub whose directory is a symlink has %d open files, want none", open)
+		}
+	})
+}
+
 func TestTheLinesLeaveNoFileBehind(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()

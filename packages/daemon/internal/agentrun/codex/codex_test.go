@@ -218,6 +218,29 @@ const (
 	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
 
+func TestAConversationIsReadWithoutASymlink(t *testing.T) {
+	t.Parallel()
+	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "file": "sessions/2026/12/30/" + first} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, question)
+			if want != "" {
+				path, apart := filepath.Join(settings.Home, want), filepath.Join(t.TempDir(), "apart")
+				if err := errors.Join(os.Rename(path, apart), os.Symlink(apart, path)); err != nil {
+					t.Fatal(err)
+				}
+				want = path + " is a symlink"
+			}
+			found, err := program.Shows(conversation, sought)
+			if want == "" && (!found || err != nil) || want != "" && (found || err == nil || err.Error() != want) {
+				t.Errorf("shown %t (%v), want the error %q", found, err, want)
+			}
+		})
+	}
+}
+
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)

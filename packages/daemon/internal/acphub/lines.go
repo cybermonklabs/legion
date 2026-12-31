@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
@@ -52,11 +53,16 @@ func newLines(dir string) *lines {
 }
 
 func newFile(dir string) (file, error) {
-	made, err := os.CreateTemp(dir, "lines-")
+	held, err := rolefile.OpenDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Remove(made.Name()); err != nil {
+	defer func() { _ = held.Close() }()
+	made, err := rolefile.CreateTemp(int(held.Fd()), dir, "lines-")
+	if err != nil {
+		return nil, err
+	}
+	if err := rolefile.Unlinkat(int(held.Fd()), filepath.Base(made.Name()), 0); err != nil {
 		return nil, errors.Join(err, made.Close())
 	}
 	return made, nil
