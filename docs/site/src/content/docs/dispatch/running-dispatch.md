@@ -1172,7 +1172,18 @@ Each structured record of a log read in the report's hour counts in `job_log_sca
 After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
-A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.
+A complete scan describes the downloaded log after the collector blanks fixture lines for the scanner, and does not establish coverage for an entire repository hour.
+Before it reads a line's owner, installation or repository, the classifier takes these lines for fixtures, as the Go scanner does: a diff line (`+` or `-` first, after an optional `[N] ` process prefix), an indented Go test log line (`name_test.go:N: `), a line of Python unittest's report (`NAME (DOTTED.PATH) [LABEL] ... RESULT`, `FAIL: ...` or `ERROR: ...`), and a line that names an installation ID below 1,000,000 (`installation ID 7`, `installation_id=7`), a test's value.
+The classifier also takes these lines for fixtures first: a pytest result line whose test ID holds the words (`PASSED path.py::test[...]` or `path.py::test[...] PASSED [ 50%]`, with nothing after it), and a line a script prints indented under its header `NAME: fixture FILE:` at the left margin, up to the next line at the left margin.
+The Go scanner does not drop these two kinds on a raw log; before the scanner reads the log, the collector blanks every pytest result line and every line of such a dump, with rate-limit words or without, since the scanner also counts words this classifier does not select, an HTTP status line, a rate-limit header or a JSON error body.
+The collector blanks each other fixture line too, except one that names a test's installation: the Go scanner drops that line itself with the rest of the JSON body it is a line of, whose other lines it would count with that line blanked.
+A line inside a Bazel test-output section (from `==================== Test output for` to the next line of 80 `=`) is a fixture unless it names an observed owner, a real installation or a known repository; the Go scanner skips the whole section.
+The collector reads a signed job log of any size: curl writes it to a temporary directory under `<state-dir>/scratch`, and the collector reads it one line at a time and then removes it.
+A start removes what a killed collector left in `scratch`, and SIGTERM stops the collector with exit status 143 after its running downloads finish; it does not record their outcomes, so those jobs keep `request began but recorded no log outcome`, as after a kill.
+A single line over 16 MiB, not counting its LF or CRLF, leaves the log UNKNOWN.
+A failed job whose log request GitHub answers with API `404`, and whose completed rows in `events.ci_jobs_public` all agree and show the same repository, no runner, no steps, `steps_read = 1` and equal start and completion times, goes under `no_log_jobs` with that evidence, not under `unknown_logs`.
+Such jobs leave the coverage percentage (`jobs_with_log`) and the coverage alert.
+A signed-storage `404`, a job with steps, or a failed store read stays UNKNOWN.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts
