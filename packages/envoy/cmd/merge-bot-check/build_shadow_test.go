@@ -117,6 +117,12 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
 			return w
 		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		// A label in backticks is named.
+		{"a-comment-that-quotes-the-test-in-backticks", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal: #104 makes `//c:c_test` fail."
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
 		// Main's run at the base is read from the day of the base commit, here 15 days before the
 		// read, outside the 14 days whose stagings the check scans for --group and --planted.
 		{"a-base-run-whose-landing-staging-is-15-days-before-the-read", func(t *testing.T) *shadowWorld {
