@@ -77,6 +77,13 @@ func unansweredWrite(err error, changes ...Change) error {
 // identity it holds. No other store needs that: the server answers a second create of the same
 // configuration as it answered the first, and two random identities never make the same one.
 //
+// Of a store that carries an identity Apply takes the configuration from the stream's leader alone
+// (bus.AnsweredByLeader): any other member can answer with the configuration from before the identity
+// was given or replaced, and the update would send that one back. A member that has just come back can
+// lead the stream before it knows what the cluster decided meanwhile, so Apply updates such a store
+// only where its leader has led for settledTerm, by the time in the same answer. Until then the error
+// is momentary (IsMomentary). Where nothing differs, it doesn't wait.
+//
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
 // less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
@@ -157,6 +164,9 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 	}
 	if len(changes) > 0 {
+		if store.CarriesStreamID() && !held.fromSettledLeader() {
+			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
+		}
 		body, err := json.Marshal(update.held)
 		if err == nil {
 			err = write(ctx, conn, streamUpdateSubject(name), body)

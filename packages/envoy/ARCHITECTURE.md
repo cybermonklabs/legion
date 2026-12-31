@@ -1590,6 +1590,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where two steps make the store at the same time, the identity of the first stands.
   Where two give one to a store that has none, the later write stands.
   The next step keeps it in both cases.
+  For such a store the step takes the configuration from the stream's leader alone, and updates it only where that leader has led for a minute; until then it reads again.
+  A member that is behind can answer with the configuration from before the identity was given or replaced, and one that has just come back can lead before it knows what the cluster decided meanwhile.
+  A recovery and this step never run on a stack at the same time: the update sends back the whole configuration that the step read, and JetStream takes no condition with it.
   The identity is always random, never derived from the store's name or creation time.
   A recovery gives a store a new identity in place, so a derived one could bring back the one from before the loss, and a reader would hear of no loss and pass over messages.
   A random one costs a reader at worst one more full read.

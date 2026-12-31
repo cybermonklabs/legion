@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"reflect"
@@ -54,6 +55,9 @@ func TestAStoresIdentity(t *testing.T) {
 		{"IsTheLastOneWhereTwoAppliesGiveItAtOnce", h.theLastOneGiven},
 		{"StaysWithTheRecoveryKeysAndNoOtherUndeclaredOne", h.staysWithTheRecoveryKeys},
 		{"ComesBackWithARestoredSnapshot", h.comesBackWithASnapshot},
+		{"IsNoneThatAnOlderConfigurationHolds", h.noneOfAnOlderConfiguration},
+		{"IsGivenOnceItsLeaderHasLedForAMinute", h.givenUnderASettledLeader},
+		{"NeedsNoSettledLeaderWhereNothingDiffers", h.needsNoSettledLeader},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if err := js.DeleteStream(h.row.Name()); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
@@ -326,9 +330,9 @@ func (h *identityHub) theLastOneGiven(t *testing.T) {
 func (h *identityHub) staysWithTheRecoveryKeys(t *testing.T) {
 	h.apply(t, h.changed(""))
 	recovered := map[string]string{
-		bus.StreamIDMetadataKey:                     "recovered-store",
-		topology.RecoveryMetadataPrefix + "before":  h.identity(t),
-		topology.RecoveryMetadataPrefix + "through": "7",
+		bus.StreamIDMetadataKey:  "recovered-store",
+		"envoy_recovery.before":  h.identity(t),
+		"envoy_recovery.through": "7",
 	}
 	config := h.info(t).Config
 	maps.Copy(config.Metadata, recovered)
@@ -359,6 +363,121 @@ func (h *identityHub) comesBackWithASnapshot(t *testing.T) {
 	h.apply(t)
 	if restored := h.identity(t); restored != made {
 		t.Fatalf("the restored store holds the identity %s, want the snapshot's %s", restored, made)
+	}
+}
+
+type infoAnswer func(t *testing.T, answer map[string]any)
+
+func (h *identityHub) answering(t *testing.T, answers ...infoAnswer) requestFunc {
+	return func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		reply, err := h.conn.RequestWithContext(ctx, subject, body)
+		if err != nil || subject != "$JS.API.STREAM.INFO."+h.row.Name() || len(answers) == 0 {
+			return reply, err
+		}
+		change := answers[0]
+		answers = answers[1:]
+		var answer map[string]any
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			t.Errorf("decode the answer on %s: %v", subject, err)
+			return reply, nil
+		}
+		change(t, answer)
+		data, err := json.Marshal(answer)
+		return &nats.Msg{Subject: subject, Data: data}, err
+	}
+}
+
+func fromNoLeader(_ *testing.T, answer map[string]any) {
+	answer["cluster"] = map[string]any{"name": "hub", "replicas": []any{map[string]any{"name": "other"}}}
+}
+
+func fromLeaderOf(term time.Duration) infoAnswer {
+	return func(t *testing.T, answer map[string]any) {
+		now, err := time.Parse(time.RFC3339Nano, answer["ts"].(string))
+		if err != nil {
+			t.Errorf("the answer's time: %v", err)
+		}
+		answer["cluster"].(map[string]any)["leader_since"] = now.Add(-term)
+	}
+}
+
+func notFound(_ *testing.T, answer map[string]any) {
+	clear(answer)
+	answer["error"] = map[string]any{"code": 404, "err_code": 10059, "description": "stream not found"}
+}
+
+func inTurn(changes ...infoAnswer) infoAnswer {
+	return func(t *testing.T, answer map[string]any) {
+		for _, change := range changes {
+			change(t, answer)
+		}
+	}
+}
+
+func (h *identityHub) noneOfAnOlderConfiguration(t *testing.T) {
+	h.apply(t, h.changed(""))
+	before := h.identity(t)
+	recovered := map[string]string{
+		bus.StreamIDMetadataKey:  "recovered-store",
+		"envoy_recovery.before":  before,
+		"envoy_recovery.through": "7",
+	}
+	config := h.info(t).Config
+	maps.Copy(config.Metadata, recovered)
+	testnats.UpdateStream(t, h.js, config)
+	older := func(metadata map[string]any) infoAnswer {
+		return func(_ *testing.T, answer map[string]any) {
+			held := answer["config"].(map[string]any)
+			held["metadata"], held["allow_direct"] = metadata, false
+		}
+	}
+	const most = 59 * time.Second
+	for _, row := range []struct {
+		name    string
+		answers []infoAnswer
+	}{
+		{"a member that knows no leader holds none", []infoAnswer{inTurn(older(nil), fromNoLeader)}},
+		{"a member that knows no leader holds the one before the recovery", []infoAnswer{inTurn(older(map[string]any{bus.StreamIDMetadataKey: before}), fromNoLeader)}},
+		{"a leader of 59 seconds holds none", []infoAnswer{inTurn(older(nil), fromLeaderOf(most)), fromLeaderOf(most + time.Second)}},
+		{"a leader of 59 seconds holds the one before the recovery", []infoAnswer{inTurn(older(map[string]any{bus.StreamIDMetadataKey: before}), fromLeaderOf(most)), fromLeaderOf(most + time.Second)}},
+		{"a member that knows no leader answers after the refused create", []infoAnswer{notFound, inTurn(older(nil), fromNoLeader)}},
+		{"a leader of 59 seconds answers after the refused create", []infoAnswer{notFound, inTurn(older(nil), fromLeaderOf(most))}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var replies []recordedReply
+			conn := rememberReplies(h.answering(t, row.answers...), &replies)
+			changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row})
+			if !reconcile.IsMomentary(err) || len(changes) > 0 {
+				t.Fatalf("Apply made %v and ended with %v, want nothing made and an error that asks for another run", changes, err)
+			}
+			for _, reply := range replies {
+				if strings.HasPrefix(reply.subject, "$JS.API.STREAM.UPDATE.") {
+					t.Fatalf("Apply sent %s with %s, want no update", reply.subject, reply.body)
+				}
+			}
+			if again := h.applyOn(t, conn); len(again) > 0 {
+				t.Fatalf("the next Apply changed %v, want nothing", again)
+			}
+			if held := bus.OwnMetadata(h.info(t).Config.Metadata, 0); !maps.Equal(held, recovered) {
+				t.Fatalf("the store holds the metadata %v, want %v", held, recovered)
+			}
+		})
+	}
+}
+
+func (h *identityHub) givenUnderASettledLeader(t *testing.T) {
+	h.makeWithout(t)
+	want := []changeKey{h.changed(identityField)}
+	if changed := h.applyOn(t, h.answering(t, fromLeaderOf(time.Minute))); !slices.Equal(changed, want) {
+		t.Fatalf("Apply under a leader of 60 seconds changed %v, want %v", changed, want)
+	}
+	h.identity(t)
+}
+
+func (h *identityHub) needsNoSettledLeader(t *testing.T) {
+	h.apply(t, h.changed(""))
+	if changed := h.applyOn(t, h.answering(t, fromLeaderOf(10*time.Second))); len(changed) > 0 {
+		t.Fatalf("Apply under a leader of 10 seconds changed %v, want nothing", changed)
 	}
 }
 
