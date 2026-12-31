@@ -436,9 +436,7 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 		return
 	}
 	confirmation := report.Confirmation{Placement: &placement}
-	if durable {
-		confirmation.ReportWriteRoute = report.DurableWriteRoute
-	}
+	confirmation.ReportWriteRoute = report.DurableWriteRoute
 	w.answer(rw, req, confirmation)
 }
 
