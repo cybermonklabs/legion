@@ -66,7 +66,7 @@ func weigh(before, after rendering) error {
 			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
 	}
 	size := after.size()
-	if size.TooHeavy() && heavier(before.size(), size) {
+	if (size.TooHeavy() || size.Elements > 100) && heavier(before.size(), size) {
 		return fmt.Errorf("%w: this change would make the document's markdown make %s elements, past the %d one document may hold (it made %s); shorten the change, or split the document",
 			ErrDocumentTooLarge, elements(size), pmdoc.MaxDocumentElements, elements(before.size()))
 	}
