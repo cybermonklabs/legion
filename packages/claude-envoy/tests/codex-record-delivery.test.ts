@@ -531,19 +531,21 @@ test("two messages that one hook gave Codex are not shown again after a kill, th
 })
 
 test.each([
-  ["message", false],
-  ["direct post", true],
+  ["message", "steer", false],
+  ["direct post", "steer", true],
+  ["direct post", "aside", true],
 ] as const)(
-  "the label and the record of a %s both name its second attempt, also after a kill before its record",
-  async (_, post) => {
+  "the label and the record of a %s (%s) both name its second attempt, and the hook shows the words that Dispatch stores, also after a kill before its record",
+  async (_, mode, post) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     journal.append(turnStarted)
     await run.start(journal)
-    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, post })
+    const stored = "Ship it on Friday."
+    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode, post, stored })
     run.send(asked)
     const context = await run.postToolUse()
-    expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\nShip it.`)
+    expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\n${stored}`)
     await run.kill()
     journal.append(hookContextRow(context))
     await run.start(journal)

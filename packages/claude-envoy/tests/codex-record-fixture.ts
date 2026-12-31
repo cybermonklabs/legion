@@ -323,6 +323,7 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly stored?: string
 }
 
 export interface RecordedAttempt {
@@ -1096,14 +1097,14 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer" } = options
-        const payload = (body: string): string => {
+        const { attempt = 1, post = false, mode = "steer", stored = words } = options
+        const payload = (body: string, isCut: boolean): string => {
           const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
           const frame = {
             session: session(),
             eventId,
             body,
-            isCut: body !== words,
+            isCut,
             attempt,
             mode,
           }
@@ -1111,8 +1112,11 @@ exit "$(cat "$call/exit")"
             ? personPostFrame({ ...frame, postId: messageId })
             : personSendFrame({ ...frame, messageId })
         }
-        dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
+        dispatch.stores(payload(stored, false))
+        return {
+          subject: legacyAgentSubject(session()),
+          payload: payload(words.slice(0, 4_000), words.length > 4_000),
+        }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
         renderInbound(payload, session(), subject).content,

@@ -3,7 +3,7 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
-import { Button, type ButtonVariant } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
@@ -201,7 +201,7 @@ export function ResendModes({
   state: DeliveryAttemptState | undefined;
   targetName: AgentPart;
   used: MessageDeliveryMode;
-  variant: ButtonVariant;
+  variant: "link" | "secondary";
   withdrawn: boolean;
 }): ReactNode {
   const again = state === "sent" && !withdrawn;

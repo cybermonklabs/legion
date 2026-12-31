@@ -23,11 +23,11 @@ import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh
 import type {
   Agent,
   ArtifactWithTrees,
+  CommentRead,
   DispatchEvent,
   DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "../../api/types";
 import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
@@ -989,7 +989,7 @@ test("a mounted target follows issue, document, agent artifact and message route
   const oldIssue = Promise.withResolvers<IssueReferenceSummary>();
   const oldDocument = Promise.withResolvers<DocumentReferenceSummary>();
   const oldArtifact = Promise.withResolvers<ArtifactWithTrees>();
-  const oldMessage = Promise.withResolvers<MessageRead>();
+  const oldMessage = Promise.withResolvers<CommentRead>();
   const summary: IssueReferenceSummary = {
     documents: [],
     key: "CORE-1",
@@ -1034,23 +1034,11 @@ test("a mounted target follows issue, document, agent artifact and message route
   const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation((_session, slug) =>
     slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)
   );
-  const message: MessageRead = {
-    message: {
-      author: { id: "alice", kind: "user" },
-      body: "Ship on Friday.",
-      broadcast_id: null,
-      created_at: "2026-12-01T00:00:00Z",
-      deliveries: [],
-      id: "m-1",
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      reply_block: null,
-      target: null,
-      ...messageCorrectionFields(),
-    },
+  const message: CommentRead = {
+    comment: { ...commentFixture, body: "Ship on Friday.", id: "m-1", issue_key: "CORE-1" },
     replies: [],
   };
-  reads.getMessage.mockImplementation((_key, id) =>
+  reads.getComment.mockImplementation((id) =>
     id === "m-2" ? oldMessage.promise : Promise.resolve(message)
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1194,18 +1182,18 @@ test("a mounted target follows issue, document, agent artifact and message route
 
     hook.rerender({ route: { id: "m-2", key: "CORE-1", kind: "message" } });
     expect(hook.result.current.target.title).toBeUndefined();
-    expect(reads.getMessage).toHaveBeenCalledWith("CORE-1", "m-2");
+    expect(reads.getComment).toHaveBeenCalledWith("m-2");
     hook.rerender({ route: undefined });
     expect(shown()).toEqual(absent);
     await act(async () =>
       oldMessage.resolve({
         ...message,
-        message: { ...message.message, body: "Old message", id: "m-2" },
+        comment: { ...message.comment, body: "Old message", id: "m-2" },
       })
     );
     await waitFor(() =>
-      expect(client.getQueryData(messageQuery("CORE-1", "m-2").queryKey)).toHaveProperty(
-        "message.body",
+      expect(client.getQueryData(commentQuery("m-2").queryKey)).toHaveProperty(
+        "comment.body",
         "Old message"
       )
     );
@@ -1222,7 +1210,7 @@ test("a mounted target clears missing and refused answers when its route changes
   reads.getProjectDocumentSummary.mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no document" })
   );
-  reads.getMessage.mockRejectedValue(
+  reads.getComment.mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "message refused" })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
