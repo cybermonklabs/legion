@@ -45,16 +45,16 @@ func TestOutputWrite(t *testing.T) {
 }
 
 func TestValidateFields(t *testing.T) {
-	schema := []string{"id", "name", "/owner/session", "a/b"}
-	for _, selection := range []string{"", "id", "id,name", "/id", "/owner/session", "/a~1b"} {
+	schema := []string{"id", "name", "/owner/session", "a/b", "tags", "/tags/-", "/owners/-/session"}
+	for _, selection := range []string{"", "id", "id,name", "/id", "/owner/session", "/a~1b", "/tags", "/tags/0", "/tags/12", "/owners/3/session", "id,/tags/0,/owners/0/session"} {
 		if err := clikit.ValidateFields(selection, schema); err != nil {
 			t.Errorf("ValidateFields(%q) = %v", selection, err)
 		}
 	}
-	for _, selection := range []string{"absent", "id,absent", "/owner", "/owner/other", "/id/extra", "/a~2b", "ID"} {
+	for _, selection := range []string{"absent", "id,absent", "/owner", "/owner/other", "/id/extra", "/a~2b", "ID", "/tags/-", "/tags/01", "/tags/-1", "/tags/x", "/tags/0/x", "/owners", "/owners/0", "/owners/0/other", "/owners/-/session", "tags/0", "/name/0"} {
 		err := clikit.ValidateFields(selection, schema)
 		var refusal *clikit.CommandError
-		if !errors.As(err, &refusal) || refusal.Exit != clikit.BadUsage || !strings.Contains(refusal.Problem.Problems[0], "Available fields: id, name, /owner/session, a/b") {
+		if !errors.As(err, &refusal) || refusal.Exit != clikit.BadUsage || !strings.Contains(refusal.Problem.Problems[0], "Available fields: id, name, /owner/session, a/b, tags, /tags/-, /owners/-/session") {
 			t.Errorf("ValidateFields(%q) = %v, want a usage refusal listing the schema", selection, err)
 		}
 	}
