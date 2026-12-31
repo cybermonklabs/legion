@@ -290,8 +290,7 @@ case $1 in
     content=''
     if IFS= read -r -d '' content <"$envfile"; then content=''; fi
     if [[ $content =~ $env_form ]]; then
-      password=${content#POSTGRES_PASSWORD=} form='one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
-      password=${password:0:32}
+      password=${content:18:32} form='one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
     else
       password='' form='UNKNOWN (not one line POSTGRES_PASSWORD=<32 hexadecimal digits>)'
     fi
