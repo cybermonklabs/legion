@@ -499,7 +499,6 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if errors.Is(err, errStopNoticeWaits) {
 		q.work.log.Info("issue worker: a stop notice after a move of a done issue that its record has not taken waits for that move",
 			"issue", fact.Issue, "event_id", id, "seq", fact.Seq, "by", fact.By, "move", moved, "recorded", recipient.LastDispatchSeq)
-		q.noteWaitingNotice(notice, true)
 		return true, nil
 	}
 	if err != nil {
