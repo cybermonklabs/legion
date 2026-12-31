@@ -127,6 +127,8 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 			t.Fatal(err)
 		}
 		body, contentType = upload, uploadType
+	case io.Reader:
+		body = sent
 	default:
 		encoded, err := json.Marshal(sent)
 		if err != nil {

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -139,12 +141,18 @@ func holdPlainRow(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteF
 		{"a key that is no project key", func(request *testserver.TourRequest) { request.Path = map[string]string{"key": "no key"} }},
 		{"a project that does not exist", func(request *testserver.TourRequest) { request.Path = map[string]string{"key": "NOPE"} }},
 		{"a body that is no object", func(request *testserver.TourRequest) { request.Body = []string{"no object"} }},
+		{"a body cut short", func(request *testserver.TourRequest) { request.Body = iotest.ErrReader(io.ErrUnexpectedEOF) }},
 		{"no credential", func(request *testserver.TourRequest) { request.As = testserver.TourCaller{} }},
 		{"a read-only token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.ReadOnlyToken(jkt)) })},
 		{"a results-only token", limited(func(token, jkt string) {
 			tour.BrokerTokens.Says(token, apitest.ResultsOnlyToken(jkt, setup.Path["key"]))
 		})},
 		{"a deploys-only token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.DeploysOnlyToken(jkt)) })},
+		{"the Legion publisher's token", limited(func(token, jkt string) {
+			answer := apitest.ReadOnlyToken(jkt)
+			answer.Service = core.LegionPublisherService
+			tour.BrokerTokens.Says(token, answer)
+		})},
 		{"a service's token", limited(func(token, jkt string) { tour.BrokerTokens.Says(token, apitest.ServiceOnlyToken(jkt)) })},
 	} {
 		request := setup

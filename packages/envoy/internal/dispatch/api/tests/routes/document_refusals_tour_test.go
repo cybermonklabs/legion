@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type documentFault struct {
@@ -94,56 +95,56 @@ func walkUnderADocumentFault(t *testing.T, fault documentFault) {
 	table := api.ComposedRoutesForTest(composed(t), nil)
 	steps := testserver.TourSteps()
 	var answered atomic.Int64
-	t.Run("steps", func(t *testing.T) {
-		for group := range documentFaultGroups {
-			t.Run(fmt.Sprintf("group %d of %d", group+1, documentFaultGroups), func(t *testing.T) {
-				t.Parallel()
-				shared := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-				faulty := map[string]bool{}
-				for index := group; index < len(steps); index += documentFaultGroups {
-					step := steps[index]
-					t.Run(step.NameMethod(), func(t *testing.T) {
-						route := shared.StepRoute(t, step)
-						tour, request := step.SetupMethod(t, shared)
-						testserver.AwaitBackgroundWrites(t, tour.Served)
-						var documents []string
-						if err := tour.Database.Pool.QueryRow(t.Context(), `
-							select coalesce(array_agg(distinct artifact_id::text), '{}') from artifact_versions where markdown is not null`).Scan(&documents); err != nil {
-							t.Fatalf("list the tour's documents: %v", err)
-						}
-						for _, document := range documents {
-							if fault.serviceDown || !faulty[document] {
-								faulty[document] = true
-								fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
-							}
-						}
-						if down := tour.DocumentsDown; down != nil {
-							down.Store(fault.serviceDown)
-							defer down.Store(false)
-						}
-						response := tour.Send(t, route, request, "")
-						if response.Code < http.StatusBadRequest {
-							return
-						}
-						code, message := testserver.RefusalOf(t, response)
-						if slices.Contains(fault.unnamed, step.NameMethod()) {
-							if code != apicode.InternalError.Name() {
-								t.Errorf("answered %d %s: take this step out of the fault's unnamed", response.Code, code)
-							}
-							return
-						}
-						if code == fault.answers.Name() {
-							answered.Add(1)
-						}
-						if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
-							t.Errorf("answered %d %s (%s), and its row does not declare that code", response.Code, code, message)
-						}
-					})
-				}
-			})
+	testcleanup.Add(t, func() {
+		if answered.Load() == 0 {
+			t.Errorf("no route answered %s, so the walk shows nothing", fault.answers.Name())
 		}
 	})
-	if answered.Load() == 0 {
-		t.Errorf("no route answered %s, so the walk shows nothing", fault.answers.Name())
+	for group := range documentFaultGroups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, documentFaultGroups), func(t *testing.T) {
+			t.Parallel()
+			shared := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+			faulty := map[string]bool{}
+			for index := group; index < len(steps); index += documentFaultGroups {
+				step := steps[index]
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := shared.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, shared)
+					testserver.AwaitBackgroundWrites(t, tour.Served)
+					var documents []string
+					if err := tour.Database.Pool.QueryRow(t.Context(), `
+						select coalesce(array_agg(distinct artifact_id::text), '{}') from artifact_versions where markdown is not null`).Scan(&documents); err != nil {
+						t.Fatalf("list the tour's documents: %v", err)
+					}
+					for _, document := range documents {
+						if fault.serviceDown || !faulty[document] {
+							faulty[document] = true
+							fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
+						}
+					}
+					if down := tour.DocumentsDown; down != nil {
+						down.Store(fault.serviceDown)
+						defer down.Store(false)
+					}
+					response := tour.Send(t, route, request, "")
+					if response.Code < http.StatusBadRequest {
+						return
+					}
+					code, message := testserver.RefusalOf(t, response)
+					if slices.Contains(fault.unnamed, step.NameMethod()) {
+						if code != apicode.InternalError.Name() {
+							t.Errorf("answered %d %s: take this step out of the fault's unnamed", response.Code, code)
+						}
+						return
+					}
+					if code == fault.answers.Name() {
+						answered.Add(1)
+					}
+					if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
+						t.Errorf("answered %d %s (%s), and its row does not declare that code", response.Code, code, message)
+					}
+				})
+			}
+		})
 	}
 }

@@ -981,7 +981,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	if facts.Problem {
+	if facts.V2 {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
 		if core.CallerKindFactsOf(p.Caller.Kind).NoCredential {
 			codes = append(codes, apicode.Unauthorized)
