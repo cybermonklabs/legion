@@ -343,8 +343,12 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 		if err != nil {
 			return st.abandon(err)
 		}
-		refreshing := anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: again, unversioned: !again}
-		if err := s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, refreshing); err != nil {
+		if again {
+			err = s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: true})
+		} else {
+			err = s.endWithoutVersion(ctx, tx, room, settled, SettlementActor, &st.places)
+		}
+		if err != nil {
 			return st.abandon(err)
 		}
 	}

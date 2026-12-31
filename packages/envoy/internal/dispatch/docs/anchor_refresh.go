@@ -418,23 +418,16 @@ type anchorRefreshing struct {
 	settled        *settledPlaces
 	quoteStays     bool
 	decidedAlone   bool
-	unversioned    bool
 }
 
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, anchorRefreshing{decidedComment: decided, unversioned: true})
-}
-
-func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, settled *settledPlaces) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, anchorRefreshing{settled: settled, quoteStays: true, unversioned: true})
+func (s *Service) endWithoutVersion(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, settled *settledPlaces) error {
+	if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
+		return err
+	}
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, anchorRefreshing{settled: settled, quoteStays: settled != nil})
 }
 
 func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, refreshing anchorRefreshing) error {
-	if refreshing.unversioned {
-		if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
-			return err
-		}
-	}
 	var cleared, unplaced []string
 	if refreshing.settled != nil {
 		unplaced = refreshing.settled.blockless
