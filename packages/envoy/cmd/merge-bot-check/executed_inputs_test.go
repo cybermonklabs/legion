@@ -148,16 +148,19 @@ cat .github/data/gone.json
 		}
 	}
 
-	if _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
+	if _, _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
 		t.Fatalf("failed-targets read a file that lists tools with no tools query: err %v", err)
 	}
 	tools := filepath.Join(t.TempDir(), "tools.txt")
 	if err := os.WriteFile(tools, []byte("//tools/digest:main.go\n//tools/digest:BUILD.bazel\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	shared, err := executedInputs(out, tools)
+	shared, unfound, err := executedInputs(out, tools)
 	if err != nil {
 		t.Fatalf("failed-targets cannot read the file executed-inputs wrote: %v", err)
+	}
+	if !slices.Equal(unfound, got.Missing) {
+		t.Errorf("failed-targets read the missing names %v, want %v", unfound, got.Missing)
 	}
 	for _, name := range append(slices.Clone(want.Files), ".github/data/table.json", "tools/digest/main.go", "tools/digest/BUILD.bazel") {
 		if !slices.Contains(shared, name) {

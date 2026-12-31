@@ -174,10 +174,13 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		legDefect("%v", err)
 	}
-	shared, sharedErr := executedInputs(in.executed, in.tools)
+	shared, unfound, sharedErr := executedInputs(in.executed, in.tools)
 	if sharedErr != nil {
 		legDefect("%v", sharedErr)
 	} else if files, missing := checkoutFiles(in.workspace, shared); len(missing) == 0 {
+		files = append(files, unfound...)
+		slices.Sort(files)
+		files = slices.Compact(files)
 		file.ExecutedFiles = &files
 	}
 	rules, rulesErr := readRules(in.rules)
@@ -392,6 +395,13 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
 	}
+	if file.ExecutedFiles != nil {
+		file.ExecutedFiles = nil
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
+	}
 	copied := false
 	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
 		return len(t.Records) != 0 || len(t.NamedPaths) != 0
@@ -409,7 +419,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	hasTargetMetadata := slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
 		return t.WholeTree || len(t.Defects) != 0
 	})
-	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 || file.ExecutedFiles != nil {
+	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 {
 		if hasTargetMetadata {
 			if !copied {
 				file.Targets = slices.Clone(file.Targets)
@@ -418,7 +428,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 				file.Targets[i].WholeTree, file.Targets[i].Defects = false, nil
 			}
 		}
-		file.LegDefects, file.BazelOptions, file.ExecutedFiles = nil, nil, nil
+		file.LegDefects, file.BazelOptions = nil, nil
 		data, err = json.Marshal(file)
 		if err != nil || len(data)+len("\n") <= limit {
 			return data, file, err
@@ -504,34 +514,34 @@ func labelPaths(labels []string) []string {
 	return paths
 }
 
-func executedInputs(executed, tools string) ([]string, error) {
+func executedInputs(executed, tools string) (paths, missing []string, err error) {
 	b, err := os.ReadFile(executed)
 	if err != nil {
-		return nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
+		return nil, nil, fmt.Errorf("ci-executed.json is unreadable: %v", err)
 	}
-	var list struct{ Files, Data, Tools []string }
+	var list struct{ Files, Data, Tools, Missing []string }
 	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
+		return nil, nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
 	if len(list.Files) == 0 {
-		return nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+		return nil, nil, errors.New("ci-executed.json lists no file ci.yaml executes")
 	}
-	paths := append(slices.Clone(list.Files), list.Data...)
+	paths = append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {
 		if tools == "" {
-			return nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
+			return nil, nil, errors.New("ci-executed.json lists tools, and no query names their inputs")
 		}
 		b, err := os.ReadFile(tools)
 		if err != nil {
-			return nil, fmt.Errorf("the tools' query is unreadable: %v", err)
+			return nil, nil, fmt.Errorf("the tools' query is unreadable: %v", err)
 		}
 		toolPaths := labelPaths(strings.Split(string(b), "\n"))
 		if len(toolPaths) == 0 {
-			return nil, errors.New("the tools' query names no file")
+			return nil, nil, errors.New("the tools' query names no file")
 		}
 		paths = append(paths, toolPaths...)
 	}
-	return paths, nil
+	return paths, list.Missing, nil
 }
 
 func checkoutFiles(workspace string, paths []string) (files, missing []string) {
@@ -709,9 +719,6 @@ func moduleFileNames(workspace string) ([]string, error) {
 	return names, nil
 }
 
-// bazelrcFileNames names the files that .bazelrc, and each file it imports, names as option values,
-// and the packages of the checkout's targets that option values label, as --run_under does: Bazel
-// runs such a target with every test, though no test's inputs name its files.
 func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
 	seen := map[string]bool{".bazelrc": true}
 	queue := []string{".bazelrc"}
@@ -767,10 +774,10 @@ func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
 	return names, dirs, nil
 }
 
-// checkoutPackageLabeled is the package of the checkout that value labels as //pkg:name or //pkg,
-// where pkg holds a BUILD file. The root package is left out, as it would make every file global,
-// and so is a label of another repository.
 func checkoutPackageLabeled(workspace, value string) (string, bool) {
+	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
+		value = rest
+	}
 	rest, ok := strings.CutPrefix(value, "//")
 	if !ok {
 		return "", false
@@ -789,6 +796,9 @@ func checkoutPackageLabeled(workspace, value string) (string, bool) {
 
 func checkoutFileNamed(workspace, value string) (string, bool) {
 	value = strings.TrimPrefix(value, "%workspace%/")
+	if rest := strings.TrimLeft(value, "@"); strings.HasPrefix(rest, "//") {
+		value = rest
+	}
 	if rest, ok := strings.CutPrefix(value, "//"); ok {
 		pkg, name, ok := strings.Cut(rest, ":")
 		if !ok {

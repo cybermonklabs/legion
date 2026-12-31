@@ -453,12 +453,12 @@ A failed job is not automatically blamed on a member.
 [FindStagingCause](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
 uses the failed-target artifacts and the staged members' changed files. An ordinary target
 reaches a member through its recorded inputs and the global and package rules in its artifact.
-A target marked as depending on `//:tree` that records named paths reaches a member only
-through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` file in an
-ancestor directory, or a global file. A staging applies that one rule to such a target wherever
-the reader asks whether a member reaches it, also beside a Bazel exit for a fault of the build
-service (below). A target without named paths, and any target outside a staging, uses the
-ordinary reach rule.
+A target marked as depending on `//:tree` that failed (status `FAILED`) and records named paths
+reaches a member only through a named path, a file in its Bazel package, a `BUILD` or
+`BUILD.bazel` file in an ancestor directory, or a global file. A staging applies that one rule to
+such a target wherever the reader asks whether a member reaches it, also beside a Bazel exit for a
+fault of the build service (below). A target without named paths, a target with another status
+(such as `TIMEOUT`), and any target outside a staging, uses the ordinary reach rule.
 
 The verdict takes the first of these that applies, in this order:
 
@@ -503,27 +503,34 @@ targets. Exits 32 (an error of a remote environment, such as a module registry),
 execution or cache error), 36 (the local environment), 38 (publishing the build's events) and 39
 (the remote cache evicted a blob) mean the job has no result only where the file names the build
 graph, keeps every failed target, names the files the job runs outside Bazel, no member's change
-reaches one of its failed targets, and no member changes a global file or a file the job runs.
-The file does not keep every failed target where the writer left one out because the files it
-reads did not read whole, or dropped the leg defects to cut targets to the reader's size. The
-writer names the files the job runs as `executed_files`: the files `ci-executed.json` lists and
-the inputs of the tools it lists, as the checkout holds them. A file from a writer that does not
-name them, or one that dropped them to fit the reader's size, cannot show that no member changed
-one, so its exit is an unknown cause. A member's change can cause each of these exits, also before
-any target fails: a registry override in `MODULE.bazel` gives 32, a block in the file that
-`--downloader_config` in `.bazelrc` names gives 32 during module resolution, a strategy in
-`.bazelrc` gives 36, a Build Event Protocol file flag gives 38, and a script the job runs can
-give any of them. So a global file includes each checkout file that `.bazelrc`, or a file it
-imports, names as an option value, and each file in the package of a checkout target that such a
-value labels, as `--run_under=//bazel/sh:test_path` does: Bazel runs that target with every test,
-and no test's inputs name its files. The writer records such a package in `global_dirs`; it leaves
-out the root package and labels of other repositories. Otherwise the exit is an unknown cause. The
-failed targets of a job that has no result name no member. A target beside exit 32, 34, 36, 38 or
-39 that failed for a class an action's own work can cause makes the cause unknown. So does every
-other exit, since a member's change can cause it: 2 (a bad option), 4 (no test target), 7
-(analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken `MODULE.bazel`) and the
-rest. The bot reads the members' changes for each file with a build graph and such a class or
-exit, so that it can apply these rules.
+reaches one of its failed targets, and no member's change reaches a global file or a file the job
+runs. A member reaches a file the job runs as it reaches a target's input: it changes, adds or
+deletes the file, or deletes a file of a package whose `BUILD` file the job runs, such as a source
+file of a tool. The file does not keep every failed target where the writer left one out because the
+files it reads did not read whole, or dropped the leg defects to cut targets to the reader's size.
+The writer names the files the job runs as `executed_files`: the files `ci-executed.json` lists and
+the inputs of the tools it lists, as the checkout holds them, and the names in its `Missing` list.
+`executed-inputs` writes there each script or `.github` file that a file it reads names and the
+checkout does not hold, such as one a member deleted while another script still names it; such a
+name is in no target's inputs. Where the checkout does not hold a file that `ci-executed.json` lists
+as found, the writer names no files the job runs. A file from a writer that does not name them
+cannot show that no member changed one, so its exit is an unknown cause. To fit the reader's size,
+the writer drops `executed_files` first, before any other evidence, so such a cut file gives an
+unknown cause too. A member's change can cause each of these exits, also before any target fails: a
+registry override in `MODULE.bazel` gives 32, a block in the file that `--downloader_config` in
+`.bazelrc` names gives 32 during module resolution, a strategy in `.bazelrc` gives 36, a Build Event
+Protocol file flag gives 38, and a script the job runs can give any of them. So a global file
+includes each checkout file that `.bazelrc`, or a file it imports, names as an option value, and
+each file in the package of a checkout target that such a value labels (`//pkg:name`, `@//pkg:name`
+or `@@//pkg:name`), as `--run_under=//bazel/sh:test_path` does: Bazel runs that target with every
+test, and no test's inputs name its files. The writer records such a package in `global_dirs`; it
+leaves out the root package and labels of other repositories. Otherwise the exit is an unknown
+cause. The failed targets of a job that has no result name no member. A target beside exit 32, 34,
+36, 38 or 39 that failed for a class an action's own work can cause makes the cause unknown. So does
+every other exit, since a member's change can cause it: 2 (a bad option), 4 (no test target), 7
+(analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken `MODULE.bazel`) and the rest.
+The bot reads the members' changes for each file with a build graph and such a class or exit, so
+that it can apply these rules.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
