@@ -962,6 +962,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
+        await page.evaluate(async () => {
+          window.addEventListener(
+            "keydown",
+            (event) => {
+              if (event.key === "Escape") event.stopImmediatePropagation();
+            },
+            true
+          );
+          await fetch("/api/v1/broadcasts");
+        });
+        await expect(page.getByText("what the ended route would show")).toBeVisible({
+          timeout: 1_000,
+        });
         if (answersInBar) {
           await expect(searchBar(page).getByTestId("going-answer-text")).toHaveText(shown.answer);
         }
@@ -1308,6 +1321,12 @@ async function walk(
       }
     }
     if (excused.length > 0 && part === "the visits that load every asset") {
+      for (const file of [...answers.keys()]) {
+        if (/\/(BroadcastPage|KeptEditsPage)-[^/]+\.js$/.test(file)) {
+          console.log(`planted: no record of ${file}`);
+          answers.delete(file);
+        }
+      }
       const files = unloaded().filter((file) => owed.has(file));
       visitAt = "the fetch of the files that the excused visits did not load";
       await page.evaluate(async (paths) => {

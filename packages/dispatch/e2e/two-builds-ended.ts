@@ -63,7 +63,6 @@ export function watchReads(
         .json()
         .catch(() => null);
       if (
-        releasePage &&
         response.status() === 410 &&
         body?.code === "API_V1_ENDED" &&
         pathname.startsWith("/api/v1/")
