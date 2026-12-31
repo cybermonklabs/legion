@@ -144,28 +144,31 @@ type projectIssuesV2Query struct {
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                 `json:"blocks,omitempty"`
-	PlanNeeds            *[]model.IssuePlanNeed    `json:"plan_needs,omitempty"`
-	PlanNeededBy         *[]model.IssuePlanNeed    `json:"plan_needed_by,omitempty"`
-	CommentCount         *int                      `json:"comment_count,omitempty"`
-	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
-	Children             *[]model.IssueChild       `json:"children,omitempty"`
-	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
-	Reach                *IssueReachV2             `json:"reach,omitempty"`
-	ReferencedByCount    *int                      `json:"referenced_by_count,omitempty"`
-	Legion               *core.LegionIssueResponse `json:"legion,omitempty"`
-	StartWait            string                    `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                    `json:"start_hold_reason,omitempty"`
-	BlockerEvidence      *issueBlockerEvidence     `json:"blocker_evidence,omitempty"`
-	ComponentsReasonTree displaymodel.DisplayTree  `json:"components_reason_tree,omitempty"`
+	Blocks               *[]string                        `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
+	CommentCount         *int                             `json:"comment_count,omitempty"`
+	Artifacts            []core.ArtifactV2                `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild              `json:"children,omitempty"`
+	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
+	Reach                *IssueReachV2                    `json:"reach,omitempty"`
+	ReferencedByCount    *int                             `json:"referenced_by_count,omitempty"`
+	Legion               *core.LegionIssueResponse        `json:"legion,omitempty"`
+	StartWait            string                           `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                           `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence            `json:"blocker_evidence,omitempty"`
+	PullRequest          *core.IssuePullRequest           `json:"pull_request,omitempty"`
+	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -176,6 +179,7 @@ type IssueReachV2 struct {
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
 	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
+	DesignGatesOpen       json.RawMessage         `json:"design_gates_open"`
 	IncludeChildren       *bool                   `json:"include_children,omitempty"`
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
 	DryRun                *bool                   `json:"dry_run,omitempty"`
@@ -201,6 +205,21 @@ func (body PatchIssueV2Input) CheckedDesignGates(warn func(string, ...string)) (
 	return DesignGatesOf(*body.DesignGates, warn)
 }
 
+// CheckedGatesOpen is the design_gates_open the request sent, nil where it sent none.
+func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
+	if body.DesignGatesOpen == nil {
+		return nil, nil
+	}
+	if body.DesignGates == nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open goes with design_gates, the set of documents whose gate it tells of")
+	}
+	var sent core.GatesOpen
+	if err := json.Unmarshal(body.DesignGatesOpen, &sent.Open); err != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "design_gates_open is true, false or null")
+	}
+	return &sent, nil
+}
+
 func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
 	statusChange := s.StatusChangeKeyedRoute()
 	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
@@ -219,7 +238,7 @@ func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 
 func (body PatchIssueV2Input) StatusChangeInput() (core.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
-	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
+	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.Assignee != nil ||
 		fields.Waits.Provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
@@ -262,18 +281,15 @@ type issueCollaboratorsV2 struct {
 
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"open_questions"`
+	Include        []string `query:"include,comma" enum:"open_questions,entries"`
+	View           string   `query:"view" enum:"spec-marks"`
 }
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
-}
-
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
+	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
 type issueReferencesV2Query struct {
@@ -368,7 +384,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 }
 
 type issueSubscribersV2Query struct {
-	core.PageQuery `dispatch:"private"`
+	core.SessionListQuery `dispatch:"private"`
 }
 
 type issueStepsV2Query struct {
@@ -445,7 +461,12 @@ func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
+	open, err := body.CheckedGatesOpen()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
@@ -516,6 +537,10 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+		return
+	}
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -524,40 +549,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	s.KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relation string, answer core.Page[referenceRowV2]) (string, error) {
@@ -620,6 +614,11 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	key := r.PathValue("key")
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
@@ -629,7 +628,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[issueSubscribersV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {

@@ -418,7 +418,6 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 	}
 	header = files[0]
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		precondition: precondition,
@@ -427,8 +426,12 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		Supplied:     input.Supplied,
 		file:         true,
-		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		filePicker:   MarksFilePicker(r.MultipartForm),
 	}, header, true, nil
+}
+
+func MarksFilePicker(form *multipart.Form) bool {
+	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
 
 func uploadContentType(declared, name string) string {
@@ -593,7 +596,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -613,7 +616,14 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
 	}
-	tx, err := s.Begin(r.Context())
+	newDocument := uuid.NewString()
+	var destination uploadDestination
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if destination, err = s.lockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
+			return err
+		}
+		return s.RequirePlanDocumentWrite(r, tx, destination.uploaded(target, kind), actor)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -624,54 +634,16 @@ func (s *Server) storeArtifact(
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	var issueStatus *string
-	var project, session *string
-	switch {
-	case target.Session != "":
+	var session *string
+	if target.Session != "" {
 		session = &target.Session
-		if err := lockAgentArtifacts(r.Context(), tx, target.Session); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	case target.IssueKey != nil:
-		issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, IssueOwner(*target.IssueKey))
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if err := tx.QueryRow(r.Context(), `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	default:
-		loaded, err := s.LoadProject(r.Context(), tx, target.Project)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		project = &loaded.Key
-		if err := docs.LockProjectArtifacts(r.Context(), tx, loaded.Key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	destination, err := s.uploadDestinationOf(r.Context(), tx, target, input.name, kind)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if input.blank {
-		if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {
-			s.WriteHandlerError(w, r, refusal)
-			return
-		}
 	}
 	artifact, created, converted := destination.artifact, destination.created, destination.converted
 	var documentNode graphstore.Uncaused
 	switch {
 	case created:
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.RefPrefix(),
+			ID: artifact.ID, IssueKey: target.IssueKey, Project: destination.project, Session: session, RefPrefix: target.RefPrefix(),
 			Slug: destination.slug, Name: input.name, Kind: kind, Role: destination.role, CreatedBy: actor,
 		})
 		if err != nil {
@@ -700,16 +672,6 @@ func (s *Server) storeArtifact(
 			artifact.Role = *role
 		}
 	}
-	if target.IssueKey == nil && target.Session == "" && !created {
-		if err := s.RequireOpenOwner(r.Context(), tx, OwnerForArtifact(artifact)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 
 	var version model.Version
 	var documentSummary *string
@@ -721,15 +683,7 @@ func (s *Server) storeArtifact(
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
-	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if kind == "doc" {
-		if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, DocumentPrecondition(input.precondition, input.deleteCount))
 		if err != nil {
 			s.WriteUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
@@ -781,7 +735,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	written := OwnerForArtifact(artifact).Event("", actor, nil)
+	written := OwnerForArtifact(artifact).Event(actor)
 	if created {
 		artifact.Versions = []model.Version{version}
 		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
@@ -830,9 +784,9 @@ func (s *Server) storeArtifact(
 		)
 	}
 	var advice *displaymodel.WriteAdvice
-	if target.IssueKey != nil && issueStatus != nil {
+	if target.IssueKey != nil && destination.issueStatus != nil {
 		advice = s.WriteAdvice(
-			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
+			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *destination.issueStatus, "", false,
 		)
 	}
 	var responsePayload any
@@ -886,6 +840,55 @@ type uploadDestination struct {
 	converted bool
 	slug      string
 	role      *string
+
+	project, issueStatus *string
+}
+
+func (s *Server) lockUploadDestination(ctx context.Context, tx pgx.Tx, target ArtifactTarget, input artifactUploadInput, kind, newDocument string) (uploadDestination, error) {
+	var issueStatus, project *string
+	var err error
+	switch {
+	case target.Session != "":
+		err = lockAgentArtifacts(ctx, tx, target.Session)
+	case target.IssueKey != nil:
+		if issueStatus, err = s.requireOpenOwnerStatus(ctx, tx, IssueOwner(*target.IssueKey)); err == nil {
+			err = tx.QueryRow(ctx, `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project)
+		}
+	default:
+		var loaded model.Project
+		if loaded, err = s.LoadProject(ctx, tx, target.Project); err == nil {
+			project = &loaded.Key
+			err = docs.LockProjectArtifacts(ctx, tx, loaded.Key)
+		}
+	}
+	if err != nil {
+		return uploadDestination{}, err
+	}
+	destination, err := s.uploadDestinationOf(ctx, tx, target, input.name, kind)
+	if err != nil {
+		return uploadDestination{}, err
+	}
+	if input.blank {
+		if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {
+			return uploadDestination{}, refusal
+		}
+	}
+	if target.IssueKey == nil && target.Session == "" {
+		if destination.created {
+			destination.artifact.ID = newDocument
+			err = store.LockOwner(ctx, tx, store.ArtifactOwner(destination.artifact.ID))
+		} else if err = s.RequireOpenOwner(ctx, tx, OwnerForArtifact(destination.artifact)); err == nil {
+			err = refuseRetiredUnderOwnerLock(ctx, tx, destination.artifact, input.name)
+		}
+		if err != nil {
+			return uploadDestination{}, err
+		}
+	}
+	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+		return uploadDestination{}, err
+	}
+	destination.project, destination.issueStatus = project, issueStatus
+	return destination, nil
 }
 
 func (destination uploadDestination) uploaded(target ArtifactTarget, kind string) model.Artifact {
@@ -1074,15 +1077,15 @@ func readsAsks(r *http.Request) bool {
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (ArtifactText, error) {
-	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
+	return s.documentText(r.Context(), artifactID, "", withBlocks, !readsAsks(r))
 }
 
-func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (ArtifactText, error) {
+func (s *Server) documentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks, kept); err != nil {
 			return ArtifactText{}, err
 		}
 	} else {
@@ -1124,13 +1127,13 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 	}
 }
 
-func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]ArtifactText, error) {
+func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks, kept bool) ([]ArtifactText, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]ArtifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			text, err := s.documentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
-				return nil, err
+				return nil, unreadDocument(artifactID, err)
 			}
 			texts[index] = text
 		}
@@ -1147,7 +1150,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		return nil, err
 	}
 	if askErr != nil {
-		return nil, askErr
+		return nil, unreadDocument(artifactIDs[len(asked)], askErr)
 	}
 	return texts, nil
 }
@@ -1211,6 +1214,21 @@ func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 	return &deletes, nil
 }
 
+func (s *Server) documentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
+		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
+	`, artifactIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	return counts, nil
+}
+
 func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
@@ -1221,16 +1239,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, blocks)
-		return
-	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.documentBlocks(r.Context(), artifact.ID, "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1238,7 +1247,10 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, blocks)
 }
 
-func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *Server) documentBlocks(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.artifactBlocksAtTheCut(ctx, artifactID, place)
+	}
 	blocks, err := s.Deps.Docs.Blocks(ctx, artifactID)
 	if err != nil {
 		return nil, err
@@ -1514,7 +1526,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	diff *string,
 ) (*model.Event, error) {
 	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
-		eventOwner.Event("", actor, nil), actor,
+		eventOwner.Event(actor), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -1557,31 +1569,32 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	pool, err := s.ReadyPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	artifact, err := s.LoadArtifactForRequest(r.Context(), tx, r)
+	artifact, err := s.LoadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	SuccessorValue(r, "id", artifact.ID)
 	eventOwner := OwnerForArtifact(artifact)
-	if err := s.RequireOpenOwner(r.Context(), tx, eventOwner); err != nil {
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {
+			return err
+		}
+		if artifact.Kind != "doc" {
+			return Errorf(apicode.NotDocument, "artifact is not a document")
+		}
+		return s.RequirePlanDocumentWrite(r, tx, artifact, actor)
+	})
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	named, err := s.Deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
@@ -1605,7 +1618,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	s.Publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	WriteJSON(w, http.StatusCreated, visibleArtifactVersion(r.Context(), artifact.Project, version))
 }
 
 type EditArtifactInput struct {
@@ -1691,6 +1704,30 @@ type EditArtifactResponse struct {
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
+// EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
+// any text of the document, so only a sender that proved a read of the document gets it.
+type EditArtifactResponseV2 struct {
+	Applied         int                           `json:"applied"`
+	Changed         bool                          `json:"changed"`
+	LostOps         []int                         `json:"lost_ops"`
+	Token           string                        `json:"token,omitempty" description:"The document's token after the edit. Absent unless the edit carried the document's token in precondition.document."`
+	UnchangedOps    []int                         `json:"unchanged_ops"`
+	Version         *model.Version                `json:"version"`
+	Written         string                        `json:"written"`
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
+}
+
+func editAnswer(removal model.RemovalRule, sent *model.EditPrecondition, edit EditArtifactResponse) any {
+	if removal == model.RemovalNeedsNoToken {
+		return edit
+	}
+	answer := EditArtifactResponseV2(edit)
+	if sent == nil || sent.Document == "" {
+		answer.Token = ""
+	}
+	return answer
+}
+
 func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 	var input EditArtifactInput
 	body, err := DecodeJSONBody(r, &input)
@@ -1698,10 +1735,10 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body)
+	s.ApplyEdits(w, r, input, body, model.RemovalNeedsNoToken)
 }
 
-func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte) {
+func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte, removal model.RemovalRule) {
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1726,41 +1763,35 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		return
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
-	release := func() {}
+	onLine := accesslog.StartEdit(r.Context())
+	eventOwner := OwnerForArtifact(artifact)
+	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
-		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		ctx, load := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, *store.OwnerOf(artifact.IssueKey, &artifact.ID))
+		r = r.WithContext(ctx)
+		begin = func(ctx context.Context, opening func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
+			return s.BeginInTurnLoading(ctx, load, opening)
 		}
-		release = acquired
-		defer release()
-		r = r.WithContext(loaded)
 	}
-	tx, err := s.Begin(r.Context())
+	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
+	var status *string
+	tx, err := begin(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if status, err = s.requireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
+			return err
+		}
+		if err := refuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+			return err
+		}
+		if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
+			return err
+		}
+		return s.RequirePlanDocumentWrite(r, tx, artifact, actor)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	eventOwner := OwnerForArtifact(artifact)
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := RefuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	mutation := GoingMutation(r.Context())
@@ -1776,7 +1807,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
+	precondition := DocumentPrecondition(input.Precondition, input.DeleteCount).WithRemoval(removal)
+	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1829,6 +1861,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID,
 		)
 	}
+	var reverting []displaymodel.AdviceAsk
+	if actor.Kind == "session" && edit.RewordsAsks() {
+		reverting = s.answeredAsksRevertingAdvice(r.Context(), tx, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID, edit)
+	}
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(
@@ -1837,7 +1873,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	var version *model.Version
 	if written != nil {
-		version = &written.Version
+		version = new(visibleArtifactVersion(r.Context(), artifact.Project, written.Version))
 	}
 	unchanged := edit.Unchanged
 	if unchanged == nil {
@@ -1859,7 +1895,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = GoingValue(responsePayload)
+			mutation.answerBody = GoingValue(editAnswer(removal, input.Precondition, responsePayload))
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
@@ -1868,19 +1904,20 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		return
 	}
 	committed := s.Clock().Now()
-	release()
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	s.Publish(r.Context(), AppendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
+	answer := editAnswer(removal, input.Precondition, responsePayload)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
+		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
 			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
@@ -1888,7 +1925,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
+	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
@@ -1900,6 +1937,24 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 		return InputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
 	}
 	return refusal
+}
+
+const storedHistoryStatementTimeout = 250 * time.Millisecond
+
+const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+
+func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
+	var bytes int64
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
+	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if ctx.Err() == nil {
+			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
+		}
+		return
+	}
+	onLine.ReadHistory(bytes)
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

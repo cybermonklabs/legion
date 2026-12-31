@@ -20,8 +20,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -113,18 +115,6 @@ func mustV2Decoder(route core.ApiRoute) *v2Decoder {
 		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
 	}
 	return decoder
-}
-
-func decodeV2Request(r *http.Request, route core.ApiRoute) (*http.Request, error) {
-	decoder, err := newV2Decoder(route)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
-	}
-	r, err = decoder.readQuery(r)
-	if err != nil {
-		return r, err
-	}
-	return decoder.readBody(r)
 }
 
 type queryKeyUnknownError struct {
@@ -248,7 +238,7 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 		}
 		for name, arm := range body.Arms {
 			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {
@@ -435,7 +425,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)
@@ -445,7 +435,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.bodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok {
+		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
 			ignored = append(ignored, name)
 		}
 	}
@@ -476,7 +466,10 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &core.UploadFile{
+		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
+		FilePicker: core.MarksFilePicker(form),
+	}
 	return nil
 }
 

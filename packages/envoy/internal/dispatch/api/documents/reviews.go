@@ -103,6 +103,12 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 }
 
 func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordReview(w, r, actor, input, readVersion)
+		})
+		return
+	}
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		core.WriteError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -228,14 +234,28 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	if status, answer, ok := s.RequestApproval(w, r, input, nil); ok {
+	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
 		core.WriteJSON(w, status, answer)
 	}
 }
 
-func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, readBack asking.ReadBack) (
+// RequestApproval asks a person to approve the document that r names. document is its row where the
+// caller has read it already, or nil.
+func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact, readBack asking.ReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
+	if !core.DecodedWriteSchema(r) {
+		type reply struct {
+			status   int
+			answer   approvalRequestResponse
+			answered bool
+		}
+		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
+			status, answer, answered := s.RequestApproval(w, r, input, document, readBack)
+			return reply{status, answer, answered}
+		})
+		return made.status, made.answer, made.answered
+	}
 	summary, err := ApprovalSummaryOf(input.Summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -250,11 +270,15 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if document == nil {
+		loaded, err := s.LoadArtifact(r.Context(), pool, r.PathValue("id"))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		document = &loaded
 	}
+	coverage, coverageUnread := s.approvalCoverage(r.Context(), pool, actor, *document)
 
 	var held requestedDocuments
 	var waitingOnPerson string
@@ -269,7 +293,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
 				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.TermsUnheld(), documents, specform.ActRequest)
-				if err != nil || readBack != nil {
+				if err != nil {
 					return nil, err
 				}
 				return form.SummaryFor(ctx, tx, held.artifact.ID)
@@ -343,7 +367,7 @@ func (s *Server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification, core.RequestAPIVersion(r))
+	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification)
 	if err != nil {
 		return refused(err)
 	}
@@ -389,11 +413,10 @@ func ApprovedDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
-func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool, version core.ApiVersion) ([]model.AskApprovalDocument, error) {
+func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool) ([]model.AskApprovalDocument, error) {
 	if core.DocumentPlays(artifact, model.ArtifactRolePlan) {
 		return nil, core.Errorf(apicode.PlanApprovedByReview,
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
-			core.VersionPrefix(version))
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v2/artifacts/{id}/plan-reviews)")
 	}
 	if includeVerification && !core.IsSpecDocument(artifact) {
 		return nil, core.Errorf(apicode.NotSpecDocument,

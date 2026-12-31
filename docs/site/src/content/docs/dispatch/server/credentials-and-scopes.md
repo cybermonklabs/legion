@@ -11,7 +11,7 @@ The `dispatch` command with token files that calls a Kubernetes Service name sig
 The broker's proxy signs `https://` and the bound host, with no port, also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
-An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
 The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE` and writes nothing.
@@ -36,7 +36,7 @@ On a broker that serves the approve capability with the credential-request route
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
 
-A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+A decision's Keep (`PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` and `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, both with `kept`, and `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 The token of a person's pod cannot answer, decline or hand over an ask, because the pod's agent acts for the person but is not the person deciding.
 It can change the issue's assignee, which moves each ask that names no person.
 
@@ -82,6 +82,7 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` token may send, because a query of these reads can ask for another document or for more of an issue or an ask.
 
 ## Deploy tokens
 
@@ -124,5 +125,5 @@ Do not treat that as a general existence guarantee: an admitted target can still
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
-The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows: `GET /api/v2/handoffs/{id}`, as under `/api/v1`, gives any full member a private project's handoff, and `GET /api/v2/me/marks` still names a person's own marks on items that they no longer see.
+The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows.
 

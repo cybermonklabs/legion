@@ -180,6 +180,9 @@ func TestV2Retries(t *testing.T) {
 		{"an ask's follower by any caller", "/asks/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
 		}},
+		{"a comment thread's follower by any caller", "/comments/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			return testserver.TourRequest{Path: map[string]string{"id": tour.Comment(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
+		}},
 		{"an architecture source by any caller", "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
 			return testserver.TourRequest{
@@ -204,6 +207,12 @@ func TestV2Retries(t *testing.T) {
 			block, sum := tour.Decision(t, issue)
 			return testserver.TourRequest{
 				Path: map[string]string{"key": issue.Key, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+			}, alice
+		}},
+		{"a document's decision's keep by the person who kept it", "/artifacts/{id}/decisions/{block_id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			document, block, sum := tour.DocumentDecision(t, tour.Issue(t))
+			return testserver.TourRequest{
+				Path: map[string]string{"id": document, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
 			}, alice
 		}},
 		{"a result's retraction by the caller who retracted it", "/results/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {

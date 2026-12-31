@@ -444,7 +444,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 
 // A write paused after its request is read holds nothing another write waits on, as the pause's
 // purpose says (docs.WritePauseAfterRead): while a guarded edit is parked there, a second guarded
-// edit of the same document takes the document's conditional-edit turn and is stored. The parked
+// edit of the same document takes the document's turn and is stored. The parked
 // edit, released, then meets a document its token no longer matches.
 func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 	t.Parallel()
@@ -550,7 +550,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if broken := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"); broken.Code != http.StatusNoContent {
 		t.Fatalf("put the document outside the schema: %d %s", broken.Code, broken.Body.String())
 	}
-	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+	apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 
@@ -559,6 +559,19 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if read.Code != http.StatusConflict || refused.Code != "DOC_SCHEMA" || refused.DeleteCount == nil || *refused.DeleteCount != 1 {
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())
+	}
+	for _, route := range []string{
+		"/api/v2/artifacts/" + document.ID + "?include=text",
+		"/api/v2/artifacts/" + document.ID + "?include=blocks",
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.Slug,
+		"/api/v2/issues/" + issue.Key + "/artifacts?include=text",
+		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
+	} {
+		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
+		body := apitest.DecodeBody[core.OutsideSchemaTextForTest](t, outside)
+		if outside.Code != http.StatusConflict || body.Code != "DOC_SCHEMA" || body.DeleteCount == nil || *body.DeleteCount != 1 || body.Error != refused.Error {
+			t.Errorf("GET %s answered %d %s, want 409 DOC_SCHEMA naming delete_count 1 in the words of the old text read", route, outside.Code, outside.Body.String())
+		}
 	}
 
 	upload := func(body map[string]any) (int, string) {
@@ -593,13 +606,13 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v1/asks/{id}/rewrites"
+	const route = "POST /api/v2/asks/{id}/rewrites"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {
 		t.Fatalf("the rewrite of the restored document's ask ended with %q", reason)
 	}
-	apitest.PollUntil(t, 20*time.Second, "a version of the restored document holding the rewrite", func() bool {
+	apitest.WaitUntil(t, "a version of the restored document holding the rewrite", func() bool {
 		return strings.Contains(apitest.NewestVersionMarkdown(t, rig.Database, document), "ship it today or wait for a fix")
 	})
 	if after := contentWritesUnder(route, document); after != before {

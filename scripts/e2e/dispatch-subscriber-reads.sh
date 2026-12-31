@@ -170,7 +170,7 @@ dispatch() {
 
 check=records
 echo "== $check"
-dispatch POST /api/v1/projects '{"key":"SUBS","name":"Subscriber reads"}'
+dispatch POST /api/v2/projects '{"key":"SUBS","name":"Subscriber reads"}'
 [ "$status" = 201 ] || fail "creating project SUBS answered $status: $(head -c 300 "$work/answer.json")"
 dispatch POST /api/v1/issues '{"project":"SUBS","title":"An issue a session follows"}'
 [ "$status" = 201 ] || fail "creating an issue answered $status: $(head -c 300 "$work/answer.json")"

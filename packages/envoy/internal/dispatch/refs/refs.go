@@ -65,6 +65,7 @@ type Replacement struct {
 	insertedAt       *time.Time
 	stored           map[Target]struct{}
 	changed          []Target
+	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -116,12 +117,13 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
+	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -138,7 +140,7 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	r.queueClear(b)
+	r.queueDropped(b)
 	r.queueInsert(b, r.kinds, r.ids)
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
@@ -165,7 +167,7 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
 		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
-	r.queueClear(b)
+	r.queueDropped(b)
 	r.queueInsert(b, keptKinds, keptIDs)
 	if len(newKinds) > 0 {
 		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
@@ -188,15 +190,27 @@ const insertReferencesWithExcerptsStatement = `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
-func (r Replacement) queueClear(b *store.WriteBatch) {
+const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
+
+func (r Replacement) queueDropped(b *store.WriteBatch) {
+	if len(r.dropped) == 0 {
+		return
+	}
+	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
+	for index, target := range r.dropped {
+		kinds[index], ids[index] = target.Kind, target.ID
+	}
 	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+		with p as materialized (
+			select $1::text as from_kind, $2::text as from_id, named.*
+			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
+		)
+		delete from refs r using p where `+isNamedReference+`
+	`, r.fromKind, r.fromID, kinds, ids)
 }
 
 func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
@@ -764,7 +778,8 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 
 const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
-		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')`
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
@@ -792,6 +807,7 @@ func (o *outgoingTarget) destinations() []any {
 		&o.artifact.Primary,
 		&o.createdBy,
 		&o.artifact.CreatedAt,
+		&o.artifact.Retired,
 	}
 }
 

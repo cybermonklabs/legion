@@ -16,18 +16,20 @@ from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from dispatch_read import DispatchRefused, SEARCH_USER_AGENT
+from dispatch_read import SEARCH_USER_AGENT
 from quality_gate import compare, print_comparison
 import quality_judge
 import quality_score
 import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
-from quality_score_test import STAMP, answer, answered, file_path, request, uploaded_files
+from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
+from stand_in_dispatch import V2Reads, directory_routes, file_path, serve
 
 # Each bootstrap interval takes quality_score.BOOTSTRAP_RESAMPLES (2,000) resamples, most of an
 # in-process call's time. No case reads an interval, the count or the "N resamples" line, so the
@@ -96,9 +98,9 @@ class JudgeTest(unittest.TestCase):
         executable = self.directory / "dispatch"
         executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         executable.chmod(0o700)
-        prompt_path = "/api/v2/artifacts/parcel-rubric?include=text"
+        prompt_path = "/api/v2/artifacts/parcel-rubric"
         self.routes = {prompt_path: {"markdown": PROMPT},
-                       f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
+                       f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
         self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
         self.put("set-v1.jsonl.gz", self.set_bytes())
         self.put("judge2-sample-v1.jsonl", json_lines(
@@ -107,7 +109,7 @@ class JudgeTest(unittest.TestCase):
         ))
         for index in range(1, 15):
             key = f"ACME-{index}"
-            self.routes[f"/api/v1/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
+            self.routes[f"/api/v2/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -125,12 +127,10 @@ class JudgeTest(unittest.TestCase):
             def do_GET(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
-                fixture.reads.append(self.path)
-                try:
-                    self.respond(200, answered(fixture.routes | uploaded_files(fixture.directory, fixture.issue, fixture.documents),
-                                               self.path))
-                except DispatchRefused:
-                    self.respond(404, {})
+                fixture.reads.append(urlsplit(self.path).path)
+                routes = fixture.routes | directory_routes(fixture.directory, fixture.issue, fixture.documents)
+                status, body, _ = serve(routes, self.path)
+                self.respond(status, body)
 
             def do_POST(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
@@ -262,12 +262,12 @@ class JudgeTest(unittest.TestCase):
     def add_prompt(self, markdown):
         name, doc_id = "parcel-alternate.md", "parcel-alternate"
         self.documents.append({"kind": "doc", "name": name, "id": doc_id})
-        path = f"/api/v2/artifacts/{doc_id}?include=text"
+        path = f"/api/v2/artifacts/{doc_id}"
         self.routes[path] = {"markdown": markdown}
         return name, path
 
     def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
-        header_path = "/api/v2/artifacts/parcel-rubric?include=text"
+        header_path = "/api/v2/artifacts/parcel-rubric"
         self.routes[header_path] = {"markdown": "# Missing prompt blocks"}
         name, path = self.add_prompt(PROMPT)
         run_model = "cohere/parcel-judge"
@@ -299,7 +299,7 @@ class JudgeTest(unittest.TestCase):
         ))))
         out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM), save=True)
         self.assertIn(path, self.reads)
-        self.assertIn("/api/v2/artifacts/parcel-rubric?include=text", self.reads)
+        self.assertIn("/api/v2/artifacts/parcel-rubric", self.reads)
         self.assertIn(file_path(ISSUE, "judge2-sample-v1-jsonl"), self.reads)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
         pool = {(query.id, key) for query in query_set.queries for key in query.pool}
@@ -430,7 +430,7 @@ class JudgeTest(unittest.TestCase):
         name, _ = self.add_prompt(PROMPT)
         out, _ = self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--judge-prompt", name,
                             "--baseline", str(baseline), line=answer("A001", later), save=True)
-        self.assertIn("/api/v2/artifacts/parcel-rubric?include=text", self.reads)
+        self.assertIn("/api/v2/artifacts/parcel-rubric", self.reads)
         self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 0.000 over 3 pairs", out)
         first = {(row["query"], row["item"]): row["grade"]
                  for row in map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines())}
@@ -472,7 +472,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn(f"stored second judge {OTHER_MODEL} shares the openai family with judge {run_model}", err)
         self.assertIn("--second-judge", err)
-        self.assertFalse(any(path in self.reads for path in (f"/api/v1/issues/{key[6:]}"
+        self.assertFalse(any(path in self.reads for path in (f"/api/v2/issues/{key[6:]}"
                                                             for key in (ITEM, EXTRA_A, EXTRA_B))))
         self.assertFalse((self.directory / "cache").exists())
         self.assertEqual(self.calls, [])
@@ -495,8 +495,8 @@ class JudgeTest(unittest.TestCase):
 
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"
-        self.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
-        self.routes["/api/v1/issues/ACME-4"]["children"] = []
+        self.routes[f"/api/v2/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
+        self.routes["/api/v2/issues/ACME-4"]["children"] = []
         self.put("set-v1.jsonl.gz", data(agent(), agent("A003"), meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
         baseline.write_bytes(gzip.compress(json_lines(*(
@@ -811,10 +811,9 @@ class JudgeTest(unittest.TestCase):
         filler = "x" * 2000
         last = "Later parcel block."
         self.routes.update({
-            doc: {"name": "parcel.md", "project": "ACME"},
-            doc + "?include=text,blocks": {"markdown": first + filler + last, "blocks": [
-                {"id": "first", "from": 0, "to": len(first)},
-                {"id": "later", "from": len(first + filler), "to": len(first + filler + last)}]},
+            doc: {"name": "parcel.md", "project": "ACME", "markdown": first + filler + last,
+                  "blocks": [{"id": "first", "from": 0, "to": len(first)},
+                             {"id": "later", "from": len(first + filler), "to": len(first + filler + last)}]},
         })
         line, other = answer("A001", DOC), answer("A001", DOC)
         line["results"][0]["block_id"] = "first"
@@ -904,7 +903,6 @@ class JudgmentBoundaryTest(unittest.TestCase):
         from unittest.mock import Mock, patch
 
         from quality_dispatch import ItemReads, SetArtifacts
-        from quality_score_test import FixtureReads
 
         prompt = JudgePrompt.parse(PROMPT)
         self.primary = Judge(SET_MODEL, prompt)
@@ -914,9 +912,9 @@ class JudgmentBoundaryTest(unittest.TestCase):
         self.artifacts.read_document.return_value = PROMPT
         self.artifacts.read_sample.return_value = None
         self.artifacts.read_judgments.side_effect = lambda name: self.files.get(name, (b"", None))
-        self.items = ItemReads(FixtureReads({
-            "/api/v1/issues/ACME-1": {"status": "todo", "title": "First parcel"},
-            "/api/v1/issues/acme-3": {"status": "todo", "title": "Third parcel"},
+        self.items = ItemReads(V2Reads({
+            "/api/v2/issues/ACME-1": {"status": "todo", "title": "First parcel"},
+            "/api/v2/issues/acme-3": {"status": "todo", "title": "Third parcel"},
         }), self.enterContext(tempfile.TemporaryDirectory()))
 
         def upload(issue, name, path, *, token, quiet):
