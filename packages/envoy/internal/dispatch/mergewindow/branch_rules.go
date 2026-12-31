@@ -59,7 +59,7 @@ func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapsho
 	prs := slices.Clone(s.PullRequests)
 	for i, p := range prs {
 		o := p.GitHubReadiness
-		if o == nil || o.Rules == nil || o.Rules.Ref != rules.Ref || sameRequirements(*o.Rules, rules) {
+		if o == nil || o.Rules == nil || o.Rules.Ref != rules.Ref || true {
 			continue
 		}
 		prs[i].Unread = append(slices.Clone(p.Unread), UnreadReviewRules)
