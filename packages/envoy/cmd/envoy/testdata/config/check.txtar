@@ -2,6 +2,7 @@
 # command, no token file, no request. It exits 0 when the file passes and 1 with one problem that
 # lists every failed check.
 fake-start listener LISTENER
+fake-start other OTHER
 env ENVOY_URL=not-a-url
 env ENVOY_TOKEN='secret with space'
 env ENVOY_TOKEN_FILE=$WORK/secret-missing
@@ -54,7 +55,19 @@ exits 2 $CLI_BINARY config check off.json
 exits 2 $CLI_BINARY config-check off.json
 stderr 'envoy config check --config FILE'
 
+# A file that names the fake listener passes and sends nothing, with ENVOY_URL naming another
+# fake or unset.
+exec sed -i s,@LISTENER@,$LISTENER, live.json
+env ENVOY_URL=$OTHER
+exec $CLI_BINARY config check --config live.json
+stdout '^live\.json: passed$'
+env ENVOY_URL=
+exec $CLI_BINARY config check --config live.json
+stdout '^live\.json: passed$'
+! exists ran
+
 fake-idle listener
+fake-idle other
 
 -- off.json --
 {"envoy":{"enabled":false,"url":"http://127.1:9020","token":"!touch ran"}}
@@ -62,5 +75,7 @@ fake-idle listener
 {"envoy":{"url":"http://127.0.0.256:9020"}}
 -- two-problems.json --
 {"envoy":{"extra":1,"url":"http://127.0.0.256:9020"}}
+-- live.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!touch ran"}}
 -- not-json.json --
 {"envoy":
