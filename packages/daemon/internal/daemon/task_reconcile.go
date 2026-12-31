@@ -286,7 +286,11 @@ func (q *taskIssueQueue) reconcileWithStopLimit(ctx context.Context, hint intake
 		}
 		var scan missedStopScan
 		if snapshot.Open {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
+			// A delivered todo can commit past earlier moves before a listing can reserve them.
+			// Take earlier authorized moves of the same bound child before that write.
+			resumeBeforeTodo := !orderedReplay && hint.Event != 0 && hint.Lifecycle && !hint.Reload &&
+				hint.Kind == "issue.updated" && snapshot.Status == "todo" && snapshot.Parent != nil && !snapshot.PositionalPlan()
+			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, resumeBeforeTodo); err != nil {
 				return err
 			}
 		}
@@ -338,7 +342,7 @@ func (q *taskIssueQueue) reconcileWithStopLimit(ctx context.Context, hint intake
 			if hint.Kind == intake.StopReachedEventType {
 				applied = hint.Event
 			}
-			if err := q.recoverMissedTaskStop(ctx, snapshot, stopThrough, applied, &scan); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, stopThrough, applied, &scan, false); err != nil {
 				return err
 			}
 		}
@@ -1135,7 +1139,7 @@ type missedStopScan struct {
 	took    bool
 }
 
-func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
+func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, resumeBeforeTodo bool) error {
 	if q.work.records == nil {
 		return nil
 	}
@@ -1178,10 +1182,11 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took {
+			earlierTodo := resumeBeforeTodo && life.Change.Resumed && life.Issue.Parent == snapshot.Parent.Issue
+			if !took && !earlierTodo {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
+			q.work.log.Info("issue worker: replaying a missed move to todo at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEvent(ctx, snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
@@ -1590,7 +1595,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, false); err != nil {
 		return false, err
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
