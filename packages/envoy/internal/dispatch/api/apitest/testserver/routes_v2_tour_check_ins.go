@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -52,18 +53,24 @@ func tourDueCheckIn(t *testing.T, tour *RouteTour) string {
 
 func init() { addTourSteps("check-ins", checkInsTourSteps) }
 
-func tourKnownRecipient(t *testing.T, tour *RouteTour) {
+func tourKnownRecipient(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
 	t.Helper()
 	sent := apitest.PostAgentMessage(t, tour.Handler, apitest.TourRecipient, map[string]any{"body": "Report on the tour here.", "delivery": "btw"}, "alice")
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("message %s: status=%d body=%s", apitest.TourRecipient, sent.Code, sent.Body.String())
 	}
+	project, _, _ := strings.Cut(issue.Key, "-")
+	apitest.SeedExec(t, tour.Database, "place the recipient in "+project+" alone", `
+		with left_before as (
+			delete from session_projects where session_id = $1 and project_key <> $2
+		)
+		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, apitest.TourRecipient, project)
 }
 
 func tourCheckedIn(t *testing.T, tour *RouteTour) string {
 	t.Helper()
-	tourKnownRecipient(t, tour)
 	issue := tour.Issue(t)
+	tourKnownRecipient(t, tour, issue)
 	comment := tour.Comment(t, issue)
 	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/issues/"+issue.Key+"/check-in",
 		map[string]any{"thread_id": comment, "session_id": apitest.TourRecipient}, "alice")
@@ -89,8 +96,8 @@ func checkInsTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Status: http.StatusCreated, Missing: issueMissing,
 			Setup: on(func(t *testing.T, tour *RouteTour) (string, any) {
-				tourKnownRecipient(t, tour)
 				issue := tour.Issue(t)
+				tourKnownRecipient(t, tour, issue)
 				return issue.Key, map[string]any{"thread_id": tour.Comment(t, issue), "session_id": apitest.TourRecipient}
 			}),
 		},
