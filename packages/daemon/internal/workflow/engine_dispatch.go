@@ -154,7 +154,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// A child left at done whose record already reads todo re-enters on its own authorized move back to
 	// todo, as one whose hold the custody write cleared on that move.
 	childMovesBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Done && TodoMoveClearsStop(*issue, fact)
-	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack {
+	untakenPark := ParkNotTaken(*issue, fact)
+	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack && !untakenPark {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
@@ -166,10 +167,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// and a root is left to admission, which re-admits it on that move. Kept status would record the
 	// move's sequence, and admission would read the fact as outdated.
 	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack && !untakenPark {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	carried := ParkCarried(*issue, fact)
+	if carried && !record.VerificationParked(*issue) {
+		issue.Status = fact.Status
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact, resumed); err != nil || kept {
@@ -219,10 +225,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
+		actor := parkStopActor(fact)
+		holds := actor != record.StopActorUnnamed
+		if carried {
+			fenced, err := e.spareTree(ctx, tx, left, nil)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			return intake.Result{}, e.leaveCutting(ctx, tx, left, fact.Status, movedBy(fact), true, holds && left.StoppedBy != "" && stopsWork(fact.Status), fenced, kept...)
+		}
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -310,7 +325,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact))
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact), record.StopActorUnnamed)
 }
 
 func RunsNextChange(issue record.Issue) bool {
@@ -328,6 +343,18 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 // Dispatch marked status_role controller that intake reads as the controller's request.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.ControllerMove() || fact.ControllerStatusMove || fact.Requester == claim.RoleController
+}
+
+func parkStopActor(fact intake.DispatchIssue) string {
+	switch {
+	case fact.PersonActor != "" && stopSeq(fact) > 0:
+		return record.StopActorOf("user", fact.PersonActor, false)
+	case controllerStatusWrite(fact):
+		return record.StopActorController
+	case fact.ActorSession != "" && stopSeq(fact) > 0:
+		return record.StopActorOf("session", fact.ActorSession, false)
+	}
+	return record.StopActorUnnamed
 }
 
 // TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
@@ -384,6 +411,10 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	switch {
 	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
+		if record.VerificationParked(issue) {
+			issue.Status = fact.Status
+			return true, e.keepStatus(ctx, tx, issue, fact)
+		}
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
@@ -543,6 +574,30 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+// ParkCarried reports whether fact carries a parked status (intake.TaskIssueParked) to an issue whose
+// record already stands at a parked status, as does the record's copy of Dispatch's status: an edit
+// with no status change, or a move between two parked statuses. Dispatch's stop rule stops work only
+// at a move into a parked status from a status outside them (api/core issue_stop_fanout.go
+// stopCauseOf), so such a fact makes no new stop: it keeps whatever stop holds the issue, with its
+// actor, its stop sequence and the stops seen beneath it, and ends no work that started after that
+// stop. Where the daemon read that move from the issue's event log (fact.ParkSeq), the fact is
+// carried only if the record has seen that move: a move into the parked statuses after the record's
+// own sequence, such as a park after a move to todo the record missed, is a new stop, though the
+// record's copy of Dispatch's status is parked.
+func ParkCarried(issue record.Issue, fact intake.DispatchIssue) bool {
+	return intake.TaskIssueParked(fact.Status) && intake.TaskIssueParked(issue.Status) && intake.TaskIssueParked(issue.DispatchStatus) &&
+		fact.ParkSeq <= issue.LastDispatchSeq
+}
+
+// ParkNotTaken reports whether fact proves, from the issue's event log (fact.ParkSeq), a move into a
+// parked status from a status outside them that the record has not taken: one after the record's own
+// sequence, or one the record's copy of Dispatch's status shows while the issue still runs. Such a
+// fact is a stop though the record already shows its status. A verification park keeps its own rules.
+func ParkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
+	return intake.TaskIssueParked(fact.Status) && fact.ParkSeq > 0 && !record.VerificationParked(issue) &&
+		(fact.ParkSeq > issue.LastDispatchSeq || !intake.TaskIssueParked(issue.Status))
 }
 
 // ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,

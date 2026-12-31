@@ -18,6 +18,7 @@ type StatusChange struct {
 	CancelledCloseSeq int64
 	FoldedCloseSeq    int64
 	StatusRole        claim.Role
+	Parks             bool
 }
 
 func (c StatusChange) Person() string {
@@ -104,6 +105,56 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 		}
 	}
 	return newest, nil
+}
+
+// NewestParkUpTo is the newest status change up to upTo that moved the issue into a parked status
+// (TaskIssueParked) from a status outside them, with prior as the status the issue stood at before
+// the first of events, and the stored event of that change. It is nil where the issue stands outside
+// the parked statuses by upTo, or where each change into one up to upTo came from another parked
+// status: Dispatch's stop rule stops work only at a move into a parked status from outside them
+// (api/core issue_stop_fanout.go stopCauseOf), so a later move between two of them names neither the
+// park nor its mover. The change it answers is marked Parks.
+func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*StatusChange, json.RawMessage, error) {
+	var park *StatusChange
+	var stored json.RawMessage
+	parked := TaskIssueParked(prior)
+	for i, raw := range events {
+		change, err := StatusChangeOf(raw)
+		var moved struct {
+			Payload struct {
+				Status string `json:"status"`
+			} `json:"payload"`
+		}
+		if err == nil && change.Changed {
+			err = json.Unmarshal(raw, &moved)
+		}
+		if err != nil {
+			var event struct {
+				Seq int64 `json:"seq"`
+			}
+			_ = json.Unmarshal(raw, &event)
+			if event.Seq > upTo {
+				break
+			}
+			return nil, nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if change.Seq > upTo {
+			break
+		}
+		if !change.Changed {
+			continue
+		}
+		now := TaskIssueParked(moved.Payload.Status)
+		switch {
+		case !now:
+			park, stored = nil, nil
+		case !parked:
+			change.Parks = true
+			park, stored = &change, raw
+		}
+		parked = now
+	}
+	return park, stored, nil
 }
 
 type StatusChangeTo struct {
