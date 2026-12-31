@@ -1,4 +1,5 @@
 import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
+import { isListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import type { DisplayTree } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -79,7 +80,7 @@ export function confineKey(
   const block = blockIn(editable, blockId);
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
-    if (event.key === "Tab") {
+    if (event.key === "Tab" && (event.target !== editable || isListTabExit(event))) {
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();

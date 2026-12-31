@@ -13,9 +13,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -173,7 +173,7 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			for _, counter := range []struct {
 				name string
 				want int
-			}{{api.DocumentRepairsMetricForTest, 1}, {api.UnguardedReplacementsMetricForTest, 0}} {
+			}{{documents.DocumentRepairsMetricForTest, 1}, {documents.UnguardedReplacementsMetricForTest, 0}} {
 				if sample, want := apitest.CounterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
 					t.Errorf("after the repair the counter reads %q, want %q", sample, want)
 				}

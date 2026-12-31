@@ -73,7 +73,7 @@ var (
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	ErrKeptLimited       = errors.New("projectaccess: dispatch could not be asked, and last answered that the person is a restricted member")
+	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
 	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
 	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
 	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
@@ -305,7 +305,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
-		c.keepProject(ctx, key, Answer{}, true, asked)
+		c.keepProject(ctx, key, Answer{}, true, asked, counts)
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
@@ -317,7 +317,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
 	}
 	answer.AskedAt = asked
-	c.keepProject(ctx, key, answer, false, asked)
+	c.keepProject(ctx, key, answer, false, asked, counts)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
 }

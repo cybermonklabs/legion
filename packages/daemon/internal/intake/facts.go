@@ -99,6 +99,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
+	ParkSeq int64
+
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
@@ -108,6 +110,8 @@ type DispatchIssue struct {
 	FoldedCloseSeq int64
 
 	Listed bool
+
+	Recorded bool `json:"-"`
 
 	TodoMoveSeq int64
 
