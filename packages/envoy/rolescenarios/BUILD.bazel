@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
+    "rolescenarios_older_test": ["TestAnOlderLeaseIsNotBelieved"],
     "rolescenarios_order_test": [
         "TestARoleMailboxIsReadInOrder",
         "TestASilentHolderDelaysNobody",
@@ -26,6 +27,7 @@ go_test(
         "end_test.go",
         "holder_test.go",
         "loss_test.go",
+        "older_test.go",
         "order_test.go",
         "private_test.go",
         "rig_test.go",

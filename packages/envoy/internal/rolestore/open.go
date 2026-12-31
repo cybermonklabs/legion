@@ -17,11 +17,11 @@ import (
 
 // Open opens every store of the role service over a connection, and starts to follow the leases until the
 // returned function is called. The connection must never connect again: a write under an old revision could
-// then land in a store that was made again.
+// then land in a store that was made again. seen belongs to the process and outlives its connections.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, if one could not put back a value that was spoiled, or if nobody could delete what has to end there.
-func Open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func Open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, conn, seen, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
@@ -29,7 +29,7 @@ func Open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -43,7 +43,6 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 			return roleservice.Stores{}, nil, err
 		}
 	}
-	var leasesID string
 	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket} {
 		info, err := buckets[name].info(ctx)
 		if err != nil {
@@ -61,9 +60,6 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err
-		}
-		if name == bus.RoleLeasesBucket {
-			leasesID = info.Config.Metadata[bus.StreamIDMetadataKey]
 		}
 	}
 	outcomes, err := buckets[bus.RoleOutcomesBucket].info(ctx)
@@ -97,7 +93,8 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 	if _, err := streamInfo(ctx, conn, bus.Stream, ""); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], leasesID, seen, logger)
+	buckets[bus.RoleLeasesBucket].ask, buckets[bus.RoleGroupsBucket].ask = seen.ask, seen.groups.Ask
+	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], seen, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
@@ -108,7 +105,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 		Held:      held,
 		Mail:      jsstore.New(conn, native.RoleMailboxStream),
 		MaxAnswer: int(conn.MaxPayload()),
-		Groups:    groups{buckets[bus.RoleGroupsBucket]},
+		Groups:    groups{buckets[bus.RoleGroupsBucket], seen},
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
