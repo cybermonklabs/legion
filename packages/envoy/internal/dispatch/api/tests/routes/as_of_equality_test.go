@@ -395,7 +395,25 @@ var (
 )
 
 func asOfWriteMatches(statement string) [][]string {
-	return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+	// Leave the case-insensitive regex in charge of non-ASCII case folding.
+	if strings.ContainsFunc(statement, func(r rune) bool { return r > 0x7f }) {
+		return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+	}
+	lower := strings.ToLower(statement)
+	// Each alternative starts with one of these verbs followed by the regex's ASCII whitespace.
+	for _, verb := range [...]string{"insert", "delete", "merge", "truncate", "update"} {
+		for rest := lower; ; {
+			_, after, found := strings.Cut(rest, verb)
+			if !found || after == "" {
+				break
+			}
+			if strings.IndexByte(" \t\n\f\r", after[0]) >= 0 {
+				return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+			}
+			rest = after
+		}
+	}
+	return nil
 }
 
 func checkAsOfWriteMatches(t *testing.T) {
