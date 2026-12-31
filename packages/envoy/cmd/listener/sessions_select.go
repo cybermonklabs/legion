@@ -13,8 +13,11 @@ var subagentTitle = regexp.MustCompile(`\(@[^)]+ subagent\)$`)
 
 func writeSessionsQueryRefusal(w http.ResponseWriter, refusal *listenerwire.SessionsQueryError) {
 	answer := listenerwire.APIError{Error: refusal.Reason}
-	if refusal.Key != "" {
-		answer.Expected = []string{refusal.Key}
+	if refusal.Key == "untitled" {
+		panic("tester2 planted refusal-path panic")
+	}
+	if refusal.Key == "" {
+		answer.Expected = []string{"query"}
 	}
 	writeJSON(w, http.StatusBadRequest, answer)
 }
