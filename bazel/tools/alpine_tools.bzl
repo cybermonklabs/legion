@@ -10,9 +10,13 @@ a test that names one of the two gets no other. Git's attributes are off, and
 its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTEM). Its templates
 come from the pinned packages, and so do its network trust roots wherever neither the caller's
 environment nor git's configuration names a bundle. Git's helper path holds its shell commands
-and wraps each executable with the same loader. curl takes OpenSSL's configuration and modules
-from the pinned packages, and the pinned trust roots wherever its caller names no bundle
-(CURL_CA_BUNDLE, SSL_CERT_FILE or SSL_CERT_DIR); a --cacert still outranks them.
+and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
+modules from the pinned packages, and runs with no LD_PRELOAD. Its trust roots are the pinned
+bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
+libcurl's built-in directory, /etc/ssl/certs, adds none. A caller's SSL_CERT_FILE or SSL_CERT_DIR
+replaces the matching default. A caller's CURL_CA_BUNDLE becomes SSL_CERT_FILE, because curl reads
+neither variable while CURL_CA_BUNDLE is set. A --cacert or --capath also makes curl read neither
+variable, so a --cacert alone leaves libcurl's directory in use.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -67,15 +71,14 @@ case "${{0##*/}}" in
         fi
         ;;
     curl)
-        export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3"
-        : "${{OPENSSL_CONF:=$p/libcrypto3/etc/ssl/openssl.cnf}}"
-        export OPENSSL_CONF
-        # curl reads CURL_CA_BUNDLE before SSL_CERT_DIR and SSL_CERT_FILE, so the pinned roots are
-        # set only where the caller names none of the three.
-        if [ -z "${{CURL_CA_BUNDLE:-}}${{SSL_CERT_DIR:-}}${{SSL_CERT_FILE:-}}" ]; then
-            CURL_CA_BUNDLE=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt
-            export CURL_CA_BUNDLE
+        export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3" OPENSSL_CONF="$p/libcrypto3/etc/ssl/openssl.cnf"
+        unset LD_PRELOAD
+        if [ -n "${{CURL_CA_BUNDLE:-}}" ]; then
+            SSL_CERT_FILE=$CURL_CA_BUNDLE
+            unset CURL_CA_BUNDLE
         fi
+        : "${{SSL_CERT_FILE:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}" "${{SSL_CERT_DIR:=$p/ca-certificates-bundle/etc/ssl/certs}}"
+        export SSL_CERT_FILE SSL_CERT_DIR
         ;;
 esac
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"

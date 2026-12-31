@@ -75,7 +75,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `curl` declares Alpine 3.22's curl from `bazel/tools/alpine-tools.lock.json`, with the libcurl, TLS libraries, trust roots and musl loader that the lock already pins for Git (`bazel/tools/alpine_tools.bzl`).
   Its wrapper starts it with that loader and those libraries, so it needs no library of the machine that runs the test, an executor image without curl included.
   The wrapper is alone in the directory that the tool puts first on `PATH`, so a test that names `curl` gets no Alpine Git, and one that names `git` gets no Alpine curl.
-  It sets OpenSSL's configuration and modules to the pinned ones, and `CURL_CA_BUNDLE` to the pinned trust roots where the caller sets none of `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; a `--cacert` still outranks them.
+  It always sets OpenSSL's configuration and modules to the pinned ones and clears `LD_PRELOAD`.
+  Its trust roots are the pinned bundle (`SSL_CERT_FILE`) and the bundle's directory (`SSL_CERT_DIR`), which holds no hashed certificate, so libcurl's built-in directory, the machine's `/etc/ssl/certs`, adds none.
+  A caller's `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces the matching default, and a caller's `CURL_CA_BUNDLE` becomes `SSL_CERT_FILE`.
+  A `--cacert` or `--capath` makes curl read neither variable, so a `--cacert` alone leaves libcurl's directory in use.
+  `//bazel/tools/curlwrapper:curlwrapper_test` checks these rules; where the machine gives a test a user and mount namespace, it also puts an issuer in `/etc/ssl/certs` there and checks that curl refuses it.
   `//packages/envoy/infra/gcp:gcp_test` names it, with `jq`, because its tests run the cloud-init and certificate scripts that call both.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
