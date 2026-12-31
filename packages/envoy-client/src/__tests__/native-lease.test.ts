@@ -658,7 +658,7 @@ describe("new rights while a call has no answer", () => {
   });
 
   for (const [what, seen, calls, end] of [
-    ["an epoch goes", 1n, ["claim hard if 1"], ["lost s2", "held"]],
+    ["an epoch goes", 1n, ["claim hard if 1"], ["held"]],
     ["no epoch is over", undefined, ["read"], ["lost s2"]],
   ] as const) {
     test(`a claim by force that saw ${what} after the refusal of an earlier claim, also under new rights`, () => {
@@ -674,6 +674,9 @@ describe("new rights while a call has no answer", () => {
       rights.lease = rightsChanged(rights.lease, rights.now);
       rights.since();
       expect(rights.silent().run().since()).toEqual([...calls]);
+      expect(rights.told).toEqual(seen === undefined ? [] : ["held"]);
+      rights.now += 5_000;
+      expect(rights.run().since()).toEqual(seen === undefined ? ["read"] : []);
       expect(rights.told.at(-1)).toBe(end.at(-1));
     });
   }
@@ -702,6 +705,9 @@ describe("new rights while a call has no answer", () => {
     const desk = new Desk().silent("claim");
     desk.lease = take(desk.lease, desk.now, undefined);
     expect(changed(desk.run().someone("s2"))).toEqual(["read", "claim hard", "read"]);
+    expect(desk.told).toEqual([]);
+    desk.now += 5_000;
+    expect(desk.run().since()).toEqual(["read"]);
     expect(desk.told).toEqual(["lost s2"]);
   });
 
@@ -1041,7 +1047,7 @@ describe("the host's request", () => {
     expect(desk.repeat().since().at(-1)).toBe("hand_back 1");
   });
 
-  test("the older of two claims that lose to one session says no second lost after a claim by force", () => {
+  test("section 2: the refusal of a claim from before the host's last word tells it no loss, a soft word and one by force", () => {
     const desk = new Desk().someone("s2").silent("claim").start();
     desk.lease = want(desk.lease, desk.now);
     for (const isForced of [false, true]) {
@@ -1049,7 +1055,7 @@ describe("the host's request", () => {
       if (isForced) desk.lease = take(desk.lease, desk.now, 1n);
       desk.answer(last);
     }
-    expect(desk.told).toEqual(["lost s2"]);
+    expect(desk.told).toEqual([]);
   });
 
   test("a page that refuses a role after its release tells the host nothing", () => {

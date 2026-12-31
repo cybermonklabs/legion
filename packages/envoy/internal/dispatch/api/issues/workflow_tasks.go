@@ -231,11 +231,24 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	return nil
 }
 
+func afterCheckoutMismatch(latest *workflowstore.AttemptLaunch, number int64) bool {
+	return latest != nil && latest.Retired && latest.EndResult == report.CheckoutMismatch && number == latest.Number+1
+}
+
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 	latest := a.LatestLaunch()
-	return latest == nil || latest.Retired && number == latest.Number+1 &&
-		(latest.EndResult == report.CheckoutMismatch ||
-			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
+	return latest == nil || afterCheckoutMismatch(latest, number) ||
+		latest.Retired && number == latest.Number+1 && a.Definition.PullRequest > 0 &&
+			(workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.ConvertedMerger(a) || workflowstore.IsGeneratedRetro(a))
+}
+
+func endedConvertedMergerPlace(a *workflowstore.TaskAttempt, number int64) *report.Placement {
+	latest := a.LatestLaunch()
+	if latest == nil || latest.Placement == nil || latest.Placement.Workspace == "" || latest.Placement.PlaceKey == "" ||
+		!workflowstore.ConvertedMerger(a) || !mayTakeNewTaskPlace(a, number) {
+		return nil
+	}
+	return latest.Placement
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, number int64) (*workflowstore.AttemptLaunch, error) {
@@ -243,7 +256,7 @@ func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflo
 	if !mayTakeNewTaskPlace(a, number) {
 		return latest, nil
 	}
-	if latest == nil {
+	if latest == nil || endedConvertedMergerPlace(a, number) != nil {
 		return nil, nil
 	}
 	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
@@ -379,6 +392,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	placement, err = write.confirmReviewPullPlacement(ctx, workflow, a, number, placement, opening)
 	if err != nil {
 		return nil, err
+	}
+	if latest := a.LatestLaunch(); latest != nil && workflowstore.ConvertedMerger(a) &&
+		(latest.Placement == nil || placement.Revision != latest.Placement.Revision) && !workflow.ConvertedMergerHeadApproved(placement) {
+		return nil, core.ErrReportStale
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
@@ -579,7 +596,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if join.Attempt == "" && mayTakeNewTaskPlace(a, number) && assigned == nil && p.PullRequest > 0 {
+		if join.Attempt == "" && afterCheckoutMismatch(latest, number) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}
@@ -596,9 +613,12 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		return &taskLaunchChoice{placement: p, join: join.WithRequest(request)}, nil
 	}
-	workspace := "issue"
-	if a.Definition.Workspace != nil {
-		workspace = *a.Definition.Workspace
+	workspace, placeKey := "issue", workflow.Issue
+	if a.Definition.Workspace != nil && *a.Definition.Workspace != "issue" {
+		workspace, placeKey = *a.Definition.Workspace, workflow.Issue+"/"+a.TaskKey
+	}
+	if ended := endedConvertedMergerPlace(a, number); ended != nil {
+		workspace, placeKey = ended.Workspace, ended.PlaceKey
 	}
 	repo := input.Repository
 	if !production {
@@ -607,7 +627,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, err
 		}
 	}
-	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
+	place := &report.Placement{Workspace: workspace, PlaceKey: placeKey, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	var basis workflowstore.JoinedLaunchBasis
 	if assigned == nil {
@@ -674,12 +694,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			place.Revision = pull.Head
 		}
 	}
-	if workspace != "issue" {
-		if place.Revision == "" && defaultHead.repository == place.Repository {
-			place.Revision = defaultHead.revision
-			place.RepositoryID = defaultHead.repositoryID
-		}
-		place.PlaceKey += "/" + a.TaskKey
+	if workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
+		place.Revision = defaultHead.revision
+		place.RepositoryID = defaultHead.repositoryID
 	}
 	if place.Revision != "" && !commitid.Valid(place.Revision) || place.PullRequest < 0 ||
 		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {

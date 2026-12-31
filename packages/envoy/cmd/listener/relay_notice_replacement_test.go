@@ -149,10 +149,10 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 			window.require(t, relay.consumers, session)
 			subject := contracts.LegacyAgentSubject(session)
 			build := func(title string) []byte {
-				return routed(t, issueEvent("PUB", "issue.updated", map[string]any{
+				return dispatchEventFrame(t, "PUB", "issue.updated", map[string]any{
 					"title": title, "blocked_by": row.blockedBy,
 					"references_changed": []map[string]string{{"kind": "issue", "id": "PUB-2", "project": "PUB"}},
-				}), subject, "edge-notice-rollout")
+				}, subject, "edge-notice-rollout")
 			}
 			data := build(bandText(t, func(title string) int { return len(build(title)) }, limit-64))
 			ack, err := relay.harness.client.JS().Publish(subject, data)
@@ -265,9 +265,9 @@ func TestANewRelayNoticeReachesANewerSocketWithThreeProjectScopes(t *testing.T) 
 	requireStatus(t, rig.subscribe(t, rig.personToken(session, projects...), session), http.StatusOK, "register the intermediate relay scope")
 	window.require(t, relay.consumers, session)
 	subject := contracts.LegacyAgentSubject(session)
-	data := routed(t, issueEvent("PUB", "issue.updated", map[string]any{
+	data := dispatchEventFrame(t, "PUB", "issue.updated", map[string]any{
 		"title": strings.Repeat("t", 2*limit), "blocked_by": []string{"PUB-2", "MID-3", "PRIV-4"},
-	}), subject, "three-scope-notice")
+	}, subject, "three-scope-notice")
 	ack, err := relay.harness.client.JS().Publish(subject, data)
 	if err != nil {
 		t.Fatal(err)

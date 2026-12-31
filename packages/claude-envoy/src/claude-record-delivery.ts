@@ -219,6 +219,7 @@ export interface ClaudeRecordRuntime {
   owe(identity: HandledIdentity, debt: Debt): Promise<void>
   readonly knowsTakes: boolean
   mayBeRepeat(identity: HandledIdentity): boolean
+  mayHaveShown(identity: HandledIdentity): void
   handOver(identity: HandledIdentity): Promise<void>
   carriedEnd(
     identity: HandledIdentity,
@@ -349,6 +350,7 @@ export function createClaudeRecordRuntime(
 
   const { opened, knowsTakes = false } = options
   const handedOverBefore = opened === undefined ? [] : openHandOvers(opened, knowsTakes, now())
+  const unsure: HandledIdentity[] = []
   const tags = new Map<string, string>()
   const carried: HandledIdentity[] = []
   const stoppedCards: HandledIdentity[] = []
@@ -636,7 +638,11 @@ export function createClaudeRecordRuntime(
       tracked(saved).catch(() => undefined)
     },
     knowsTakes,
-    mayBeRepeat: (identity) => handedOverBefore.some((earlier) => mayRepeat(earlier, identity)),
+    mayBeRepeat: (identity) =>
+      [...handedOverBefore, ...unsure].some((earlier) => mayRepeat(earlier, identity)),
+    mayHaveShown(identity) {
+      unsure.push(identity)
+    },
     async handOver(identity) {
       await tracked(append([record("hand-over", { identity })]))
     },
