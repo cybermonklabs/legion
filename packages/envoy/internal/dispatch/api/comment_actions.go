@@ -183,7 +183,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	payload, err := s.CommentEventPayload(r.Context(), tx, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(r.Context(), tx, ledger, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -195,7 +195,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -350,7 +350,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
@@ -365,7 +364,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
+	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -424,6 +423,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	comment = hydrated[0]
+	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -462,7 +462,6 @@ func carriedBlocksRefusal(err error) error {
 	return err
 }
 
-// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
@@ -489,7 +488,7 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	if err != nil {
 		return nil, err
 	}
-	event, err := build(*comment.Anchor)
+	event, err := build(model.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: false})
 	if err != nil {
 		return nil, err
 	}
@@ -638,9 +637,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			var markErr error
 			if action == "accept" {
-				markErr = s.Deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.Deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.Deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.Deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
@@ -659,13 +658,13 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				if mutation != nil {
 					mutation.KeptRejection()
 				}
-				changed := !comment.Anchor.Orphaned
+				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
 				var orphaned *model.Event
-				if changed {
+				if !orphanedBefore {
 					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return
@@ -719,7 +718,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = apiform.TimestampPtr(&resolvedAt)
 	}
-	s.RegisterCommentAnchor(ledger, comment, actor, true)
+	s.RegisterCommentAnchor(ledger, comment, actor)
 	if comment.Anchor != nil {
 		replies, err := s.LoadReplyChain(r.Context(), tx, core.EveryReader, "reply_to", comment.ID)
 		if err != nil {
@@ -757,7 +756,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
-	payload, err := s.CommentEventPayload(r.Context(), tx, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.CommentEventPayload(r.Context(), tx, ledger, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -770,7 +769,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
