@@ -301,6 +301,8 @@ Use them only if the new result is the same as one from nothing.
   A unit that writes a file longer than 10 ms after it opened it runs again in the next run too.
   A path without a moment counts as the unit left it, as before the recorder gave moments: that is a change that the recorder did not see, such as one that only the plug-in says. Only there the gap of before stays open, and a plug-in that gives no moments has it too.
   Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
+  Only runs under `--watch` meet this, `run --watch` and `check --beside --watch`: without the recorder no answer that a unit got counts as seen by it.
+  A unit that rewrites a file that it read comes to rest where it writes the new text to a file of its own and renames that over the old one, as `sed -i` does.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
