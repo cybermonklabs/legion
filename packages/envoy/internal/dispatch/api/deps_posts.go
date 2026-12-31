@@ -13,4 +13,6 @@ type PostsDepsInput struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// RoleSender sends what is for a role; nil leaves it to the listener. See Deps.RoleSender.
 	RoleSender rolesend.Sender
+	// RolesAtService is whether sends to roles go through the role service. See Deps.RolesAtService.
+	RolesAtService bool
 }

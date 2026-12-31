@@ -122,7 +122,7 @@ type roleSendRig struct {
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
-	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender}
+	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
 	for _, option := range options {
 		option(&input)
 	}
@@ -130,6 +130,16 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	rig.handler, rig.database, deps = testserver.NewTestServer(t, input)
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
+	return rig
+}
+
+// newSplitRoleSendRig is a rig whose API is served by a process that relays nothing and has no RoleSender.
+func newSplitRoleSendRig(t *testing.T) *roleSendRig {
+	t.Helper()
+	rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+	relays := *api.ServerDepsForTest(rig.server)
+	relays.RoleSender = rig.sender
+	rig.server = testserver.DirectServer(relays)
 	return rig
 }
 

@@ -161,7 +161,10 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
-		PostsDepsInput: api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: boot.SessionCopyForm, RoleSender: startup.roleSender},
+		PostsDepsInput: api.PostsDepsInput{
+			AgentPublisher: agentPublisher, SessionCopyForm: boot.SessionCopyForm,
+			RoleSender: startup.roleSender, RolesAtService: boot.RoleDelivery == roleDeliveryService,
+		},
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,

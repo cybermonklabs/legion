@@ -26,7 +26,7 @@ func (rig *roleSendRig) atListener(t *testing.T, url string) *api.ServerForTest 
 	t.Helper()
 	deps := *api.ServerDepsForTest(rig.server)
 	deps.Envoy = envoy.New(url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))
-	deps.RoleSender = nil
+	deps.RoleSender, deps.RolesAtService = nil, false
 	return testserver.DirectServer(deps)
 }
 
@@ -226,7 +226,7 @@ func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
 				t.Parallel()
-				rig := newRoleSendRig(t)
+				rig := newSplitRoleSendRig(t)
 				post := rig.seed(t, kind)
 				rig.reads.set(holds(first, "steer"))
 				replier := cmp.Or(row.replier, first)
@@ -311,7 +311,7 @@ func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 		} {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
 				post := rig.seed(t, kind)
 				rig.exec(t, `update `+kind+`_deliveries set session_id = $2 where `+kind+`_id = $1`, post.ID, first)
 				rig.reads.set(holds(next, "steer"))

@@ -88,6 +88,7 @@ func relayAPI(
 	for _, option := range options {
 		option(&input)
 	}
+	input.RolesAtService = input.RoleSender != nil
 	apiDeps, err := api.NewDeps(input)
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)

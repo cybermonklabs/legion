@@ -31,7 +31,7 @@ func AttemptIsFor(attemptSession, session string) bool {
 // that records no answer names nobody, since a session that an attempt names may answer it for good
 // (AttemptIsFor).
 func (s *Server) answeredBy(target, named, state, replier string) string {
-	if named == "" || s.throughRoleService(target, false) && state == model.DeliveryStatePending {
+	if named == "" || s.Deps.RolesAtService && routeRole(target) != "" && state == model.DeliveryStatePending {
 		return replier
 	}
 	return named
