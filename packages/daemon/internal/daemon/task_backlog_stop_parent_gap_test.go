@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Before it takes a root's backlog, the daemon reads the root's events since its record for a verified
-// close that the stop must not overtake (recoverVerifiedCloseBeforeTaskStop). A parent that the root
-// gained and lost while its notifications were lost read as no history, so the workflow held the stop
-// for history it could never get (TaskRootStatusWaitsForHistory): the stop marked the root and its child,
-// and both stayed at work (R36, R53).
-
 var backlogStopParentGapRoutes = []struct {
 	name string
 	take func(t *testing.T, rig *backlogStopRig, backlog intake.DispatchIssue)
@@ -32,15 +26,12 @@ var backlogStopParentGapRoutes = []struct {
 	}},
 }
 
-// backlogStopRetitledAndBack changes the root's title and changes it back: two lost events that change
-// no parent, the control for two that do.
 func backlogStopRetitledAndBack(t *testing.T, rig *backlogStopRig) {
 	t.Helper()
 	rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(s *dispatch.IssueSummary) { s.Title = "Retitled" })
 	rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(s *dispatch.IssueSummary) { s.Title = backlogStopRoot })
 }
 
-// backlogStopParentGainedAndLost files the root under the waiting root and takes it out again.
 func backlogStopParentGainedAndLost(t *testing.T, rig *backlogStopRig) {
 	t.Helper()
 	over := backlogStopWaiting
@@ -48,6 +39,12 @@ func backlogStopParentGainedAndLost(t *testing.T, rig *backlogStopRig) {
 	rig.client.move(t, backlogStopRoot, "parent", backlogStopPerson, func(s *dispatch.IssueSummary) { s.Parent = nil })
 }
 
+// Before it takes a root's backlog, the daemon reads the root's events since its record for a verified
+// close that the stop must not overtake (recoverVerifiedCloseBeforeTaskStop). A parent that the root
+// gained and lost while its notifications were lost read as no history, so the workflow held the stop
+// for history it could never get (TaskRootStatusWaitsForHistory): the stop marked the root and its child,
+// and both stayed at work (R36, R53). The control changes the root's title and changes it back in the
+// gap: two lost events that change no parent.
 func TestBacklogStopAPersonsBacklogOfARootWhoseParentChangedDuringLostNoticesEndsTheRootsAndTheChildsWork(t *testing.T) {
 	t.Parallel()
 	for _, route := range backlogStopParentGapRoutes {
@@ -132,8 +129,6 @@ func TestBacklogStopARootWhoseParentChangedDuringLostNoticesTakesTheVerifiedClos
 	}
 }
 
-// backlogStopRewriteNewest sets fields in the payload of key's newest stored event, as Dispatch writes
-// them for a move that the stand-in's move does not shape, and returns the event's fact.
 func backlogStopRewriteNewest(t *testing.T, rig *backlogStopRig, key string, fields map[string]any) intake.DispatchIssue {
 	t.Helper()
 	rig.client.mu.Lock()
