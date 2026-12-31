@@ -407,6 +407,35 @@ func holdLauncher(t *testing.T, pid int) (release func()) {
 	return func() { t.Helper(); limit("1024") }
 }
 
+// The daemon asks for the end of another team's task also after the agent has stopped. The launcher that
+// could answer has then ended, and it ends only when nothing is left below it.
+func TestRealTmuxTheEndOfATaskIsProvedWithAndWithoutItsLauncher(t *testing.T) {
+	t.Parallel()
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the agent has stopped before: %t", stopped), func(t *testing.T) {
+			t.Parallel()
+			l := newLauncherPaneRig(t)
+			ctx := testwait.Context(t)
+			spec := l.agentSpec("LEGION-29")
+			spec.TaskScope = true
+			loc, err := l.rt.Spawn(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, lines := l.writer(t, spec)
+			if stopped {
+				if err := l.rt.Stop(ctx, loc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := l.within(t, "the proof of the end", func() error { return l.rt.StopTaskScope(ctx, loc, spec.Generation) }); err != nil {
+				t.Fatal(err)
+			}
+			l.wantNoWork(t, loc, job, lines)
+		})
+	}
+}
+
 // A closed pane is no proof: its launcher first ends what runs below it.
 func TestRealTmuxALauncherThatOutlivesItsPaneIsNotGone(t *testing.T) {
 	t.Parallel()
