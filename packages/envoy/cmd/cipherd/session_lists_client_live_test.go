@@ -81,6 +81,8 @@ func (p pathSession) tokenFileClient(t *testing.T, broker *brokerProcess) *ciphe
 	if status != http.StatusOK || lasts <= 0 {
 		t.Fatalf("the token request for a token file = %d with a token for %v s, want 200 with a live one", status, lasts)
 	}
+	token, _ := answer["access_token"].(string)
+	p.keepContext(t, token, answer)
 	file := map[string]any{"session": p.name, "expires_at": time.Now().Add(time.Duration(lasts) * time.Second).Format(time.RFC3339)}
 	for _, name := range []string{"access_token", "token_type", "envoy_path", "envoy_path_problem", "envoy_list_differs"} {
 		file[name] = answer[name]
@@ -159,8 +161,8 @@ func TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.
 	}
 	end()
 	free := time.Now()
-	awaitBackOn(t, program, p.name, "native")
-	awaitBackOn(t, fileProgram, p.name, "native")
+	p.awaitBackOn(t, program, "native")
+	p.awaitBackOn(t, fileProgram, "native")
 	if took := time.Since(free); took > time.Minute {
 		t.Errorf("the programs were in %s after the first list was free, want one minute at most", took)
 	}
@@ -207,7 +209,7 @@ func TestAProgramWhoseListWasChangedKeepsItsRunningConnection(t *testing.T) {
 		return changed{p, client, conn}, true
 	})
 	requireToldAnotherList(t, program.client, "the program whose list was changed", "projects")
-	awaitBackOn(t, program.conn, program.session.name, "native")
+	program.session.awaitBackOn(t, program.conn, "native")
 	db := connectTo(t, s.databaseURL)
 	testwait.Until(t, "the program to hold its new list, with the project "+otherProject, func() (*storedList, bool) {
 		stored := storedListOf(t, db, program.session.name)
