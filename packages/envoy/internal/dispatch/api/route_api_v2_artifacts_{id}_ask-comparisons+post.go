@@ -27,9 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CompareAskInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: compare.Started{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: v2DocumentIDs(),
+		IDs: core.V2DocumentIDs(),
 		Refusals: core.AskOpenRefusals(
-			projectDocumentRefusals(core.ActingSessionMismatchRefusal, askComparisonNoSessionRefusal, askComparisonMissingRefusal)...,
+			core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal, askComparisonNoSessionRefusal, askComparisonMissingRefusal)...,
 		),
 		RefusalForm: core.RefusalProblem,
 	}
