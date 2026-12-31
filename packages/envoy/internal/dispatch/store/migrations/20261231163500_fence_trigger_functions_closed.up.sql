@@ -1,4 +1,4 @@
--- 20261230111500_fence_trigger_functions_closed.up.sql: PUBLIC can bind the trigger functions of the Legion fence and
+-- 20261231163500_fence_trigger_functions_closed.up.sql: PUBLIC can bind the trigger functions of the Legion fence and
 -- of the role-holder revision no more, as 20261229060000_trigger_functions_closed ended it for the functions that stood
 -- before it.
 --

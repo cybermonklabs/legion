@@ -870,7 +870,7 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 
 func TestNoRoleBindsTheFencesTriggerFunctions(t *testing.T) {
 	t.Parallel()
-	const version, down = 20261230111500, "20261230111500_fence_trigger_functions_closed.down.sql"
+	const version, down = 20261231163500, "20261231163500_fence_trigger_functions_closed.down.sql"
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, version))
 	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)

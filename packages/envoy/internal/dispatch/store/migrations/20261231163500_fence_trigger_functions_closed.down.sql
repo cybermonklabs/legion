@@ -3,4 +3,4 @@
 grant execute on function public.issue_role_holders_revise() to public;
 grant execute on function public.legion_fence_activation() to public;
 
-delete from public.schema_migrations where version = 20261230111500;
+delete from public.schema_migrations where version = 20261231163500;
