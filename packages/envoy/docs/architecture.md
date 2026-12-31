@@ -195,6 +195,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
   Neither is a private one, whatever the copy names: it holds the copy to the rule of a private record.
+  Neither is one of a GitHub event, or of a Slack channel's, a team's or a meeting's, where the topic is not of that kind, nor one of the daemon's input to a session: a limited member or a successor could otherwise receive a copy that is not for it.
   With `ENVOY_LISTENER_SOURCE_CHECK=true`, a publisher-source copy also keeps its origin header, since that rule needs the first-published subject to confirm the source.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
   Where a required origin header or kept-copy identity makes the stored copy exceed the payload or header-block limit, no copy is made (`bus.OriginTooLargeError`, `bus.KeptMetadataTooLargeError`), and the end is counted on `envoy_origin_copies_too_large_total{path}`.
@@ -248,10 +249,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`checkedCopyScope`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
-  A record on a private subject is the exception: `privateRecordFrame` (`cmd/listener/private_frames.go`) reads it, since that rule compares the subject with the text and the reader.
-  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A private name is read in `internal/visible` (`visible.Copy.PrivateName`), since that reading compares the name with the text: the copy belongs to the project of the name, and where the text is not the event that the name tells, no session gets it.
+  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
-  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`native.SessionListPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -260,7 +261,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A frame that names the header more than once or in another case, empty, or as a subject no relay names beside its `Envoy-Subject` (`bus.RelayFrameCopy`: the form of the session whose agent subject is shown, or another subject of that list beside a shown subject `bus.KeepOf` trusts an origin on), is answered `done` and counted under `reason="scope_subject"`, and a gap the frame marked is owed to the session's next frame; the socket strips every case of the header before a frame reaches the host.
   Where only this header takes a frame past the max payload, the relay sends the frame whole without it, by the frame's real size (`sessionRelays.sendFrame`).
   A Dispatch direct message of no project that was handed over from another session is then withheld at the edge, since only this header shows the socket that the message was that session's.
-  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): for an origin that names a project or a repository that the message's own role and topic do not, and for a copy stored on a per-session form; such a message reaches the session as its notice.
+  The relay keeps the header where the frame could otherwise reach a session it may not, or be refused as no subject of its own (`scopeDecides`): where `bus.OriginNamesMore` says the origin is needed, and for a copy stored on a per-session form; such a message reaches the session as its notice.
 
 - A notice at the edge: an edge listener's relay socket (`cmd/listener/relay_socket_notice.go`) judges a frame that claims to be a notice (its exact `source` is `envoy` and its `dedupe_key` begins `envoy.too_large.` or is named in a way readers disagree on: `relayNoticeClaimed`) by the message the stream holds, not by the notice's own fields, which a bare notice does not keep and which anyone the edge's grant lets publish on the relay subject can write (`relaySocket.noticeVerdict`).
   A frame whose `Envoy-Subject` is under a per-session form's prefix, a claimed notice among them, is no frame the relay sends, since the relay shows every copy on a form and its notice under the session's agent subject: the socket withholds it first, answered `done` and counted under `reason="shown_form_subject"`, and a gap the frame marked is owed to the session's next frame.
@@ -294,9 +295,12 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, every `private.` subject, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
   With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
+  The endpoint `sends_resolve` judges the subject that Dispatch names, and answers `bad_request` before it wakes or hands over.
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
-  It judges a Dispatch message that the role service hands to a listener on the subject that Dispatch sent it on, which the stored copies carry as their origin.
-  A topic that no reader hands to a session keeps the route's existing source restriction, and source `envoy` is refused on every topic.
+  So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
+  Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
+  A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused there too.
+  On a topic under `notifications.team.program.` the publish route gives its own refusal, not the rule's: the rule's answer advises source `agent`, which may not publish there either (`native.PublisherSourceAllowed`).
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
@@ -317,11 +321,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Agent subjects agree by session, and by project when both name one; every other pair must be equal word for word.
   The stored subject alone chooses the role, never an envelope's `role` mark: `copyrules.ReadStoredFrame` refuses a marked copy on a role, agent or team subject as `forged_topic`, and on every other compared subject, such as a Legion project's controller lane, the relay takes no role from the mark or the envelope's `topic`; the session gets the stored message with both as they stand.
   Publisher subjects, the four per-session forms, listener-owned lanes and the three-token agent form are exempt from the comparison, so forwards and subagent mail retain their intended routing.
-  Neither `TopicForms` nor `LegacyTwin` decides this comparison.
+  `copyrules.TopicNamesSubject` makes this comparison, by the functions that `copyrules.ReadStoredFrame` uses.
   A refusal by a reader reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source and `source_session`, stored subject, publication, session or role and the path that refused it, and counted on `envoy_source_messages_refused_total{reason,source,path}` (`path` one of `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`; core delivery counts as `lane`).
   The line names a copy without a `Nats-Msg-Id`, or one stored under a keyed id, by its stream position, and leaves the publication empty where the copy has no position, as on core delivery of a role lane, or the stream's id cannot be read.
   A copy failing both counts only as `forged_source`; an otherwise valid source with a different stored destination counts as `topic_mismatch`, and an unknown source counts as `other`.
-  Each reader judges the copy it reads and counts its own refusal, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
+  Each reader judges the copy it reads and counts its own refusal, and counts it again where the acknowledgement failed and the copy comes again, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
   A publisher copy that fits only without its origin header ends as a copy too large for its origin header, never as a headerless forward.
   A route's `400` is not a reader's refusal and increments none of that counter.
   Set the variable to `false` or remove it and restart the listener to turn both checks and the publisher-header size rule off.
@@ -346,12 +350,12 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
-  It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
+  It creates the stream at that count and limit, and the buckets it manages at that count, including `envoy_merge_state` on a listener with the GitHub route.
   A shared listener with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, raises and reconciles none of them and runs no keeper.
-  The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
+  The operator's `envoy-infra buckets create` makes the buckets in `bus.CopiedBuckets`, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
-  A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+  A restart cannot provision those buckets, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
   A lost NATS connection is no such fault, however long it lasts: `nats.go` reconnects without a limit, `bus.Client` replaces a connection that was closed for good, and a restart would lose the reports that the listener keeps ("Kept reports", below).
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
@@ -361,10 +365,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket and reads no `ENVOY_STREAM_MAX_BYTES`.
   A start that moves the role lanes off a stream an older listener created with them (`migrateRoleLanesOffStream`) lists the stream's consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset (`bus.StreamConsumerNamesSubject`), on the connection that ensures the stream, which at a start is the one the client is installing, before it is the client's, under the ensure's context and the client's request wait.
   nats.go's listing methods (`ConsumerNames` and the like) end their list at a page that fails, with nothing to say so; a coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration instead, which never reads a failed list as an empty one.
-  The listener's and Dispatch's grants and that of the listener beside Dispatch hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`, `natsgrant.DispatchListener`); of the programs that start a stream, no other's grant does.
+  The listener's and Dispatch's grants hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`); of the programs that start a stream, no other's grant does.
   The measurement grants (`natsgrant.Measure`, `natsgrant.JSRead`) and the operator hold's release hold it too, for reads of their own.
   Dispatch's grant reads no consumer but its own durables, its listener's and the ClickHouse durable's info.
-  The listener beside `envoy-dispatch` shares that grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
+  The listener beside `envoy-dispatch` shares that grant and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
   The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `bus.SessionBucketMaxAge`; a bucket that exists keeps its own.
@@ -483,7 +487,7 @@ A named unsubscribe removes both forms of a single-role lane only when they name
 Named release and hand-back judge each full claim key once and use that result for every duplicate or accepted alias.
 During a private-project-list outage, fallback deregistration gives the same answer and makes the same earlier authorized releases whether a stated hidden role is absent or held by another session.
 
-The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`, except in a message that the role service hands over from Dispatch: a take-over gives such a key to an event of Dispatch's, and Dispatch sends that event again under it.
+The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 Those forms belong to the listener's takeover copies.
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's own subject as its origin.
@@ -985,10 +989,7 @@ above. A publish on either transport can be denied this way: a core
 publish reads the denial from the connection's last error across its flush (`confirmPublished`,
 `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing
 when the server refuses it, reads the violation the server reported under its own subject
-(`deniedPublish`, `internal/bus/denials.go`). A connection keeps only its last error, so a request
-that finds another subject's refusal there, while it waits for its answer, takes its own from the
-order in which the connection read them (`refusalOrder`, `internal/bus/refusal_order.go`): one that
-names its subject and came after its publish, never an older one. So a topic the stream captures is answered that 403
+(`deniedPublish`, `internal/bus/denials.go`). So a topic the stream captures is answered that 403
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
@@ -1261,7 +1262,6 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once; route refusals count none | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while NATS has confirmed the hand-over subscription on the current receiving connection, 0 otherwise and once stopping begins; the role-pass log explains a missing confirmation or ended connection | maximum |
-| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while NATS has confirmed the subscription for the role service's questions who holds a role on the current receiving connection, 0 otherwise and once stopping begins; the log lines that begin with `role question` explain a missing confirmation or ended connection | maximum |
 | `envoy_listener_finished_body_refused_total` | listener | counter | none | send and publish requests refused by the opt-in finished-body limit, once per refusal; excludes server payload refusals | sum |
 | `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
@@ -1605,7 +1605,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryCheckedAccessFacts`).
-  Delivery and the record read them from the same scope with the same rules (`checkedCopyScope`, `privateFrameProjects`, `edgeFrameRules`).
+  Delivery and the record read them from the same scope with the same rules (`checkedCopyScope`, `visible.Copy.ProjectFacts`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
@@ -1770,8 +1770,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A follow of the receipt counts there only where it was made before the reference was stored.
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
-  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
+  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
@@ -3566,8 +3566,7 @@ seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
-topic a route's request named, the subject Dispatch sent it to the role service on for a message of Dispatch's
-that the role service hands over (`roleSend.origin`), and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
+topic a route's request named, and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
 successor's hand-over), the origin that copy carries, or the subject it is stored on where it carries none. A
 direct send's own store carries no such header, since it lies on that subject. Each store writes the header in a header map of its own
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
@@ -3814,8 +3813,8 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation (`directMessageSession`) or a post to the session that a later
-Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+the session in its own conversation or a post to the session that a later Dispatch build writes as a
+comment with no issue and no document (`visible.Copy.DirectTo` tells both), on its own
 agent subject or its own Dispatch form. It then
 judges a role message by its role only when its topic is a role lane, an agent subject in the old
 form or in the new form under one of the token's projects (`edgeRules.role`), or the agent subject
@@ -4226,7 +4225,7 @@ stored, the cursor it writes names the copy as one whose forward may have reache
 a forward's claim, so the notice still says so.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
-`Dispatch` and `DispatchListener` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
+`Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
 `Host` sets built on the listener's (`natsgrant/natsgrant.go`). Dispatch reads it with the
 stream's stored-message read its grant holds; `ListenerHost` and `Host` also subscribe every
 notification topic, so they receive it. No session's own set (`Session`, `SessionPattern`) can
@@ -4486,8 +4485,8 @@ and then decides it. A record that names no consumer delivery, or a consumer tha
 message, is acknowledged and counted `skipped` at once, since the consumer of the session's next
 registration delivers it. Only a listener whose NATS user holds the session consumers' calls
 holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
-reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch` or
-`natsgrant.DispatchListener`) acknowledge it as before, and the listeners that hold the calls hold it. A message a listener already holds when the
+reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
+before, and the listeners that hold the calls hold it. A message a listener already holds when the
 server starts refusing it those calls gets the session's wake at its next delivery, with no read and
 the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
 session's wake`.
@@ -4510,7 +4509,7 @@ and counted `skipped` with no wake. The listener beside envoy-dispatch makes no 
 leaves the message to the others where the row names another listener. Where the row names it or no
 listener, it decides the message as below, so a message the session read before its stop still gets
 a wake from it and the role still resumes for it. Otherwise the listener
-judges whether a Legion daemon may get the message (`handOffVerdict`): one that holds anything of a
+judges whether a Legion daemon may get the message (`visible.JudgeHandOff`): one that holds anything of a
 private project gets its wake report with no offer. While the listener cannot read which projects
 are private, a message that names a project is sent back for the wait, where one of the 64 places
 for waiting messages is free and this is not the last try, and otherwise gets its wake report with
