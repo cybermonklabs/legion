@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type windowReadinessReviewRef struct {
@@ -115,7 +115,8 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
+	_, err := advisorystore.LockMergeWindowReadinessCheck(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
@@ -227,6 +228,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -403,6 +406,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
 				return err
 			}
+		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
 		}
 	case "pr":
 		switch p["action"] {
@@ -685,7 +693,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
 		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
+			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
 			continue
 		}
 		n := data.Node

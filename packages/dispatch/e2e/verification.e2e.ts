@@ -205,6 +205,13 @@ The history of this check.
     await expect(reads).toHaveText(
       Array.from({ length: 12 }, (_, index) => `Run ${12 - index} counted.`)
     );
+    let coverageRequests = 0;
+    const countCoverage = (request: { url(): string }) => {
+      if (new URL(request.url()).pathname === `/api/v1/issues/${issue.key}/coverage`) {
+        coverageRequests += 1;
+      }
+    };
+    page.on("request", countCoverage);
     const dashboardResults = page.waitForResponse((answer) => {
       const url = new URL(answer.url());
       return url.pathname === path && url.searchParams.get("comparisons") === "none";
@@ -222,6 +229,8 @@ The history of this check.
       "aria-valuenow",
       "1"
     );
+    page.off("request", countCoverage);
+    expect(coverageRequests).toBe(1);
     const { checks } = await compact.json();
     expect(checks[0].compared_with).toEqual([]);
     expect(checks[0].pass_stands.subjects).toBeUndefined();

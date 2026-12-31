@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -251,125 +250,19 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 	return 0, false
 }
 
+// TaskStopRequest is the request body sent by callers of the retired task stop route.
 type TaskStopRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task"`
 }
 
-func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
-	var req TaskStopRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"task", req.Task},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok {
-		return
-	}
-	unlock := s.issueLocks.Lock(req.Issue)
-	defer unlock()
-	if s.stopSelectedTask(w, r, req, grant) {
-		return
-	}
-	answer := &heldAnswer{header: w.Header()}
-	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
-	if answer.status < 400 {
-		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
-			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
-			w.Header().Set("Legion-Task-Stop-Warning", "The task stopped. The daemon will retry retiring its report launch in Dispatch.")
-		}
-	}
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(answer.body.Bytes())
-}
-
-func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req TaskStopRequest, grant credential.Grant) bool {
-	client, ok := s.dispatch.(dispatch.TaskWorkflowClient)
-	if !ok {
-		return false
-	}
-	ctx := r.Context()
-	snapshot, err := client.WorkflowSnapshot(ctx, req.Issue)
-	if dispatch.NoRoute(err) {
-		return false
-	}
-	if dispatch.Missing(err) {
-		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
-		return true
-	}
-	if err != nil || snapshot.Issue != req.Issue || snapshot.Project != s.dispatchProject {
-		s.refuseDispatchRead(w, r, req.Issue, "stop_task", err)
-		return true
-	}
-	if snapshot.Plan == nil {
-		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
-		return true
-	}
-	var tasks []string
-	for _, slot := range snapshot.Tasks {
-		if slot.Cancelled {
-			continue
-		}
-		tasks = append(tasks, slot.ID)
-		if slot.ID != req.Task {
-			continue
-		}
-		recorded, owned, err := s.ownedIssue(ctx, req.Issue, grant.Claim)
-		if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
-			return true
-		}
-		group, ok := s.stopGroup(w, r, req.Issue)
-		if !ok {
-			return true
-		}
-		if _, ok := s.claimHolds(grant); !ok {
-			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-			return true
-		}
-		if experiment.TakesNoPlan(group) {
-			s.writeRefusal(w, r, intake.TaskNotStopped(req.Issue, group))
-			return true
-		}
-		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
-			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
-		})
-		var refusal *dispatch.Error
-		switch {
-		case dispatch.Missing(err):
-			s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
-		case errors.As(err, &refusal) && (refusal.Status == http.StatusForbidden || refusal.Status == http.StatusConflict):
-			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		case err != nil || closed.ClosedAt == nil:
-			s.logRequestFailure(r, err, "api: Dispatch did not confirm stopping the selected task", "issue", req.Issue, "task", slot.Key)
-			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task stop")
-		default:
-			s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
-		}
-		return true
-	}
-	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
-	return true
-}
-
-func (s *server) stopGroup(w http.ResponseWriter, r *http.Request, issue string) (record.Assignment, bool) {
-	group, err := store.ReadOnly(r.Context(), s.pool, "read the experiment group of an issue whose task is stopped", func(ctx context.Context, tx pgx.Tx) (record.Assignment, error) {
-		rows, err := s.records.AssignmentsFor(ctx, tx, []string{issue})
-		return experiment.GroupOf(rows[issue]), err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the experiment group of the issue whose task is stopped", "issue", issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the experiment group of "+issue)
-		return record.Assignment{}, false
-	}
-	return group, true
+func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
+		"To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. "+
+		"Call register_plan with the new version and the removed task's ID and reason in cancellations. "+
+		"A plan with ordered steps takes no cancellations. "+
+		"To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan.")
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {

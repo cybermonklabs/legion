@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -21,6 +22,13 @@ type rewriter struct {
 	names  map[types.Object]string
 	server *decl
 	upper  *upperServerState
+	// wrapper is set when an earlier move left the api server as a wrapper of core.Server: its
+	// methods then move as methods of each package's own Server, which wraps the same core.Server.
+	wrapper bool
+	// twinReport says where each file that the build tags leave out goes.
+	twinReport []string
+	// packageNames holds, by name, the paths of the packages that the api package imports.
+	packageNames map[string]map[string]bool
 }
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
@@ -39,6 +47,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 	if rw.server != nil && rw.dest[rw.server] != "core" && rw.dest[rw.server] != "api" {
 		return nil, fmt.Errorf("server belongs in api/core, got %s", rw.dest[rw.server])
 	}
+	rw.wrapper = rw.server != nil && rw.dest[rw.server] == "api" && p.serverWrapper(rw.server) != nil
 	forced, err := rw.structuralMethodNames()
 	if err != nil {
 		return nil, err
@@ -59,6 +68,18 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			used[scope][obj.Name()] = true
 		}
 	}
+	existing, err := existingNames(p.dir, placements)
+	if err != nil {
+		return nil, err
+	}
+	for scope, names := range existing {
+		if used[scope] == nil {
+			used[scope] = map[string]bool{}
+		}
+		for name := range names {
+			used[scope][name] = true
+		}
+	}
 	export := map[types.Object]bool{}
 	for _, d := range p.decls {
 		ast.Inspect(d.node, func(node ast.Node) bool {
@@ -73,6 +94,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			return true
 		})
 		rw.collectCoreTestAliasExports(d, export)
+		rw.collectForwardedSignatureExports(d, export)
 	}
 	rw.collectLiteralExports(export)
 	embedded := map[types.Object]types.Object{}
@@ -89,6 +111,10 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 	}
 	for _, d := range p.decls {
 		for _, obj := range rw.declaredObjects(d) {
+			if d == rw.server && rw.wrapper {
+				// The api server that wraps core.Server stays in api under its own name.
+				continue
+			}
 			if d == rw.server && rw.dest[d] == "core" && obj.Name() == "server" {
 				if used["core"]["Server"] {
 					return nil, fmt.Errorf("core already declares Server")
@@ -97,15 +123,23 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 				used["core"]["Server"] = true
 				continue
 			}
-			if rw.names[obj] != "" || obj.Exported() || obj.Name() == "_" || obj.Name() == "init" {
+			if rw.names[obj] != "" || obj.Name() == "_" || obj.Name() == "init" {
 				continue
 			}
-			if embedded[obj] != nil || !export[obj] && !(isField(obj) && rw.sharedServerFields(d)) {
+			// A name an earlier move already declared in the destination package takes a suffix,
+			// and a name that another package now reads is exported.
+			collides := embedded[obj] == nil && rw.dest[d] != "api" && existing[rw.namespace(d, obj)][obj.Name()]
+			exports := !obj.Exported() && embedded[obj] == nil &&
+				(export[obj] || isField(obj) && rw.sharedServerFields(d))
+			if !collides && !exports {
 				continue
 			}
 			scope := used[rw.namespace(d, obj)]
-			name := exported(obj.Name())
-			for scope[name] || forcedSpellings[name] || rw.memberNameExists(d, obj, name) {
+			name := obj.Name()
+			if exports {
+				name = exported(name)
+			}
+			for scope[name] || forcedSpellings[name] || rw.memberNameExists(d, obj, name) || rw.shadowsEmbedded(used, d, name) {
 				name += "ForAPI"
 			}
 			scope[name] = true
@@ -117,7 +151,97 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			rw.names[field] = name
 		}
 	}
+	if shadows := rw.embeddedShadows(existing); len(shadows) != 0 {
+		return nil, errors.New(strings.Join(shadows, "\n"))
+	}
 	return rw, nil
+}
+
+// shadowsEmbedded says whether the name name for the api server method d would put one name on
+// core.Server and on a Server that embeds it, where a call meant for the one finds the other.
+func (rw *rewriter) shadowsEmbedded(used map[string]map[string]bool, d *decl, name string) bool {
+	if !rw.wrapper || d.recv != "server" {
+		return false
+	}
+	if rw.dest[d] != "core" {
+		return used["core.server"][name]
+	}
+	for scope, names := range used {
+		if dest, recv, ok := strings.Cut(scope, "."); ok && recv == "server" && dest != "core" && names[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// embeddedShadows refuses a move after which a method of core.Server that this move writes or
+// renames has the name of a method of a Server that embeds core.Server, or a renamed method of
+// such a Server has the name of a method or field of core.Server. A call through the embedding
+// Server would then find the other method: it still compiles, and it may call itself.
+func (rw *rewriter) embeddedShadows(existing map[string]map[string]bool) []string {
+	if !rw.wrapper {
+		return nil
+	}
+	final := map[string]map[string]*decl{}
+	add := func(scope, name string, d *decl) {
+		if final[scope] == nil {
+			final[scope] = map[string]*decl{}
+		}
+		if final[scope][name] == nil {
+			final[scope][name] = d
+		}
+	}
+	for scope, names := range existing {
+		if dest, recv, ok := strings.Cut(scope, "."); ok && recv == "server" {
+			for name := range names {
+				add(dest, name, nil)
+			}
+		}
+	}
+	type moved struct {
+		d       *decl
+		name    string
+		renamed bool
+	}
+	var methods []moved
+	for _, d := range rw.p.decls {
+		if d == rw.server {
+			for _, obj := range rw.declaredObjects(d) {
+				if isField(obj) {
+					add("api", obj.Name(), d)
+				}
+			}
+			continue
+		}
+		fn, ok := d.node.(*ast.FuncDecl)
+		if !ok || d.recv != "server" {
+			continue
+		}
+		obj := rw.p.info.Defs[fn.Name]
+		if obj == nil {
+			continue
+		}
+		name := rw.renamed(obj)
+		add(rw.dest[d], name, d)
+		methods = append(methods, moved{d, name, name != obj.Name()})
+	}
+	var shadows []string
+	for _, m := range methods {
+		dest := rw.dest[m.d]
+		switch {
+		case dest == "core":
+			for _, scope := range sorted(final) {
+				if other, ok := final[scope][m.name]; ok && scope != "core" && other != m.d {
+					shadows = append(shadows, fmt.Sprintf("embedded name: %s goes to core.Server as %s, and the %s Server that embeds core.Server has a method or field %s", moveLocation(m.d), m.name, scope, m.name))
+				}
+			}
+		case m.renamed:
+			if _, ok := final["core"][m.name]; ok {
+				shadows = append(shadows, fmt.Sprintf("embedded name: %s becomes %s of the %s Server, and core.Server, which it embeds, has a method or field %s", moveLocation(m.d), m.name, dest, m.name))
+			}
+		}
+	}
+	return shadows
 }
 
 func (rw *rewriter) memberNameExists(d *decl, obj types.Object, name string) bool {
@@ -222,6 +346,12 @@ func (rw *rewriter) movingServer() bool {
 	return rw.server != nil && rw.dest[rw.server] == "core"
 }
 
+// serverMethods says whether methods of the api server move as methods of each destination's
+// Server: when this move takes the server to core, or when an earlier move already did.
+func (rw *rewriter) serverMethods() bool {
+	return rw.movingServer() || rw.wrapper
+}
+
 func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 	result := renderedDecl{source: d, imports: map[string]string{}}
 	piece := &fragmentRewrite{
@@ -230,6 +360,8 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 		coreTypes: make(map[*ast.Ident]bool), coreValues: make(map[types.Object]bool),
 		coreExpressions: make(map[*ast.SelectorExpr]bool),
 		coreCallees:     make(map[types.Object]bool), coreFunctions: make(map[*ast.Ident]bool),
+		wrapperLiterals: make(map[*ast.Ident]bool),
+		wrapperReturns:  make(map[*ast.ReturnStmt]*types.Signature),
 	}
 	ast.Inspect(d.file.ast, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
@@ -244,11 +376,13 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 		} else {
 			obj = rw.p.info.Implicits[spec]
 		}
-		if name, ok := obj.(*types.PkgName); ok && (d.imports[name.Name()] || name.Name() == ".") {
+		if name, ok := obj.(*types.PkgName); ok && (d.imports[name.Name()] || name.Name() == ".") &&
+			name.Imported().Path() != rw.packagePath(rw.dest[d]) {
 			result.imports[name.Name()] = name.Imported().Path()
 		}
 	}
 	piece.readCallbacks()
+	piece.readWrapperReturns()
 	piece.rewriteRefusalSiteNames()
 	var literals []*ast.CompositeLit
 	ast.Inspect(d.node, func(node ast.Node) bool {
@@ -270,6 +404,7 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 			piece.adaptArguments(node)
 		case *ast.ReturnStmt:
 			piece.wrapCoreTestServerReturn(node)
+			piece.unwrapReturnedServer(node)
 		case *ast.SelectorExpr:
 			return piece.selection(node)
 		case *ast.Ident:
@@ -300,7 +435,15 @@ type fragmentRewrite struct {
 	coreExpressions map[*ast.SelectorExpr]bool
 	coreCallees     map[types.Object]bool
 	coreFunctions   map[*ast.Ident]bool
+	// wrapperLiterals are the type names of api server literals that become the destination
+	// package's own Server; wrapperReturns are the results to unwrap where a moved function
+	// returns the api server, which becomes *core.Server outside api.
+	wrapperLiterals map[*ast.Ident]bool
+	wrapperReturns  map[*ast.ReturnStmt]*types.Signature
 	err             error
+
+	// wrapperLocals are the variables that hold a literal of the api server and nothing else.
+	wrapperLocals map[types.Object]bool
 }
 
 func (f *fragmentRewrite) edit(start, end token.Pos, text string) {
@@ -317,6 +460,10 @@ func (f *fragmentRewrite) qualifier(pkg *types.Package) string {
 	}
 	if pkg == f.p.types {
 		return f.qualify("api")
+	}
+	if pkg.Path() == f.packagePath(f.pkg) {
+		// A package that an earlier move wrote is the destination itself.
+		return ""
 	}
 	return f.importName(pkg.Name(), pkg.Path())
 }
@@ -336,6 +483,12 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 	}
 	base := "apiMove" + exported(hint)
 	alias := hint
+	if strings.HasPrefix(path, f.p.path+"/") && f.takenPackageName(hint, path) {
+		// A package of the api move whose name another package of the api imports already
+		// takes keeps a name of its own in every file, so that two declarations of one file
+		// cannot give the one name to both.
+		alias = "api" + hint
+	}
 	if f.reserved[alias] || f.result.imports[alias] != "" {
 		alias = base
 	}
@@ -344,6 +497,33 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 	}
 	f.result.imports[alias] = path
 	return alias
+}
+
+// takenPackageName says whether a package other than path that the api package, or a package of
+// the api directory that it imports, imports is called name.
+func (rw *rewriter) takenPackageName(name, path string) bool {
+	if rw.packageNames == nil {
+		rw.packageNames = map[string]map[string]bool{}
+		var add func(pkg *types.Package, depth int)
+		add = func(pkg *types.Package, depth int) {
+			for _, imported := range pkg.Imports() {
+				if rw.packageNames[imported.Name()] == nil {
+					rw.packageNames[imported.Name()] = map[string]bool{}
+				}
+				rw.packageNames[imported.Name()][imported.Path()] = true
+				if depth == 0 && strings.HasPrefix(imported.Path(), rw.p.path+"/") {
+					add(imported, 1)
+				}
+			}
+		}
+		add(rw.p.types, 0)
+	}
+	for other := range rw.packageNames[name] {
+		if other != path {
+			return true
+		}
+	}
+	return false
 }
 
 func qualified(alias, name string) string {
@@ -384,11 +564,11 @@ func (f *fragmentRewrite) identifier(id *ast.Ident) {
 	}
 	name := f.renamed(obj)
 	switch {
-	case d == f.server && obj.Name() == "server" && f.movingServer():
+	case d == f.server && obj.Name() == "server" && f.serverMethods():
 		if f.pkg == "api" && !f.coreTypes[id] {
 			return
 		}
-		if f.inMethodReceiver(id) {
+		if f.inMethodReceiver(id) || f.wrapperLiterals[id] {
 			name = "Server"
 		} else {
 			name = qualified(f.qualify("core"), "Server")
@@ -408,6 +588,10 @@ func (f *fragmentRewrite) inMethodReceiver(id *ast.Ident) bool {
 }
 
 func (f *fragmentRewrite) literal(lit *ast.CompositeLit) {
+	if f.wrapper {
+		f.wrapperLiteral(lit)
+		return
+	}
 	if !f.movingServer() || f.pkg != "api" {
 		return
 	}
@@ -424,7 +608,46 @@ func (f *fragmentRewrite) literal(lit *ast.CompositeLit) {
 	f.edit(lit.Rbrace, lit.Rbrace+1, "},}")
 }
 
+// wrapperLiteral rewrites a literal of the api server that leaves api. In a subject the literal
+// names that subject's own Server, which has the same single field. In core the literal reduces to
+// the core.Server it wraps.
+func (f *fragmentRewrite) wrapperLiteral(lit *ast.CompositeLit) {
+	id, ok := lit.Type.(*ast.Ident)
+	if !ok || f.pkg == "api" || f.p.declOf(f.p.info.Uses[id]) != f.server {
+		return
+	}
+	if f.pkg != "core" {
+		f.wrapperLiterals[id] = true
+		return
+	}
+	value := ast.Expr(nil)
+	if len(lit.Elts) == 1 {
+		if kv, ok := lit.Elts[0].(*ast.KeyValueExpr); ok {
+			if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Server" {
+				value = kv.Value
+			}
+		}
+	}
+	if value == nil {
+		f.err = fmt.Errorf("%s: a literal of the api server moves to core without its core.Server", moveLocation(f.d))
+		return
+	}
+	f.omitted[id] = true
+	f.edit(lit.Type.Pos(), value.Pos(), "(*")
+	f.edit(value.End(), lit.Rbrace+1, ")")
+}
+
 func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
+	if x, ok := sel.X.(*ast.Ident); ok {
+		if name, ok := f.p.info.Uses[x].(*types.PkgName); ok {
+			// A name of the package that an earlier move wrote, read from inside that package,
+			// loses its qualifier.
+			if name.Imported().Path() == f.packagePath(f.pkg) {
+				f.edit(x.Pos(), sel.Sel.Pos(), "")
+			}
+			return false
+		}
+	}
 	selection := f.p.info.Selections[sel]
 	if selection == nil {
 		return true
@@ -441,8 +664,15 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 	if f.upper != nil && obj == f.upper.object {
 		return true
 	}
+	if f.wrapper && owner == f.server && isField(obj) && obj.Name() == "Server" && f.pkg != "api" && !f.hasWrapper(sel.X, f.pkg) {
+		// Outside api, a value of the api server type is the core.Server that it wrapped.
+		f.edit(sel.X.End(), sel.End(), "")
+		return true
+	}
 	name := f.renamed(obj)
-	if f.movingServer() && owner.recv == "server" {
+	// A field of a struct type that a server method declares inside its body has that method as
+	// its owner too: only a method of the server is called through a server.
+	if method, ok := obj.(*types.Func); ok && f.serverMethod(method) && f.serverMethods() && owner.recv == "server" {
 		dest := f.dest[owner]
 		if selection.Kind() == types.MethodExpr {
 			if f.retainingMethodIdentity() || dest == "core" {
@@ -489,6 +719,12 @@ func (f *fragmentRewrite) hasWrapper(expr ast.Expr, pkg string) bool {
 		id, ok := ast.Unparen(expr).(*ast.Ident)
 		return !ok || !f.coreValues[f.p.info.Uses[id]]
 	}
+	if f.wrapperLiteralExpr(expr) {
+		return true
+	}
+	if id, ok := ast.Unparen(expr).(*ast.Ident); ok && f.wrapperLocal(f.p.info.Uses[id]) {
+		return true
+	}
 	method, ok := f.d.node.(*ast.FuncDecl)
 	if !ok || method.Recv == nil || f.d.recv != "server" {
 		return false
@@ -499,6 +735,100 @@ func (f *fragmentRewrite) hasWrapper(expr ast.Expr, pkg string) bool {
 		return false
 	}
 	return f.p.info.Uses[id] == f.p.info.Defs[method.Recv.List[0].Names[0]]
+}
+
+// serverMethod says whether fn is a method of the api server, not of a type that a server method
+// declares inside its body.
+func (rw *rewriter) serverMethod(fn *types.Func) bool {
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	t := recv.Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && rw.p.declOf(named.Obj()) == rw.server
+}
+
+// wrapperLocal says whether obj is a variable of the declaration that only a literal of the api
+// server sets: outside api it holds the destination's own Server.
+func (f *fragmentRewrite) wrapperLocal(obj types.Object) bool {
+	if !f.wrapper || obj == nil {
+		return false
+	}
+	if f.wrapperLocals == nil {
+		f.wrapperLocals = map[types.Object]bool{}
+		set := map[types.Object]int{}
+		literal := map[types.Object]int{}
+		record := func(lhs []ast.Expr, rhs []ast.Expr) {
+			for i, x := range lhs {
+				id, ok := x.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				v := f.p.info.Defs[id]
+				if v == nil {
+					v = f.p.info.Uses[id]
+				}
+				if v == nil {
+					continue
+				}
+				set[v]++
+				if len(rhs) == len(lhs) && f.wrapperLiteralExpr(rhs[i]) {
+					literal[v]++
+				}
+			}
+		}
+		ast.Inspect(f.d.node, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				record(n.Lhs, n.Rhs)
+			case *ast.ValueSpec:
+				lhs := make([]ast.Expr, len(n.Names))
+				for i, name := range n.Names {
+					lhs[i] = name
+				}
+				if n.Type != nil {
+					// A written type keeps the variable an api server, whatever it holds.
+					record(lhs, nil)
+				} else {
+					record(lhs, n.Values)
+				}
+			case *ast.UnaryExpr:
+				// A variable whose address is taken can be set through that address.
+				if id, ok := n.X.(*ast.Ident); ok && n.Op == token.AND {
+					record([]ast.Expr{id}, nil)
+				}
+			}
+			return true
+		})
+		for v, n := range set {
+			if literal[v] == n {
+				f.wrapperLocals[v] = true
+			}
+		}
+	}
+	return f.wrapperLocals[obj]
+}
+
+// wrapperLiteralExpr says whether expr is a literal of the api server, or its address, that this
+// move renames to the destination's own Server.
+func (f *fragmentRewrite) wrapperLiteralExpr(expr ast.Expr) bool {
+	if !f.wrapper {
+		return false
+	}
+	expr = ast.Unparen(expr)
+	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
+		expr = ast.Unparen(unary.X)
+	}
+	lit, ok := expr.(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	id, ok := lit.Type.(*ast.Ident)
+	return ok && f.p.declOf(f.p.info.Uses[id]) == f.server
 }
 
 func (f *fragmentRewrite) wrapperType(pkg string) string {
@@ -557,17 +887,26 @@ func renderTypeName(t types.Type, named func(*types.TypeName) string, qualifier 
 }
 
 func (rw *rewriter) addServers(root string, out fileChanges) error {
-	if !rw.movingServer() {
+	if !rw.serverMethods() {
 		return nil
 	}
 	need := map[string]bool{}
 	for _, d := range rw.p.decls {
-		if d.recv == "server" && rw.dest[d] != "core" {
+		if d.recv == "server" && rw.dest[d] != "core" && !(rw.wrapper && rw.dest[d] == "api") {
 			need[rw.dest[d]] = true
 		}
 	}
+	if rw.wrapper {
+		// A literal of the api server becomes a literal of its destination's Server.
+		for _, d := range rw.p.decls {
+			if dest := rw.dest[d]; dest != "api" && dest != "core" && !need[dest] && rw.hasServerLiteral(d) {
+				need[dest] = true
+			}
+		}
+	}
 	for _, d := range rw.p.decls {
-		if _, fn := rw.coreTestAlias(d); fn != nil {
+		// The api server that wraps core.Server is already declared in api.
+		if _, fn := rw.coreTestAlias(d); fn != nil && !rw.wrapper {
 			need["api"] = true
 			break
 		}
@@ -587,4 +926,17 @@ func (rw *rewriter) addServers(root string, out fileChanges) error {
 		}
 	}
 	return nil
+}
+
+func (rw *rewriter) hasServerLiteral(d *decl) bool {
+	found := false
+	ast.Inspect(d.node, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			if id, ok := lit.Type.(*ast.Ident); ok && rw.p.declOf(rw.p.info.Uses[id]) == rw.server {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }

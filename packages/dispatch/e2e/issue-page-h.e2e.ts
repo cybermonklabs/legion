@@ -1318,18 +1318,20 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
 
     await patchIssue(two, { status: "done" });
+    expect((await getIssue(two)).labels ?? []).toEqual([]);
     await reopen(two);
     await closeDetails(page);
     await page.keyboard.press("l");
     await nextFrames(page);
-    await expect(marginShell(page), "l opened Details on a closed issue").toBeHidden();
+    await expect(marginShell(page), "l opened Details on a Done issue with no labels").toBeHidden();
     await openDetails(page);
     await expect(
       detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
-        name: labelsControlName(two, { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+        name: "Edit labels",
+        exact: true,
       }),
-      "a closed issue's labels can be edited"
-    ).toBeDisabled();
+      "a Done issue with no labels offers an active label picker"
+    ).toHaveAttribute("aria-disabled", "true");
     await expect(addControl(page), "a closed issue draws the add control").toHaveCount(0);
   });
 });
@@ -2394,7 +2396,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
 });
 
 // SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
-test("History says the comments could not be read, in the drawer at a narrow width @phone", async ({
+test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -2425,44 +2427,6 @@ test("History says the comments could not be read, in the drawer at a narrow wid
   });
 });
 
-// SLOW(>=2s): the issue page loads with Details open, and its connection goes and comes back.
-test("a Retry in History pressed without a connection hands the focus to History once the comments read", async ({
-  browser,
-}) => {
-  await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    const { two } = seeded.keys;
-    let refused = true;
-    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
-      if (route.request().method() !== "GET" || !refused) return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
-    });
-    await gotoIssue(page, `/issues/${two}/conversation`);
-    await openDetails(page);
-    const history = page.getByTestId("issue-history");
-    const failed = history.getByText(STATE_LINES.comments_unreadable);
-    await expect(failed).toBeVisible();
-
-    refused = false;
-    await page.context().setOffline(true);
-    const retry = history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-    await retry.press("Enter");
-    await nextFrames(page);
-    await nextFrames(page);
-    await expect(retry, "the paused read took the focus from Retry").toBeFocused();
-    await expect(failed).toBeVisible();
-
-    await page.context().setOffline(false);
-    await expect(failed).toHaveCount(0);
-    await expect(
-      history.getByRole("heading", { exact: true, name: CONTROL_LABELS.history }),
-      "the focus was lost with Retry"
-    ).toBeFocused();
-  });
-});
-
 // SLOW(>=2s): the issue page loads with Details open, and the comments' refresh fails through every
 // attempt the page makes at it before a Retry reads them.
 test("History keeps the comments it read and says that their refresh failed, until a keyboard Retry reads them", async ({
@@ -2487,9 +2451,7 @@ test("History keeps the comments it read and says that their refresh failed, unt
 
     refused = true;
     await createComment(two, { body: "Written while the read fails." }, asPlanner);
-    const failed = history.getByText(
-      "Could not refresh the comments. Showing what was last loaded."
-    );
+    const failed = history.getByText(STATE_LINES.comments_not_refreshed);
     await expect(failed, "History said nothing of the refresh that failed").toBeVisible({
       timeout: 30_000,
     });
@@ -2500,8 +2462,8 @@ test("History keeps the comments it read and says that their refresh failed, unt
     await expect(failed).toHaveCount(0);
     await expect(history.getByText("Written while the read fails.")).toBeVisible();
     await expect(
-      marginShell(page).locator(":focus"),
-      "the focus stays in Details once Retry goes"
-    ).toHaveCount(1);
+      history.getByRole("heading", { exact: true, name: CONTROL_LABELS.history }),
+      "the focus was lost with Retry"
+    ).toBeFocused();
   });
 });

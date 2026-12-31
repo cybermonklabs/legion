@@ -5,24 +5,23 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type stopTaskDispatch struct {
 	*statusRecorder
-	dispatch.TaskWorkflowClient
+	mu     sync.Mutex
 	closed []string
 }
 
@@ -32,45 +31,54 @@ func (d *stopTaskDispatch) WorkflowSnapshot(_ context.Context, issue string) (di
 }
 
 func (d *stopTaskDispatch) CloseTaskRelease(_ context.Context, _, task string, _ dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.closed = append(d.closed, task)
 	at := time.Now().UTC()
 	return dispatch.TaskRelease{Task: task, ReleaseID: "release-" + task, ClosedAt: &at}, nil
 }
 
-type unreadGroups struct {
-	record.Store
-	failing atomic.Bool
+func (d *stopTaskDispatch) closedTasks() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.closed)
 }
 
-func (u *unreadGroups) AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]record.Assignment, error) {
-	if u.failing.Load() {
-		return nil, errors.New("the assignments cannot be read")
-	}
-	return u.Store.AssignmentsFor(ctx, tx, issues)
+func (d *stopTaskDispatch) TakeTask(context.Context, string, string, dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	return dispatch.TaskGrant{}, errors.New("a stop takes no task")
 }
 
+func (d *stopTaskDispatch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{}, errors.New("a stop confirms no launch")
+}
+
+func (d *stopTaskDispatch) TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error) {
+	return false, errors.New("a stop checks no launch")
+}
+
+func (d *stopTaskDispatch) OpenTaskRelease(context.Context, string, string, dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	return dispatch.TaskRelease{}, errors.New("a stop opens no release")
+}
+
+// The task stop route is retired for every plan group, so a stop closes no Dispatch release of an
+// issue that runs the default steps, nor of any other issue.
 func TestStopTaskOfAnIssueThatRunsTheDefaultStepsClosesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		group   config.PlanGroup
-		refused bool
-		unread  bool
+		name  string
+		group config.PlanGroup
 	}{
-		{name: "default", group: config.PlanGroupDefault, refused: true},
+		{name: "default", group: config.PlanGroupDefault},
 		{name: "owner", group: config.PlanGroupOwner},
 		{name: "owner-alone", group: config.PlanGroupOwnerAlone},
 		{name: "no experiment"},
-		{name: "unread group", group: config.PlanGroupOwner, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &stopTaskDispatch{}
-			records := &unreadGroups{Store: record.NewStore()}
 			h, facts, _ := planHarness(t, func(o *Options) {
 				fake.statusRecorder = o.Dispatch.(*statusRecorder)
 				o.Dispatch = fake
-				o.Record = records
 			})
 			const issue = "LEGION-208"
 			drawn := time.Now().UTC()
@@ -87,33 +95,15 @@ func TestStopTaskOfAnIssueThatRunsTheDefaultStepsClosesNothing(t *testing.T) {
 				}
 			}
 			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
-			records.failing.Store(tc.unread)
-			stopped := stopTask(h, architect.grant(t), issue, "default")
-			switch {
-			case tc.unread:
-				refusedSaying(t, stopped, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the experiment group of "+issue)
-				if len(fake.closed) != 0 {
-					t.Fatalf("the stop whose group could not be read closed the releases of %v in Dispatch, want none", fake.closed)
-				}
-			case tc.refused:
-				refusal := intake.TaskNotStopped(issue, group)
-				if !strings.Contains(refusal.Message, "variant b of the experiment planning") {
-					t.Fatalf("the expected refusal %q does not name the drawn variant", refusal.Message)
-				}
-				refusedSaying(t, stopped, http.StatusConflict, "PLAN_NOT_TAKEN", refusal.Message)
-				if len(fake.closed) != 0 {
-					t.Fatalf("the refused stop closed the releases of %v in Dispatch, want none", fake.closed)
-				}
-			default:
-				if stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-					t.Fatalf("stop of task default = %d %s, want 200 {}", stopped.Code, stopped.Body)
-				}
-				if !slices.Equal(fake.closed, []string{issue + "/default"}) {
-					t.Fatalf("Dispatch closed the releases of %v, want only %s/default", fake.closed, issue)
-				}
+			stopped := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
+				GrantID: architect.grant(t), Issue: issue, Task: "default",
+			}, nil)
+			refused(t, stopped, http.StatusGone, "ROUTE_REMOVED")
+			if closed := fake.closedTasks(); len(closed) != 0 {
+				t.Fatalf("the retired stop closed the releases of %v in Dispatch, want none", closed)
 			}
 			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("the stop of a Dispatch task recorded the facts %#v, want none", got)
+				t.Fatalf("the retired stop recorded the facts %#v, want none", got)
 			}
 		})
 	}
