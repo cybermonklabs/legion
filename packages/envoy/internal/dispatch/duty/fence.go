@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -62,9 +61,8 @@ type heldFence struct {
 // while both generations stand. A fenced write that finds a generation moved ends the context of
 // that generation's fence, with ErrFenced as its cause, so the pass that runs under it ends.
 func WithFence(ctx context.Context, fence Fence) (context.Context, context.CancelFunc) {
-	held := fencesOf(ctx)
 	ctx, end := context.WithCancelCause(ctx)
-	held = append(slices.Clip(held), heldFence{fence, end})
+	held := []heldFence{{fence, end}}
 	return context.WithValue(ctx, fenceKey{}, held), func() { end(nil) }
 }
 

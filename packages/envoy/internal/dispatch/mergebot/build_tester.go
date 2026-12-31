@@ -664,7 +664,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		return BuildRead{}, err
 	}
 	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
-	if recorded {
+	if recorded || t != nil {
 		return read, nil
 	}
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
@@ -746,6 +746,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {
 	if read.Cause != nil {
 		return *read.Cause, nil
+	}
+	if read.Replayed {
+		return Cause{}, errors.New("control: a replayed result's cause belongs to the step that wrote it")
 	}
 	members := make([]QueueEntry, len(s.Members))
 	for i, m := range s.Members {

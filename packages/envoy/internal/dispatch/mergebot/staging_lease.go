@@ -44,22 +44,17 @@ type leaseStander interface {
 
 func (b *Bot) leasedStageStep(ctx context.Context, repo string) {
 	if b.StagingLeases == nil {
-		b.unleased.Do(func() {
-			b.log().Warn("dispatch: merge bot: the bot has no staging lease; each staging step runs under the staging claim alone, so a step that outlasts its claim can run beside another process's step")
-		})
+		b.log().Warn("dispatch: merge bot: the bot has no staging lease; each staging step runs under the staging claim alone, so a step that outlasts its claim can run beside another process's step")
 		if _, claimed := b.claimStagingStep(ctx, repo); claimed {
 			b.stageStep(ctx, repo)
 		}
 		return
 	}
+	if _, claimed := b.claimStagingStep(ctx, repo); !claimed {
+		return
+	}
 	duty.ExclusiveFenced(ctx, b.log(), b.StagingLeases, StagingLeasePrefix+repo, time.Time{}, 0, func(ctx context.Context) {
-		claimedAt, claimed := b.claimStagingStep(ctx, repo)
-		if !claimed {
-			return
-		}
-		stepCtx, end := b.keepStagingClaim(ctx, repo, claimedAt)
-		defer end()
-		b.stageStep(stepCtx, repo)
+		b.stageStep(ctx, repo)
 	})
 }
 
