@@ -153,6 +153,7 @@ func (c *stateCell) forceReconnect(t *testing.T) {
 	c.rig.hold.Release()
 	c.rig.proxy.Restore()
 	testwait.Receive(t, "nats.go's report of the connection back after the ForceReconnect", reports.back)
+	c.replyArrives(t)
 }
 
 func (c *stateCell) replacement(t *testing.T) {

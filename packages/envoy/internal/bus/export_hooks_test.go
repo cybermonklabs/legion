@@ -2,7 +2,10 @@
 
 package bus
 
-import "time"
+import (
+	"testing"
+	"time"
+)
 
 func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
@@ -34,4 +37,11 @@ func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time
 
 func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
+}
+
+// SetReplyWaitBegins installs a hook called after a request's confirmed publish and any retry timer arm, before its reply wait blocks.
+func SetReplyWaitBegins(t testing.TB, client *Client, begins func()) {
+	t.Helper()
+	client.replyWaitBegins.Store(&begins)
+	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 }

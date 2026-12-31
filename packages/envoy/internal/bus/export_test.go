@@ -88,6 +88,12 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	return c.connEvents, c.hookedEvents
 }
 
+// AwaitClientTimers waits until the client's connection-life timer is part of the fake clock's idle snapshot.
+func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
+	t.Helper()
+	lifeOf(client.Connection())
+	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
+}
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 	return rooms.seal.seal(subject, data, time.Now())
 }
