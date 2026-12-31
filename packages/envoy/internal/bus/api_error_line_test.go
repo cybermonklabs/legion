@@ -153,6 +153,22 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			read: expiryStream, refused: true,
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "Client.streamInfo", Code: 10059},
 		},
+		{
+			name: "the stream that a fast batch would go to, with the stream deleted",
+			read: func() error {
+				w := client.WindowUntil(nil).(*window)
+				if err := w.pinToSend(); err != nil {
+					t.Fatalf("pin the window to its connection: %v", err)
+				}
+				_, err := w.batchGate(ctx, publishAcknowledgementTimeout)
+				if !errors.Is(err, nats.ErrStreamNotFound) {
+					t.Errorf("the gate of the deleted stream answered %v, want %v", err, nats.ErrStreamNotFound)
+				}
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "window.batchGate", Code: 10059},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.prepare != nil {

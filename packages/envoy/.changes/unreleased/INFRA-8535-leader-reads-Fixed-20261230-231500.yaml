@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   A read or a delete of a role's record that the leader of its stream refuses writes an
-  `envoy.jetstream_api_error` line, as every other JetStream call does.
+  `envoy.jetstream_api_error` line, as every other JetStream call does. So does a refused read of
+  the event stream before a fast batch, under the caller `window.batchGate`.
 time: 2026-12-30T23:15:00Z
 custom:
   Issue: INFRA-8535
