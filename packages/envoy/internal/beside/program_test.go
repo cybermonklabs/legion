@@ -191,6 +191,7 @@ func (p *pod) awaitConfirmed(t *testing.T) {
 }
 
 func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
@@ -252,6 +253,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 }
 
 func TestAnAgentWithoutSteeringIsNotListed(t *testing.T) {
+	t.Parallel()
 	p := newPod(t, http.NotFoundHandler(), func(h *hub) { h.noSteering = true })
 	testwait.Eventually(t, "the program to try three times", func() bool {
 		p.mu.Lock()
@@ -269,6 +271,7 @@ func TestAnAgentWithoutSteeringIsNotListed(t *testing.T) {
 }
 
 func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.killProgram(t)
 	p.send(t, 1)
@@ -293,6 +296,7 @@ func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
 
 // A person stopped the agent. A restart of its pod must not start it again.
 func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.T) {
+	t.Parallel()
 	for _, unsure := range []bool{false, true} {
 		t.Run(fmt.Sprint("the launcher is unsure=", unsure), func(t *testing.T) {
 			p := startPod(t, http.NotFoundHandler())
@@ -326,6 +330,7 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 
 // With the epoch of before, the listener sends the open messages only seconds later.
 func TestEachNewConnectionAsksForTheOpenMessages(t *testing.T) {
+	t.Parallel()
 	l := &link{Settings: Settings{Log: slog.New(slog.DiscardHandler)}, mail: NewMail(MailConfig{}), changed: make(chan struct{}, 1)}
 	before := l.mail.Registration().Epoch
 	l.connection(true, nil)
@@ -335,6 +340,7 @@ func TestEachNewConnectionAsksForTheOpenMessages(t *testing.T) {
 
 // The listener hands the messages over while nobody hears them.
 func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
@@ -354,6 +360,7 @@ func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
 }
 
 func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
 	require.NoError(t, err)
@@ -386,6 +393,7 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 }
 
 func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
+	t.Parallel()
 	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)"
 	picture := "\x89PNG\r\n\x1a\nthe rest"
 	hers := stored("d1", "ana@example.com", text)

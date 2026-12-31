@@ -73,6 +73,7 @@ func (p *pod) publish(t *testing.T, topic, text string) {
 }
 
 func TestASubscriptionHoldsAfterARestart(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	var said struct {
@@ -101,6 +102,7 @@ func TestASubscriptionHoldsAfterARestart(t *testing.T) {
 }
 
 func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.wire.Cut()
 	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
@@ -113,6 +115,7 @@ func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
 }
 
 func TestARoleReplacesTheEarlierOne(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
 		SessionID: "session-2", Topics: []string{}, Capabilities: []string{}, SelfSubscribed: true,
@@ -139,6 +142,7 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 
 // The listener sees the earlier claim as alive for minutes, so to it the new program must be the same one.
 func TestARoleHoldsAfterARestart(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	var said map[string]any
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
@@ -161,6 +165,7 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 }
 
 func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	p.send(t, 2)
@@ -179,6 +184,7 @@ func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
 }
 
 func TestARequestThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	for _, row := range []struct {
 		path string
@@ -229,6 +235,7 @@ func registeredAnswer(topics ...string) listenerwire.SubscribeResponse {
 }
 
 func TestARefusedTopicLeavesTheOthers(t *testing.T) {
+	t.Parallel()
 	const private = "notifications.github.example.private.pr.7.>"
 	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
 		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
@@ -254,6 +261,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 }
 
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	answer := func(path string, _ map[string]any) (int, any) {
 		switch path {
@@ -284,6 +292,7 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 
 // The listener gave the role, and the program did not hear it: the earlier role stays.
 func TestARoleWhoseAnswerIsLost(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, next string
 		want       []string
@@ -342,6 +351,7 @@ func TestARoleWhoseAnswerIsLost(t *testing.T) {
 
 // Between the listener's yes and what is on the disk the program can end. Its next start gives the role back.
 func TestARoleThatTheProgramDidNotSaveGoesBack(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	var said map[string]any
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
@@ -360,6 +370,7 @@ func TestARoleThatTheProgramDidNotSaveGoesBack(t *testing.T) {
 }
 
 func TestTheIntentOfARoleIsOnTheDiskBeforeTheClaim(t *testing.T) {
+	t.Parallel()
 	var l *link
 	var atClaim asked
 	l, _ = startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
@@ -382,6 +393,7 @@ func TestTheIntentOfARoleIsOnTheDiskBeforeTheClaim(t *testing.T) {
 
 // Legion's role stays, also when the agent asks for it again and then for another one.
 func TestTheRoleThatLegionGaveStays(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: "infra-lead"})
 	require.Equal(t, http.StatusOK, status, "%s", answer)
@@ -396,6 +408,7 @@ func TestTheRoleThatLegionGaveStays(t *testing.T) {
 }
 
 func TestANewConversationTakesTheRoleOver(t *testing.T) {
+	t.Parallel()
 	var previous any
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
@@ -414,6 +427,7 @@ func TestANewConversationTakesTheRoleOver(t *testing.T) {
 }
 
 func TestUnsubscribeWhileTheListenerDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	const byPlugin = "notifications.team.plugin"
 	away := true
 	var left []any
@@ -445,6 +459,7 @@ func TestUnsubscribeWhileTheListenerDoesNotAnswer(t *testing.T) {
 
 // The listener stores "a.b.>" as two topics, and one of them can be a topic of its own.
 func TestALeftTopicTakesNoOtherAlong(t *testing.T) {
+	t.Parallel()
 	const base = "notifications.team.pair"
 	var left []any
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
@@ -472,6 +487,7 @@ func TestALeftTopicTakesNoOtherAlong(t *testing.T) {
 
 // Another agent took the role, and the next heartbeat is far away.
 func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
+	t.Parallel()
 	away := false
 	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
 		if away {
@@ -491,6 +507,7 @@ func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
 }
 
 func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
+	t.Parallel()
 	away := false
 	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
 		if away {
@@ -510,6 +527,7 @@ func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
 }
 
 func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
+	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
@@ -540,6 +558,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 }
 
 func TestBeforeTheAgentHasAConversation(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	at := &local{joined: make(chan struct{})}
