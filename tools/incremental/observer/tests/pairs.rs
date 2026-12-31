@@ -844,6 +844,14 @@ fn a_unit_is_not_kept_where_a_stranger_made_anew_what_it_took_away() {
         let [a, _] = cases.case(&lines(own), true);
         assert!(a.is_kept(0), "it is not kept though nobody else is there: {own}: {:?}", a.gaps);
     }
+    // The recorder hears of the look before the work gets its answer, so nobody knows which of the two was first.
+    for late in [
+        "a remove r/d1/x; a stat r/l/x; out write r/d1/x B",
+        "a remove r/d1/s/n; a rmdir r/d1/s; a stat r/d1/s/n; out mkdir r/d1/s; out write r/d1/s/n B",
+    ] {
+        let [a, _] = cases.case(&lines(late), true);
+        assert!(!a.is_kept(0), "it is kept though somebody was there after its last look: {late}");
+    }
     let all = [
         "a remove r/d1/x; out write r/d1/x B; a read r/l/x",
         "a remove r/d1/x; out write r/d1/x B; a stat r/d1/x",

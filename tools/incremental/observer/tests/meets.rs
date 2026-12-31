@@ -161,6 +161,40 @@ fn a_call_that_waits_behind_a_link_that_turns_is_a_gap() {
     assert_eq!(late, 1, "{gaps:?}");
 }
 
+/// Only one thread of the recorder serves here. While it waits with a call of one unit that turns a link until a reader has gone by that
+/// link, the unit that writes to the reader is served too: else none of the three would go on.
+#[test]
+fn a_call_that_waits_holds_up_no_other_unit() {
+    let line = "mkdir one two; mkfifo one/p; ln -s one l; ln -s two m; \
+        (test -e $INCREMENTAL_MARK/begin/a; cat l/p > said 2>&1 & sleep 0.5; mv -T m l; wait; test -e $INCREMENTAL_MARK/end/a) & \
+        (test -e $INCREMENTAL_MARK/begin/b; sleep 1; echo x > one/p; test -e $INCREMENTAL_MARK/end/b) & wait";
+    let mut read = 0;
+    for _ in 0..20 {
+        let (scratch, mark) = (Scratch::new("meets-aside"), Scratch::new("meets-aside-mark"));
+        let settings = Settings {
+            variables: vec!["PATH".to_owned()],
+            mark: Some(mark.at.clone()),
+            threads: 1,
+            ..common::settings(&scratch.at)
+        };
+        let env = [("PATH", "/usr/bin:/bin".into()), (observer::MARK, mark.at.clone().into_os_string())];
+        let env = env.map(|(name, value)| (name.to_owned(), value));
+        let line = ["/bin/sh", "-c", line].map(Into::into);
+        let mut watched = observer::start(&line, &scratch.at, &env, &settings, false).unwrap();
+        assert_eq!(watched.wait().unwrap(), 0);
+        // Where the machine is slow, the reader comes only after its link has turned, and finds nothing.
+        if std::fs::read_to_string(scratch.at.join("said")).unwrap() == "x\n" {
+            read += 1;
+            let gaps = watched.seen("a", &[], &[]).gaps;
+            assert!(!gaps.iter().any(|gap| gap.contains("took too long")), "{gaps:?}");
+        }
+        if read == 2 {
+            return;
+        }
+    }
+    assert!(read > 0, "the reader never came first, so this shows nothing");
+}
+
 /// To open a file can wait until another process gives up its hold on it. Where that one first gives the file another name, its call waits
 /// for the open, and the open for it. The work goes on after a while, and the record names it.
 #[test]

@@ -21,7 +21,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::{Place, Turn};
-use crate::order::{self, Order};
+use crate::order::{self, Done, Order};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -1434,6 +1434,7 @@ impl World {
             self.close_below(&mut state, &name);
         }
         state.owned.make(&name, who, true, is_link);
+        order::does(Done::Comes(name));
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
@@ -1540,6 +1541,7 @@ impl World {
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
         state.owned.takes(&name, who, answer::stamp(&there));
+        order::does(Done::Goes(name));
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -1662,6 +1664,7 @@ impl World {
             state.moved.insert(to.to_vec(), (target, since));
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
+        order::does(Done::Moves(from.to_vec(), to.to_vec(), (there.st_dev, there.st_ino)));
     }
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
