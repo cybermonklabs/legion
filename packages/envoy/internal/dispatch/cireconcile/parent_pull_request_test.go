@@ -856,16 +856,24 @@ func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.
 //     and main's one wait doubled before the fork's next listing;
 //   - a whole read through the fork fails, then read_via clears before its retry: main held the
 //     row, and then read the parent, until that retry;
-//   - the parent's own read fails beside a scoped read of the fork: main read the row once a pass
-//     and held it in its one wait, so the fork is not listed while the parent fails. Main read the
-//     fork first (its whole read), then the parent twice; the branch reads the parent twice and
-//     leaves the fork for a pass out of the wait, no more listings of either.
+//   - a whole read through the fork asked as the settle asks it (a scoped read of read_via) while
+//     the parent fails: main read the fork first, as the row's own read, then the parent twice in
+//     its one wait;
+//   - that scoped read fails, then read_via clears before its retry: main held the row, read the
+//     parent at the retry, and listed the fork no more;
+//   - the same where the row's CI repair also names the fork (a fork row moved into the parent's,
+//     as parent_pull_requests.go does): main kept one row there, and listed the fork no more.
 //
 // The control is the expected schedule of main's one wait; the row is stored as main stored it.
+// Where the parent's later read depends on the listener's marks, a step counts the fork alone.
 // Mutants: the fork's read keyed by its own repository (waitKey without read_via, 6f16f8c2),
 // which lists the fork inside the parent's wait; the own read's SQL wait by the repository it
 // lists (ownWaitRepo as ownReadRepo); a scoped read's SQL wait by its key (scopedWaitRepo as
-// e.key); the scoped read of the fork in the pass the own read failed (no once-a-pass skip).
+// e.key); the scoped read of the fork in the pass the own read failed (no once-a-pass skip); a
+// scoped read of read_via not taken as the own read (wholeReadVia without it), which lists the
+// parent first and starves the fork; scoped reads read whatever the CI repair covers (no
+// ScopedCIEntryInScope), or by the CI repair alone (no 'via'), which list the fork after read_via
+// clears.
 func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 	t.Parallel()
 	const parent, parentID = "acme-upstream/widgets", 4343
@@ -877,6 +885,7 @@ func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 		advance time.Duration
 		before  func()
 		want    map[string]int
+		only    string
 	}
 	type rig struct {
 		h        *harness
@@ -886,6 +895,36 @@ func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 	askWhole := func(t *testing.T, r rig) {
 		if err := delivery.RequestCIWholeReads(r.h.ctx, r.h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(r.pull.number), SHA: r.pull.sha}}); err != nil {
 			t.Fatalf("ask the whole read of %s#%d through the fork: %v", parent, r.pull.number, err)
+		}
+	}
+	askScoped := func(t *testing.T, r rig) {
+		if err := delivery.RequestScopedCIWholeReads(r.h.ctx, r.h.pool, []delivery.ScopedCIWholeRead{{
+			CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(r.pull.number), SHA: r.pull.sha},
+			RecordRepo:  gitHubRepository, WebhookAt: 1,
+		}}); err != nil {
+			t.Fatalf("ask the scoped read of %s#%d in the fork: %v", parent, r.pull.number, err)
+		}
+		var via bool
+		if err := r.h.pool.QueryRow(r.h.ctx, `select coalesce((ci_read_whole_scoped->lower($3::text)->>'via')::boolean, false)
+			from pull_request_heads where repo = $1 and number = $2`, parent, r.pull.number, gitHubRepository).Scan(&via); err != nil || !via {
+			t.Fatalf("control: the row holds no scoped read of the fork asked through read_via (%v, %v)", via, err)
+		}
+	}
+	clearReadVia := func(r rig) {
+		r.h.exec(`update pull_request_heads set read_via = null where repo = $1 and number = $2`, parent, r.pull.number)
+	}
+	clearedSteps := func(t *testing.T, r rig) []step {
+		return []step{
+			{name: "the scoped read of the fork fails", before: func() {
+				r.h.github.answerStatus(r.runsPath(gitHubRepository), http.StatusInternalServerError)
+				askScoped(t, r)
+			}, want: map[string]int{parent: 0, gitHubRepository: 1}},
+			{name: "read_via clears inside the row's wait", advance: time.Second, before: func() { clearReadVia(r) },
+				want: map[string]int{parent: 0, gitHubRepository: 0}},
+			{name: "past the retry, the parent's read", advance: verifyRetryAfter(1), want: map[string]int{parent: 1, gitHubRepository: 0}},
+			{name: "past the doubled wait, with the fork answering", advance: verifyRetryAfter(2), before: func() {
+				r.h.github.answerStatus(r.runsPath(gitHubRepository), 0)
+			}, want: map[string]int{gitHubRepository: 0}, only: gitHubRepository},
 		}
 	}
 	for _, tc := range []struct {
@@ -921,26 +960,29 @@ func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 				{name: "past the fork's retry, the parent's read", advance: verifyRetryAfter(1), want: map[string]int{parent: 1, gitHubRepository: 0}},
 			}
 		}},
-		{name: "the parent's own read fails beside a scoped read of the fork", steps: func(t *testing.T, r rig) []step {
+		{name: "a scoped read of the fork is the row's own read while the parent fails", steps: func(t *testing.T, r rig) []step {
 			return []step{
-				{name: "the parent's own read fails", before: func() {
+				{name: "the scoped read of the fork, as main's whole read through it", before: func() {
 					r.h.github.answerStatus(r.runsPath(parent), http.StatusInternalServerError)
-					if err := delivery.RequestScopedCIWholeReads(r.h.ctx, r.h.pool, []delivery.ScopedCIWholeRead{{
-						CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(r.pull.number), SHA: r.pull.sha},
-						RecordRepo:  gitHubRepository, WebhookAt: 1,
-					}}); err != nil {
-						t.Fatalf("ask the scoped read of %s#%d in the fork: %v", parent, r.pull.number, err)
-					}
-					var asked bool
-					if err := r.h.pool.QueryRow(r.h.ctx, `select ci_read_whole_scoped ? lower($3::text) from pull_request_heads where repo = $1 and number = $2`,
-						parent, r.pull.number, gitHubRepository).Scan(&asked); err != nil || !asked {
-						t.Fatalf("control: the row holds no scoped read of the fork (%v, %v)", asked, err)
-					}
-				}, want: map[string]int{parent: 1, gitHubRepository: 0}},
+					askScoped(t, r)
+				}, want: map[string]int{parent: 0, gitHubRepository: 1}},
+				{name: "the next pass, the parent's own read fails", advance: time.Second, want: map[string]int{parent: 1, gitHubRepository: 0}},
 				{name: "inside the parent's wait", advance: time.Second, want: map[string]int{parent: 0, gitHubRepository: 0}},
 				{name: "past the parent's retry, it fails again", advance: verifyRetryAfter(1), want: map[string]int{parent: 1, gitHubRepository: 0}},
 				{name: "one minute later, inside the doubled wait", advance: verifyRetryAfter(1), want: map[string]int{parent: 0, gitHubRepository: 0}},
 			}
+		}},
+		{name: "read_via clears beside a scoped read of the fork", steps: clearedSteps},
+		{name: "read_via clears beside a scoped read of the fork the CI repair also names", steps: func(t *testing.T, r rig) []step {
+			r.h.exec(`update pull_request_heads set pull_request_id = 4242, ci_fork_repair = jsonb_build_object('repo', lower($3::text),
+				'spelling', $3::text, 'sha', head_sha, 'pull_id', 4242, 'only_fork', false) where repo = $1 and number = $2`,
+				parent, r.pull.number, gitHubRepository)
+			var matched bool
+			if err := r.h.pool.QueryRow(r.h.ctx, `select ci_fork_repair->>'sha' = head_sha and ci_fork_repair->>'pull_id' = pull_request_id::text
+				from pull_request_heads where repo = $1 and number = $2`, parent, r.pull.number).Scan(&matched); err != nil || !matched {
+				t.Fatalf("control: the row's CI repair does not match its head (%v, %v)", matched, err)
+			}
+			return clearedSteps(t, r)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -967,6 +1009,9 @@ func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 				got := map[string]int{
 					parent:           len(h.github.sincePath(from, r.runsPath(parent))),
 					gitHubRepository: len(h.github.sincePath(from, r.runsPath(gitHubRepository))),
+				}
+				if s.only != "" {
+					got = map[string]int{s.only: got[s.only]}
 				}
 				if !reflect.DeepEqual(got, s.want) {
 					t.Errorf("pass %d (%s): the branch listed check runs %v, main's one wait %v", index+1, s.name, got, s.want)

@@ -142,9 +142,18 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q Queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
+	heads = mainCloseHeads(heads)
 	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
 }
 
+// mainCloseHeads is heads without the rows main's read of the issue's heads did not return
+// (AttributedHead.OutsideMain). Main's close checks neither counted such a row as merged nor held
+// it in the close basis, so neither starts a close-check read, and its GitHub reads, here.
+func mainCloseHeads(heads []delivery.AttributedHead) []delivery.AttributedHead {
+	return slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool { return head.OutsideMain })
+}
+
+// hasMergedCloseHead is whether heads, main's rows (mainCloseHeads), hold a merged pull request.
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
 }
@@ -155,6 +164,7 @@ func (s *Server) readCloseCheckBasis(ctx context.Context, q Queryer, key string,
 	if err != nil {
 		return basis, err
 	}
+	heads = mainCloseHeads(heads)
 	if !includeUnmerged && !hasMergedCloseHead(heads) {
 		return basis, nil
 	}

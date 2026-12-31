@@ -160,11 +160,27 @@ const storedCIForkRepair = `
 	where h.repo = $1 and h.number = $2 and h.head_sha = $4 and h.pull_request_id = $5
 		and lower(h.head_repo) = lower($3)`
 
+// A row's CI repair covers a scoped whole read of the row's read_via, else of its own repository
+// unless its CI repair names the fork alone; and of the fork its matched CI repair names.
+const (
+	ciRepairScopeHead = `lower(coalesce(h.read_via, h.repo))`
+	ciRepairScopeOwn  = `(h.read_via is not null or ` + onlyCIForkRepair + ` is not true)`
+	ciRepairScopeFork = `lower(h.ci_fork_repair->>'repo')`
+)
+
 const automaticCIRepairScope = `(
-	(lower(asked.record_repo) = lower(coalesce(h.read_via, h.repo))
-		and (h.read_via is not null or ` + onlyCIForkRepair + ` is not true))
-	or (` + matchedCIForkRepair + ` and lower(h.ci_fork_repair->>'repo') = lower(asked.record_repo))
+	(lower(asked.record_repo) = ` + ciRepairScopeHead + ` and ` + ciRepairScopeOwn + `)
+	or (` + matchedCIForkRepair + ` and ` + ciRepairScopeFork + ` = lower(asked.record_repo))
 )`
+
+// ScopedCIEntryInScope holds for an entry e of ScopedCIReadEntries that h's CI repair still covers:
+// an entry asked through read_via ('via') while read_via still names its repository, else one
+// RequestScopedCIWholeReads would ask now (automaticCIRepairScope). Main kept one row for a pull
+// request read through read_via, and its whole read listed the row's own repository once read_via
+// cleared, so an entry asked through read_via is not read after that, whatever the CI repair names.
+const ScopedCIEntryInScope = `coalesce(case when (e.value->>'via')::boolean then e.key = lower(h.read_via)
+	else (e.key = ` + ciRepairScopeHead + ` and ` + ciRepairScopeOwn + `)
+		or (` + matchedCIForkRepair + ` and e.key = ` + ciRepairScopeFork + `) end, false)`
 
 // RequestScopedCIWholeReads asks the CI reconcile for a whole read of each of reads in the
 // repository its record is kept under (RecordRepo), one statement for all of them. A row holds one
@@ -196,6 +212,7 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 		), v as (
 			select distinct on (h.repo, h.number, asked.record_repo)
 				h.repo, h.number, asked.sha, asked.record_repo, asked.webhook_at,
+				coalesce(asked.record_repo = lower(h.read_via), false) as via,
 				case when h.ci_read_whole_scoped->asked.record_repo->>'sha' = h.head_sha
 					then coalesce((h.ci_read_whole_scoped->asked.record_repo->>'asks')::bigint, 0) else 0 end as asks
 			from locked h
@@ -208,7 +225,7 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 			order by h.repo, h.number, asked.record_repo, asked.webhook_at desc
 		), wanted as (
 			select v.repo, v.number, jsonb_object_agg(v.record_repo, jsonb_build_object(
-				'sha', v.sha, 'asks', v.asks + 1,
+				'sha', v.sha, 'asks', v.asks + 1, 'via', v.via,
 				'webhook_at', greatest(v.webhook_at, ceil(extract(epoch from clock_timestamp()) * 1000)::bigint))) as entries
 			from v group by v.repo, v.number
 		)

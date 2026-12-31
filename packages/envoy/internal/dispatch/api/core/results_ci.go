@@ -789,8 +789,10 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 		if read.err != nil {
 			continue
 		}
+		// Main's read of the issue's heads returned no row it did not hold (OutsideMain), so such a
+		// row neither opens the commit's CI nor takes a whole read main did not ask.
 		pulls := ciPullsFromRows(head, attributed, func(row delivery.AttributedHead, head delivery.NewestHead) bool {
-			return row.HeadSHA == head.HeadSHA && strings.EqualFold(ciOrdinaryRepo(row), head.CommitRepo())
+			return !row.OutsideMain && row.HeadSHA == head.HeadSHA && strings.EqualFold(ciOrdinaryRepo(row), head.CommitRepo())
 		})
 		if !slices.Contains(pulls.numbers, head.Number) {
 			pulls.numbers = append(pulls.numbers, head.Number)

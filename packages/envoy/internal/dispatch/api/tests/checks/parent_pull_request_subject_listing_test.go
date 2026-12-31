@@ -433,20 +433,32 @@ func linkThroughFork(t *testing.T, r *parentMatrixRig, number int, readVia bool)
 		where repo = $1 and number = $5`, matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), readVia, number)
 }
 
+// onlyForkRepair marks acme-upstream/widgets#number as a row known only from the fork's commit
+// read-through: its matched CI repair names the fork alone (only_fork). Main kept such a row under
+// the fork, so the issue's link to the parent's pull request did not hold it.
+func onlyForkRepair(t *testing.T, r *parentMatrixRig, number int) {
+	t.Helper()
+	r.Exec(t, `update pull_request_heads set pull_request_id = $3, ci_fork_repair = jsonb_build_object('repo', lower($2::text),
+		'spelling', $2::text, 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true) where repo = $1 and number = $4`,
+		matrixParent, matrixFork, 9000+number, number)
+}
+
 // TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks: the
-// issue, in a third repository, links the parent's open pull request acme-upstream/widgets#71, read
-// through the fork, at H1, and the listener holds no record. Main's linked arm asked read_via is
-// null, so main held no row and listed nothing. This branch holds the row from what Dispatch stored
-// (AttributedHead.OutsideMain) and lists nothing, for a check naming no ci_repo, one naming the fork
-// and one naming the parent, in the issue's read and in the read at H1. The control is the same
-// link to a row main held (read_via null): the read lists a check run listing there, so the count
-// sees a linked row's listing.
+// issue, in a third repository, links the parent's open pull request acme-upstream/widgets#71 at
+// H1, read through the fork (read_via) or known only from the fork's commit read-through (only_fork),
+// and the listener holds no record. Main held neither row by the link (its linked arm asked
+// read_via is null, and kept an only_fork row under the fork), so it listed nothing. This branch
+// holds the row from what Dispatch stored (AttributedHead.OutsideMain) and lists nothing, for a
+// check naming no ci_repo, one naming the fork and one naming the parent, in the issue's read and in
+// the read at H1. The control is the same link to a row main held (read_via null, no CI repair):
+// the read lists a check run listing there, so the count sees a linked row's listing.
 //
-// Mutant: a linked row is main's whatever its read_via (no OutsideMain), so the read lists GitHub.
+// Mutants: a linked row is main's whatever its read_via (no OutsideMain), or whatever its CI repair
+// (linkedOutsideMain without onlyCIForkRepair), so the read lists GitHub.
 func TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks(t *testing.T) {
 	t.Parallel()
 	checks := apitest.CheckStatesBlock("un", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "The unit job runs.") + "\n" + preSwitchParentChecks
-	read := func(t *testing.T, readVia bool, query string) (fork, parent int) {
+	read := func(t *testing.T, shape, query string) (fork, parent int) {
 		t.Helper()
 		r, github := newPreSwitchParentRig(t, checks, true, map[string][]map[string]any{
 			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
@@ -454,7 +466,10 @@ func TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatT
 		})
 		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
 		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", "")
-		linkThroughFork(t, r, 71, readVia)
+		linkThroughFork(t, r, 71, shape == "read_via")
+		if shape == "only_fork" {
+			onlyForkRepair(t, r, 71)
+		}
 		assertCreditedAtH1(t, r, 0)
 		_, made := subjectLineAtH1(t, r, github, "un", query)
 		return githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
@@ -467,13 +482,57 @@ func TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatT
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if fork, parent := read(t, false, at); fork+parent == 0 {
+			if fork, parent := read(t, "", at); fork+parent == 0 {
 				t.Fatalf("control: the read listed no check runs of a linked row main held (fork %d, parent %d)", fork, parent)
 			}
-			if fork, parent := read(t, true, at); fork != 0 || parent != 0 {
-				t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, where main held no row and listed none", fork, parent)
+			for _, shape := range []string{"read_via", "only_fork"} {
+				if fork, parent := read(t, shape, at); fork != 0 || parent != 0 {
+					t.Errorf("%s: the read listed the fork's check runs %d times and the parent's %d times, where main held no row and listed none", shape, fork, parent)
+				}
 			}
 		})
+	}
+}
+
+// TestAResultsReadAsksNoWholeReadOfAnOpenParentPullRequestTheIssueOnlyLinksAtAListedCommit: the
+// issue, in a third repository, holds the fork's merged pull request acme/widgets#70 at H1 by
+// attribution, and links the parent's open pull request acme-upstream/widgets#71 at the same
+// commit, read through the fork. The read at H1 lists the fork's check runs for #70, and GitHub
+// lists a suite the listener holds no record of, so a read that holds an open row at that commit
+// asks the CI reconcile for a whole read of it (readCIAtHeads). Main held no row #71, so no open row
+// at H1, and asked none; this branch asks none of #71 (OutsideMain). The control is #71 attributed to
+// the issue, a row main held: the read asks #71's whole read at H1.
+//
+// Mutant: a row main did not hold opens the listed commit's CI (no OutsideMain in readCIAtHeads),
+// so the read asks #71's whole read.
+func TestAResultsReadAsksNoWholeReadOfAnOpenParentPullRequestTheIssueOnlyLinksAtAListedCommit(t *testing.T) {
+	t.Parallel()
+	read := func(t *testing.T, attributed bool) (whole string, forkListings int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, preSwitchParentChecks, true, map[string][]map[string]any{
+			matrixFork: {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
+		apitest.WriteHead(t, r.Database, matrixFork, 70, apitest.EachHeadH1, "merged", r.Issue)
+		issue := ""
+		if attributed {
+			issue = r.Issue
+		}
+		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", issue)
+		linkThroughFork(t, r, 71, true)
+		_, made := subjectLineAtH1(t, r, github, "fork", "?at="+apitest.EachHeadH1)
+		return apitest.CiReadWholeSHA(t, r.Database, matrixParent, 71),
+			githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	if whole, listed := read(t, true); whole != apitest.EachHeadH1 {
+		t.Fatalf("control: the read asked %q of #71, a row main held, want its whole read at H1 (fork listings %d)", whole, listed)
+	}
+	whole, listed := read(t, false)
+	if listed == 0 {
+		t.Fatalf("control: the read at H1 listed no check runs of the fork for #70")
+	}
+	if whole != "" {
+		t.Errorf("the read asked a whole read of %s#71 at %q, which the issue only links through the fork, where main asked none", matrixParent, whole)
 	}
 }
 

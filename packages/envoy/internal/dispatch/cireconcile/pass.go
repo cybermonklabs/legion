@@ -85,7 +85,13 @@ const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
-	wholeReadVia = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
+	// wholeReadVia is a whole read through read_via standing at the head: the row's own
+	// (ci_read_whole_sha), as main asked it, or a scoped read of read_via, as the settle asks it of
+	// a row keyed under another repository than its commit's. Main read that whole read first, as
+	// the row's own read, under the row's one wait; so does the pass.
+	wholeReadVia = `(h.read_via is not null and (h.ci_read_whole_sha = h.head_sha or coalesce(
+		h.ci_read_whole_scoped->lower(h.read_via)->>'sha' = h.head_sha
+		and h.ci_read_whole_scoped->lower(h.read_via)->>'done' is distinct from 'true', false)))`
 	// ownReadRepo is the repository the row's own read lists, lowercased: read_via for a whole read
 	// through it, else its ordinary CI record repository (unreadHead.splitScoped, waitKey).
 	ownReadRepo = `lower(coalesce(nullif(case when ` + wholeReadVia + ` then h.read_via end, ''), nullif(` +
@@ -107,9 +113,11 @@ const (
 	scopedReadWaits = `exists (select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
 		where w.repo = h.repo || '|' || ` + scopedWaitRepo + ` and w.number = h.number and w.sha = h.head_sha)`
 	// A listed scoped read is one the row's own read answers, or one of another repository whose
-	// wait has ended; a due one is the latter alone.
-	listedScopedCIEntry   = `(` + delivery.PendingScopedCIEntry + ` and (` + ownScopedCIEntry + ` or not ` + scopedReadWaits + `))`
-	dueOtherScopedCIEntry = `(` + delivery.PendingScopedCIEntry + ` and not ` + ownScopedCIEntry + ` and not ` + scopedReadWaits + `)`
+	// wait has ended and that the row's CI repair still covers (delivery.ScopedCIEntryInScope); a
+	// due one is the latter alone. A scoped read of read_via left when read_via cleared is read no
+	// more, as main's whole read then listed the row's own repository.
+	listedScopedCIEntry   = `(` + delivery.PendingScopedCIEntry + ` and (` + ownScopedCIEntry + ` or (` + delivery.ScopedCIEntryInScope + ` and not ` + scopedReadWaits + `)))`
+	dueOtherScopedCIEntry = `(` + delivery.PendingScopedCIEntry + ` and not ` + ownScopedCIEntry + ` and ` + delivery.ScopedCIEntryInScope + ` and not ` + scopedReadWaits + `)`
 	otherScopedReadDue    = `exists (select 1 from ` + delivery.ScopedCIReadEntries + ` where ` + dueOtherScopedCIEntry + `)`
 	ownScopedReadPending  = `exists (select 1 from ` + delivery.ScopedCIReadEntries + ` where ` + delivery.PendingScopedCIEntry + ` and ` + ownScopedCIEntry + `)`
 	// The pass reads a row's own read where main read the row it is keyed as: an open head out of

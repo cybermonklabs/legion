@@ -199,6 +199,54 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
 }
 
+// TestALinkedMergedPullRequestReadThroughAForkHoldsNoClose: the issue links a merged pull request in
+// another repository, acme/gadgets#5, read through a fork (read_via). Main's read of the issue's
+// heads asked read_via is null in its linked arm, so main's close saw no merged pull request, took
+// the close whatever the checks said, and asked GitHub nothing. This branch takes it the same way
+// (mainCloseHeads). The control is the same link to a row main held (read_via null): the close is
+// held, as TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose shows.
+//
+// Mutant: the close checks hold every row the read returns (no mainCloseHeads), so the merged row
+// main did not hold starts the close-check read and holds the close.
+func TestALinkedMergedPullRequestReadThroughAForkHoldsNoClose(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, readVia string
+		taken         bool
+	}{{"control, read_via null", "", false}, {"read through a fork", "acme/gizmos", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			github := &apitest.LinkedGitHub{}
+			handler, database, _ := testserver.LinkedRepositoriesGitHubWith(t, github, testserver.TestServerOptions{StagedCI: true})
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, row.name).Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+			apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
+			apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{Repo: "acme/gadgets", Number: 5, State: "merged", MergedAt: &apitest.MergedHeadsAt})
+			if row.readVia != "" {
+				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set read_via = $1, head_repo = $1
+					where repo = 'acme/gadgets' and number = 5`, row.readVia); err != nil {
+					t.Fatalf("read acme/gadgets#5 through %s: %v", row.readVia, err)
+				}
+			}
+			before := len(github.Requests())
+			response := closeCheckPatch(t, handler, issue, "done")
+			made := github.Requests()[before:]
+			if !row.taken {
+				if response.Code == http.StatusOK {
+					t.Fatalf("control: the close of an issue linking a merged pull request main held was taken: %s", response.Body.String())
+				}
+				apitest.CloseCheckStatus(t, database, issue, "triage", false)
+				return
+			}
+			apitest.RequireTaken(t, "close beside a merged pull request main did not hold", response, http.StatusOK)
+			apitest.CloseCheckStatus(t, database, issue, "done", true)
+			if len(made) != 0 {
+				t.Errorf("the close asked GitHub for %v, where main held no merged pull request and asked nothing", made)
+			}
+		})
+	}
+}
+
 func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
