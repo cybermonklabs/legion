@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -137,7 +138,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
-	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, api.ErrSocketNotAdmittedForTest) {
+	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, documents.ErrSocketNotAdmittedForTest) {
 		t.Fatalf("a broker token's heartbeat with no caller decided answered %v, want errSocketNotAdmitted", err)
 	}
 }
@@ -168,6 +169,9 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.Broker.Says(token, answer)
 	rig.CreateSpec(t)
+	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); err != nil {
+		t.Fatalf("record the session's first use, which needs the projects table too: %v", err)
+	}
 
 	lock, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {

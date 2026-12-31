@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -427,5 +428,5 @@ func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	}
 	refilling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { testserver.AnswerListRefilling(w, "7") }))
 	testcleanup.Add(t, refilling.Close)
-	apitest.RequireEnvoyRefilling(t, apitest.DispatchRequest(t, testserver.AgentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, testserver.AgentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
 }

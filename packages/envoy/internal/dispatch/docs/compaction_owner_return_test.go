@@ -20,7 +20,7 @@ func TestACompactionLeavesADocumentWhoseOwnerReturnsDuringItsFold(t *testing.T) 
 			ctx := testwait.Context(t)
 			database, versioned, artifactID := newHeldCompactionDocument(t)
 			owner := NewPgVersioned(database)
-			if _, err := owner.takeRoom(ctx, artifactID); err != nil {
+			if _, err := owner.takeRoom(ctx, owner.pool(), artifactID); err != nil {
 				t.Fatalf("take the document for its owner: %v", err)
 			}
 			owned, err := roomowner.Read(ctx, database.Pool, artifactID)

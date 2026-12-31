@@ -783,11 +783,24 @@ func capFailureMessage(failure error) string {
 	return fmt.Sprintf("%s\n… and %d more problems", strings.Join(lines[:kept], "\n"), len(lines)-kept)
 }
 
+// AccessWords is the reason GitHub refused Dispatch a source, in the words of the sentinel that
+// names it, or "" for an error that is no access failure.
+func AccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
+}
+
 func IsAccessFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrNoAppKey) ||
-		errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrNoContentsRead) ||
-		errors.Is(err, githubapp.ErrNoBranch)
+	return AccessWords(err) != ""
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

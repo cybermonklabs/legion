@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 	repositoryBranchDelayLimit = 5 * time.Second
 )
 
+const repositoryBranchCorrectionBatch = 500
+
 const repositoryBranchesQuery = `
 	with repositories as (
 		select lower(default_repo) as repo from projects where default_repo is not null
@@ -35,21 +38,36 @@ const repositoryBranchesQuery = `
 		union
 		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
-	select repositories.repo from repositories
-	left join repository_default_branches b using (repo)
-	left join repository_default_branch_read_retries retry using (repo)
-	where (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or exists (
+	select repositories.repo, read.due from repositories
+	cross join lateral (
+		select exists (
 			select from (select key, default_repo from projects union select project_key, repo from issues) n(project, repo)
 			where lower(n.repo) = repositories.repo and not exists (select from project_repository_ids r
-				where r.project = n.project and r.repo = repositories.repo)))
-		and (retry.retry_at is null or retry.retry_at <= statement_timestamp())
+				where r.project = n.project and r.repo = repositories.repo)) as missing
+	) id
+	left join repository_default_branches b using (repo)
+	left join repository_default_branch_read_retries retry using (repo)
+	cross join lateral (
+		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing)
+			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due
+	) read
+	where (read.due or b.corrections_after is not null)
 		and ($2::text = '' or repositories.repo = $2)
-	order by coalesce(retry.retry_at, b.read_at) nulls first, repositories.repo`
+	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
 
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, at most repositoryBranchPassLimit long. The repository that has waited longest goes
-// first. One whose read or write fails waits before its next try, and that wait is stored even where
-// the failed write used up the time of the pass, so no repository can be the first of every pass.
+// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
+// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
+// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
+// one that has waited longest. One whose read fails, or the write of what that read answered, waits
+// before its next read. A newer record of the branch by another process ends the wait of a failed
+// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
+// the pass is over, only its first repository stores that wait: the end of the pass says nothing
+// about a later one, which keeps its place, so no repository can be the first of every pass and none
+// loses its turn to the ones before it.
+//
+// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
+// its wait holds them back. Where one of them fails, the next pass tries it again.
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
 	return refreshRepositoryBranches(ctx, pool, broker, client, "")
 }
@@ -66,54 +84,78 @@ func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, br
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
-	repositories, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	repositories, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Repo    string
+		ReadDue bool
+	}])
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
 	var failures []error
-	for _, repo := range repositories {
+	for i, due := range repositories {
 		if err := pass.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		readAt := time.Now()
-		readCtx, cancelRead := context.WithTimeout(pass, repositoryBranchReadLimit)
-		answer, err := readRepository(readCtx, client, repo)
-		cancelRead()
-		if err == nil && answer.DefaultBranch == "" {
-			err = errors.New("GitHub returned no default branch")
-		}
-		if err != nil {
-			if err := pass.Err(); err != nil {
-				return errors.Join(append(failures, err)...)
-			}
-			delay := repositoryBranchRetryAfter
-			if cannotSeeRepository(err) {
-				delay = repositoryBranchStaleAfter
-			} else {
-				failures = append(failures, fmt.Errorf("read the default branch of %s: %w", repo, err))
-			}
-			if err := delayRepositoryRead(ctx, pool, repo, readAt.Add(delay)); err != nil {
+		if due.ReadDue {
+			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo)
+			if err != nil && !cannotSeeRepository(err) {
 				failures = append(failures, err)
 			}
-			continue
-		}
-		if err := errors.Join(recordRepositoryBranch(pass, pool, broker, repo, answer.DefaultBranch, readAt),
-			recordProjectRepositoryIDs(pass, pool, repo, answer.ID)); err != nil {
-			failures = append(failures, err)
-			if ctx.Err() == nil {
-				failures = append(failures, delayRepositoryRead(ctx, pool, repo, readAt.Add(repositoryBranchRetryAfter)))
+			if err != nil && ctx.Err() == nil && (i == 0 || pass.Err() == nil) {
+				if err := delayRepositoryRead(ctx, pool, due.Repo, retry); err != nil {
+					failures = append(failures, err)
+				}
 			}
+		}
+		if err := correctFinalizedPullRequests(pass, pool, broker, due.Repo); err != nil {
+			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, until time.Time) error {
+type repositoryRetry struct {
+	at          time.Time
+	writeFailed bool
+}
+
+func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) (repositoryRetry, error) {
+	readAt := time.Now()
+	retry := repositoryRetry{at: readAt.Add(repositoryBranchRetryAfter)}
+	readCtx, cancelRead := context.WithTimeout(ctx, repositoryBranchReadLimit)
+	answer, err := readRepository(readCtx, client, repo)
+	cancelRead()
+	if err != nil {
+		if cannotSeeRepository(err) {
+			retry.at = readAt.Add(repositoryBranchStaleAfter)
+		}
+		return retry, fmt.Errorf("read the default branch of %s: %w", repo, err)
+	}
+	if answer.DefaultBranch == "" {
+		return retry, fmt.Errorf("read the default branch of %s: GitHub returned none", repo)
+	}
+	retry.writeFailed = true
+	if err := errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
+		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID)); err != nil {
+		return retry, err
+	}
+	return retry, endRepositoryWait(ctx, pool, repo)
+}
+
+func endRepositoryWait(ctx context.Context, pool *store.Pool, repo string) error {
+	if _, err := duty.ExecFenced(ctx, pool, `delete from repository_default_branch_read_retries where repo = lower($1)`, repo); err != nil {
+		return fmt.Errorf("end the wait of %s: %w", repo, err)
+	}
+	return nil
+}
+
+func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, retry repositoryRetry) error {
 	ctx, cancel := context.WithTimeout(ctx, repositoryBranchDelayLimit)
 	defer cancel()
 	if _, err := duty.ExecFenced(ctx, pool, `
-		insert into repository_default_branch_read_retries (repo, retry_at) values ($1, $2)
-		on conflict (repo) do update set retry_at = excluded.retry_at`, repo, until); err != nil {
+		insert into repository_default_branch_read_retries (repo, retry_at, write_failed) values (lower($1), $2, $3)
+		on conflict (repo) do update set retry_at = excluded.retry_at, write_failed = excluded.write_failed`,
+		repo, retry.at, retry.writeFailed); err != nil {
 		return fmt.Errorf("delay the next default branch read of %s: %w", repo, err)
 	}
 	return nil
@@ -144,29 +186,20 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 
 // RecordProjectRepository reads repo from GitHub as the branch pass does, when a project's write
 // names it as the default repository: it records the repository's default branch and, for each
-// project that names repo, GitHub's id of it, so a project's id is recorded at its setup.
+// project that names repo, GitHub's id of it, so a project's id is recorded at its setup. Where it
+// fails, it stores no wait, so the next branch pass tries the repository again.
 func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) error {
-	readAt := time.Now()
-	readCtx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, "repository_branches"), repositoryBranchReadLimit)
-	answer, err := readRepository(readCtx, client, repo)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("read %s: %w", repo, err)
-	}
-	return errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
-		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID))
+	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo)
+	return err
 }
-
-const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 
 // LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
 // request's head shares and the write of the repository's default branch holds alone, to tx's end.
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
-		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)
+	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
+	return err
 }
 
 const recordRepositoryBranchQuery = `
@@ -179,8 +212,9 @@ const recordRepositoryBranchQuery = `
 		on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at
 		where repository_default_branches.read_at < excluded.read_at
 		returning repo, default_branch, read_at
-	), cleared_retry as (
-		delete from repository_default_branch_read_retries where repo = lower($1) and exists(select 1 from written)
+	), ended_wait as (
+		update repository_default_branch_read_retries set retry_at = least(retry_at, statement_timestamp())
+		where repo = lower($1) and not write_failed and exists (select from written)
 	)
 	select coalesce((
 		select prior.first_answer or prior.effective is distinct from ` + store.RepositoryDefaultBranch + `
@@ -203,41 +237,103 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
 	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
+	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) ([]model.Event, error) {
+		var changed, windowChanged bool
+		if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
+			return nil, err
+		}
+		if writeWindow != nil {
+			var err error
+			if windowChanged, err = writeWindow(ctx, tx); err != nil {
+				return nil, err
+			}
+		}
+		if broker == nil || !changed && !windowChanged {
+			return nil, nil
+		}
+		if _, err := tx.Exec(ctx, `update repository_default_branches set corrections_after = 0 where repo = lower($1)`, repo); err != nil {
+			return nil, err
+		}
+		corrected, _, err := correctFinalizedBatch(ctx, tx, broker, repo)
+		return corrected, err
+	})
+}
+
+func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string, write func(pgx.Tx) ([]model.Event, error)) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
-		from (values ($1::text)) named(repo)`, repo); err != nil {
+	written, err := write(tx)
+	if err != nil {
 		return err
-	}
-	var changed bool
-	if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
-		return err
-	}
-	var windowChanged bool
-	if writeWindow != nil {
-		windowChanged, err = writeWindow(ctx, tx)
-		if err != nil {
-			return err
-		}
-	}
-	var corrected []model.Event
-	if broker != nil && (changed || windowChanged) {
-		corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo)
-		if err != nil {
-			return err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range corrected {
+	for _, event := range written {
 		broker.Publish(event)
 	}
 	return nil
+}
+
+func correctFinalizedPullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, repo string) error {
+	if broker == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
+	defer cancel()
+	var owed bool
+	if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches
+		where repo = lower($1) and corrections_after is not null)`, repo).Scan(&owed); err != nil {
+		return fmt.Errorf("read whether %s owes corrections: %w", repo, err)
+	}
+	for batches := 0; owed; batches++ {
+		if err := inRepositoryBranchWrite(ctx, pool, broker, repo, func(tx pgx.Tx) (corrected []model.Event, err error) {
+			corrected, owed, err = correctFinalizedBatch(ctx, tx, broker, repo)
+			return corrected, err
+		}); err != nil {
+			if batches > 0 && ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("correct the finished pull requests of %s: %w", repo, err)
+		}
+	}
+	return nil
+}
+
+const nextCorrections = `
+	with batch as (
+		select b.corrections_after as after, h.number
+		from repository_default_branches b
+		left join lateral (
+			select h.number from pull_request_heads h
+			where lower(h.repo) = b.repo and h.number > b.corrections_after
+				and ` + creditedFinishedPullRequest + `
+			order by h.number limit $2
+		) h on true
+		where b.repo = lower($1) and b.corrections_after is not null
+	), place as (
+		select min(after) as after, max(number) as until, count(number) = $2 as more from batch having count(*) > 0
+	), stored as (
+		update repository_default_branches set corrections_after = case when place.more then place.until end
+		from place where repo = lower($1)
+	)
+	select after, coalesce(until, after), more from place`
+
+func correctFinalizedBatch(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string) (corrected []model.Event, more bool, err error) {
+	var after, until int
+	err = tx.QueryRow(ctx, nextCorrections, repo, repositoryBranchCorrectionBatch).Scan(&after, &until, &more)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("take the next finished pull requests that a default branch corrects: %w", err)
+	}
+	corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo, after, until)
+	return corrected, more, err
 }

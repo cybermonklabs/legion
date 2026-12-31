@@ -154,7 +154,7 @@ func askAgain(resp *http.Response, answer []byte) bool {
 		return true
 	}
 	var refusal listenerwire.DeliveryRefusal
-	return json.Unmarshal(answer, &refusal) == nil && refusal.Reason == "consumer_error"
+	return json.Unmarshal(answer, &refusal) == nil && (refusal.Code == listenerwire.CodeConsumerError || refusal.Reason == listenerwire.CodeConsumerError)
 }
 
 func retryAfter(header string) time.Duration {

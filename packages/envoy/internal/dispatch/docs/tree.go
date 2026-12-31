@@ -212,15 +212,16 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 }
 
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
+	tree, _, _, err := parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
-type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, pmdoc.WrittenReadBack, error)
+type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error)
 
 type uploadReading struct {
 	live   *pmdoc.Node
 	stored renderedTree
+	stands *pmdoc.StandIns
 	read   pmdoc.WrittenReadBack
 }
 
@@ -228,26 +229,27 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	upload := uploadReading{live: live}
 	stored := &upload.stored
 	var err error
-	if stored.tree, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+	if stored.tree, upload.stands, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
+	stored.stagedLinks = upload.read.DroppedImageLinks
 	return upload, nil
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
 }
 
-func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := parse(markdown, live)
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+	parsed, stands, read, err := parse(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
-		return nil, pmdoc.WrittenReadBack{}, err
+		return nil, nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, read, nil
+	return tree, stands, read, nil
 }
 
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
