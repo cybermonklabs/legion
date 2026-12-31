@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -34,17 +35,17 @@ func taskEndOf(c supervise.Claim, ended bool) taskEnd {
 	return launchEnd(c, taskLaunchOf(c), ended)
 }
 
-// startedRun is the launcher's run of the claim, whose agent this daemon let start the task's launch.
+// startedRun returns the launcher run of a claim whose agent has read its task from Dispatch.
 func startedRun(c supervise.Claim) *taskwayRuns {
 	runs := launcherRuns([]supervise.Claim{c})
-	runs.began(c.Token, c.Generation, taskLaunchOf(c))
+	runs.taskPermitted(c.Token, c.Generation, c.Session, shimwire.LauncherTaskLaunch{TaskLaunch: taskLaunchOf(c)}, true)
 	return runs
 }
 
 // askedForTask is the launcher's run of the claim, whose agent asked for a task and was let start none.
 func askedForTask(c supervise.Claim) *taskwayRuns {
 	runs := launcherRuns([]supervise.Claim{c})
-	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, WantsTask: true})
+	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Session: c.Session, WantsTask: true})
 	return runs
 }
 
@@ -127,10 +128,11 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
 		},
 		{
-			name:  "an agent the launcher runs holds nothing for a launch bound to it that it was not let start",
+			name:  "a bound task whose launcher still has to ask holds the pod",
 			claim: implementer,
 			runs:  askedForTask,
 			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+			held:  true,
 		},
 		{
 			name:  "an agent the launcher runs holds nothing for a new launch after the task it began ended",
@@ -141,6 +143,27 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 				next.Launch = 2
 				return readEnds(taskEndOf(c, true), launchEnd(c, next, false))
 			},
+		},
+		{
+			name:  "a pending request for the bound next launch holds after the earlier task ends",
+			claim: implementer,
+			runs: func(c supervise.Claim) *taskwayRuns {
+				runs := startedRun(c)
+				runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Session: c.Session, WantsTask: true})
+				return runs
+			},
+			ends: func(c supervise.Claim) *taskEnds {
+				next := taskLaunchOf(c)
+				next.Launch = 2
+				return readEnds(taskEndOf(c, true), launchEnd(c, next, false))
+			},
+			held: true,
+		},
+		{
+			name:  "a request with no bound next launch leaves the pod free to be replaced",
+			claim: implementer,
+			runs:  askedForTask,
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
 		},
 		{
 			name:  "an agent the launcher runs whose process exited holds nothing with its unfinished task",
@@ -190,9 +213,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 	}
 }
 
-// TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart reads the launch that the start of a launcher's
-// agent records as begun, and that the launch holds the pod until the reconcile reads its report.
-func TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart(t *testing.T) {
+func TestAnAutomaticPermissionWithoutATurnDoesNotBeginTheTask(t *testing.T) {
 	t.Parallel()
 	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
 	if err != nil {
@@ -206,23 +227,165 @@ func TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart(t *testing.T) {
 	ends := &taskEnds{}
 	running := dispatch.WorkflowAttempt{ID: startTaskAttempt, TaskKey: "build", TeamRun: "team-1", Current: true}
 	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{running}}, []store.SavedTaskLaunch{row})
-	rig.runs.agents.Took(token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: true})
-	if unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("an agent that asked for a task and was let start none holds its pod for the launch bound to its run")
+	rig.runs.AgentStateTold(token, "pod-8", 1, shimwire.LauncherChild{Generation: startTaskGeneration,
+		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session}})
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
+		t.Fatalf("the automatic question answered %+v, want may-start for its launch", answer)
+	}
+	recorded := rig.runs.started[token].launch != (claim.TaskLaunch{})
+	held := unfinishedTask(c, rig.runs, ends)
+	if recorded || held {
+		t.Fatalf("permission with no turn or text read: begun=%t, pod held=%t, want false for both", recorded, held)
+	}
+	t.Log("permission alone recorded zero begun tasks and held no pod")
+}
+
+func TestASavedTurnBeginsOnlyTheLaunchItWasPermitted(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	c := workingClaim()
+	c.Session = startTaskSession
+	rig := newStartTaskRig(t, c, true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, &startTaskAuthority{eligible: true})
+	answer := rig.ask(t, startTaskGeneration, startTaskSession)
+	if answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
+		t.Fatalf("the automatic question answered %+v, want may-start", answer)
+	}
+	wrong := *answer.Launch
+	wrong.BindingID = "another-binding"
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		session    string
+		launch     *shimwire.LauncherTaskLaunch
+		began      bool
+	}{
+		{name: "the wake turn never asked for the task", generation: startTaskGeneration, session: startTaskSession},
+		{name: "another launch binding", generation: startTaskGeneration, session: startTaskSession, launch: &wrong},
+		{name: "a saved end from before replacement", generation: startTaskGeneration - 1, session: startTaskSession, launch: answer.Launch},
+		{name: "the conversation was dropped", generation: startTaskGeneration, session: "earlier-session", launch: answer.Launch},
+		{name: "the work turn had this launch", generation: startTaskGeneration, session: startTaskSession, launch: answer.Launch, began: true},
+	} {
+		ended := turnEnd(tc.generation, tc.session, tc.name, 1)
+		ended.End.Launch = tc.launch
+		if err := rig.runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+			t.Fatalf("%s: the saved end was refused: %v", tc.name, err)
+		}
+		if got := rig.runs.started[token].launch == row.TaskLaunch; got != tc.began {
+			t.Errorf("%s: recorded the task as begun = %t, want %t", tc.name, got, tc.began)
+		}
+	}
+	restarted := newStartTaskRig(t, c, true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
+	ended := turnEnd(startTaskGeneration, startTaskSession, "saved-before-reconnect", 2)
+	ended.End.Launch = answer.Launch
+	if err := restarted.runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.runs.started[token].launch; got != row.TaskLaunch {
+		t.Errorf("after restarting before the saved end arrived: began %+v, want %+v", got, row.TaskLaunch)
+	}
+	if !t.Failed() {
+		t.Log("the matching saved work turn recorded the launch as begun before and after daemon restart")
+	}
+}
+
+func TestAPendingLauncherRequestHoldsThePodAcrossDaemonRestart(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	c := supervise.Claim{Token: token, Issue: startTaskIssue, Role: claim.RoleImplementer, Generation: startTaskGeneration,
+		Session: startTaskSession, State: supervise.StateIdle, Locator: podUpdateLocator(token, startTaskIssue, "pod-8")}
+	running := dispatch.WorkflowAttempt{ID: startTaskAttempt, TaskKey: "build", TeamRun: row.TeamRun, Current: true}
+	snapshot := dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{running}}
+	held := taskWorkPaused
+	authority := &startTaskAuthority{eligible: true}
+	boot := func() (*startTaskRig, *taskEnds) {
+		rig := newStartTaskRigWith(t, c, true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+			func(context.Context, string) (taskWorkHold, error) { return held, nil }, authority)
+		ends := &taskEnds{}
+		ends.read(snapshot, []store.SavedTaskLaunch{row})
+		return rig, ends
+	}
+	rig, ends := boot()
+	tell := func(runs *taskwayRuns, connection uint64, wants bool, turn string) {
+		runs.AgentStateTold(token, "pod-8", connection, shimwire.LauncherChild{Generation: startTaskGeneration,
+			Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, WantsTask: wants, Turn: turn}})
+	}
+	podHeld := func() bool {
+		s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
+		return s.readRoundHolds([]supervise.Claim{c}, supervise.PodRound("pod-8"),
+			roundClock{runs: rig.runs, tasks: ends}).hold()
+	}
+	wantHeld := func(stage string) {
+		t.Helper()
+		if !podHeld() {
+			t.Errorf("%s: the idle pod has no hold for the pending request", stage)
+		}
+	}
+	tell(rig.runs, 1, true, "")
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskWait {
+		t.Fatalf("the paused question answered %+v, want wait", answer)
+	}
+	wantHeld("before restart")
+	rig, ends = boot()
+	tell(rig.runs, 2, true, "")
+	wantHeld("after restart and launcher reconnect")
+	if _, recorded := rig.runs.started[token]; recorded {
+		t.Fatal("an unanswered question was recorded as begun after restart")
 	}
 
-	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
-		t.Fatalf("the start answer = %+v, want may-start", answer)
+	held = taskWorkFree
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart {
+		t.Fatalf("the launcher retry answered %+v, want may-start", answer)
 	}
-	if !unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("the agent that was let start its task holds nothing for it, want the pod held until the task ends")
+	if rig.runs.started[token].launch != (claim.TaskLaunch{}) || unfinishedTask(c, rig.runs, ends) {
+		t.Error("the automatic permission was recorded as begun before the work turn")
+	}
+	wantHeld("after automatic permission, before turn admission")
+	var starts int
+	rig.runs.post = func(_ claim.Token, event supervise.Event) bool {
+		if _, started := event.(supervise.StreamTurnStart); started {
+			starts++
+		}
+		return true
+	}
+	tell(rig.runs, 2, false, "turn-work")
+	wantHeld("after turn admission, before the claim records that it is working")
+	answer := rig.ask(t, startTaskGeneration, startTaskSession)
+	if answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
+		t.Fatalf("the agent's own question answered %+v, want may-start", answer)
+	}
+	authority.textRead = true
+	tell(rig.runs, 2, false, "turn-work")
+	tell(rig.runs, 2, false, "turn-work")
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart {
+		t.Fatalf("the question after Dispatch recorded the read answered %+v, want may-start", answer)
+	}
+	if got := rig.runs.started[token]; starts != 1 || got.launch != row.TaskLaunch || !unfinishedTask(c, rig.runs, ends) {
+		t.Fatalf("starts=%d, begun=%+v, want one work turn and a hold for %+v", starts, got, row.TaskLaunch)
 	}
 	reported := running
 	reported.Report = &report.Receipt{ID: "report-1", Issue: row.Issue, Run: row.Attempt, Launch: row.Launch, Session: row.Session,
 		Status: report.Accepted}
-	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{reported}}, []store.SavedTaskLaunch{row})
-	if unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("the agent whose report Dispatch took still holds its pod while idle")
+	snapshot.Attempts = []dispatch.WorkflowAttempt{reported}
+	ends.read(snapshot, []store.SavedTaskLaunch{row})
+	tell(rig.runs, 2, false, "")
+	ended := turnEnd(startTaskGeneration, startTaskSession, "turn-work", 1)
+	ended.End.Launch = answer.Launch
+	if err := rig.runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+		t.Fatal(err)
+	}
+	if podHeld() {
+		t.Fatal("the reported task and saved turn end still hold the idle pod")
+	}
+	if !t.Failed() {
+		t.Log("the pending request held the pod before and after reconnect, and the launcher reported one work turn")
 	}
 }
 

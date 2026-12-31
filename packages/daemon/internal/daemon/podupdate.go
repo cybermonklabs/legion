@@ -439,10 +439,19 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		if !inRoundPod(c, round) {
 			continue
 		}
-		if unfinishedTask(c, clock.runs, clock.tasks) {
+		started := unfinishedTask(c, clock.runs, clock.tasks)
+		ordered := clock.runs.ordered(c.Token, c.Generation)
+		pending, inTurn := false, false
+		if ordered && runsInItsPod(c) {
+			pending, inTurn = clock.runs.taskState(c)
+		}
+		if started || (pending && clock.tasks.boundOpen(c)) {
 			holds.tasks = append(holds.tasks, name)
 		}
-		if clock.runs.ordered(c.Token, c.Generation) {
+		if ordered {
+			if inTurn && !slices.Contains(holds.working, name) {
+				holds.working = append(holds.working, name)
+			}
 			switch {
 			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
 				holds.unread = append(holds.unread, name)
@@ -473,10 +482,10 @@ func runsInItsPod(c supervise.Claim) bool {
 //
 // The agent of a role that uses the plugin has begun the task its pending delivery carries: that delivery
 // stays from turn to turn until Dispatch takes the report (supervise's settle keeps a task launch's
-// delivery). A task the agent has not begun holds no pod: an open round keeps it for the new pod
-// (supervise's podRoundHoldsNextTask). The agent the launcher runs holds no such delivery, since its
-// task comes by command; it began the task this daemon let it start (taskwayRuns.unfinishedTask). For
-// both, whether the task ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
+// delivery). An open round keeps an unbegun plugin task for the new pod (supervise's
+// podRoundHoldsNextTask). An agent the launcher runs takes its task by command
+// (taskwayRuns.unfinishedTask). For both, whether the task ended is what the task reconcile last
+// read of Dispatch's attempt (taskEnds).
 func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	if !runsInItsPod(c) {
 		return false

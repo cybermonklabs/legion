@@ -110,6 +110,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
+- The daemon records a task as begun when Dispatch records the task read or a saved turn carries the permitted launch.
+  A bound launch's outstanding task request keeps the agent's pod during an ordinary pod update, including when the launcher reports the request again after a daemon restart.
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.

@@ -406,9 +406,9 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	if text == nil || text.BoundAt == nil {
 		return wait("Dispatch does not hold this task's text yet. Ask again.")
 	}
-	t.began(token, ask.Generation, current.TaskLaunch)
-	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
-		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
+	launch := shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}
+	t.taskPermitted(token, ask.Generation, ask.Session, launch, text.ReadAt != nil)
+	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart, Launch: &launch}
 }
 
 func (t *taskwayRuns) taskNotices() *taskwayNotices {
@@ -485,6 +485,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
 	if err != nil {
 		return err
+	}
+	if saved && run.Generation == ended.Generation && ended.End.Launch != nil {
+		t.taskTurnEnded(token, ended)
 	}
 	if agents, _, _ := t.held(); agents != nil {
 		agents.Ended(token, ended.Generation, ended.End.Turn)
@@ -648,19 +651,59 @@ func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
 	return agents != nil && agents.OwesTurnEnd(token, generation)
 }
 
-// startedTask is the task launch whose start this daemon last let the agent of a run begin.
+// startedTask separates the last permission for a conversation from a launch it actually began.
 type startedTask struct {
 	generation uint64
+	session    string
+	permission shimwire.LauncherTaskLaunch
 	launch     claim.TaskLaunch
 }
 
-func (t *taskwayRuns) began(token claim.Token, generation uint64, launch claim.TaskLaunch) {
+func (t *taskwayRuns) taskPermitted(token claim.Token, generation uint64, session string, launch shimwire.LauncherTaskLaunch, read bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.started == nil {
-		t.started = map[claim.Token]startedTask{}
+	started := t.started[token]
+	if started.generation > generation {
+		return
 	}
-	t.started[token] = startedTask{generation: generation, launch: launch}
+	if started.generation != generation || started.session != session {
+		started = startedTask{generation: generation, session: session}
+	}
+	started.permission = launch
+	if read {
+		started.launch = launch.TaskLaunch
+	}
+	if t.started == nil {
+		t.started = make(map[claim.Token]startedTask)
+	}
+	t.started[token] = started
+}
+
+func (t *taskwayRuns) taskTurnEnded(token claim.Token, ended shimwire.LauncherTurnEnded) {
+	t.mu.RLock()
+	claimOf := t.claimOf
+	t.mu.RUnlock()
+	if claimOf == nil {
+		return
+	}
+	c, found := claimOf(token)
+	if !found || c.Generation != ended.Generation || c.Session != ended.Session {
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	started, held := t.started[token]
+	if started.generation > ended.Generation ||
+		(held && started.generation == ended.Generation && started.session == ended.Session &&
+			started.permission != *ended.End.Launch) {
+		return
+	}
+	if t.started == nil {
+		t.started = make(map[claim.Token]startedTask)
+	}
+	t.started[token] = startedTask{generation: ended.Generation, session: ended.Session,
+		permission: *ended.End.Launch, launch: ended.End.Launch.TaskLaunch}
 }
 
 func (t *taskwayRuns) forgetStarted(token claim.Token) {
@@ -669,22 +712,28 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 	delete(t.started, token)
 }
 
-// unfinishedTask says whether the agent of the living run of a claim has begun a task that has not
-// ended. The run began the task that this daemon last let it start, until that task ends. A daemon
-// that let it start none since its own start reads the launch bound to the run's session and process,
-// unless the launcher says the agent asked for a task and was not let start one.
+// unfinishedTask keeps a pod for an authorized launch with a recorded read or a saved work turn.
+// Until the daemon learns about the run's permission after a restart, a bound launch may already
+// have begun. A pending request holds a pod update separately from work that has begun.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 	t.mu.RLock()
 	started, held := t.started[c.Token]
-	agents := t.agents
 	t.mu.RUnlock()
-	if held && started.generation == c.Generation {
-		return !ends.ended(started.launch)
+	if held && started.generation == c.Generation && started.session == c.Session {
+		return started.launch != (claim.TaskLaunch{}) && !ends.ended(started.launch)
 	}
-	if agents != nil && agents.StateTold(c.Token, c.Generation) && agents.WantsTask(c.Token) {
+	if waiting, _ := t.taskState(c); waiting {
 		return false
 	}
 	return ends.boundOpen(c)
+}
+
+func (t *taskwayRuns) taskState(c supervise.Claim) (waiting, inTurn bool) {
+	agents, _, _ := t.held()
+	if agents == nil {
+		return false, false
+	}
+	return agents.TaskState(c.Token, c.Generation, c.Session)
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {

@@ -314,9 +314,7 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 				}
 			},
 			runs: func(group []supervise.Claim) *taskwayRuns {
-				runs := launcherRuns(group[:1])
-				runs.began(group[0].Token, group[0].Generation, taskLaunchOf(group[0]))
-				return runs
+				return startedRun(group[0])
 			},
 			now:   later,
 			wait:  waitsForHolds,

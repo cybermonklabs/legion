@@ -174,12 +174,15 @@ func (a *Agents) StateTold(token claim.Token, generation uint64) bool {
 	return taken && seen.Generation == generation
 }
 
-// WantsTask says whether the agent of a claim waits for the message that a task is there. It is false
-// until the launcher has said its state to this daemon.
-func (a *Agents) WantsTask(token claim.Token) bool {
+// TaskState reports the pending request and active turn last told by the exact run and session.
+func (a *Agents) TaskState(token claim.Token, generation uint64, session string) (waiting, inTurn bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.seen[token].WantsTask
+	seen := a.seen[token]
+	if session == "" || seen.Session != session || seen.Generation != generation {
+		return false, false
+	}
+	return seen.WantsTask, seen.Turn != ""
 }
 
 // Forget drops what the daemon holds of a claim's agent, so that its next state tells everything
