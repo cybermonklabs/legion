@@ -158,6 +158,7 @@ go_test(
         "subscribers_subject_test.go",
         "subscribers_test.go",
         "unsubscribe_requests_test.go",
+        "zz_measure_agents_page_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv",  # keep
