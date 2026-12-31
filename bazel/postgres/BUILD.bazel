@@ -168,6 +168,21 @@ cc_binary(
     linkshared = True,
 )
 
+alias(
+    name = "server_headers",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:server_headers",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:server_headers",
+    }),
+)
+
+cc_binary(
+    name = "libfixed_hnsw.so",
+    srcs = ["fixed_hnsw.c"],
+    linkshared = True,
+    deps = [":server_headers"],
+)
+
 _DISPATCH_TEMPLATE_BUILDER = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate"
 
 postgres_snapshot(
@@ -183,10 +198,13 @@ postgres_snapshot(
 
 _COLD_START_BUILDER_INPUTS = ["//packages/envoy/cmd/dispatch-seed"]
 
+_COLD_START_PRELOAD_LIBRARY = ":libfixed_hnsw.so"
+
 postgres_snapshot(
     name = "dispatch_cold_start_snapshot",
     builder = _DISPATCH_TEMPLATE_BUILDER,
     builder_inputs = _COLD_START_BUILDER_INPUTS,
+    preload_library = _COLD_START_PRELOAD_LIBRARY,
 )
 
 _SNAPSHOT_SCRIPT_INPUTS = [
@@ -229,7 +247,9 @@ sh_test(
         ":dispatch_cold_start_snapshot",
         ":locale",
         ":postgres",
+        _COLD_START_PRELOAD_LIBRARY,
     ],
+    env = {"PG_SNAPSHOT_PRELOAD_LIBRARY": "$(rootpath %s)" % _COLD_START_PRELOAD_LIBRARY},
 )
 
 sh_test(

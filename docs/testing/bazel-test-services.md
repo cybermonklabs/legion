@@ -85,6 +85,8 @@ Until then it takes room that others reserved, so a test of any service there ca
 The first line of `postgres-<port>.log` in the test's undeclared outputs says which place the service took and why, and the next service to start on the machine removes what a killed one left in `/dev/shm`.
 
 `postgres_dispatch_cold_start` supplies the same migrated template plus one seeded template with the upkeep triggers kept and another with them dropped.
+The archive build fixes the keyword cursor's initial token and seeds the noncryptographic generator for each HNSW index build, so the populated index pages are reproducible.
+The HNSW helper is loaded only by the server that builds the archive.
 `DISPATCH_TEST_COLD_START_TEMPLATES=1` tells the cold-start cases to take a writable copy of the matching template through `storetest.OpenSnapshot`.
 Runs without the service and runs in index-free mode use the same Go seed recipe on their own database.
 `dispatch_cold_start_snapshot_bytes_test` rebuilds the stopped cluster and compares the archive bytes, including both seeded templates.
