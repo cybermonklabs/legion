@@ -200,9 +200,9 @@ export function BroadcastComposer({
           const words = text.sessionText(sessionID, agent?.title);
           return (
             <AgentName
-              className="flex min-w-0 max-w-full items-center"
+              className="flex min-w-0 max-w-full items-center narrow-or-short:max-w-40"
               control={() => (
-                <span className="flex min-w-0 narrow-or-short:max-w-40">
+                <span className="flex min-w-0">
                   <Chip
                     {...heldPress(held, () => onDeselect(sessionID))}
                     data-control={CONTROL.chip}
