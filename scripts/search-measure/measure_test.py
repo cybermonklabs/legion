@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from stand_in_dispatch import problem
+from stand_in_dispatch import problem, refusal
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -45,6 +45,8 @@ class StandInDispatch(BaseHTTPRequestHandler):
         self.server.requests.append(url.path)
         if self.headers.get("Authorization") != "Bearer stand-in-token":
             status, answer = 401, {"error": "missing bearer"}
+        elif url.path.startswith("/api/") and (refused := refusal(self.path)):
+            status, answer = refused
         else:
             status, answer = self.server.routes.get(url.path, (404, problem(404, "NO_ROUTE")))
         body = json.dumps(answer).encode()
@@ -126,16 +128,32 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual({name: (row["rank"], row["total"], row["took_ms"]) for name, row in rows.items()},
                          {"document": (1, 2, 120), "ask": (2, 2, 120)})
 
-    def test_a_version_dispatch_does_not_hold_is_refused_and_a_route_it_lacks_ends_the_run(self):
+    def test_a_version_dispatch_does_not_hold_is_refused_and_a_read_it_does_not_serve_ends_the_run(self):
         self.server.routes[DOCUMENT_PATH] = (404, problem(404, "VERSION_NOT_FOUND"))
         self.assertEqual(self.measure([case("document")])["document"]["refused"],
                          "the deployment holds no such document version")
-        del self.server.routes[DOCUMENT_PATH]
         (self.directory / "run.jsonl").unlink()
-        result = self.run_search([case("document")])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("NO_ROUTE", result.stderr)
-        self.assertFalse((self.directory / "run.jsonl").exists())
+        for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
+            with self.subTest(code=code):
+                self.server.routes[DOCUMENT_PATH] = (status, problem(status, code))
+                result = self.run_search([case("document")])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(code, result.stderr)
+                self.assertFalse((self.directory / "run.jsonl").exists())
+
+    def test_a_search_that_says_the_program_is_wrong_ends_the_run_with_no_row(self):
+        malformed = "answered 200 without a list of items"
+        for status, answer, named in ((404, problem(404, "NO_ROUTE"), "NO_ROUTE"),
+                                      (400, problem(400, "QUERY_KEY_UNKNOWN"), "QUERY_KEY_UNKNOWN"),
+                                      (200, {"total": 0}, malformed), (200, {"items": None, "total": 0}, malformed),
+                                      (200, {"items": {}, "total": 0}, malformed), (200, [], malformed)):
+            with self.subTest(status=status, answer=answer):
+                self.server.routes[SEARCH_PATH] = (status, answer)
+                result = self.run_search([case("document")])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(named, result.stderr)
+                self.assertNotIn("parcel", result.stderr)
+                self.assertEqual(self.rows(), {})
 
     def test_a_search_error_row_has_its_mode_and_its_status_alone(self):
         for status, label, searches in ((429, "DispatchRefused 429", 1), (503, "DispatchUnanswered 503", 2)):

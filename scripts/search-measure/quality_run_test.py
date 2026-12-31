@@ -18,6 +18,7 @@ from measure_test import FakeClock
 from quality_run import read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
+from stand_in_dispatch import refusal
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -33,7 +34,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
-        status, body = self.server.answers.pop(0)
+        status, body = refusal(self.path) or self.server.answers.pop(0)
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/unexpected")
@@ -187,6 +188,15 @@ class RunnerTest(unittest.TestCase):
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def test_a_blank_project_filter_is_left_out_of_the_search(self):
+        blanks = ("", "  ", None)
+        write_rows(self.set_path, self.meta,
+                   *(self.b | {"id": f"Q{row}", "filters": {"project": blank}} for row, blank in enumerate(blanks)))
+        self.server.answers = [(200, {"items": []}) for _ in blanks]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([query for _, _, query, *_ in self.server.requests],
+                         [{"q": ["a box"], "limit": ["50"]}] * len(blanks))
 
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)

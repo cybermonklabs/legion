@@ -48,6 +48,8 @@ _ROUTES = (
     _Route("/api/v2/messages/{id}", "MESSAGE_NOT_FOUND"),
     _Route("/api/v2/asks/{id}", "ASK_NOT_FOUND"),
     _Route("/api/v2/search-coverage"),
+    _Route("/api/v2/search-results", keys=_LIST | {"q", "project", "keywords_only"}, most=50),
+    _Route("/api/v2/search-records", keys=_LIST | {"from", "to", "caller_kind", "after"}, most=500),
 )
 
 
@@ -56,20 +58,35 @@ def problem(status, code):
     return {"type": "about:blank", "title": code, "status": status, "detail": f"refused with {code}", "code": code}
 
 
+def _asked(target):
+    parts = urlsplit(target)
+    return (parts.path, dict(parse_qsl(parts.query, keep_blank_values=True)),
+            next((route for route in _ROUTES if route.serves(parts.path)), None))
+
+
+def refusal(target):
+    """The status and the body that refuse a GET of target whatever the server holds, else None."""
+    path, query, route = _asked(target)
+    if route is None:
+        return 404, problem(404, "NO_ROUTE")
+    if not query.keys() <= route.keys:
+        return 400, problem(400, "QUERY_KEY_UNKNOWN")
+    if path == "/api/v2/search-results" and not query.get("project", "-").strip():
+        return 400, problem(400, "INVALID_PROJECT")
+    return None
+
+
 def serve(table, target):
     """The status, the body and the target of the next page, if any, that answer a GET of target."""
-    parts = urlsplit(target)
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    route = next((route for route in _ROUTES if route.serves(parts.path)), None)
-    if route is None:
-        return 404, problem(404, "NO_ROUTE"), None
-    if not query.keys() <= route.keys:
-        return 400, problem(400, "QUERY_KEY_UNKNOWN"), None
-    held = table.get(f"{parts.path}?project={query['project']}" if "project" in query else parts.path)
+    refused = refusal(target)
+    if refused is not None:
+        return *refused, None
+    path, query, route = _asked(target)
+    held = table.get(f"{path}?project={query['project']}" if "project" in query else path)
     if held is None:
         return 404, problem(404, route.missing), None
     if isinstance(held, list):
-        return _page(route, parts.path, held, query)
+        return _page(route, path, held, query)
     if isinstance(held, bytes):
         return 200, held, None
     asked = set(query.get("include", "").split(",")) - {""}

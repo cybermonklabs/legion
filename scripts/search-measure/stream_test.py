@@ -136,7 +136,7 @@ HARVEST_SAID = [
     "5 documents from the project lists",
     "7 documents, 1 issues' primary unread",
     "6 documents with text, 1 unread",
-    "4 comments, 3 asks, 6 messages, 1 issues unread",
+    "4 comments, 3 asks, 6 messages, 1 issues unread, 1 project documents' comments and asks unread",
 ]
 HARVESTED_ASKS = [
     {"id": "ask-a1", "issue_key": "ALPHA-1", "artifact_id": None, "question": "The question of ask-a1?",
@@ -166,6 +166,19 @@ def ids(text, key):
     return [json.loads(line)[key] for line in text.decode().splitlines()]
 
 
+class RefusingReads(V2Reads):
+    """A server that refuses every read of one path."""
+
+    def __init__(self, refused, status, code):
+        super().__init__(harvest_routes())
+        self.refused, self.refusal = refused, dispatch_read.DispatchRefused(status, "refused", code)
+
+    def _read(self, target):
+        if urlsplit(target).path == self.refused:
+            raise self.refusal
+        return super()._read(target)
+
+
 class HarvestTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -175,9 +188,9 @@ class HarvestTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def harvest(self, chunk, routes=None):
+    def harvest(self, chunk, routes=None, dispatch=None):
         out = self.root / f"chunk-{chunk}"
-        dispatch = V2Reads(routes or harvest_routes())
+        dispatch = dispatch or V2Reads(routes or harvest_routes())
         mapped = []
 
         def recorded_pmap(function, items, *rest, **options):
@@ -242,6 +255,23 @@ class HarvestTest(unittest.TestCase):
         with mock.patch.object(client, "get_page", lambda path: (client.get(path), None)):
             with self.assertRaisesRegex(RuntimeError, "ALPHA lists 251 issues, and its pages held 250"):
                 harvest.project_issues(client, "ALPHA")
+
+    def test_a_read_that_says_the_program_is_wrong_ends_the_harvest(self):
+        paths = ("/api/v2/projects/ALPHA/artifacts", "/api/v2/issues/ALPHA-1/artifacts", "/api/v2/artifacts/plan",
+                 "/api/v2/issues/ALPHA-1/comments", "/api/v2/artifacts/plan/comments", "/api/v2/search-coverage")
+        for path in paths:
+            for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
+                with self.subTest(path=path, code=code):
+                    with self.assertRaises(dispatch_read.DispatchRefused) as refused:
+                        self.harvest(WHOLE, dispatch=RefusingReads(path, status, code))
+                    self.assertEqual(refused.exception.code, code)
+        with self.assertRaises(dispatch_read.AnswerMalformed):
+            self.harvest(WHOLE, harvest_routes() | {"/api/v2/artifacts/plan/comments": {"total": 1}})
+
+    def test_a_document_whose_version_list_lacks_its_version_is_refused(self):
+        routes = harvest_routes() | {"/api/v2/artifacts/plan/versions": versions_of(2)[1:]}
+        with self.assertRaisesRegex(RuntimeError, "document plan is at version 1"):
+            self.harvest(WHOLE, routes)
 
     def test_a_harvest_reads_every_page_of_each_list(self):
         issues = [issue(f"ALPHA-{number}") for number in range(1, 252)]

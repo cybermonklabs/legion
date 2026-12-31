@@ -237,7 +237,6 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-# The query keys that hold no words of a person or an agent.
 _CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
@@ -381,13 +380,11 @@ def _spoken_status(stderr):
 
 
 def _cli_code(text):
-    """The code word a `dispatch api` refusal begins with, else None."""
     found = re.match(r"\s*([A-Z][A-Z0-9_]{2,47})\s*:", text)
     return found[1] if found else None
 
 
 def _cli_status(text):
-    """The HTTP status the refusal's code word names, else None, which is not a status."""
     code = _cli_code(text)
     if code is None:
         return None
@@ -396,7 +393,6 @@ def _cli_status(text):
 
 
 def _problem_code(body):
-    """The code of a refusal's application/problem+json body, else None."""
     try:
         code = json.loads(body)["code"]
     except (ValueError, TypeError, KeyError):
@@ -405,10 +401,7 @@ def _problem_code(body):
 
 
 def _next_target(headers):
-    """The path-absolute target of an answer's rel="next" link, else None.
-
-    An answer carries other links too, and a proxy may join them with commas in one Link value.
-    """
+    # A proxy may join an answer's Link headers with commas into one value.
     for value in headers.get_all("Link") or ():
         for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
             named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))
@@ -461,17 +454,17 @@ class DispatchRefused(Exception):
         self.body = body
         self.code = code
 
-    @property
-    def route_missing(self):
-        """Whether the server has no such route: a 404 that says nothing of the item asked for."""
-        return self.code == "NO_ROUTE"
+
+class AnswerMalformed(RuntimeError):
+    """A 200 answer that is no page, on a route whose answer is one."""
 
 
 class DispatchUnanswered(RuntimeError):
-    """Every try of a GET failed. status is the last try's HTTP status, None for a transport error.
+    """Dispatch gave no whole answer: every try of a GET failed, or a list ended before its total.
 
-    The message names the path, which for a search holds the query: a record that must carry no
-    Dispatch text keeps the class and the status alone.
+    status is the last answer's HTTP status, None for a transport error. The message names the path,
+    which for a search holds the query: a record that must carry no Dispatch text keeps the class and
+    the status alone.
     """
 
     def __init__(self, path, status, last):
@@ -493,21 +486,46 @@ def _token():
     return token
 
 
+def program_wrong(error):
+    """Whether error says that the program and the server disagree on what is served.
+
+    That is so for every item, so it is never one item that cannot be read.
+    """
+    return isinstance(error, AnswerMalformed) or (
+        isinstance(error, DispatchRefused) and error.code in ("NO_ROUTE", "QUERY_KEY_UNKNOWN"))
+
+
+def page_of(answer, route):
+    """The items and the total of a list's or a search's 200 answer. A refusal names route, which
+    holds no query."""
+    items, total = (answer.get("items"), answer.get("total")) if isinstance(answer, dict) else (None, None)
+    if not isinstance(items, list) or type(total) is not int:
+        raise AnswerMalformed(f"GET {route} answered 200 without a list of items and their total")
+    return items, total
+
+
 def read_items(client, path):
-    """Every row of a list that keeps its order while it is read, a page at a time."""
-    rows = []
+    """Every row of a list that keeps its order while it is read, a page at a time.
+
+    A list that ends with fewer rows than a page of it counted is refused.
+    """
+    rows, total = [], 0
     while True:
-        page = client.get(f"{path}?limit={LIST_LIMIT}&offset={len(rows)}")
-        rows.extend(page["items"])
-        if not page["items"] or len(rows) >= page["total"]:
+        items, counted = page_of(client.get(f"{path}?limit={LIST_LIMIT}&offset={len(rows)}"), path)
+        rows.extend(items)
+        total = max(total, counted)
+        if len(rows) >= total:
             return rows
+        if not items:
+            raise DispatchUnanswered(path, 200, f"the list counts {total} items, and its pages held {len(rows)}")
 
 
 def pmap(function, items, workers=12, label=None, every=200):
     """function over items, workers at a time, answers in the order of items.
 
     An item whose call raises keeps its exception as the answer, so one unreachable issue never
-    ends a harvest; the caller counts them.
+    ends a harvest; the caller counts them. An exception that is so for every item (program_wrong)
+    is raised instead, and no further item is asked for.
     """
     answers = [None] * len(items)
     work = queue.Queue()
@@ -515,9 +533,10 @@ def pmap(function, items, workers=12, label=None, every=200):
         work.put(index)
     done = [0]
     lock = threading.Lock()
+    wrong = []
 
     def worker():
-        while True:
+        while not wrong:
             try:
                 index = work.get_nowait()
             except queue.Empty:
@@ -526,6 +545,8 @@ def pmap(function, items, workers=12, label=None, every=200):
                 answers[index] = function(items[index])
             except Exception as error:  # noqa: BLE001 - kept as this item's answer
                 answers[index] = error
+                if program_wrong(error):
+                    wrong.append(error)
             with lock:
                 done[0] += 1
                 if label and done[0] % every == 0:
@@ -536,6 +557,8 @@ def pmap(function, items, workers=12, label=None, every=200):
         thread.start()
     for thread in threads:
         thread.join()
+    if wrong:
+        raise wrong[0]
     return answers
 
 

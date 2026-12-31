@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, read_items
+from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, program_wrong,
+                           read_items)
 from quality_run import block_reference
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
@@ -64,8 +65,12 @@ class SetArtifacts:
         if slug not in self.versions:
             return ()
         if slug not in self._histories:
-            self._histories[slug] = [version for version in read_items(self.client, self._versions_paths[slug])
-                                     if version["number"] <= self.versions[slug]]
+            listed = self.versions[slug]
+            history = [version for version in read_items(self.client, self._versions_paths[slug])
+                       if version["number"] <= listed]
+            if listed not in (version["number"] for version in history):
+                raise SetRefused(f"{self.issue}: {name} is listed at version {listed}, which its history does not hold")
+            self._histories[slug] = history
         return self._histories[slug]
 
     def _download(self, slug, version=None):
@@ -176,7 +181,7 @@ def require_issue(client, issue):
     try:
         client.get(f"/api/v2/issues/{quote(issue, safe='')}")
     except DispatchRefused as error:
-        if error.status == 404 and not error.route_missing:
+        if error.status == 404 and not program_wrong(error):
             raise SetRefused(f"{issue}: no such issue") from error
         raise
 
@@ -195,8 +200,7 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
 
 
 def _item_unavailable(refusal):
-    """Whether a refusal says that this reader cannot have the item, rather than that the read is wrong."""
-    return refusal.status in (403, 404, 410) and not refusal.route_missing
+    return refusal.status in (403, 404, 410) and not program_wrong(refusal)
 
 
 @dataclass(frozen=True)

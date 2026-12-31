@@ -471,7 +471,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual(set_path.read_bytes(), payload)
 
     def test_hook_runs_only_for_successful_nonempty_full_search(self):
-        from quality_run import run_set
+        from quality_run import RunRefused, run_set
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
@@ -488,10 +488,9 @@ class CandidateMeasurementTest(unittest.TestCase):
              "block_id": f"b-{number}"}
             for number in (1, 2)
         ]
-        failed_body = {"results": [hits[1]], "error": "PRIVATE_FAILED_SEARCH_BODY"}
+        failed_body = {"items": [hits[1]], "error": "PRIVATE_FAILED_SEARCH_BODY"}
         cases = (
             ("empty", "full", [(200, {"items": []})], [], []),
-            ("missing", "full", [(200, {})], [], []),
             ("keywords", "keywords_only", [(200, {"items": hits})], [], [0, 1]),
             ("failed", "full", [(503, failed_body), (503, failed_body)], [], []),
             ("retry", "full", [(503, failed_body), (200, {"items": hits})],
@@ -530,6 +529,14 @@ class CandidateMeasurementTest(unittest.TestCase):
                                  [("/api/v2/search-results", expected_query)] * len(answers))
                 self.assertEqual(server.answers, [])
                 self.assertNotIn(b"PRIVATE_FAILED_SEARCH_BODY", gzip.decompress(out.read_bytes()))
+        for body in ({}, {"items": None}, {"items": {}}):
+            with self.subTest(body=body), patch.dict(os.environ, no_proxy="127.0.0.1"):
+                server.answers = [(200, body)]
+                out = directory / "refused.gz"
+                with self.assertRaisesRegex(RunRefused, "search answered 200 without a list of items"):
+                    run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0, "candidate", out,
+                            limit=2, retry_wait_s=0, half="tuning", set_issue=ISSUE)
+                self.assertFalse(out.exists())
         self.assertEqual(set_path.read_bytes(), payload)
 
     def test_candidate_transport_errors_restore_order_without_recording_text(self):

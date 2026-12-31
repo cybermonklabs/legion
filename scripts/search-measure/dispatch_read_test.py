@@ -12,10 +12,11 @@ from pathlib import Path
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
+from urllib.parse import quote
 
-from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, DispatchRefused, _cli_code,
-                           DispatchUnanswered, ReadOnlyDispatch, read_items)
-from stand_in_dispatch import problem
+from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
+                           _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
+from stand_in_dispatch import _ROUTES, problem
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -107,14 +108,15 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_a_refusal_carries_the_code_of_its_whole_body(self):
-        for code, missing in (("ISSUE_NOT_FOUND", False), ("NO_ROUTE", True)):
+        for status, code, wrong in ((404, "ISSUE_NOT_FOUND", False), (404, "NO_ROUTE", True),
+                                    (400, "INVALID_PROJECT", False), (400, "QUERY_KEY_UNKNOWN", True)):
             with self.subTest(code=code):
-                body = json.dumps({"detail": "d" * 500} | problem(404, code) | {"detail": "d" * 500}).encode()
-                self.proxy.answers = [(404, body)]
+                body = json.dumps({"detail": "d" * 500} | problem(status, code) | {"detail": "d" * 500}).encode()
+                self.proxy.answers = [(status, body)]
                 with self.environment(), self.assertRaises(DispatchRefused) as refusal:
                     ReadOnlyDispatch().get(ISSUE_PATH)
                 self.assertNotIn(code, refusal.exception.body)
-                self.assertEqual((refusal.exception.code, refusal.exception.route_missing), (code, missing))
+                self.assertEqual((refusal.exception.code, program_wrong(refusal.exception)), (code, wrong))
         for body in (b"", b"<html>404</html>", b"[404]", b'{"code": 404}'):
             with self.subTest(body=body):
                 self.proxy.answers = [(404, body)]
@@ -139,17 +141,29 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                         self.assertEqual(client.get_page("/api/v2/issues?project=ACME"), ({"items": [ISSUE]}, expected))
                 self.assertEqual(len(server.requests), 1)
 
-    def test_a_list_is_read_until_its_total_or_an_empty_page(self):
-        pages = [{"items": [1, 2], "total": 3}, {"items": [3], "total": 3}]
-        shrunk = [{"items": [1, 2], "total": 3}, {"items": [], "total": 3}]
-        for answers, rows in ((pages, [1, 2, 3]), (shrunk, [1, 2]), ([{"items": [], "total": 0}], [])):
+    def test_a_list_is_read_until_its_total(self):
+        asked = [f"{ISSUE_PATH}/asks?limit=200&offset={offset}" for offset in (0, 2)]
+        for answers, rows in (([{"items": [1, 2], "total": 3}, {"items": [3], "total": 3}], [1, 2, 3]),
+                              ([{"items": [], "total": 0}], [])):
             with self.subTest(answers=answers):
                 self.proxy.requests.clear()
                 self.proxy.answers = [(200, json.dumps(page).encode()) for page in answers]
                 with self.environment():
                     self.assertEqual(read_items(ReadOnlyDispatch(), ISSUE_PATH + "/asks"), rows)
-                self.assertEqual([path for path, _ in self.proxy.requests],
-                                 [f"{ISSUE_PATH}/asks?limit=200&offset={offset}" for offset in (0, 2)[:len(answers)]])
+                self.assertEqual([path for path, _ in self.proxy.requests], asked[:len(answers)])
+        for left in (3, 2):
+            with self.subTest(left=left):
+                self.proxy.answers = [(200, json.dumps(page).encode()) for page in (
+                    {"items": [1, 2], "total": 3}, {"items": [], "total": left})]
+                with self.environment(), self.assertRaisesRegex(DispatchUnanswered, "counts 3 items.* held 2"):
+                    read_items(ReadOnlyDispatch(), ISSUE_PATH + "/asks")
+
+    def test_a_list_answer_that_is_no_page_is_refused(self):
+        for answer in ({}, {"total": 0}, {"items": None, "total": 0}, {"items": {}, "total": 0}, {"items": []}, []):
+            with self.subTest(answer=answer):
+                self.proxy.answers = [(200, json.dumps(answer).encode())]
+                with self.environment(), self.assertRaises(AnswerMalformed):
+                    read_items(ReadOnlyDispatch(), ISSUE_PATH + "/asks")
 
     def test_a_5xx_is_tried_again(self):
         self.proxy.answers = [(503, b"busy"), (200, ISSUE_BODY)]
@@ -206,6 +220,49 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
 
 
+class PoolTest(unittest.TestCase):
+    def test_one_items_error_is_its_answer_and_an_error_of_every_item_ends_the_pool(self):
+        gone, unread = DispatchRefused(404, "gone", "ASK_NOT_FOUND"), DispatchUnanswered("/a", 503, "busy")
+        wrong = DispatchRefused(400, "refused", "QUERY_KEY_UNKNOWN")
+        asked = []
+
+        def read(item):
+            asked.append(item)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        self.assertEqual(pmap(read, [1, gone, unread, 2], workers=1), [1, gone, unread, 2])
+        asked.clear()
+        with self.assertRaises(DispatchRefused) as refused:
+            pmap(read, [1, wrong, 2, 3], workers=1)
+        self.assertIs(refused.exception, wrong)
+        self.assertEqual(asked, [1, wrong])
+
+
+def beside(name):
+    found = next((root / name for root in Path(__file__).resolve().parents if (root / name).exists()), None)
+    if found is None:
+        raise AssertionError(f"{name} is not beside this test; it is this target's data, "
+                             f"so a missing file is a fault, not a silent pass")
+    return found
+
+
+class StandInTest(unittest.TestCase):
+    def test_every_route_of_the_stand_in_is_a_read_the_server_declares(self):
+        paths = beside("packages/contracts/schemas/dispatch-openapi-v2/paths")
+        for route in _ROUTES:
+            with self.subTest(route=route.path):
+                read = json.loads((paths / f"{quote(route.path, safe='')}.json").read_text())["get"]
+                declared = {parameter["name"]: parameter for parameter in read["parameters"]
+                            if parameter.get("in") == "query"}
+                self.assertLessEqual(route.keys, declared.keys())
+                if route.include:
+                    self.assertLessEqual(route.include.keys(), set(declared["include"]["schema"]["items"]["enum"]))
+                if "limit" in route.keys:
+                    self.assertEqual(route.most, read["x-list"]["max_limit"])
+                if route.missing != "NO_ROUTE":
+                    self.assertEqual(read["x-refusal-codes"][route.missing], 404)
 
 
 class TheLocalCommandRoute(unittest.TestCase):
@@ -318,13 +375,6 @@ class TheLocalCommandRoute(unittest.TestCase):
         It reads the server's own files: a declaration names its code as a quoted word, as two
         quoted words where /api/v2 renamed it, or as a constant of the contracts package.
         """
-        here = Path(__file__).resolve()
-        def beside(name):
-            found = next((root / name for root in here.parents if (root / name).exists()), None)
-            if found is None:
-                raise AssertionError(f"{name} is not beside this test; it is this target's data, "
-                                     f"so a missing file is a fault, not a silent pass")
-            return found
         package = beside("packages/envoy/internal/dispatch/api/apicode")
         codes = "\n".join(path.read_text() for path in sorted(package.glob("*.go"))
                           if not path.name.endswith("_test.go"))
@@ -758,9 +808,11 @@ class TheLocalCommandRoute(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0], ["dispatch", "api", "--path", path])
 
     def test_a_refusal_through_the_command_carries_its_code(self):
-        for code, status in (("NO_ROUTE", 404), ("ISSUE_NOT_FOUND", 404), ("ARTIFACT_DELETED", 410),
-                             ("THREAD_FORBIDDEN", 403)):
-            for stated in (b"", f"dispatch: status: {status}\n".encode()):
+        for code, by_code, by_line, wrong in (("NO_ROUTE", 404, 404, True), ("ISSUE_NOT_FOUND", 404, 404, False),
+                                              ("ARTIFACT_DELETED", 410, 410, False),
+                                              ("THREAD_FORBIDDEN", 403, 403, False),
+                                              ("QUERY_KEY_UNKNOWN", None, 400, True)):
+            for stated, status in ((b"", by_code), (f"dispatch: status: {by_line}\n".encode(), by_line)):
                 with self.subTest(code=code, stated=stated), self.environment():
                     client = ReadOnlyDispatch()
                     with patch("dispatch_read.subprocess.run") as run:
@@ -770,7 +822,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                             client.get(ISSUE_PATH, tries=2)
                     self.assertEqual(run.call_count, 1)
                     self.assertEqual((refused.exception.status, refused.exception.code,
-                                      refused.exception.route_missing), (status, code, code == "NO_ROUTE"))
+                                      program_wrong(refused.exception)), (status, code, wrong))
 
     def test_a_5xx_from_the_command_carries_its_status_and_is_tried_again(self):
         with self.environment():

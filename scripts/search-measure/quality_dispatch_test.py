@@ -3,8 +3,9 @@
 import tempfile
 import unittest
 
-from dispatch_read import DispatchRefused
+from dispatch_read import DispatchRefused, program_wrong
 from quality_dispatch import ItemReads, SetArtifacts, reference_tree, require_issue
+from quality_gate import GATE_RECORD, gate_history
 from quality_set import SetRefused
 from quality_set_test import ISSUE
 from stand_in_dispatch import V2Reads, file_id, file_path, file_row
@@ -42,6 +43,17 @@ class SetArtifactsTest(unittest.TestCase):
                 self.assertEqual(artifacts.read_judgments(name), (b"", None))
                 self.assertIsNone(artifacts.file_token(name))
                 self.assertFalse(artifacts.file_versions(name))
+
+    def test_a_file_whose_history_lacks_its_listed_version_is_refused(self):
+        for held in ([], [{"number": 1, "token": "token-1"}]):
+            client = V2Reads({f"/api/v2/issues/{ISSUE}/artifacts": [file_row(ISSUE, SLUG, name=GATE_RECORD, version=2)],
+                              f"/api/v2/artifacts/{file_id(ISSUE, SLUG)}/versions": held,
+                              file_path(ISSUE, SLUG, 1): b'{"kind": "gate", "aimed_classes": []}',
+                              file_path(ISSUE, SLUG, 2): b"{}"})
+            for read in (gate_history, lambda artifacts: artifacts.file_token(GATE_RECORD),
+                         lambda artifacts: artifacts.read_judgments(GATE_RECORD)):
+                with self.subTest(held=held), self.assertRaisesRegex(SetRefused, "is listed at version 2"):
+                    read(SetArtifacts(ISSUE, client))
 
 
 class RouteOfAnotherBuild(V2Reads):
@@ -107,7 +119,7 @@ class ItemReadsTest(unittest.TestCase):
                      lambda: require_issue(client, "ACME-1"), lambda: SetArtifacts(ISSUE, client)):
             with self.assertRaises(DispatchRefused) as refused:
                 read()
-            self.assertTrue(refused.exception.route_missing)
+            self.assertTrue(program_wrong(refused.exception))
         with self.assertRaisesRegex(SetRefused, "ACME-1: no such issue"):
             require_issue(V2Reads(), "ACME-1")
 

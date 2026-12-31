@@ -20,7 +20,7 @@ import argparse
 import os
 
 from corpus import JsonlWriter, say, write_json, write_jsonl
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, read_items, require_under_tmpdir
+from dispatch_read import ReadOnlyDispatch, page_of, pmap, program_wrong, read_items, require_under_tmpdir
 
 CHUNK = 400
 ISSUE_LIMIT = 250
@@ -131,15 +131,12 @@ def main():
         )
 
     def document_items(artifact_id):
-        try:
-            return (
-                read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/comments"),
-                read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/asks"),
-            )
-        except DispatchRefused as refused:
-            return refused
+        return (
+            read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/comments"),
+            read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/asks"),
+        )
 
-    unread_items = 0
+    unread_items = unread_documents = 0
     with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
           JsonlWriter(out, "messages.jsonl") as messages):
         for key, answer in chunked(issue_items, keys, workers, chunk, "issue items"):
@@ -155,15 +152,19 @@ def main():
 
         for artifact_id, answer in chunked(document_items, standalone_ids, workers, chunk):
             if isinstance(answer, Exception):
+                unread_documents += 1
                 continue
             document_comments, document_asks = answer
             comments.writerows(comment_row(comment, None, artifact_id) for comment in document_comments)
             asks.writerows(ask_row(ask, None, artifact_id) for ask in document_asks)
-    say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread")
+    say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread, "
+        f"{unread_documents} project documents' comments and asks unread")
 
     try:
         write_json(out, "coverage.json", counts_only(dispatch.get("/api/v2/search-coverage")))
     except Exception as error:  # noqa: BLE001 - a coverage read is a comparison, never the harvest
+        if program_wrong(error):
+            raise
         say(f"coverage unread: {error!r}")
 
 
@@ -174,10 +175,10 @@ def project_issues(dispatch, project):
     repeat it. With continuation=true the server keeps the list's keys and links each page to the next.
     """
     page, target = dispatch.get_page(f"/api/v2/issues?project={project}&limit={ISSUE_LIMIT}&continuation=true")
-    rows, total = page["items"], page["total"]
+    rows, total = page_of(page, "/api/v2/issues")
     while target is not None:
         page, target = dispatch.get_page(target)
-        rows.extend(page["items"])
+        rows.extend(page_of(page, "/api/v2/issues")[0])
     if len(rows) != total:
         raise RuntimeError(f"project {project} lists {total} issues, and its pages held {len(rows)}")
     return rows
@@ -218,7 +219,9 @@ def document_row(artifact, text, versions):
     """One document row: the version that holds the text, with that version's own metadata. A text
     that no version holds yet names none, and the row then takes the latest version's."""
     number = text["version"] or artifact["latest_version"]
-    version = next((version for version in versions if version["number"] == number), {})
+    version = next((version for version in versions if version["number"] == number), None)
+    if version is None:
+        raise RuntimeError(f"document {artifact['id']} is at version {number}, which its version list does not hold")
     return {
         "artifact_id": artifact["id"],
         "issue_key": artifact.get("issue_key"),
