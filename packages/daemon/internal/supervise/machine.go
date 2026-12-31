@@ -1745,6 +1745,12 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Decided returns once the decision the machine is in, if any, has ended and published its claim.
+func (m *Machine) Decided() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+}
+
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {

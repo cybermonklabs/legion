@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A worker whose start a project pause cut short starts again when the project is resumed before the stop's end, also when the wake pacing made the start.
+    It also starts again when the stop's first end of that start failed and the worker's own retry ends the start after the resume; a Dispatch task worker gets a new read of the task roster.
+time: 2026-12-30T23:55:26Z
+custom:
+    Issue: INFRA-10393

@@ -161,9 +161,25 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 			} else {
 				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
 			}
+			p.rereadTasksOnceDecided(c.Token)
 		})
 		return nil
 	})
+}
+
+func (p *projectPause) rereadTasksOnceDecided(token claim.Token) {
+	tasks, sup := p.workflow.taskIssues, p.supervisor
+	if tasks == nil {
+		return
+	}
+	go func() {
+		if sup != nil {
+			if m, supervised := sup.supervisedMachine(token); supervised {
+				m.Decided()
+			}
+		}
+		tasks.requestRoster()
+	}()
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {

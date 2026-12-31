@@ -115,19 +115,33 @@ func (m *Machine) endCutShortAgain(ctx context.Context) error {
 }
 
 func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
-	if request.Pause == 0 || !m.pauseEndOwesLaunch() || cutShort && m.pauseEnded(request) {
+	if request.Pause == 0 || !m.pauseEndOwesLaunch() {
+		return nil
+	}
+	if cutShort && m.pauseEnded(request) {
+		m.oweLaunchAfterTheResume(request.Pause)
 		return nil
 	}
 	err := m.owePauseLaunch(ctx, request.Pause)
 	if cutShort && errors.Is(err, ErrPauseEnded) {
-		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
-			"pause", request.Pause)
+		m.oweLaunchAfterTheResume(request.Pause)
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, err)
 	}
 	return nil
+}
+
+func (m *Machine) oweLaunchAfterTheResume(pause int64) {
+	if m.deps.PauseLaunchOwed == nil || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
+			"pause", pause)
+		return
+	}
+	m.pauseOwed = pause
+	m.log.Info("supervise: the pause ended while its end cut the claim's start short; the end records the launch the pause owes that start",
+		"pause", pause)
 }
 
 func (m *Machine) pauseEndOwesLaunch() bool {
