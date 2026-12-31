@@ -3072,6 +3072,9 @@ func wakeReason(kind, detail string) string {
 }
 
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
+	if err := forgetPersonTask(ctx, r.pool, issue, payload.WaitID); err != nil {
+		return err
+	}
 	if payload.OwedEffect == 0 {
 		return nil
 	}

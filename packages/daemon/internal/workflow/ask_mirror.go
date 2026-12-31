@@ -140,11 +140,8 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 		}
 	}
 	change := askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact, byTree: byTree, state: askOpen, turn: "human"}
-	before, _, err := e.mirrorAsk(ctx, tx, *root, fact.Ask, change)
-	if err != nil || fact.Kind != record.AskQuestion || !byTree || !change.handsTurn(before) {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.declare(ctx, tx, *root, fact.Mark, "question "+fact.Ask+" opened")
+	_, _, err = e.mirrorAsk(ctx, tx, *root, fact.Ask, change)
+	return intake.Result{}, err
 }
 
 func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskRestored) (intake.Result, error) {
@@ -199,8 +196,9 @@ func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAs
 		return err
 	}
 	answer, other := personAct(fact)
+	owned := declaredAnswer(ctx, root.Key, fact.Ask, fact.Mark)
 	before, after, err := e.mirrorAsk(ctx, tx, *root, fact.Ask, askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact,
-		state: askClosed, closer: closer, answer: answer, other: other, decline: fact.Decline})
+		state: askClosed, closer: closer, answer: answer && !owned, other: other && !owned, decline: fact.Decline})
 	if err != nil {
 		return err
 	}
@@ -260,7 +258,9 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		}
 	}
 	answer, other := personAct(fact)
-	change := askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact, state: askOpen, turn: fact.WaitingOn, answer: answer, other: other}
+	owned := declaredAnswer(ctx, root.Key, fact.Ask, fact.Mark)
+	change := askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact, state: askOpen, turn: fact.WaitingOn,
+		answer: answer && !owned, other: other && !owned}
 	if fact.WaitingOn == "" {
 		change.state, change.turn = askClosed, "human"
 	}
@@ -276,11 +276,8 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		return e.personAnswered(ctx, tx, *root, fact.Ask, fact.Mark, nil)
 	case fact.Actor.Person():
 		return nil
-	case inTree && fact.WaitingOn == "human" && after.ByTree && after.Question():
-		if !change.handsTurn(before) {
-			return nil
-		}
-		return e.declare(ctx, tx, *root, fact.Mark, "question "+fact.Ask+" handed back")
+	case inTree && fact.WaitingOn == "human" && after.Question():
+		return nil
 	case inTree && fact.WaitingOn == "human":
 		gates, err := e.store.GatesOf(ctx, tx, root.Key)
 		if err != nil || !after.GateRequestOf(gateRequestArtifact(e.cfg.Steps, gates)) || !change.handsTurn(before) {

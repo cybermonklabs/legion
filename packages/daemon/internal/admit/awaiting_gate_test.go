@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var (
@@ -192,6 +193,16 @@ func seqMark(seq int64) record.EventMark { return record.EventMark{Seq: seq} }
 
 func openedBy(ask string, seq int64) intake.DispatchAskOpened {
 	return intake.DispatchAskOpened{Key: "LEGION-100", Ask: ask, Kind: "question", AuthorSession: architect.ID, Mark: seqMark(seq)}
+}
+
+func legacyQuestion(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, ask string, seq int64) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().Declare(context.Background(), tx, "LEGION-100", seqMark(seq)); err != nil {
+			t.Fatalf("record the hand-back that question %s made before a question stopped starting a wait: %v", ask, err)
+		}
+	})
+	applyFact(t, pool, admission, id, openedBy(ask, seq))
 }
 
 func answeredBy(ask string, seq int64) intake.DispatchAskClosed {
@@ -535,8 +546,8 @@ func TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			runningRoot(t, pool)
 			seedChild(t, pool, phase.Admitted)
-			applyFact(t, pool, admission, "q1", openedBy("ask-q1", 10))
-			applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+			legacyQuestion(t, pool, admission, "q1", "ask-q1", 10)
+			legacyQuestion(t, pool, admission, "q2", "ask-q2", 11)
 			if got := issue(t, pool, "LEGION-100"); !got.AwaitingPerson() || got.Awaiting.Ask != "ask-q1" {
 				t.Fatalf("root after two questions = %#v, want it waiting on ask-q1", got)
 			}
@@ -713,7 +724,7 @@ func TestAGateWaitHeldByAGuardIsToldDespiteAnActOnAnotherAsk(t *testing.T) {
 		seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 		applyFact(t, pool, admission, "hand-back", requestHandedBack(10))
 		applyFact(t, pool, admission, "answer-q0", answeredBy("ask-q0", 11))
-		applyFact(t, pool, admission, "question", openedBy("ask-q", 12))
+		legacyQuestion(t, pool, admission, "question", "ask-q", 12)
 		backlogChild(t, pool, admission)
 
 		got := issue(t, pool, "LEGION-100")
@@ -783,9 +794,9 @@ func TestAnOutOfOrderQuestionIsListedAtTheResume(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	runningRoot(t, pool)
-	applyFact(t, pool, admission, "q1", openedBy("ask-q1", 10))
-	applyFact(t, pool, admission, "q3", openedBy("ask-q3", 12))
-	applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+	legacyQuestion(t, pool, admission, "q1", "ask-q1", 10)
+	legacyQuestion(t, pool, admission, "q3", "ask-q3", 12)
+	legacyQuestion(t, pool, admission, "q2", "ask-q2", 11)
 	applyFact(t, pool, admission, "answer-q1", answeredBy("ask-q1", 20))
 	nextFinished(t, pool, admission)
 	task := lastArchitectTask(t, pool, "LEGION-100")
@@ -867,7 +878,7 @@ func TestANoteHandingTheAwaitedAskToTheAgentAnswersTheWait(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	runningRoot(t, pool)
-	applyFact(t, pool, admission, "question", openedBy("ask-q", 10))
+	legacyQuestion(t, pool, admission, "question", "ask-q", 10)
 	if got := issue(t, pool, "LEGION-100"); !got.AwaitingPerson() || got.Answered() {
 		t.Fatalf("root after its question = %#v, want it waiting", got)
 	}
@@ -882,8 +893,8 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 		admission := newAdmission(t, 1, nil)
 		runningRoot(t, pool)
 		seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
-		applyFact(t, pool, admission, "q1", openedBy("ask-q1", 10))
-		applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+		legacyQuestion(t, pool, admission, "q1", "ask-q1", 10)
+		legacyQuestion(t, pool, admission, "q2", "ask-q2", 11)
 		applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 		nextFinished(t, pool, admission)
@@ -959,8 +970,8 @@ func TestASessionsCloseOfTheAwaitedAskMovesTheWait(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	runningRoot(t, pool)
-	applyFact(t, pool, admission, "q", openedBy("ask-q", 10))
-	applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+	legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+	legacyQuestion(t, pool, admission, "q2", "ask-q2", 11)
 	applyFact(t, pool, admission, "resolved", intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-q", Kind: "question", State: "resolved",
 		Actor: architect, Mark: seqMark(12)})
 	got := issue(t, pool, "LEGION-100")
@@ -986,8 +997,8 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	runningRoot(t, pool)
-	applyFact(t, pool, admission, "q", openedBy("ask-q", 10))
-	applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+	legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+	legacyQuestion(t, pool, admission, "q2", "ask-q2", 11)
 	applyFact(t, pool, admission, "retracted", intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-q", Kind: "question", State: "resolved",
 		Actor: settler, Mark: seqMark(12)})
 	got := issue(t, pool, "LEGION-100")
@@ -995,6 +1006,79 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 		t.Fatalf("root after the retraction = %#v, want it still waiting, on ask-q2", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+}
+
+func guardingMember(t *testing.T, pool *pgxpool.Pool) func() {
+	t.Helper()
+	putIssue(t, pool, record.Issue{Key: "LEGION-101", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: "child", Tree: "LEGION-100", Parent: new("LEGION-100"), Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "V", HandedOver: true})
+	return func() {
+		t.Helper()
+		member := issue(t, pool, "LEGION-101")
+		member.Phase, member.Status = phase.Done, "done"
+		putIssue(t, pool, member)
+	}
+}
+
+func TestAQuestionOpenedAfterALegacyHandBackTakesNoWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		guarded bool
+	}{
+		{name: "the root already waits on the legacy question"},
+		{name: "the legacy wait is decided once the guard clears", guarded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			runningRoot(t, pool)
+			release := func() {}
+			if tc.guarded {
+				release = guardingMember(t, pool)
+			}
+			legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+			applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+			applyFact(t, pool, admission, "closed", intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-q", Kind: "question", State: "resolved",
+				Actor: architect, Mark: seqMark(12)})
+			if tc.guarded {
+				if got := issue(t, pool, "LEGION-100"); got.AwaitingPerson() {
+					t.Fatalf("root while its member works = %#v, want the guard to hold its wait", got)
+				}
+				release()
+				tick(t, pool, admission, "tick")
+			}
+			got := issue(t, pool, "LEGION-100")
+			if got.Awaiting != nil && !got.Answered() {
+				t.Fatalf("root = %#v, want no wait on ask-q2: no hand-back declared it, and the question its legacy hand-back declared is closed", got)
+			}
+		})
+	}
+}
+
+func TestAnAnswerADeclaredWaitOwnsTellsNoLegacyWaitOnceTheGuardClears(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	runningRoot(t, pool)
+	release := guardingMember(t, pool)
+	legacyQuestion(t, pool, admission, "q", "ask-q", 10)
+	applyFact(t, pool, admission, "q2", openedBy("ask-q2", 11))
+	owned := workflow.WithDeclaredAnswers(context.Background(), "LEGION-100", map[string]workflow.DeclaredAnswer{"ask-q2": {Revision: 11, Answered: 12}})
+	if _, err := applyRankedFact(t, owned, pool, "dispatch", "answer-q2", answeredBy("ask-q2", 12), admission.engine, admission); err != nil {
+		t.Fatalf("apply the answer the declared wait owns: %v", err)
+	}
+	if got := issue(t, pool, "LEGION-100"); got.AwaitingPerson() {
+		t.Fatalf("root while its member works = %#v, want the guard to hold its wait", got)
+	}
+	release()
+	tick(t, pool, admission, "tick")
+	got := issue(t, pool, "LEGION-100")
+	if !got.AwaitingPerson() || got.Answered() || got.Awaiting.Ask != "ask-q" {
+		t.Fatalf("root once the guard cleared = %#v, task %q; want it waiting on ask-q, unanswered: only the declared wait tells the architect of the answer to ask-q2",
+			got, lastArchitectTask(t, pool, "LEGION-100"))
+	}
 }
 
 func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
@@ -1389,9 +1473,8 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 		{name: "the approval request handed back on a closed gate", gate: &record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4},
 			reply: intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "human", Actor: architect, Mark: since},
 			want:  &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: since}},
-		{name: "a human-turn reply on a question with no gate",
-			reply: intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-question", WaitingOn: "human", Actor: architect, Mark: since},
-			want:  &record.Awaiting{Ask: "ask-question", Since: since}},
+		{name: "a human-turn reply on a question with no gate, which starts no wait by itself",
+			reply: intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-question", WaitingOn: "human", Actor: architect, Mark: since}},
 		{name: "a reply from outside the tree",
 			reply: intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-question", WaitingOn: "human", Actor: outsider, Mark: since}},
 		{name: "a person's own hand-back",
@@ -1622,8 +1705,18 @@ func TestARegistrationFencesNoQuestion(t *testing.T) {
 	applyFact(t, pool, admission, "question-below-the-read", intake.DispatchAskOpened{
 		Key: "LEGION-100", Ask: "ask-question", Kind: "question", AuthorSession: architect.ID, Mark: record.EventMark{Seq: 19}})
 	got := issue(t, pool, "LEGION-100")
-	if !got.AwaitingPerson() || got.Answered() || got.Awaiting.Ask != "ask-question" {
-		t.Fatalf("root after a question the approval read never saw = %#v, want it waiting on that question", got)
+	if got.Phase != phase.Admitted || got.Awaiting != nil || got.DeclaredSeq != 0 {
+		t.Fatalf("root after a question the approval read never saw = %#v, want it admitted: a question starts no wait by itself", got)
+	}
+	var row *record.RootAsk
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if row, err = record.NewStore().RootAsk(context.Background(), tx, "LEGION-100", "ask-question"); err != nil {
+			t.Fatalf("read the question's row: %v", err)
+		}
+	})
+	if row == nil || !row.WithHuman() || row.Seq != 19 {
+		t.Fatalf("question row = %#v, want the question below the read recorded with the person", row)
 	}
 }
 

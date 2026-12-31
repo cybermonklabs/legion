@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+var personActKinds = []string{"ask.answered", "ask.resolved", "comment.created", "comment.answered"}
 
 type catchUpRoot struct {
 	issue     record.Issue
@@ -330,6 +333,17 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 	applied, err := intake.Applied(ctx, w.pool, catchUpSource, ids)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read which events of %s the catch-up applied: %w", root.issue.Key, err)
+	}
+	for _, event := range window {
+		if applied[catchUpEventID(event.id)] || !slices.Contains(personActKinds, event.kind) {
+			continue
+		}
+		declared, err := w.declaredAnswersOf(ctx, root.issue.Key)
+		if err != nil {
+			return 0, 0, err
+		}
+		ctx = workflow.WithDeclaredAnswers(ctx, root.issue.Key, declared)
+		break
 	}
 	for _, event := range window {
 		if applied[catchUpEventID(event.id)] {

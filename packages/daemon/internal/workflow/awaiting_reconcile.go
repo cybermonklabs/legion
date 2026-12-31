@@ -161,7 +161,8 @@ func (e *Engine) leaveGateOff(ctx context.Context, tx pgx.Tx, root record.Issue,
 	if err != nil {
 		return err
 	}
-	if next, ok := waitSubject(asks[root.Key], nil, gates, root.Awaiting.Since); ok {
+	declared := declaredQuestions(asks[root.Key], max(root.DeclaredSeq, root.Awaiting.Since.Seq))
+	if next, ok := waitSubject(declared, nil, gates, root.Awaiting.Since); ok {
 		e.logOnCommit(ctx, "workflow: the deployment gates no step, so a root's wait on its gate moves to what is still with the person",
 			"issue", root.Key, "version", root.Awaiting.GateVersion, "next_ask", next.Ask)
 		root.Awaiting.Ask, root.Awaiting.GateVersion, root.Awaiting.Artifact = next.Ask, next.GateVersion, next.Artifact
@@ -240,7 +241,7 @@ func decideAwait(v awaitView) awaitDecision {
 		return awaitDecision{Why: "its architect has handed nothing to a person since it was last given work"}
 	}
 	since := record.EventMark{Seq: root.DeclaredSeq, At: root.DeclaredAt}
-	waiting, ok := waitSubject(v.Asks, v.Steps, v.Gates, since)
+	waiting, ok := waitSubject(declaredQuestions(v.Asks, root.DeclaredSeq), v.Steps, v.Gates, since)
 	if !ok {
 		return awaitDecision{Act: actTakeIn, Why: "nothing it handed back is still with the person"}
 	}
@@ -332,6 +333,16 @@ func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[rec
 		return record.Awaiting{Ask: questions[0].Ask, Since: since}, true
 	}
 	return record.Awaiting{}, false
+}
+
+func declaredQuestions(asks []record.RootAsk, declared int64) []record.RootAsk {
+	return slices.DeleteFunc(slices.Clone(asks), func(ask record.RootAsk) bool {
+		handed := ask.WaitingOnSeq
+		if handed == 0 {
+			handed = ask.Seq
+		}
+		return ask.Question() && handed > declared
+	})
 }
 
 func owed(run record.RoleRun) (string, bool) {
@@ -643,7 +654,15 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		if armed && gateClosed && !pending {
 			task.WriteString(", or request approval again and register that version with register_gate")
 		}
-		task.WriteString(" — or close it if you no longer need it. Handing one back starts your next wait; then end your turn.")
+		task.WriteString(" — or close it if you no longer need it.")
+		if request || armed && gateClosed && !pending {
+			task.WriteString(" An approval request you hand to the person starts your next wait.")
+		}
+		if len(questions) > 0 {
+			task.WriteString(" A question you hand back starts no wait by itself: to wait for its answer, call declare_wait with the legion tool, " +
+				"giving wait_id, ask_id, ask_revision and wake_at.")
+		}
+		task.WriteString(" Then end your turn.")
 	case len(still) > 0:
 		fmt.Fprintf(&task, " Still with the person: %s. Continue.", strings.Join(still, ", "))
 	case pending && armed:

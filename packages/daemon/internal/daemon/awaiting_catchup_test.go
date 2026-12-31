@@ -257,8 +257,8 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got.DeclaredSeq != 9 || ask == nil || !ask.WithHuman() || !ask.ByTree {
-			t.Fatalf("root after the catch-up = %#v with ask %#v, want the question mirrored with the person and declared at 9", got, ask)
+		if got.DeclaredSeq != 0 || ask == nil || !ask.WithHuman() || !ask.ByTree {
+			t.Fatalf("root after the catch-up = %#v with ask %#v, want the question mirrored with the person and no wait declared", got, ask)
 		}
 		cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100")
 		if err != nil || !set || cursor != 9 {
@@ -982,6 +982,64 @@ func TestCatchUpAnswersWithAPersonsActOnAnyAskOfTheRoot(t *testing.T) {
 	}
 }
 
+type declaringDispatch struct {
+	*awaitingDispatch
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (d *declaringDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return d.snapshot, nil
+}
+
+func declaredWaitOn(ask string, revision, answered int64) dispatch.WorkflowSnapshot {
+	link := "dispatch://CAPTURE-100/ask/" + ask
+	at := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
+	return dispatch.WorkflowSnapshot{Issue: "CAPTURE-100", Project: "CAPTURE", Open: true, Status: "in_progress", People: &dispatch.WorkflowPeople{
+		Asks: []dispatch.WorkflowAsk{{ID: ask, Link: link, Kind: record.AskQuestion, State: "open", Revision: revision, Author: architectSession, WaitingOn: "agent"}},
+		Waits: []dispatch.WorkflowWait{{ID: "wait-1", AskID: ask, AskRevision: revision, Link: link, Current: true,
+			Declared: &dispatch.WorkflowPeopleSource{EventID: 1000 + revision, Sequence: revision, At: at.Add(time.Duration(revision) * time.Second), Actor: architectSession},
+			Answered: &dispatch.WorkflowPeopleSource{EventID: 1000 + answered, Sequence: answered, At: at.Add(time.Duration(answered) * time.Second), Actor: alice}}},
+	}}
+}
+
+func TestCatchUpLeavesAPersonsActADeclaredWaitOwnsToThatWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		events   []json.RawMessage
+		answered int64
+	}{
+		{name: "a person's reply hands the ask back", events: []json.RawMessage{askReplied(9, "ask-q1", "agent", alice)}, answered: 9},
+		{name: "an earlier reply the wait's newest reply covers",
+			events: []json.RawMessage{askReplied(9, "ask-q1", "agent", alice), askReplied(10, "ask-q1", "agent", alice)}, answered: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &declaringDispatch{awaitingDispatch: &awaitingDispatch{events: tc.events}, snapshot: declaredWaitOn("ask-q1", 7, tc.answered)}
+			pool, w := catchUpRig(t, client, 0)
+			root := captureRoot(phase.AwaitingPerson, &record.Awaiting{Ask: "ask-q1", Since: record.EventMark{Seq: 7}})
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+					return err
+				}
+				if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root.Key, Ask: "ask-q1", Kind: record.AskQuestion, Open: true, Seq: 7,
+					WaitingOn: "human", WaitingOnSeq: 7, ByTree: true}); err != nil {
+					return err
+				}
+				return records.StartHandout(ctx, tx, root.Key)
+			})
+			client.issue = dispatch.Issue{Key: root.Key, LastSeq: 20}
+			if err := bootCatchUp(t, w); err != nil {
+				t.Fatalf("catch up: %v", err)
+			}
+			got := readIssue(t, pool, root.Key)
+			if got == nil || got.Awaiting != nil || got.Phase == phase.AwaitingPerson || got.HandoutSeq < 9 {
+				t.Fatalf("root after the catch-up = %#v, want its pre-upgrade wait ended without an answer: wait-1 owns the replies through %d and alone tells the architect",
+					got, tc.answered)
+			}
+		})
+	}
+}
+
 func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	t.Parallel()
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 20}, events: []json.RawMessage{specVersion(19, 4), specApproved(20, 4)}}
@@ -1262,12 +1320,20 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 		if err := bootCatchUp(t, w); err != nil {
 			t.Fatalf("catch up: %v", err)
 		}
-		got := readIssue(t, pool, "CAPTURE-100")
-		if got == nil || !got.AwaitingPerson() || got.Awaiting.Ask != "ask-q2" || got.Awaiting.Since.Seq != 11 || got.Answered() {
-			t.Fatalf("root after the catch-up = %#v, want it waiting on ask-q2 from 11, unanswered", got)
+		if got := assertCaptureKeptItsSlot(t, pool); got.DeclaredSeq != 0 {
+			t.Fatalf("declared_seq = %d, want nothing declared: a question starts no wait by itself", got.DeclaredSeq)
+		}
+		var ask *record.RootAsk
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			var err error
+			ask, err = records.RootAsk(ctx, tx, "CAPTURE-100", "ask-q2")
+			return err
+		})
+		if ask == nil || !ask.WithHuman() || !ask.ByTree || ask.Seq != 11 {
+			t.Fatalf("ask-q2 after the catch-up = %#v, want it mirrored with the person at 11", ask)
 		}
 		if ops := captureArchitectOps(t, pool); len(ops) != 0 {
-			t.Fatalf("architect operations = %v, want none while the root waits", ops)
+			t.Fatalf("architect operations = %v, want none: the root's architect keeps its work", ops)
 		}
 	})
 }

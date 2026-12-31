@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,12 +14,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,36 +167,11 @@ func TestArchitectPersonWait(t *testing.T) {
 		}, nil, asPerson)
 		return r.newestEvent(issue, "ask.answered", nil)
 	}
-	openForOrdinaryWake := func() dispatch.WorkflowAsk {
+	noLegacyWait := func(ask dispatch.WorkflowAsk) {
 		t.Helper()
-		ask := open()
-		testwait.Eventually(t, "the ordinary wait for ask "+ask.ID, func() bool {
-			root := r.record(issue)
-			return root.AwaitingPerson() && root.Awaiting.Ask == ask.ID && root.Awaiting.AnsweredAt == nil
-		})
-		return ask
-	}
-	takeOrdinaryWake := func(ask dispatch.WorkflowAsk) {
-		t.Helper()
-		prompt := sh.prompt()
-		if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, ask.ID) {
-			t.Fatalf("prompt %q did not deliver the ordinary wake for ask %s", prompt.Message, ask.ID)
+		if root := r.record(issue); root.Awaiting != nil || root.DeclaredSeq != 0 {
+			t.Fatalf("question %s started a wait the architect did not declare: awaiting %+v, declared_seq %d", ask.ID, root.Awaiting, root.DeclaredSeq)
 		}
-		var waitID string
-		if err := r.pool.QueryRow(ctx, `select wait_id from pending_task_deliveries where claim_token=$1 and delivery_id=$2`,
-			string(claim), prompt.DeliveryID).Scan(&waitID); err != nil || waitID != "" {
-			t.Fatalf("ordinary wake delivery %s for ask %s has wait binding %q, error %v", prompt.DeliveryID, ask.ID, waitID, err)
-		}
-		take(prompt)
-		testwait.Eventually(t, "retire the ordinary wake delivery "+prompt.DeliveryID, func() bool {
-			var held bool
-			if err := r.pool.QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token=$1 and delivery_id=$2)`,
-				string(claim), prompt.DeliveryID).Scan(&held); err != nil {
-				t.Fatal(err)
-			}
-			return !held
-		})
-		t.Logf("ordinary wake for ask %s reached architect %s as delivery %s", ask.ID, owner.session, prompt.DeliveryID)
 	}
 	readWait := func(id string) dispatch.WorkflowWait {
 		t.Helper()
@@ -256,10 +236,10 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		t.Logf("%s %s ask=%s revision=%d declaration=%d source=person-wait-reconciliation %s=%d delivery=%s architect=%s ack=%d body=%q", issue, w.ID, w.AskID, w.AskRevision, w.Declared.EventID, kind, source, prompt.DeliveryID, owner.session, ack.ID, saved)
 	}
-	first := openForOrdinaryWake()
+	first := open()
 	event := answer(first)
-	takeOrdinaryWake(first)
 	seq := acknowledged(event, 2)
+	noLegacyWait(first)
 	t.Logf("answer %d on %s acknowledged at stream sequence %d before registration", event.ID, first.ID, seq)
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
 	w := declare(first, uuid.NewString(), deadline)
@@ -279,9 +259,10 @@ func TestArchitectPersonWait(t *testing.T) {
 		ID string `json:"id"`
 	}
 	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
-	closed := openForOrdinaryWake()
+	closed := open()
 	r.resolveAsk(closed.ID, asPerson)
-	takeOrdinaryWake(closed)
+	acknowledged(r.newestEvent(issue, "ask.resolved", nil), 2)
+	noLegacyWait(closed)
 	for _, invalid := range []dispatch.WorkflowAsk{
 		{ID: uuid.NewString(), Revision: 1}, {ID: foreign.ID, Revision: r.newestEvent(other, "ask.opened", nil).Seq}, closed,
 	} {
@@ -295,7 +276,7 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		t.Logf("refused wait %s ask=%s revision=%d status=%d", id, invalid.ID, invalid.Revision, status)
 	}
-	side := openForOrdinaryWake()
+	side := open()
 	standing := open()
 	old := declare(standing, uuid.NewString(), deadline)
 	acknowledged(r.newestEvent(issue, "workflow.wait.declared", nil), 1)
@@ -321,10 +302,9 @@ func TestArchitectPersonWait(t *testing.T) {
 	moved := r.setStatus(other, "todo")
 	sideAnswer := answer(side)
 	acknowledged(sideAnswer, 2)
+	noLegacyWait(side)
 	unresolved(fmt.Sprintf("the status move of %s and the answer %d to ask %s", other, sideAnswer.ID, side.ID))
-	takeOrdinaryWake(side)
-	unresolved("the ordinary wake for ask " + side.ID)
-	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d woke architect %s", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID, owner.session)
+	t.Logf("wait %s stayed unresolved after %s moved to %s at %d and ask %s's answer %d started no other wait", old.ID, other, moved.Status, moved.LastSeq, side.ID, sideAnswer.ID)
 	if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+standing.ID, map[string]any{"question": "Which revised release should ship?"}); status != http.StatusOK {
 		t.Fatalf("edit the open ask = %d %s", status, raw)
 	}
@@ -359,6 +339,241 @@ func TestArchitectPersonWait(t *testing.T) {
 	t.Logf("slot before and after %s, launches=%d, asks=%d", original, launches, opened)
 }
 
+type askingArchitect struct {
+	t       *testing.T
+	r       *personHandoverRig
+	issue   string
+	owner   rigArchitect
+	token   claim.Token
+	mounted *built
+	sh      *shim
+}
+
+func newAskingArchitect(t *testing.T, title string) *askingArchitect {
+	t.Helper()
+	r := newPersonHandoverRig(t, 1)
+	mounted := &built{}
+	r.bootRuntime = fake.NewRuntime()
+	r.tune = func(o *overrides) {
+		o.runtime = fakeRuntime(r.bootRuntime, mounted).runtime
+		o.outboxSweep = 100 * time.Millisecond
+	}
+	r.boot()
+	issue := r.create(asSession, title, map[string]any{"labels": []string{"legion"}}).Key
+	r.admit(issue)
+	a := &askingArchitect{t: t, r: r, issue: issue, owner: r.architects[issue], token: r.architectToken(issue), mounted: mounted}
+	a.sh = dialShim(t, a.address(), a.owner.launch.BootToken)
+	r.ready(issue)
+	a.take(a.sh.prompt())
+	testwait.Eventually(t, "Dispatch to recognize the architect registered with the daemon", func() bool {
+		return slices.ContainsFunc(scratchRoleHolders(t, r.baseURL, r.scratch.token, issue), func(h dispatch.RoleHolder) bool {
+			return h.Role == "architect" && h.Session == a.owner.session && h.Claim == string(a.token)
+		})
+	})
+	recordOutboxWrites(t, r.pool)
+	return a
+}
+
+func (a *askingArchitect) address() string {
+	a.mounted.mu.Lock()
+	defer a.mounted.mu.Unlock()
+	return a.mounted.address
+}
+
+func (a *askingArchitect) take(p shimwire.Prompt) {
+	a.sh.send(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
+	a.sh.send(shimwire.AgentStart{DeliveryID: p.DeliveryID})
+	a.sh.send(shimwire.AgentEnd{})
+	a.sh.send(shimwire.PromptResult{ID: p.ID, AgentInvoked: true})
+}
+
+func (a *askingArchitect) as(session string) func(method, path string, input any) (int, []byte) {
+	t := a.t
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, a.r.cfg.Project, false, keyThumbprint(t, key))
+	writer := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return func(method, path string, input any) (int, []byte) {
+		return dispatchAnswerWithClient(t, writer, a.r.baseURL, method, path, input, func(req *http.Request) {
+			req.Header.Set("Authorization", "DPoP "+token)
+		})
+	}
+}
+
+func (a *askingArchitect) open(call func(method, path string, input any) (int, []byte), question string) dispatch.WorkflowAsk {
+	t := a.t
+	t.Helper()
+	status, raw := call(http.MethodPost, "/api/v2/issues/"+a.issue+"/asks", map[string]any{"question": question})
+	var got struct {
+		ID string `json:"id"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(raw, &got) != nil || got.ID == "" {
+		t.Fatalf("open ask = %d %s", status, raw)
+	}
+	for _, ask := range a.r.basisWorkflow(a.issue).People.Asks {
+		if ask.ID == got.ID && ask.State == "open" && ask.Revision > 0 {
+			return ask
+		}
+	}
+	t.Fatalf("missing open ask %s", got.ID)
+	return dispatch.WorkflowAsk{}
+}
+
+func (a *askingArchitect) answer(ask dispatch.WorkflowAsk) scratchEvent {
+	t := a.t
+	t.Helper()
+	dispatchCallAs(t, a.r.baseURL, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "text": "Use the release branch.", "expected_edited_at": nil,
+	}, nil, asPerson)
+	return a.r.newestEvent(a.issue, "ask.answered", nil)
+}
+
+func (a *askingArchitect) waitless() {
+	t := a.t
+	t.Helper()
+	if root := a.r.record(a.issue); root.Awaiting != nil || root.DeclaredSeq != 0 {
+		t.Fatalf("%s holds a wait the architect did not declare: awaiting %+v, declared_seq %d", a.issue, root.Awaiting, root.DeclaredSeq)
+	}
+}
+
+func (a *askingArchitect) handled(event scratchEvent) {
+	t := a.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	js := workflowJetStream(t, a.r.scratch.natsURL)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var newest uint64
+	for _, subject := range []string{dispatchSubject(a.issue, event.Type), dispatchSubject(a.r.cfg.Project+"."+a.issue, event.Type)} {
+		testwait.Eventually(t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+			message, err := stream.GetLastMsgForSubject(ctx, subject)
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
+				return false
+			}
+			newest = max(newest, message.Sequence)
+			return true
+		})
+	}
+	dispatchHandled(t, js, a.r.cfg.Project, newest)
+}
+
+func (a *askingArchitect) delivered(source, identity string) string {
+	t := a.t
+	t.Helper()
+	r := a.r
+	testwait.Eventually(t, "the architect's task "+identity, func() bool {
+		return r.processed(source, a.issue+"/"+identity)
+	})
+	var count int
+	var saved string
+	if err := r.pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'task'), '') from outbox_written
+		where issue=$1 and kind='supervise' and payload->>'role'='architect' and payload->>'waitId'=$2`, a.issue, identity).Scan(&count, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || saved == "" {
+		t.Fatalf("saved %d architect tasks for %s: %q", count, identity, saved)
+	}
+	prompt := a.sh.prompt()
+	if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, saved) {
+		t.Fatalf("prompt %q did not deliver the saved task %q", prompt.Message, saved)
+	}
+	var body, binding string
+	if err := r.pool.QueryRow(t.Context(), `select task, wait_id from pending_task_deliveries where claim_token=$1 and delivery_id=$2`,
+		string(a.token), prompt.DeliveryID).Scan(&body, &binding); err != nil || binding != identity || body != saved {
+		t.Fatalf("saved delivery %s of %s = %q, %q, %v", prompt.DeliveryID, a.token, binding, body, err)
+	}
+	a.take(prompt)
+	return saved
+}
+
+func TestAnAnswerToTheReplacedArchitectSessionsQuestionReachesTheArchitect(t *testing.T) {
+	a := newAskingArchitect(t, "Ask before a fresh session takes the role")
+	r, ctx := a.r, t.Context()
+	earlier := uuid.NewString()
+	tag, err := r.pool.Exec(ctx, `insert into claim_sessions (project, kind, name, claim, recorded_at)
+		select c.project, 'session', $2, c.token, held.recorded_at - interval '1 hour' from claims c
+		join claim_sessions held on held.project = c.project and held.kind = 'session' and held.name = c.session and held.claim = c.token
+		where c.token = $1 and c.session = $3`, string(a.token), earlier, a.owner.session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the earlier session %s of %s = %v, %v", earlier, a.token, tag, err)
+	}
+	asked := a.open(a.as(earlier), "Which region should the nightly backup move to?")
+	if asked.Author.Kind != "session" || asked.Author.ID != earlier {
+		t.Fatalf("ask %s was opened by %+v, want session %s", asked.ID, asked.Author, earlier)
+	}
+	r.applied(r.newestEvent(a.issue, "ask.opened", nil))
+	a.waitless()
+	event := a.answer(asked)
+	identity := fmt.Sprintf("person/ask/%s/answer/%d", asked.ID, event.ID)
+	saved := a.delivered("person-answer-reconciliation", identity)
+	if !strings.Contains(saved, asked.Link) || !strings.Contains(saved, earlier) {
+		t.Fatalf("task %q does not name ask %s or the session %s that asked it", saved, asked.Link, earlier)
+	}
+	r.applied(event)
+	a.waitless()
+	t.Logf("%s ask=%s asked by %s, answered by event %d, told architect %s once as %s: %q", a.issue, asked.ID, earlier, event.ID, a.owner.session, identity, saved)
+}
+
+func TestAQuestionOpenedBeforeARestartAndAnsweredAfterItQueuesOneTask(t *testing.T) {
+	a := newAskingArchitect(t, "Wait across a restart")
+	r, ctx := a.r, t.Context()
+	call := a.as(a.owner.session)
+	asked := a.open(call, "Which release should ship after the restart?")
+	opened := r.newestEvent(a.issue, "ask.opened", nil)
+	a.handled(opened)
+	a.waitless()
+	id := uuid.NewString()
+	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	if status, raw := call(http.MethodPut, "/api/v2/issues/"+a.issue+"/workflow/waits/"+id, map[string]any{
+		"ask_id": asked.ID, "ask_revision": asked.Revision, "deadline": deadline,
+	}); status != http.StatusOK {
+		t.Fatalf("declare wait %s = %d %s", id, status, raw)
+	}
+	declared := r.newestEvent(a.issue, "workflow.wait.declared", nil)
+	r.restart()
+	a.sh = dialShimUntilAcked(t, a.address(), a.owner.launch.BootToken)
+	testwait.Eventually(t, "the boot catch-up of "+a.issue+" through the declaration", func() bool {
+		var through int64
+		if err := r.pool.QueryRow(ctx, `select coalesce(caught_up_seq, 0) from issues where key=$1`, a.issue).Scan(&through); err != nil {
+			t.Fatal(err)
+		}
+		return through >= declared.Seq
+	})
+	replayed := fmt.Sprintf("awaiting-catch-up:event:%s:%d:%d", a.issue, r.record(a.issue).Generation, opened.Seq)
+	if !r.processed(catchUpSource, replayed) {
+		t.Fatalf("the boot catch-up did not apply the question's opening %s", replayed)
+	}
+	a.waitless()
+	event := a.answer(asked)
+	var w dispatch.WorkflowWait
+	for _, row := range r.basisWorkflow(a.issue).People.Waits {
+		if row.ID == id {
+			w = row
+		}
+	}
+	if !w.Current || w.Declared == nil || w.Answered == nil || w.Answered.EventID != event.ID {
+		t.Fatalf("wait %s does not hold the answer %d: %+v", id, event.ID, w)
+	}
+	identity := fmt.Sprintf("person/%s/%d/answer/%d", w.ID, w.Declared.EventID, event.ID)
+	saved := a.delivered("person-wait-reconciliation", identity)
+	r.applied(event)
+	a.waitless()
+	var resumes int
+	if err := r.pool.QueryRow(ctx, `select count(*) from outbox_written where issue=$1 and kind='supervise' and payload->>'role'='architect'
+		and payload ? 'awaiting'`, a.issue).Scan(&resumes); err != nil || resumes != 0 {
+		t.Fatalf("the answer also queued %d resumes of a wait the architect did not declare, error %v", resumes, err)
+	}
+	t.Logf("%s ask=%s opened at %d before the restart, replayed as %s, answered by event %d: one task %s %q", a.issue, asked.ID, opened.Seq, replayed, event.ID, identity, saved)
+}
+
 func assertPersonWaitWithoutClaim(t *testing.T, snapshot dispatch.WorkflowSnapshot, identity string) {
 	t.Helper()
 	ctx := t.Context()
@@ -385,4 +600,149 @@ func assertPersonWaitWithoutClaim(t *testing.T, snapshot dispatch.WorkflowSnapsh
 		t.Fatalf("replay with no architect: claims=%d starts=%d error=%v", claims, starts, err)
 	}
 	t.Logf("without a live architect claims=%d durable starts=%d identity=%s", claims, starts, identity)
+}
+
+var (
+	askerRegistered = time.Date(2026, 10, 23, 16, 0, 0, 0, time.UTC)
+	askerLeft       = askerRegistered.Add(time.Hour)
+	gapAnswer       = askerLeft.Add(30 * time.Minute)
+	nextRegistered  = askerLeft.Add(time.Hour)
+)
+
+func answeredBefore(answered time.Time) dispatch.WorkflowSnapshot {
+	return dispatch.WorkflowSnapshot{Issue: "CAPTURE-100", Project: "CAPTURE", Open: true, Status: "in_progress", People: &dispatch.WorkflowPeople{
+		Asks: []dispatch.WorkflowAsk{{ID: "ask-q", Link: "dispatch://CAPTURE-100/ask/ask-q", Kind: record.AskQuestion, State: "answered", Revision: 9,
+			Author:   dispatch.Actor{Kind: "session", ID: "session-asker"},
+			Answered: &dispatch.WorkflowPeopleSource{EventID: 1012, Sequence: 12, At: answered, Actor: alice}}},
+	}}
+}
+
+const gapAnswerID = "person/ask/ask-q/answer/1012"
+
+func handoffClaim(t *testing.T, current string, abandoned bool, sessions map[string]time.Time) (*store.Pool, *workflowRuntime, *declaringDispatch) {
+	t.Helper()
+	client := &declaringDispatch{awaitingDispatch: &awaitingDispatch{}}
+	pool, w := catchUpRig(t, client, 0)
+	slottedCapture(t, pool, nil, nil)
+	var left *string
+	if abandoned {
+		encoded, err := json.Marshal(supervise.AbandonedSession{Session: "session-asker", Why: "a fresh session was asked for", At: askerLeft})
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = new(string(encoded))
+	}
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		if _, err := tx.Exec(ctx, `update claims set session = $2, abandoned_session = $3::text::jsonb where token = $1`,
+			"legion-capture-capture-100-architect", current, left); err != nil {
+			return err
+		}
+		for name, at := range sessions {
+			if _, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim, recorded_at)
+				values ('CAPTURE', 'session', $1, 'legion-capture-capture-100-architect', $2)`, name, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	w.now = func() time.Time { return nextRegistered.Add(time.Hour) }
+	return pool, w, client
+}
+
+func queuedAnswerTask(t *testing.T, pool *store.Pool) (int, string) {
+	t.Helper()
+	var count int
+	var task string
+	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'task'), '') from outbox
+		where issue = 'CAPTURE-100' and kind = 'supervise' and payload->>'role' = 'architect' and payload->>'waitId' = $1`, gapAnswerID).Scan(&count, &task); err != nil {
+		t.Fatal(err)
+	}
+	return count, task
+}
+
+func TestAnAnswerAfterTheAskingSessionLeftReachesTheNextArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		current   string
+		abandoned bool
+		sessions  map[string]time.Time
+		answered  time.Time
+		told      bool
+	}{
+		{name: "while no session holds the role", abandoned: true, sessions: map[string]time.Time{"session-asker": askerRegistered},
+			answered: gapAnswer, told: true},
+		{name: "before the next session registered", current: "session-next", abandoned: true,
+			sessions: map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered}, answered: gapAnswer, told: true},
+		{name: "before the asking session left", current: "session-next", abandoned: true,
+			sessions: map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered}, answered: askerLeft.Add(-time.Minute)},
+		{name: "to the session that still holds the role", current: "session-asker",
+			sessions: map[string]time.Time{"session-asker": askerRegistered}, answered: gapAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w, _ := handoffClaim(t, tc.current, tc.abandoned, tc.sessions)
+			for range 2 {
+				if err := w.reconcilePersonWaits(t.Context(), answeredBefore(tc.answered)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			count, task := queuedAnswerTask(t, pool)
+			if !tc.told {
+				if count != 0 {
+					t.Fatalf("queued %d architect tasks for the answer, want none: the asking session had it, or holds the role", count)
+				}
+				return
+			}
+			at := tc.answered.UTC().Format(time.RFC3339)
+			if count != 1 || !strings.Contains(task, "dispatch://CAPTURE-100/ask/ask-q") || !strings.Contains(task, at) ||
+				!strings.Contains(task, "session-asker") || !strings.Contains(task, "alice") {
+				t.Fatalf("queued %d architect tasks %q, want one that names the ask, the answer time %s, the person and the asking session", count, task, at)
+			}
+			t.Logf("current=%q abandoned=%t answered=%s: one task %q", tc.current, tc.abandoned, at, task)
+		})
+	}
+}
+
+func TestADroppedPersonTaskIsQueuedAgainOnceItIsCurrent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		drop func(t *testing.T, pool *store.Pool, w *workflowRuntime, client *declaringDispatch)
+	}{
+		{name: "the outbox drops the start", drop: func(t *testing.T, pool *store.Pool, _ *workflowRuntime, _ *declaringDispatch) {
+			if err := (&outbox{pool: pool}).owedRowDropped(t.Context(), "CAPTURE-100", record.SuperviseRequest{WaitID: gapAnswerID}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "the claim drops the delivery of a parked issue", drop: func(t *testing.T, _ *store.Pool, w *workflowRuntime, client *declaringDispatch) {
+			client.snapshot.Status = "backlog"
+			current, err := w.waitTaskCurrent(t.Context(), supervise.Claim{Role: claim.RoleArchitect, Issue: "CAPTURE-100"}, gapAnswerID)
+			if err != nil || current {
+				t.Fatalf("the delivery of a parked issue is current %t, error %v; want it dropped", current, err)
+			}
+			client.snapshot.Status = "in_progress"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w, client := handoffClaim(t, "session-next", true,
+				map[string]time.Time{"session-asker": askerRegistered, "session-next": nextRegistered})
+			client.snapshot = answeredBefore(gapAnswer)
+			if err := w.reconcilePersonWaits(t.Context(), client.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if count, _ := queuedAnswerTask(t, pool); count != 1 {
+				t.Fatalf("queued %d architect tasks before the drop, want one", count)
+			}
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = 'CAPTURE-100' and payload->>'waitId' = $1`, gapAnswerID); err != nil {
+				t.Fatal(err)
+			}
+			tc.drop(t, pool, w, client)
+			if err := w.reconcilePersonWaits(t.Context(), client.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if count, _ := queuedAnswerTask(t, pool); count != 1 {
+				t.Fatalf("queued %d architect tasks once the dropped task was current again, want it queued again", count)
+			}
+		})
+	}
 }
