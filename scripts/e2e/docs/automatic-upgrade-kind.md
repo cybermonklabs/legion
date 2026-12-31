@@ -1,7 +1,8 @@
 # automatic-upgrade-kind.sh
 
 The proof runs the whole daemon on a disposable kind cluster with Agent Sandbox and gVisor.
-It observes the task continue in the same session and issue pod with its unpushed work and its open question after an ordinary daemon and worker image upgrade.
+It changes the worker image in the daemon's configuration and restarts the daemon.
+The same task attempt continues in its session and issue pod with its unpushed work and open question.
 The project's controller takes no turn.
 
 ```sh
@@ -22,14 +23,14 @@ The shared fixture provisions each run's own NATS through the same server's loop
 
 The driver serves Git over TLS and a GitHub REST stand-in to the issue pod.
 It reads the origin repository directly to check which commits are published.
-The Dispatch stand-in records the open question in the issue's event history and publishes its `ask.opened` notification.
+The Dispatch stand-in records the implementer's open question in the issue's event history and publishes its `ask.opened` notification.
 The model stand-in directs the implementer to commit work, then to read the workspace after the daemon restarts.
 
 The script gives that container a route to the pods' addresses through the kind node.
 
 The model stand-in holds the implementer's turn after it commits work.
-After the new daemon boots, that turn continues and reads which commits are in the implementer's workspace.
-The new daemon records the end of the turn.
+After the new daemon boots, the driver answers the original model request with a tool call that reads the implementer's workspace.
+The driver reads the same task attempt and session from the daemon and checks that the daemon has recorded the end of that turn.
 
 The proof starts from `LEGION_E2E_IMAGE` or [the worker image of the checkout's commit](./lib/kind-sandbox.md#libkind-sandboxsh).
 If neither is available, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
@@ -41,13 +42,13 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |step|what it holds|
 |:---|:---|
 |`boot-on-the-image-the-run-starts-from`|the daemon loads the boot's file, seeds the task through its start path and serves|
-|`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it; the daemon's record of the person's question is open on the person's turn; the task runs in one pod of the first image; the claim's session is recorded|
+|`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it. The daemon records the implementer's question as open and waiting on a person. The driver reads the task, attempt, session and pod.|
 |`the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots with the second image in its configuration while the implementer is in a turn, and the issue pod stays on the first image|
-|`the-task-resumes-in-its-session-with-its-unpushed-work`|the same session continues its turn, the workspace still contains the commit that origin has never held, and the task and its question remain open|
+|`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod. The workspace still contains the commit that origin has never held, and the implementer's question remains open.|
 |`the-task-stays-in-its-pod-on-the-first-image`|the same issue pod and session remain on the first image for three minutes after the turn ends|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
-Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
+Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set and requires both the expected failing step and the corresponding failure message.
 
 |control|what it does|the step it fails at|
 |:---|:---|:---|
@@ -60,4 +61,4 @@ It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `open
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.
-`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, for each run under its own name, the driver's `proof.log`, `report.json` with every step, every snapshot of the task and every person's act, each boot's file and daemon log, every model request, the git server's and GitHub's request logs, and, on a failure, what the cluster held.
+`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript. Each run's directory holds the driver's `proof.log`, `report.json` with the steps and task snapshots, each boot's file and daemon log, the model requests, the Git and GitHub request logs, and the cluster state on failure.

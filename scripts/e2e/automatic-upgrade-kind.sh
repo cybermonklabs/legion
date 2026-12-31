@@ -28,6 +28,12 @@ declare -A control_step=(
   [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
   [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
 )
+declare -A control_reason=(
+  [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
+  [replace-unsafe]="the original issue pod is absent or changed:"
+  [discard-task]="the daemon lists session "
+  [discard-work]="the resumed task's workspace does not hold unpushed work "
+)
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
 case "${1:-}" in
@@ -206,15 +212,26 @@ run_driver() {
     note "the proof passed: $out/report.json"
     return
   fi
-  local want=${control_step[$control]} got
-  got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
+  local want=${control_step[$control]} reason=${control_reason[$control]} got
+  got=$(awk '/^FAIL / { print; exit }' "$out/proof.log")
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
-  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
-  if [ "$control" = discard-work ]; then
-    grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
-      fail "the discard-work control did not abandon the commit; see $out/proof.log"
-  fi
-  note "the control $control failed at $want, where it must"
+  [[ "$got" == "FAIL $want: $reason"* ]] ||
+    fail "the control $control failed with ${got:-no driver failure line}, where it must fail at $want with \"$reason\"; see $out/proof.log"
+  case "$control" in
+    replace-unsafe)
+      grep -q '^   the control deleted the draining pod ' "$out/proof.log" ||
+        fail "the replace-unsafe control did not delete the original pod; see $out/proof.log"
+      ;;
+    discard-task)
+      grep -q '^   the operator asked for a fresh session, leaving session ' "$out/proof.log" ||
+        fail "the discard-task control did not observe a fresh session; see $out/proof.log"
+      ;;
+    discard-work)
+      grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
+        fail "the discard-work control did not abandon the commit; see $out/proof.log"
+      ;;
+  esac
+  note "the control $control failed as expected: $got"
 }
 
 for name in "${runs[@]}"; do

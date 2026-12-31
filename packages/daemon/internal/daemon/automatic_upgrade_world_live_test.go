@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -65,7 +66,7 @@ type upgradeModel struct {
 	queue    []upgradeAction
 	issued   map[string]upgradeAction
 	outputs  map[string]string
-	held     chan struct{}
+	held     chan *upgradeAction
 	heldSeq  int
 }
 
@@ -124,7 +125,7 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case r.who != "implementer":
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: the request is recorded."))
 	default:
-		m.answerImplementer(w, r, model)
+		m.answerImplementer(req.Context(), w, r, model)
 	}
 }
 
@@ -138,7 +139,7 @@ func (m *upgradeModel) roleOf(system string) string {
 	return ""
 }
 
-func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
+func (m *upgradeModel) answerImplementer(ctx context.Context, w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
 		m.mu.Lock()
@@ -150,16 +151,19 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		}
 		m.mu.Unlock()
 		ends := anthropicText("Automatic upgrade proof: the command ran, and the turn ends here.")
-		if !holdEnd {
+		var held <-chan *upgradeAction
+		if holdEnd {
+			held = m.hold(r.seq)
+		}
+		if held == nil {
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
+		defer m.clearHold(r.seq)
 		stream := anthropicHead(w, model)
-		if pingUntil(stream, m.hold(r.seq)) {
-			if act, ok := m.next(); ok {
-				anthropicTail(stream, "tool_use", m.tool(r, act))
-				return
-			}
+		if act := pingUntil(ctx, stream, held); act != nil {
+			anthropicTail(stream, "tool_use", m.tool(r, *act))
+			return
 		}
 		anthropicTail(stream, "end_turn", ends)
 		return
@@ -192,12 +196,22 @@ func (m *upgradeModel) next() (upgradeAction, bool) {
 	return act, true
 }
 
-func (m *upgradeModel) hold(seq int) <-chan struct{} {
+func (m *upgradeModel) hold(seq int) <-chan *upgradeAction {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	held := make(chan struct{})
-	m.held, m.heldSeq = held, seq
-	return held
+	if m.heldSeq != 0 {
+		return nil
+	}
+	m.held, m.heldSeq = make(chan *upgradeAction, 1), seq
+	return m.held
+}
+
+func (m *upgradeModel) clearHold(seq int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.heldSeq == seq {
+		m.held = nil
+	}
 }
 
 func (m *upgradeModel) enqueue(act upgradeAction) {
@@ -215,25 +229,32 @@ func (m *upgradeModel) holding() int {
 	return m.heldSeq
 }
 
-func (m *upgradeModel) let() {
+func (m *upgradeModel) let(seq int, action *upgradeAction) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.held != nil {
-		close(m.held)
-		m.held, m.heldSeq = nil, 0
+	if m.held == nil || m.heldSeq != seq {
+		return false
+	}
+	select {
+	case m.held <- action:
+		return true
+	default:
+		return false
 	}
 }
 
-func pingUntil(stream *modelfake.Stream, held <-chan struct{}) bool {
+func pingUntil(ctx context.Context, stream *modelfake.Stream, held <-chan *upgradeAction) *upgradeAction {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	bound := time.After(upgradeHoldBound)
 	for {
 		select {
-		case <-held:
-			return true
+		case action := <-held:
+			return action
+		case <-ctx.Done():
+			return nil
 		case <-bound:
-			return false
+			return nil
 		case <-ticker.C:
 			stream.Ping()
 		}
@@ -435,14 +456,6 @@ func (o *upgradeOrigin) head(name string) string {
 		return ""
 	}
 	return out
-}
-
-func (o *upgradeOrigin) holds(commit string) []string {
-	out, err := o.try("", "--git-dir="+o.bare, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads")
-	if err != nil || out == "" {
-		return nil
-	}
-	return strings.Split(out, "\n")
 }
 
 func (o *upgradeOrigin) setBranch(name, commit string) {
