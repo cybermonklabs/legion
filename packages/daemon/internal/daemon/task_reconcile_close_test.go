@@ -511,8 +511,10 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 		change    func(*dispatch.WorkflowLaunch, time.Time)
 		cancelled bool
 		keeps     bool
+		parent    string
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "the bound session of a linked root", keeps: true, parent: "LEGION-70"},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
@@ -526,7 +528,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Build",
+			root := record.Issue{Key: issue, Project: project, Tree: issue, Parent: record.ParentOf(tc.parent), Title: "Build",
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
 				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
 			putOutboxIssue(t, pool, records, root)
@@ -613,7 +615,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
 						"issue_key": issue, "project": project, "created_at": now,
 						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
-						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank,
+						"payload": map[string]any{"key": issue, "parent": root.Parent, "status": "done", "title": root.Title, "rank": root.Rank,
 							"labels": []string{"legion"}, "resolved_repo": root.Repo, "closed_at": now,
 							"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}}))
 				default:

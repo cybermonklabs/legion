@@ -112,6 +112,19 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 	return events, nil
 }
 
+func (d *droppingDispatch) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.logReads == nil {
+		d.logReads = map[string]int{}
+	}
+	d.logReads[key]++
+	if err := d.logErrs[key]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, d.logs[key])
+}
+
 func (d *droppingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
