@@ -81,6 +81,7 @@ type relaySockets struct {
 	brokers                   *brokerTokens
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
+	entries                   *storedEntries
 	records                   *censusRecords
 	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
@@ -171,6 +172,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		done:         make(chan struct{}),
 		pumped:       make(chan struct{}),
 		wake:         make(chan struct{}, 1),
+		entryAtOpen:  s.entryProjects(session),
 	}
 	if status, refusal := s.admit(socket); status != 0 {
 		writeJSON(w, status, refusal)
@@ -236,6 +238,7 @@ type relaySocket struct {
 	expires      time.Time
 	check        *http.Request
 	repositories *edgeRepositories
+	entryAtOpen  []string
 
 	writeMu sync.Mutex
 	ended   atomic.Bool
@@ -459,10 +462,14 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
+	verdict, outdated := socket.byStoredEntry(verdict, subject, msg)
 	verdict = lastFrameStep(verdict, msg.Data, true, socket.session, socket.sockets.logger)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict, cause)
+		if outdated {
+			socket.end(relaySocketCloseExpired, relaySocketReasonExpired)
+		}
 		return
 	}
 	for key := range msg.Header {
@@ -485,6 +492,45 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	socket.enqueue(sid, msg)
 }
 
+func (s *relaySockets) entryProjects(session string) []string {
+	if s.entries == nil {
+		return nil
+	}
+	entry, err := s.entries.sessions.Get(session)
+	if err != nil {
+		return nil
+	}
+	return entry.Projects
+}
+
+func (socket *relaySocket) byStoredEntry(verdict frameVerdict, subject string, msg *nats.Msg) (_ frameVerdict, outdated bool) {
+	entries := socket.sockets.entries
+	if entries == nil || verdict.action != frameDrop {
+		return verdict, false
+	}
+	var place storedMessagePlace
+	if _, seq, streamID, err := relayNoticeIdentity(msg.Header); err == nil {
+		place = storedMessagePlace{streamID: streamID, seq: seq}
+	}
+	covered := entries.cover(place)
+	entry, err := entries.sessions.Get(socket.session)
+	if err != nil {
+		return frameGivesBack(), false
+	}
+	byEntry := &relaySocket{sockets: socket.sockets, session: socket.session, repositories: socket.repositories,
+		admitted: ciphertoken.Caller{Projects: entry.Projects}}
+	stored, _ := byEntry.frameVerdict(subject, msg)
+	switch {
+	case stored.action == framePass:
+		return frameGivesBack(), !sameProjects(entry.Projects, socket.entryAtOpen)
+	case !covered:
+		entries.ask(place)
+	case stored.action == frameDrop && !entries.sessions.Narrowing(entry):
+		return verdict, false
+	}
+	return frameGivesBack(), false
+}
+
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
 	marked, gapReason := bus.RelayGapOf(msg.Header)
@@ -493,7 +539,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		if marked {
 			socket.owePendingGap(gapReason)
 		}
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, marked:
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, verdict.action == frameGiveBack, marked:
 		answer = bus.RelayReplyNak
 	}
 	switch {
@@ -504,6 +550,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 	}
 	switch {
+	case verdict.action == frameGiveBack:
 	case verdict.action == frameHold:
 		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
 	case verdict.action != frameAnswerUnknown:
@@ -514,8 +561,10 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
 	withheld := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
-	withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
-	withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	if verdict.action != frameGiveBack {
+		withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+		withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	}
 	withheld.Header.Set(relayHeaderWithheld, "true")
 	if err := socket.sockets.client.Connection().PublishMsg(withheld); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -351,6 +352,26 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
 	return withheldOn(t, r.met, reason)
+}
+
+func (r *edgeRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_edge_github_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := r.withheld(t, reason)
+		return got, got == want
+	})
+}
+
+func (r *edgeRig) copyReachesEveryMessage(t *testing.T) {
+	t.Helper()
+	streamID, err := r.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	entries := r.relays.entries
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+	entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
 }
 
 func withheldOn(t *testing.T, met *metrics.Registry, reason string) int64 {

@@ -79,7 +79,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	if refusal != "" {
 		return msg, false, fmt.Errorf("resolved CI frame: %s", refusal)
 	}
-	switch m.edgeCheckedWithholds(run.sessionID, msg, checked).action {
+	switch m.withholds(run.sessionID, streamID, msg, checked).action {
 	case framePass:
 		return msg, true, nil
 	case frameDrop:

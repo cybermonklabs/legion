@@ -418,9 +418,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			marker := storeMarker(t, rig.relayRig, formsA)
 			requireOwnCopies(t, standIn, formsA, copies, seqs)
 			standIn.noneBefore(t, marker)
-			if withheld := rig.withheld(t, withheldProjectNotHeld); withheld != 1 {
-				t.Errorf("envoy_edge_github_withheld_total{reason=%q} = %d, want 1: A's copy of %s", withheldProjectNotHeld, withheld, formsPrivate)
-			}
+			rig.awaitWithheld(t, withheldProjectNotHeld, 1, "A's copy of "+formsPrivate)
 		})
 	})
 

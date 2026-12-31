@@ -242,6 +242,7 @@ type sessionRelays struct {
 	handOverEnd       context.CancelCauseFunc
 	handOverBegins    func(sessionID string, reason relayCancelReason)
 	repositories      *edgeRepositories
+	entries           *storedEntries
 	private           *privateProjects
 	privateWithheld   *metrics.Counter
 	repositoryGapsMu  sync.Mutex
@@ -914,6 +915,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	}
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
+	m.entries = &storedEntries{sessions: cfg.sessions, stream: delivery.consumers, clock: m.clk, logger: cfg.logger, ctx: m.ctx, runs: &m.runs}
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
@@ -2749,7 +2751,7 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
-		if verdict = m.edgeCheckedWithholds(sessionID, msg, checked); verdict.action != framePass {
+		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.action != framePass {
 			return verdict, roleFrameResult{}
 		}
 	}
@@ -2757,9 +2759,20 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.edgeCheckedWithholds(sessionID, msg, checked)
+		verdict = m.withholds(sessionID, streamID, msg, checked)
 	}
 	return verdict, roleFrameResult{}
+}
+
+func (m *sessionRelays) withholds(sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
+	place := storedMessagePlace{streamID: streamID, seq: msg.StreamSeq}
+	covered := m.repositories == nil || m.entries.cover(place)
+	verdict := m.edgeCheckedWithholds(sessionID, msg, checked)
+	if covered || checked.Refusal() != "" || verdict.action != frameDrop && verdict.action != frameAnswerUnknown {
+		return verdict
+	}
+	m.entries.ask(place)
+	return frameGivesBack()
 }
 
 func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
@@ -3228,7 +3241,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
 		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	if withheld && !countedWithheld && reply == bus.RelayReplyNak {
+		m.givenBackLocked(receipt)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
 	var completed session.ExpiryKey
 	switch {
 	case live:

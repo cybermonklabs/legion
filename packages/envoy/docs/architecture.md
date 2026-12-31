@@ -3735,6 +3735,24 @@ of no project of the session whose own per-session form the copy was first read 
 topic, as a frame with no role mark. So the role's next holder gets a copy that the former holder got
 on its own form.
 
+An edge listener ends a frame by this rule only where its copy of the session entries is new enough
+to judge it (`storedEntries`, `cmd/listener/stored_entries.go`); the package's `ARCHITECTURE.md` says
+why. It gives every other such frame back, and neither logs nor counts it as withheld. When it meets
+one, it reads the identity and the last sequence of `ENVOY_NOTIFICATIONS`, and then waits up to 1 s
+until its copy has caught up with the leader of `envoy_sessions`. It makes one such read at a time and
+at most one a second, for all its sessions together, and none while it withholds nothing. When a read
+fails or the copy does not catch up, it logs `edge listener could not read how far its copy of the
+session entries reaches` once, and once more when a read answers again. Until then it ends no frame
+that it would withhold, so such frames stay in their sessions' relay windows of 16.
+
+An edge listener's relay socket follows the same rule, with the session's entry beside the token that
+opened it (`relaySocket.byStoredEntry`). Where the entry permits a frame that the token does not, the
+socket answers `nak` and closes with 4401 `credential_expired`, and the client opens another socket at
+once with a fresh token. It closes only where the entry's projects have changed since it opened, or
+where the listener could not read the entry when it opened.
+Otherwise the fresh token would lack the project too, so the frame waits until the session's next
+registration has narrowed the entry.
+
 A session that replaces another of its own principal (below) gets the replaced session's unread
 messages, whether or not the replaced session's claim of the role still stands. The role claim
 reaper frees a dead holder's claim, so the claim of the session that replaces it often reads no

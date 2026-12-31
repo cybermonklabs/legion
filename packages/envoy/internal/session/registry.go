@@ -655,6 +655,16 @@ func (r *SessionRegistry) WaitForCompleteRead(ctx context.Context) error {
 	return r.watcher.WaitComplete(ctx)
 }
 
+// CaughtUp answers whether the registry's copy holds every write that the leader of its bucket had
+// stored when it answered this call. It waits for the copy, for bound at most. It answers false while the
+// registry's watch is read anew: that scan brings the newest entry of each session alone, so it can pass
+// the leader's sequence before it brings a session written again since, whose earlier entry the copy
+// still holds.
+func (r *SessionRegistry) CaughtUp(ctx context.Context, bound time.Duration) (bool, error) {
+	observed, err := r.watcher.Observe(ctx, bound)
+	return observed.CaughtUp, err
+}
+
 func (r *SessionRegistry) TTL() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
