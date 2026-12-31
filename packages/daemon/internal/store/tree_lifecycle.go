@@ -360,7 +360,7 @@ func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bo
 const rootWaitsForSlot = `r.status = 'todo' and r.handed_over and r.key = r.tree`
 
 const issueSandboxHome = `select coalesce((select case
-		when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
+		when i.status <> 'done' and exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
 		when exists (select 1 from issues r where r.key = i.tree and lower(r.project) = $1 and ` + rootWaitsForSlot + `) then i.tree
 		when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
 			case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
