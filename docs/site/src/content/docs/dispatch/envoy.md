@@ -296,8 +296,8 @@ An unread error returned while recording a CI observation makes the delivery ans
 and publishes no envelope, but its CI copy is stored.
 Other readable records of the commit still take the observation.
 This read error takes precedence over a record-bound refusal, regardless of their order.
-A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
-size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a
+storage-size refusal answers retryable `503`.
 A new record is not created while its pending attempts are listed but unread.
 Existing records still take updates without that creation-time read.
 The precheck and post-create application of pending attempts are separate.

@@ -17,8 +17,6 @@ func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, r
 	return item
 }
 
-const githubZeroSHA = "0000000000000000000000000000000000000000"
-
 func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitted {
 	switch event {
 	case "pull_request":
@@ -27,7 +25,7 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "review", "id"), Number: githubNumber(event, body), HeadSha: nestedString(body, "review", "commit_id")}
 	case "push":
 		after := stringValue(body["after"])
-		if after == githubZeroSHA {
+		if ZeroCommitID(after) {
 			after = ""
 		}
 		return EnvelopeGithubBodyOmitted{

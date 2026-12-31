@@ -522,6 +522,7 @@ go_test(
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
