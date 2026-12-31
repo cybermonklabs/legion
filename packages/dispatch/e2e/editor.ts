@@ -511,10 +511,11 @@ export interface DocumentSocketClose {
 
 export interface DocumentTransport {
   hold(): void;
-  holdServerFrames(): void;
+  holdServerFrames(select?: (frame: DocumentFrame) => boolean): void;
   release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
+  severAfter(select: (frame: DocumentFrame) => boolean): void;
   closes(): readonly DocumentSocketClose[];
   clientFrames(): readonly DocumentFrame[];
   serverFrames(): readonly DocumentFrame[];
@@ -557,7 +558,8 @@ export async function documentTransport(
   const live: Socket[] = [];
   const closes: DocumentSocketClose[] = [];
   let selectClientFrame: ((frame: DocumentFrame) => boolean) | undefined;
-  let holdingServerFrames = false;
+  let holdsServerFrame: ((frame: DocumentFrame) => boolean) | undefined;
+  let severAfterFrame: ((frame: DocumentFrame) => boolean) | undefined;
   let releasing = !holding;
   let nextSocket = 0;
   let nextFrame = 0;
@@ -571,12 +573,19 @@ export async function documentTransport(
     socket.server.send(frame.message);
     return true;
   };
-  const deliver = (socket: Socket, message: string | Buffer, acknowledgement: boolean) => {
-    if (acknowledgement && holdingServerFrames) {
+  const deliver = (socket: Socket, message: string | Buffer, frame: DocumentFrame) => {
+    if (holdsServerFrame?.(frame) === true) {
       heldServerFrames.push({ message, route: socket.route });
       return;
     }
     socket.route.send(message);
+  };
+  const severSocket = async (socket: Socket) => {
+    if (!socket.closed) {
+      closes.push({ by: "sever", code: 1012, reason: "transport blip", socket: socket.id });
+    }
+    socket.closed = true;
+    await socket.route.close({ code: 1012, reason: "transport blip" });
   };
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     const id = nextSocket++;
@@ -625,15 +634,21 @@ export async function documentTransport(
         });
       });
       server.onMessage((message) => {
+        if (socket.closed) return;
         const frame = documentFrame(message, "server", nextFrame++, id);
         serverFrames.push(frame);
         if (frame.type !== MessageType.SyncStatus) {
-          deliver(socket, message, false);
+          deliver(socket, message, frame);
+          if (severAfterFrame?.(frame) === true) {
+            severAfterFrame = undefined;
+            live.splice(live.indexOf(socket), 1);
+            void severSocket(socket);
+          }
           return;
         }
         const answered = socket.forwarded.shift();
         if (answered === undefined) {
-          deliver(socket, message, true);
+          deliver(socket, message, frame);
           return;
         }
         socket.answers.set(answered, message);
@@ -642,7 +657,7 @@ export async function documentTransport(
           if (answer === undefined) break;
           socket.answers.delete(first);
           socket.unanswered.shift();
-          deliver(socket, answer, true);
+          deliver(socket, answer, frame);
         }
       });
       for (const frame of socket.pending.splice(0)) send(socket, frame);
@@ -696,8 +711,8 @@ export async function documentTransport(
     hold: () => {
       releasing = false;
     },
-    holdServerFrames: () => {
-      holdingServerFrames = true;
+    holdServerFrames: (select = ({ type }) => type === MessageType.SyncStatus) => {
+      holdsServerFrame = select;
     },
     release: async () => {
       releasing = true;
@@ -708,19 +723,16 @@ export async function documentTransport(
       return held.length;
     },
     releaseServerFrames: async () => {
-      holdingServerFrames = false;
+      holdsServerFrame = undefined;
       for (const { message, route } of heldServerFrames.splice(0)) {
         route.send(message);
       }
     },
     sever: async () => {
-      for (const socket of live.splice(0)) {
-        if (!socket.closed) {
-          closes.push({ by: "sever", code: 1012, reason: "transport blip", socket: socket.id });
-        }
-        socket.closed = true;
-        await socket.route.close({ code: 1012, reason: "transport blip" });
-      }
+      for (const socket of live.splice(0)) await severSocket(socket);
+    },
+    severAfter: (select) => {
+      severAfterFrame = select;
     },
   };
 }
