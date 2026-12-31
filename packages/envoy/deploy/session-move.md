@@ -57,6 +57,10 @@ A name with other characters than those of an ordinary topic stands in quotes, a
 The new side starts after the place that the output names.
 `place: unknown` means that no server record gave the place: the new side starts at the oldest kept message, and messages may be missing.
 
+Where the hub names an end of the log before the session's place, the command waits about 2 minutes, with `--check` too, and says so.
+A server of the hub can answer with an old state of the log, and only later answers show whether the log lost messages.
+If it did lose them, the output says `place: unknown`.
+
 You can stop the command at any time, and run the same command again: it goes on from the record.
 Before it ends, a stopped run reads the record once more and says what stands there.
 A second run takes over from the first one, which then ends and names it.

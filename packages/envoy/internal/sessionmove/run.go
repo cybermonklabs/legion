@@ -126,6 +126,10 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 		against = append(against, refusalReason("program_too_old", native.SideNative))
 	}
 	old, err := r.OldSide.Look(ctx, r.Session)
+	for len(against) == 0 && errors.Is(old.PlaceErr, ErrOldEnd) && ctx.Err() == nil {
+		r.waits(ctx, "the old side", old.PlaceErr, retry)
+		old, err = r.OldSide.Look(ctx, r.Session)
+	}
 	if ctx.Err() != nil {
 		return *r.end(ctx, nil)
 	}
@@ -464,8 +468,8 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 		return r.refuse(ctx, why)
 	}
 	old, err := r.OldSide.Look(ctx, r.Session)
-	changing := errors.Is(old.PlaceErr, ErrChanging)
-	if changing {
+	stands := errors.Is(old.PlaceErr, ErrChanging) || errors.Is(old.PlaceErr, ErrOldEnd)
+	if stands {
 		old.PlaceErr = nil
 	}
 	switch err := cmp.Or(err, old.PlaceErr); {
@@ -482,7 +486,7 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 	r.revision = entry.Revision
 	if end := r.write(ctx, native.Transfer{
 		State: native.TransferClosed, SessionID: r.Session, TransferID: r.NewID(), To: native.SideLegacy,
-		OpenedAt: r.Clock.Now(), Log: old.Log, Kept: old.Place != nil || changing,
+		OpenedAt: r.Clock.Now(), Log: old.Log, Kept: old.Place != nil || stands,
 	}); end != nil {
 		return *end
 	}

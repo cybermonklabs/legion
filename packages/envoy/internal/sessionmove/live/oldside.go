@@ -22,17 +22,28 @@ const seenWithin = 69 * time.Hour
 
 const readsOfTheEnd = 3
 
-// OldSide is what the hub holds of a session's old path, each read at the leader.
-func (h *Hub) OldSide() sessionmove.OldSide { return oldSide{h} }
+const (
+	endStays        = 2 * time.Minute
+	hubsClocksApart = 5 * time.Second
+)
 
-type oldSide struct{ hub *Hub }
+// OldSide is what the hub holds of a session's old path, each read at the leader. One value serves
+// every look of a run: a later answer about the log's end is judged against the first one.
+func (h *Hub) OldSide() sessionmove.OldSide {
+	return oldSide{hub: h, end: &bus.OldEnd{Quiet: endStays}}
+}
+
+type oldSide struct {
+	hub *Hub
+	end *bus.OldEnd
+}
 
 func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldState, error) {
-	log, err := bus.ReadStreamSummary(ctx, o.hub.api(), bus.Stream)
+	log, err := bus.ReadStreamInfo(ctx, o.hub.api(), bus.Stream)
 	if err != nil {
 		return sessionmove.OldState{}, err
 	}
-	state := sessionmove.OldState{Log: log.ID, First: log.FirstSeq}
+	state := sessionmove.OldState{Log: log.ID, First: log.State.FirstSeq}
 	state.Topics, state.ListErr = o.topics(ctx, sessionID)
 	for _, topic := range state.Topics {
 		if _, is := bus.ControllerNoticeRole(topic); !is {
@@ -137,7 +148,7 @@ func (o oldSide) consumer(ctx context.Context, names []string) (*jetstream.Consu
 	return nil, nil
 }
 
-func (o oldSide) place(ctx context.Context, sessionID string, names []string, log bus.StreamSummary) (*sessionmove.Place, native.FloorUnknownReason, error) {
+func (o oldSide) place(ctx context.Context, sessionID string, names []string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
 	for reads := 1; ; reads++ {
 		info, err := o.consumer(ctx, names)
 		if err != nil {
@@ -150,7 +161,7 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 			AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 			OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending,
 		})}
-		if past, err := o.pastTheEnd(ctx, log, confirmed.Seq); err != nil || past {
+		if lost, err := o.lost(ctx, log, confirmed.Seq, handedOutBy(info)); err != nil || lost {
 			return nil, native.FloorUnknownStreamReplaced, err
 		}
 		if info.NumPending != 0 || info.NumAckPending != 0 {
@@ -161,7 +172,7 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 		case err != nil:
 			return nil, "", err
 		case !newer && o.seenLately(ctx, sessionID):
-			return &sessionmove.Place{Seq: log.LastSeq, Source: native.StartSourceLogEnd}, "", nil
+			return &sessionmove.Place{Seq: log.State.LastSeq, Source: native.StartSourceLogEnd}, "", nil
 		case !newer || reads == readsOfTheEnd:
 			return confirmed, "", nil
 		}
@@ -171,20 +182,51 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 	}
 }
 
-func (o oldSide) again(ctx context.Context, log bus.StreamSummary) (bus.StreamSummary, error) {
-	now, err := bus.ReadStreamSummary(ctx, o.hub.api(), bus.Stream)
+func (o oldSide) again(ctx context.Context, log bus.StreamInfo) (bus.StreamInfo, error) {
+	now, err := bus.ReadStreamInfo(ctx, o.hub.api(), bus.Stream)
 	if err == nil && now.ID != log.ID {
 		err = errors.New("the log was replaced while the place was read")
 	}
 	return now, err
 }
 
-func (o oldSide) pastTheEnd(ctx context.Context, log bus.StreamSummary, place uint64) (bool, error) {
-	if place <= log.LastSeq {
+func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64, by time.Time) (bool, error) {
+	if place == 0 {
 		return false, nil
 	}
-	now, err := o.again(ctx, log)
-	return err == nil && place > now.LastSeq, err
+	if place > log.State.LastSeq {
+		var err error
+		if log, err = o.again(ctx, log); err != nil {
+			return false, err
+		}
+	}
+	_, lost, err := o.end.StartAt(ctx, bus.StreamPlace{Start: place + 1, Handed: place}, log.Ends(), o.storedAt)
+	switch {
+	case errors.Is(err, bus.ErrOldStreamEnd):
+		return false, sessionmove.ErrOldEnd
+	case err != nil || lost || by.IsZero():
+		return lost, err
+	}
+	stored, err := o.storedAt(ctx, place)
+	return stored.After(by.Add(hubsClocksApart)), err
+}
+
+func (o oldSide) storedAt(ctx context.Context, seq uint64) (time.Time, error) {
+	read, err := bus.ReadExactValue(ctx, o.hub.api(), bus.Stream, seq)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return time.Time{}, nil
+	}
+	return read.Value.StoredAt, err
+}
+
+func handedOutBy(info *jetstream.ConsumerInfo) time.Time {
+	switch {
+	case info.Delivered.Last != nil:
+		return *info.Delivered.Last
+	case info.Delivered.Consumer == 0:
+		return info.Created
+	}
+	return time.Time{}
 }
 
 func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (bool, error) {
@@ -218,7 +260,7 @@ func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {
 	return err == nil && o.hub.clock.Now().Sub(time.UnixMilli(known.LastSeen)) < seenWithin
 }
 
-func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamSummary) (*sessionmove.Place, native.FloorUnknownReason, error) {
+func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
 	stored, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, bus.SessionResumeSubject(sessionID), writer)
 	if err != nil {
 		return nil, "", err
@@ -238,7 +280,7 @@ func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamSumma
 	case !note.Counts(log.ID, o.hub.clock.Now()):
 		return nil, native.FloorUnknownExpired, nil
 	}
-	if past, err := o.pastTheEnd(ctx, log, note.Floor); err != nil || past {
+	if lost, err := o.lost(ctx, log, note.Floor, stored.StoredAt); err != nil || lost {
 		return nil, native.FloorUnknownStreamReplaced, err
 	}
 	return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, "", nil

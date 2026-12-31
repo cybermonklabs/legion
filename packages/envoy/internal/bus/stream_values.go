@@ -34,11 +34,22 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 	return StreamSummary{ID: info.ID, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
 }
 
-// StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds.
+// StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds. Created is
+// when the store was made, and At when the server answered, by the server's clock.
 type StreamInfo struct {
-	ID     string
-	Config jetstream.StreamConfig
-	State  jetstream.StreamState
+	ID      string
+	Config  jetstream.StreamConfig
+	State   jetstream.StreamState
+	Created time.Time
+	At      time.Time
+}
+
+// Ends is the reading in the form that OldEnd judges.
+func (i StreamInfo) Ends() NotificationStreamState {
+	return NotificationStreamState{
+		FirstSeq: i.State.FirstSeq, LastSeq: i.State.LastSeq, FirstTime: i.State.FirstTime, LastTime: i.State.LastTime,
+		Epoch: StreamEpoch(i.Created), Now: i.At, MaxAge: i.Config.MaxAge, Replicas: i.Config.Replicas,
+	}
 }
 
 // ReadStreamInfo reads the stream's present state and settings from its leader. For a stream without an
@@ -48,11 +59,11 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 	if err != nil {
 		return StreamInfo{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
-	id := info.Config.Metadata[StreamIDMetadataKey]
-	if id == "" {
-		return StreamInfo{Config: info.Config, State: info.State}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
+	read := info.StreamInfo()
+	if read.ID == "" {
+		return read, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 	}
-	return StreamInfo{ID: id, Config: info.Config, State: info.State}, nil
+	return read, nil
 }
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
@@ -174,14 +185,14 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 			return nil, StreamInfo{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
 		if identified {
-			id := info.Config.Metadata[StreamIDMetadataKey]
-			if id == "" {
+			read := info.StreamInfo()
+			if read.ID == "" {
 				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 			}
-			if offset != 0 && (snapshot.ID != id || snapshot.State.LastSeq != info.State.LastSeq) {
+			if offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq) {
 				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")
 			}
-			snapshot = StreamInfo{ID: id, Config: info.Config, State: info.State}
+			snapshot = read
 		}
 		for subject := range info.State.Subjects {
 			subjects[subject] = struct{}{}
@@ -232,9 +243,15 @@ func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*
 }
 
 type leaderAnswer struct {
-	Total  int
-	State  jetstream.StreamState
-	Config jetstream.StreamConfig
+	Total   int
+	State   jetstream.StreamState
+	Config  jetstream.StreamConfig
+	Created time.Time
+	At      time.Time
+}
+
+func (a leaderAnswer) StreamInfo() StreamInfo {
+	return StreamInfo{ID: a.Config.Metadata[StreamIDMetadataKey], Config: a.Config, State: a.State, Created: a.Created, At: a.At}
 }
 
 var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
@@ -262,7 +279,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader
 	}
-	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
+	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config, Created: page.Created, At: page.At}, nil
 }
 
 func storedValue(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
