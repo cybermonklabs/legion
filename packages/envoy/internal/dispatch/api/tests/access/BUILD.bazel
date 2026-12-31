@@ -46,6 +46,7 @@ go_test(
         "hidden_target_repeats_test.go",
         "iap_socket_test.go",
         "identity_cache_test.go",
+        "kept_refusals_sight_test.go",
         "lists_of_hidden_projects_test.go",
         "main_test.go",
         "me_inbox_test.go",
