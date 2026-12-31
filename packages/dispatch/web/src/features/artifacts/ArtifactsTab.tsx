@@ -21,6 +21,7 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
@@ -55,6 +56,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  DocumentForm,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -391,6 +393,7 @@ function PagedReferenceDisclosure({
     ...issueReferencesPageQuery(issueKey, direction),
     enabled: open,
   });
+  const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
@@ -423,14 +426,12 @@ function PagedReferenceDisclosure({
             <QueryError
               error={page.error}
               message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() =>
-                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
-              }
+              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
               retrying={page.isFetching}
             />
           ) : page.hasNextPage ? (
             <Button
-              onClick={() => void page.fetchNextPage()}
+              onClick={morePress.onClick}
               pending={page.isFetching}
               type="button"
               variant="ghost"
@@ -468,7 +469,7 @@ function ArtifactRow({
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
             alt={`${artifact.name} version ${latestVersion.number}`}
-            className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+            className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
             src={artifactVersionUrl(artifact.id, latestVersion.number)}
           />
@@ -574,7 +575,6 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
-    opener,
     owner: { issue: issueKey ?? "" },
     refusal,
   });
@@ -620,7 +620,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         }}
       />
       {}
-      {newDocument.form}
+      <DocumentForm {...newDocument.form} opener={opener} />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>
@@ -632,7 +632,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         <QueryError
           error={references.error}
           message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => void references.refetch()}
+          onRetry={() => references.refetch()}
           retrying={references.isFetching}
         />
       ) : references.data === undefined ? null : (
@@ -641,7 +641,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       {artifacts.isError ? (
         <QueryError
           message={ARTIFACTS_NOT_LOADED}
-          onRetry={() => void artifacts.refetch()}
+          onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}
         />
       ) : null}

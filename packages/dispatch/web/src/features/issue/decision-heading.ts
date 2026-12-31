@@ -30,6 +30,7 @@ export function useDecisionHeadingWords(
   source: TextSource | undefined
 ): {
   content: RenderedPlainHeadline;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
   reads: ReactNode;
   taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;

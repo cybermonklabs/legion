@@ -26,6 +26,7 @@ import {
   createMessage,
   createProject,
   disconnectLiveSockets,
+  getAgentStates,
   getMessage,
   listAgentMessages,
   publishAgentStreamFrame,
@@ -1092,6 +1093,14 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
   }
 });
 
+async function expectRepliesRead(): Promise<void> {
+  await expect
+    .poll(async () => (await getAgentStates())[planner.session_id]?.unread_replies, {
+      message: "the planner's replies that the server still counts as unread",
+    })
+    .toBe(0);
+}
+
 test("a session's replies to a direct message are unread until the live view shows them", async ({
   browser,
 }) => {
@@ -1116,10 +1125,9 @@ test("a session's replies to a direct message are unread until the live view sho
     await expect(replies).toHaveCount(2);
     await expect(replies.first()).toContainText("Switching to it now.");
     await expect(replies.last()).toContainText("Done: it is at /dash.");
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expectRepliesRead();
     await page.reload();
     await expect(page.getByTestId("agent-dispatch-reply")).toHaveCount(2);
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -1163,7 +1171,7 @@ test("the live view shows an unread reply from outside the fifty most active con
     await navigateInApp(page, `/agents/${planner.session_id}/live`);
     await expect(page.getByTestId("agent-thread")).toContainText("Did the migration land?");
     await expect(page.getByText("No - it rolled back, here is why.")).toBeVisible();
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expectRepliesRead();
   } finally {
     await context.close();
   }

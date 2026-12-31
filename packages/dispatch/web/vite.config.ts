@@ -208,6 +208,12 @@ export default defineConfig({
       "DateMentionPicker",
       "importDateMentionPicker"
     ),
+    nativeImport(
+      "./src/features/shell/dialog-parts-loader.ts",
+      "./src/features/shell/dialog-parts.ts",
+      "dialog-parts",
+      "importDialogParts"
+    ),
   ],
   worker: {
     format: "es",

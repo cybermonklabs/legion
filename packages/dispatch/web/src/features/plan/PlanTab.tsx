@@ -160,6 +160,7 @@ function RunDisclosure({
   }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
     <details
+      // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
       open={expanded}
       onToggle={({ currentTarget }) => {
@@ -179,14 +180,14 @@ function RunDisclosure({
 }
 
 function Task({
+  children,
   recordedNeeds,
   task,
-  runs,
   targets,
 }: {
+  children: ReactNode;
   recordedNeeds: boolean;
   task: PlanTask;
-  runs: ReactNode;
   targets: ReadonlyMap<string, ReferenceTarget>;
 }): ReactNode {
   return (
@@ -211,7 +212,7 @@ function Task({
         />
       ) : null}
       <BlockReferences reference={task.reference} />
-      {runs}
+      {children}
     </li>
   );
 }
@@ -389,25 +390,24 @@ function Tasks({
             <Task
               key={task.id}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
-              runs={
-                <RunDisclosure
-                  addressPosition={cardAddressed ? addressPosition : undefined}
-                  addressReplaced={otherTarget === task.id}
-                  label="Steps and runs"
-                  onOpen={receiveRuns}
-                  placement={placement(cardAddressed)}
-                >
-                  {disclosureNotice}
-                  {query.data === undefined ? null : (
-                    <TaskSection
-                      task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
-                    />
-                  )}
-                </RunDisclosure>
-              }
               task={task}
               targets={targets}
-            />
+            >
+              <RunDisclosure
+                addressPosition={cardAddressed ? addressPosition : undefined}
+                addressReplaced={otherTarget === task.id}
+                label="Steps and runs"
+                onOpen={receiveRuns}
+                placement={placement(cardAddressed)}
+              >
+                {disclosureNotice}
+                {query.data === undefined ? null : (
+                  <TaskSection
+                    task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
+                  />
+                )}
+              </RunDisclosure>
+            </Task>
           );
         })}
       </ul>
@@ -450,15 +450,12 @@ export function PlanTab({
       <div data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
-          action={
-            <>
-              <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
-              <ReplacingUploadNote />
-            </>
-          }
           label="Plan empty state"
           message={`${issueKey} has no plan document. Make one with:`}
-        />
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
         <Tasks
           active={active}
           addressed={addressed}
