@@ -3,6 +3,7 @@ package roleservice
 import (
 	"context"
 	"errors"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -96,7 +97,7 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 	if !utf8.Valid(body) {
 		return visible.Verdict{Answer: visible.Withheld, Err: errors.New("its text is no UTF-8")}
 	}
-	if r.by.SeesAll {
+	if r.by.SeesAll && !r.by.Ceiling.Known {
 		text, err := frameprojects.WithoutListenerFields(body)
 		return visible.Verdict{Answer: visible.Whole, Data: text, Err: err}
 	}
@@ -107,14 +108,37 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 	copied := visible.CopyOf(frame, frame.Subject())
 	copied.ProjectsKnown = true
 	by := visible.Reader{Session: r.by.Session, Projects: r.by.Projects, RightsKnown: true, ScopeOpensMail: true, Member: visible.FullMember}
-	if r.by.Limited {
+	if r.by.Limited || r.by.Ceiling.Known {
 		by.Member = visible.LimitedMember
 	}
-	verdict := visible.Judge(by, visible.PrivateList{}, copied)
-	if verdict.Answer == visible.NotNow || verdict.Answer != visible.Whole && !r.by.Limited {
-		verdict = visible.Judge(by, r.private(ctx), copied)
+	if r.by.Ceiling.Known {
+		by.Projects = r.behindListener(visible.PrivateList{})
 	}
-	return verdict
+	verdict := visible.Judge(by, visible.PrivateList{}, copied)
+	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && (r.by.Limited || r.by.SeesAll) {
+		return verdict
+	}
+	list := r.private(ctx)
+	if r.by.Ceiling.Known {
+		if list.State != visible.ListWhole {
+			return visible.Verdict{Answer: visible.NotNow}
+		}
+		by.Projects = r.behindListener(list)
+	}
+	return visible.Judge(by, list, copied)
+}
+
+func (r *reader) behindListener(list visible.PrivateList) []string {
+	public := func(project string) rolelease.Answer {
+		switch {
+		case list.State != visible.ListWhole:
+			return rolelease.Unknown
+		case slices.Contains(list.Projects, project):
+			return rolelease.No
+		}
+		return rolelease.Yes
+	}
+	return slices.DeleteFunc(slices.Clone(r.by.Ceiling.Projects), func(project string) bool { return r.by.Sees(project, public) != rolelease.Yes })
 }
 
 func (r *reader) private(ctx context.Context) visible.PrivateList {

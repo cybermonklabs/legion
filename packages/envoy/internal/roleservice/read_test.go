@@ -238,6 +238,83 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 	}
 }
 
+func TestAReaderBehindAListenerOfSomeProjectsReadsNothingOfAnother(t *testing.T) {
+	for _, row := range []struct{ what, kind, payload, elsewhere string }{
+		{"an issue of another project", "issue.updated", `{"blocked_by":["CORE-7","ACME-1"]}`, "CORE-7"},
+		{"a quote that names no project", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`, "said elsewhere"},
+		{"references that the list left out", "issue.updated",
+			`{"title":"one","references_changed":[{"kind":"issue","id":"ACME-2"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"]}`, "truncated"},
+		{"results that do not say where they were recorded", "check.state_changed", `{"check":"b1","state":"passing","results":["r1"],"roles":["tester"]}`, "r1"},
+		{"results of another project", "check.state_changed",
+			`{"check":"b1","state":"passing","results":["r1"],"roles":["tester"],"result_sources":[{"project":"CORE","role":"tester"}]}`, "r1"},
+		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, sessionB},
+	} {
+		for who, sees := range map[string]func(*rolelease.Caller){
+			"names its project":            func(by *rolelease.Caller) { by.Projects = []string{"ACME"} },
+			"names the other project too":  func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} },
+			"sees every project by itself": func(by *rolelease.Caller) { by.SeesAll = true },
+		} {
+			t.Run(row.what+", for a caller who "+who, func(t *testing.T) {
+				s, itself := plainScene(t), agent(sessionA)
+				sees(&itself)
+				s.holds(itself)
+				s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", row.kind, row.payload))
+				s.send(sender, "m-2", nil)
+				behind := itself
+				behind.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME"}}
+				for by, reads := range map[*rolelease.Caller]bool{&itself: true, &behind: false} {
+					if s.read(*by); len(s.copies) != 2 {
+						t.Fatalf("the holder reads %+v, want both copies", s.copies)
+					}
+					if got := strings.Contains(s.copies[0].Body, row.elsewhere); got != reads {
+						t.Errorf("behind a listener of some projects: %t, reads %q: %t: %s", by.Ceiling.Known, row.elsewhere, got, s.copies[0].Body)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAReaderBehindAListenerSeesWhatItSeesOfTheListenersProjects(t *testing.T) {
+	const decided, elsewhere = `{"blocked_by":["CORE-7","ACME-1"]}`, `{"blocked_by":["OTHER-7","ACME-1"]}`
+	for _, row := range []struct {
+		what          string
+		core          rolelease.Answer
+		change        func(*rolelease.Caller)
+		core7, copies int
+	}{
+		{"a public project", rolelease.Yes, func(*rolelease.Caller) {}, 1, 3},
+		{"a private project", rolelease.No, func(*rolelease.Caller) {}, 0, 3},
+		{"a private project that its token names", rolelease.No, func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} }, 1, 3},
+		{"a private project, and it sees every project", rolelease.No, func(by *rolelease.Caller) { by.SeesAll = true }, 1, 3},
+		{"a public project, and it is limited", rolelease.Yes, func(by *rolelease.Caller) { by.Limited = true }, 0, 3},
+		{"a project that nobody can judge", rolelease.Unknown, func(*rolelease.Caller) {}, 0, 1},
+		{"a project that nobody can judge, and it is limited", rolelease.Unknown, func(by *rolelease.Caller) { by.Limited = true }, 0, 3},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, by := plainScene(t), agent(sessionA)
+			by.Projects = []string{"ACME"}
+			row.change(&by)
+			s.holds(by)
+			s.world.Private("CORE", row.core)
+			s.send(sender, "m-1", nil)
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", decided))
+			s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "issue.updated", elsewhere))
+			by.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME", "CORE"}}
+			if s.read(by); len(s.copies) != row.copies {
+				t.Fatalf("the holder reads %+v, want %d", s.copies, row.copies)
+			}
+			var read strings.Builder
+			for _, c := range s.copies {
+				read.WriteString(c.Body)
+			}
+			if got := strings.Count(read.String(), "CORE-7"); got != row.core7 || strings.Contains(read.String(), "OTHER-7") {
+				t.Errorf("the holder reads %s, want CORE-7 %d times and OTHER-7 never", read.String(), row.core7)
+			}
+		})
+	}
+}
+
 func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 	s := plainScene(t)
 	a := agent(sessionA)
