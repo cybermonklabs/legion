@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -108,6 +109,61 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 		}
 		t.Logf("with no experiment declared, the comparison failed: %v", err)
 	})
+}
+
+func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		variant, group, source string
+		told                   bool
+	}{
+		{variant: "b", group: string(config.PlanGroupDefault), source: record.PlanSourceDefault, told: true},
+		{variant: "a", group: string(config.PlanGroupOwner), source: record.PlanSourceOwner},
+	} {
+		t.Run(arm.group, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 2)
+			r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{planningExperiment(config.ExperimentOn, arm.variant)}}
+			r.experimentSource = seeded(11)
+			r.boot()
+			parent := r.create(asSession, experimentTitles[0], map[string]any{"labels": []string{"legion"}})
+			grant := r.admit(parent.Key)
+			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
+			r.approve(parent.PrimaryArtifactID)
+			settled(t, r.d, "the approval of "+parent.Key+"'s gate before its child starts", func(s api.State) bool {
+				gate := s.Issues[parent.Key].DesignGate
+				return gate != nil && gate.ApprovedVersion != nil
+			})
+			child := r.create(asPerson, experimentTitles[1], map[string]any{"labels": []string{"legion"}, "parent": parent.Key})
+			r.setStatus(child.Key, "backlog")
+			document := r.uploadDocument(child.Key, "plan.md", ownersPlan(child.Key))
+			if given := r.givePlan(child.Key, document, grant); given.status != http.StatusOK {
+				t.Fatalf("register_plan of %s's plan before it starts = %d %+v, want 200", child.Key, given.status, given.failure)
+			}
+			r.setStatus(child.Key, "todo")
+			settled(t, r.d, "the start of "+child.Key+" in a slot of "+parent.Key+"'s tree", func(s api.State) bool {
+				started, ok := s.Issues[child.Key]
+				return ok && started.Tree == parent.Key && started.Slot != nil
+			})
+			drawn := drawnIssue{key: child.Key}
+			r.readGroup(&drawn)
+			if !drawn.drawn || drawn.variant != arm.variant || drawn.plan != arm.group {
+				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm %s, whose plan is %s", child.Key, drawn, arm.variant, arm.group)
+			}
+			var selected dispatch.WorkflowSnapshot
+			if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+				dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+child.Key+"/workflow", nil, &selected)
+				return selected.Plan != nil && selected.Plan.Source == arm.source && selected.Plan.Group == arm.group
+			}) {
+				t.Fatalf("%s, drawn into %s with its owner's plan given before it started, runs the plan %+v; want a plan of the source %s and the group %s",
+					child.Key, arm.group, selected.Plan, arm.source, arm.group)
+			}
+			told := writtenNotices(t, r.pool, child.Key, "plan-not-taken")
+			if got := len(told) == 1 && told[0].Role == claim.RoleArchitect; got != arm.told {
+				t.Fatalf("the plan-not-taken notices of %s = %+v; want one to the architect: %v", child.Key, told, arm.told)
+			}
+		})
+	}
 }
 
 func seeded(seed uint64) func(uint64) (uint64, error) {
