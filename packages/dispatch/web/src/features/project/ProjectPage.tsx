@@ -18,6 +18,7 @@ import {
   pressOfWrite,
   type WritePress,
 } from "../../components/focus-place";
+import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -31,6 +32,7 @@ import {
 import {
   borderDefault,
   dangerText,
+  pressClearance,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -45,6 +47,7 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -177,6 +180,8 @@ function ProjectPageContent({
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
+  const sourcesFailed = standsFailed(sources) || sources.isError;
+  const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -213,7 +218,7 @@ function ProjectPageContent({
   const sourceError = (
     <QueryError
       message="Could not load this project's architecture sources."
-      onRetry={() => void sources.refetch()}
+      onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
     />
   );
@@ -233,11 +238,11 @@ function ProjectPageContent({
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
+    if (sourcesFailed) {
+      return sourceError;
+    }
     if (sources.isPending) {
       return null;
-    }
-    if (sources.isError) {
-      return sourceError;
     }
     if (hasSource) {
       return (
@@ -252,11 +257,11 @@ function ProjectPageContent({
     );
   }
   if (route.kind === "architecture") {
+    if (sourcesFailed) {
+      return sourceError;
+    }
     if (sources.isPending) {
       return null;
-    }
-    if (sources.isError) {
-      return sourceError;
     }
     if (!hasSource) {
       return <NotFoundPage />;
@@ -300,21 +305,21 @@ function ProjectPageContent({
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {}
-          {sources.isPending ? (
-            <span className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Checking for an architecture…
-            </span>
-          ) : sources.isError && sources.data === undefined ? (
+          {sources.data !== undefined ? null : sourcesFailed ? (
             <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
+              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
               role="alert"
             >
               Could not check for an architecture.
-              <Button onClick={() => void sources.refetch()} variant="link">
+              <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
                 Retry
               </Button>
             </span>
-          ) : null}
+          ) : (
+            <span className={`text-xs ${textMutedOnCanvas}`} role="status">
+              Checking for an architecture…
+            </span>
+          )}
         </div>
         {activeTab === "issues" ? (
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">

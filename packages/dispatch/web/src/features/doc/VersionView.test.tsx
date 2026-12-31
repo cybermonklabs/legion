@@ -407,6 +407,30 @@ test("VersionView draws the marks its baseline computes over the version it rend
   }
 });
 
+test("VersionView shows its text only once the marks its baseline computes are drawn", async () => {
+  const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const steps: string[] = [];
+  const { view } = renderVersionView({
+    changeBaseline: baselineOf("# Plan\n\nThe plan ships behind a flag today.\n"),
+    createEditor: (inner) => async (root, options) => {
+      const handle: EditorHandle = await inner(root, options);
+      (handle.view.state as unknown as { doc: ProseMirrorNode }).doc = renderedDocument(markdown);
+      handle.setChangeDecorations = () => steps.push("marks");
+      handle.reveal = () => steps.push("text");
+      return handle;
+    },
+    highlight: undefined,
+    markdown,
+  });
+
+  try {
+    await waitFor(() => expect(steps).toHaveLength(2));
+    expect(steps).toEqual(["marks", "text"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("VersionView draws nothing when it is given no baseline", async () => {
   jest.useFakeTimers();
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
