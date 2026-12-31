@@ -11,16 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
-// LeaveOutUnseenReplies takes the unread replies of each session whose conversation the request's
-// viewer does not read out of a person's agent states. For the person at their own sign-in, their own
-// marks on the session stay, and a session with no mark of theirs goes. For any other caller, an agent
-// of theirs among them, the session goes with its marks.
-func (s *Server) LeaveOutUnseenReplies(ctx context.Context, states UserAgentStates) (UserAgentStates, error) {
+// LeaveOutUnseenAgents takes each session whose conversation the request's viewer does not read out of a
+// person's agent states, with its marks. The person at their own sign-in keeps their marks on each
+// session, and its unread replies hold none that they may not read (UnreadDirectRepliesCTE).
+func (s *Server) LeaveOutUnseenAgents(ctx context.Context, states UserAgentStates) (UserAgentStates, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if access.SeesEveryRow(viewer) || len(states) == 0 {
+	if access.SeesEveryRow(viewer) || CallerAtOwnSignIn(ctx) || len(states) == 0 {
 		return states, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
@@ -34,15 +33,8 @@ func (s *Server) LeaveOutUnseenReplies(ctx context.Context, states UserAgentStat
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions the viewer does not read: %w", err)
 	}
-	own := CallerAtOwnSignIn(ctx)
 	for _, session := range unseen {
-		state := states[session]
-		state.UnreadReplies = 0
-		if !own || state == (UserAgentState{}) {
-			delete(states, session)
-			continue
-		}
-		states[session] = state
+		delete(states, session)
 	}
 	return states, nil
 }
