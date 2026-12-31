@@ -197,9 +197,6 @@ func (s *Server) CommentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		payload.ClearedBlockID = refreshed.ClearedBlockID
 		orphanedBefore := refreshed.OrphanedBefore
 		payload.OrphanedBefore = &orphanedBefore
-		return model.Event{
-			IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
-			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
-		}, nil
+		return model.CommentAnchorRefreshed.New(OwnerOf(row.IssueKey, row.ArtifactID).Event("", actor, nil), actor, payload), nil
 	}, nil
 }

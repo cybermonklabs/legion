@@ -159,9 +159,12 @@ func (s *Service) SetAskBlockText(
 	if stored == nil {
 		return AskBlockText{}, fmt.Errorf("ask block %q was never read", blockID)
 	}
-	if edit.QuestionMarkdown && edit.Question != nil && errors.Is(err, websocket.ErrNoChanges) {
+	if errors.Is(err, websocket.ErrNoChanges) {
 		ledger := ledgerFrom(ctx)
 		write := ledger.liveWriteFor(artifactID)
+		if write == nil {
+			return AskBlockText{}, fmt.Errorf("unchanged ask block %q has no live document write", blockID)
+		}
 		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
 			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
 		}

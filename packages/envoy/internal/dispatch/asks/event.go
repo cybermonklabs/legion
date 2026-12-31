@@ -18,8 +18,6 @@ var (
 	errEventAppendedTwice = errors.New("asks: the event of a changed ask was appended twice")
 )
 
-const anchorRefreshed = "ask.anchor_refreshed"
-
 // Event is the event of one write to an ask. The write queues its rows, and its caller appends
 // the event at the place that the event has among the caller's own. A transaction that leaves
 // one out does not commit.
@@ -72,7 +70,7 @@ func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(
 
 func (e *Event) takeLastAnchor() {
 	kept, found := e.unsent.known[e.askID]
-	if !found || e.Event.Type == anchorRefreshed {
+	if !found || e.Event.Type == model.AskAnchorRefreshed.Type() {
 		return
 	}
 	anchor := kept.ask.Anchor
@@ -122,12 +120,13 @@ func (e *Event) appendNamingOpening(b *store.WriteBatch, broker *events.Broker, 
 	return nil
 }
 
-func (u *Unsent) handOut(ask Ask, eventType string, who model.Actor, payload any, event Event) *Event {
+func handOut[T any](u *Unsent, ask Ask, kind model.EventPayload[T], who model.Actor, payload T, event Event) *Event {
 	event.unsent, event.askID = u, ask.ID
-	event.Event = model.Event{IssueKey: ask.IssueKey, Type: eventType, Actor: who, Payload: payload}
+	owner := model.Event{IssueKey: ask.IssueKey}
 	if ask.IssueKey == nil {
-		event.Event.ArtifactID = ask.ArtifactID
+		owner.ArtifactID = ask.ArtifactID
 	}
+	event.Event = kind.New(owner, who, payload)
 	u.events = append(u.events, &event)
 	return &event
 }

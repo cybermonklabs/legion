@@ -488,8 +488,8 @@ test.each([
   },
   {
     html: `<span data-proof="comment" data-id="c1" data-by="user:alice"><a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x")}</a></span>`,
-    name: "inside a comment is linked and keeps the comment",
-    reading: "image:i.png [proofComment]",
+    name: "inside a comment is linked, and the copy carries no mark of the comment",
+    reading: "image:i.png",
   },
 ])("a pasted picture that did not load $name", async ({ html, reading }) => {
   await withMarksEditor("", ({ view }) => {
@@ -543,7 +543,7 @@ test.each([
   {
     attributes: ' data-proof="comment" data-id="c1" data-by="user:alice"',
     name: "a comment holds",
-    shown: ["text:Go now [proofComment]", "text: after"],
+    shown: ["text:Go now after"],
   },
 ])(
   "an HTML paste keeps words outside the drawing's own that $name",

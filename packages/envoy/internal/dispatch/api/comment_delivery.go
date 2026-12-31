@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -137,7 +137,7 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
-		slog.Error("dispatch: filter session delivery audience", "error", err)
+		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
@@ -308,7 +308,9 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 		return keptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		return keptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return keptRoleReplier{}, nil
@@ -418,8 +420,8 @@ func (s *server) claimCommentDeliveryAttempt(
 func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
-	return core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		"comment.delivery",
+	return model.CommentDeliveryEvent.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil),
 		actor,
 		model.CommentDeliveryEventPayload{
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
@@ -527,22 +529,24 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 	}
 }
 
-func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
+func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, error) {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
 		created.Payload = payload
-	case map[string]any:
-		copied := maps.Clone(payload)
-		copied["body"], copied["edited_at"] = body, stored.EditedAt
-		delete(copied, "body_truncated")
-		if truncated {
-			copied["body_truncated"] = true
+	default:
+		members := model.StoredPayloadMembers(payload)
+		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
+			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
 		}
-		created.Payload = copied
+		delete(members, "body_truncated")
+		if truncated {
+			members["body_truncated"] = json.RawMessage("true")
+		}
+		created.Payload = members
 	}
-	return created
+	return created, nil
 }
 
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
@@ -562,9 +566,11 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	if err := json.Unmarshal(actor, &event.Actor); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event actor: %w", err)
 	}
-	if err := json.Unmarshal(payload, &event.Payload); err != nil {
+	sorted, err := model.SortedMembers(payload)
+	if err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
 	}
+	event.Payload = sorted
 	return event, nil
 }
 
@@ -604,7 +610,7 @@ func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 		return model.Event{}, err
 	}
 	payload.AskSessions = sessions
-	event := owner.Event("comment.created", comment.Author, payload)
+	event := model.CommentCreated.New(owner.Event("", comment.Author, nil), comment.Author, payload)
 	event.CreatedAt = comment.CreatedAt
 	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
 		return model.Event{}, err
@@ -1065,12 +1071,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1157,8 +1168,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event(
-		"comment.answered", actor, payload,
+	event, err := s.AppendEvent(r.Context(), tx, model.CommentAnswered.New(
+		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

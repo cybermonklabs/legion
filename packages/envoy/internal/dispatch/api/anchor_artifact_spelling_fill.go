@@ -15,10 +15,9 @@ const anchorArtifactSpellingFillLease = "anchor-artifact-spelling-fill"
 const anchorArtifactSpellingFillRetry = 5 * time.Minute
 
 func RunAnchorArtifactSpellingFill(ctx context.Context, documents *docs.Service, leases duty.Leases, retry time.Duration) {
-	runLeasedFill(ctx, clock.Real(), leases, anchorArtifactSpellingFillLease, fillLoop{
+	runLeasedFill(ctx, clock.Real(), leases, anchorArtifactSpellingFillLease, cmp.Or(retry, anchorArtifactSpellingFillRetry), fillLoop{
 		fill:           documents.FillAnchorArtifactSpellings,
 		done:           documents.AnchorArtifactSpellingFillDone,
-		retry:          cmp.Or(retry, anchorArtifactSpellingFillRetry),
 		gone:           docs.ErrAnchorArtifactSpellingFillGone,
 		table:          "anchor_artifact_spelling_fill",
 		failedLine:     "dispatch: the anchor artifact spelling fill failed",

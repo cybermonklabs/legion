@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -103,6 +106,15 @@ func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
 	}
 	f.freeLock(t)
 	return pid
+}
+
+func (f *commitFailure) endTheWaitingCommitsSession(t *testing.T) {
+	t.Helper()
+	var ended bool
+	if err := f.database.Pool.QueryRow(context.Background(),
+		`select pg_terminate_backend($1)`, f.awaitWaitingCommit(t)).Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the session whose commit waits: %t, %v", ended, err)
+	}
 }
 
 func (f *commitFailure) disarm(t *testing.T) {
@@ -667,6 +679,109 @@ func TestASettlementWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		})
 	}
 
+	t.Run("a version queued behind a lost commit answer carrying browser typing", func(t *testing.T) {
+		for _, lostAnswer := range []struct {
+			name   string
+			answer error
+		}{
+			{name: "canceled", answer: context.Canceled},
+			{name: "connection lost", answer: errors.New("unexpected EOF")},
+		} {
+			t.Run(lostAnswer.name, func(t *testing.T) {
+				database := storetest.Open(t)
+				artifactID := createDocument(t, database, "First.")
+				appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+				defer appends.let()
+				service := newShutdownTestService(t, database, appends)
+				seedServiceText(t, service, artifactID, "First.\n")
+				settleCurrentGeneration(t, service, artifactID)
+				waitForLandedAppends(t, service, artifactID)
+				server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+				testcleanup.Add(t, server.Close)
+				browser := connectWriter(t, server.URL, artifactID, "bob")
+				if err := browser.AwaitText(t, peerMarkdown, "First.\n"); err != nil {
+					t.Fatal(err)
+				}
+				roomFailed := watchRoomFailed(t, service, artifactID)
+				cursor := residentCursor(t, service, artifactID)
+				head := storedHead(t, database, artifactID)
+				namedVersions := func() (count int) {
+					t.Helper()
+					if err := database.Pool.QueryRow(context.Background(),
+						`select count(*) from artifact_versions where artifact_id = $1 and named`, artifactID).Scan(&count); err != nil {
+						t.Fatalf("count the document's named versions: %v", err)
+					}
+					return count
+				}
+				named := namedVersions()
+				appends.armed.Store(true)
+				editAsBrowser(t, service, artifactID, browser, "First.\n\nBrowser words.\n")
+				testwait.Receive(t, "the browser's append to wait before persistence", appends.entered)
+				ctx := context.Background()
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the first version: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				atCommit, send := make(chan struct{}), make(chan struct{})
+				releaseCommit := sync.OnceFunc(func() { close(send) })
+				lost := lostCommitAnswerTx{Tx: tx, answer: lostAnswer.answer, atCommit: atCommit, send: send}
+				joined, ledger := service.Join(ctx, lost)
+				defer ledger.Discard()
+				if _, err := service.NamedVersion(joined, artifactID, "carries the typing", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+					t.Fatalf("write the first version: %v", err)
+				}
+				if ledger.live[artifactID] != nil {
+					t.Fatal("the first version holds a live write, so its reservation holds the second one back")
+				}
+				first := make(chan error, 1)
+				committed := make(chan struct{})
+				go func() {
+					defer close(committed)
+					first <- ledger.Commit(ctx)
+				}()
+				defer func() {
+					releaseCommit()
+					testwait.Receive(t, "the held version's commit to finish before cleanup", committed)
+				}()
+				testwait.Receive(t, "the first version to reach its COMMIT", atCommit)
+				queued := make(chan error, 1)
+				go func() {
+					queued <- joinedWrite(service, func(ctx context.Context) error {
+						_, err := service.NamedVersion(ctx, artifactID, "behind the lost answer", model.Actor{Kind: "session", ID: "versioner"})
+						return err
+					})
+				}()
+				waitForLockWait(t, ctx, database, "%owner_lock%", queued)
+				releaseCommit()
+				if err := testwait.Receive(t, "the first version to answer", first); !errors.Is(err, lostAnswer.answer) {
+					t.Fatalf("the first version answered %v, want its lost answer", err)
+				}
+				err = testwait.Receive(t, "the queued version to answer", queued)
+				if !roomFailed() {
+					t.Error("the room is not failed after a sent COMMIT whose answer was lost")
+				}
+				if !errors.Is(err, ErrServiceUnavailable) {
+					t.Errorf("the version queued behind the lost answer answered %v, want the failed room's refusal", err)
+				}
+				if stored := namedVersions(); stored != named+1 {
+					t.Errorf("%d named versions are stored, want %d: only the first version's COMMIT reached the store", stored, named+1)
+				}
+				if stored := storedHead(t, database, artifactID); stored != head+1 {
+					t.Errorf("the stored head is %d, want %d: the typing once", stored, head+1)
+				}
+				if waiting := inFlightVersions(cursor); len(waiting) != 0 {
+					t.Errorf("the failed room still holds %v in flight", waiting)
+				}
+				appends.let()
+				testwait.Receive(t, "the failed room to close the browser's socket", browser.Ended)
+				if got, err := service.Text(ctx, artifactID); err != nil || got != "First.\n\nBrowser words.\n" {
+					t.Errorf("the reloaded document reads %q (%v), want the committed typing once", got, err)
+				}
+			})
+		}
+	})
+
 	t.Run("a block-id backfill queued behind a settlement whose own commit fails", func(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
@@ -967,7 +1082,7 @@ func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
 		requireNoFailedVersionHeld(t, cursor, failedAt)
 	})
 
-	t.Run("a live write whose commit fails", func(t *testing.T) {
+	t.Run("a live write whose session ends at its commit", func(t *testing.T) {
 		pair := newProcessPair(t)
 		pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "B's first paragraph.\n")
 		service, artifactID := pair.taskA, pair.artifactID
@@ -983,9 +1098,9 @@ func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
 			}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
 			written <- err
 		}()
-		failure.failTheWaitingCommit(t)
+		failure.endTheWaitingCommitsSession(t)
 		if err := testwait.Receive(t, "the live write to answer", written); err == nil {
-			t.Fatal("the live write whose commit failed answered no error")
+			t.Fatal("the live write whose session ended answered no error")
 		}
 		failure.disarm(t)
 		testwait.Receive(t, "task A's failed room to reach its eviction", evicting)
