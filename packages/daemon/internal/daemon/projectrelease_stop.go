@@ -311,7 +311,13 @@ func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens
 }
 
 func (r *projectReleaser) endClaim(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestEnd, refused *refusals) {
-	request.Claim, request.CutsTurn = token, true
+	request.Claim, request.CutsTurn = token, false
+	if token == claim.ControllerToken(r.project) {
+		if err := m.Handle(ctx, request); err == nil {
+			return
+		}
+	}
+	request.CutsTurn = true
 	if err := m.Handle(ctx, request); err != nil {
 		refused.set(token, err.Error())
 	}
