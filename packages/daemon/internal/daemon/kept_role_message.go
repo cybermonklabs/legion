@@ -177,10 +177,11 @@ func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.
 		return false, err
 	}
 	return slices.ContainsFunc(runs, func(run record.Run) bool {
-		return run.Ref.Kind() == record.PlaceStep && !run.StartedAt.Before(since) && slices.ContainsFunc(rows, func(row record.PhaseRow) bool {
-			return row.Role == run.Role && row.StepTask == run.Ref.Task().String() && row.StepPlace == run.Ref.Position() &&
-				!row.CompletedAt.Before(run.StartedAt)
-		})
+		if run.Ref.Kind() != record.PlaceStep || run.StartedAt.Before(since) {
+			return false
+		}
+		row, found := record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Position())
+		return found == record.RowOfTheStep && !row.CompletedAt.Before(run.StartedAt)
 	}), nil
 }
 

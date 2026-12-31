@@ -323,8 +323,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
 		if cfg.RoleService {
 			if plan.roleService, err = notify.NewRoleService(cfg.Project, workflow.conn.Load); err != nil {
-				workflow.stop()
-				st.Close()
+				abandonStart()
 				return fmt.Errorf("role_service: %w", err)
 			}
 		}
