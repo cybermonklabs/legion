@@ -86,7 +86,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleDeadLetters:     metrics.New().NewCounter("test_role_dead_letters", "test"),
 		roleReceipts:        metrics.New().NewCounter("test_role_receipts", "test"),
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
-		publishDeadLetter:   d.client.PublishStoredAs,
+		publishDeadLetter:   d.client.PublishOwnNotice,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
 		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),

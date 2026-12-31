@@ -21,7 +21,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	world, _ := testserver.NewAsOfThreadWorld(t, "WARMC")
 	handler, served := world.Handler, world.Served
 	comment := func(key, body string) {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": body}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]any{"body": body}, "alice")
 	}
 	large := world.Issue
 	small := apitest.AsOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "One comment"}).Key
