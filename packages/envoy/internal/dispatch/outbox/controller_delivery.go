@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -115,7 +116,46 @@ func classifyPlannedSessionCopy(send *chainSend, item contracts.Envelope) contra
 	return item
 }
 
-func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string, item contracts.Envelope, messageID string) <-chan error {
+type subjectTurns struct {
+	mu   sync.Mutex
+	last map[string]chan struct{}
+}
+
+func (t *subjectTurns) take(subject string) (<-chan struct{}, func()) {
+	if t == nil {
+		return nil, func() {}
+	}
+	mine := make(chan struct{})
+	t.mu.Lock()
+	previous := t.last[subject]
+	if t.last == nil {
+		t.last = map[string]chan struct{}{}
+	}
+	t.last[subject] = mine
+	t.mu.Unlock()
+	return previous, func() {
+		t.mu.Lock()
+		if t.last[subject] == mine {
+			delete(t.last, subject)
+		}
+		t.mu.Unlock()
+		close(mine)
+	}
+}
+
+func awaitTurn(ctx context.Context, previous <-chan struct{}) error {
+	if previous == nil {
+		return nil
+	}
+	select {
+	case <-previous:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", bus.ErrUnsent, context.Cause(ctx))
+	}
+}
+
+func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string, item contracts.Envelope, messageID string, ready func() error) <-chan error {
 	if !deps.ControllerDeliveryGate {
 		return failedAnswer(controllerDeliveryGateUnavailable(item, subject))
 	}
@@ -125,8 +165,20 @@ func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string
 	if !ok {
 		return failedAnswer(fmt.Errorf("the outbox publisher cannot reserve delivery for %s", holder))
 	}
+	previous, done := deps.automaticOrder.take(subject)
 	answer := make(chan error, 1)
 	go func() {
+		defer done()
+		if err := awaitTurn(ctx, previous); err != nil {
+			answer <- err
+			return
+		}
+		if ready != nil {
+			if err := ready(); err != nil {
+				answer <- err
+				return
+			}
+		}
 		if fenced, ok := publisher.(interface {
 			PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, bus.Keep, func() time.Time) (bus.StoredAck, error)
 		}); ok {

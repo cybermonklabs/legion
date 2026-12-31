@@ -225,7 +225,8 @@ type Deps struct {
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
 	// pass under a hold sets it in its own copy of Deps.
-	holdDeadline func() time.Time
+	holdDeadline   func() time.Time
+	automaticOrder *subjectTurns
 	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
 	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,

@@ -608,7 +608,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					if copy := send.dest.architectReoffer; copy != nil {
 						messageID = fmt.Sprintf("%s:returned:%s:%d", messageID, copy.StreamID, copy.Sequence)
 					}
-					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, messageID), plainSendKind(routed.Topic)
+					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, messageID, nil), plainSendKind(routed.Topic)
 					break
 				}
 			}

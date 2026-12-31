@@ -383,10 +383,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 }
 
 func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
-	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
-		age := now.Sub(f.resolvedAt)
+	if err := f.staleResolution(deps); err != nil {
 		stale := make(chan error, 1)
-		stale <- fmt.Errorf("forward to %s: %w (resolved %s ago)", f.holder, errStaleRoleResolution, age.Round(time.Second))
+		stale <- err
 		return stale
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
@@ -397,7 +396,9 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 		return failedAnswer(err)
 	}
 	if ordinaryOutboxDelivery(item) {
-		answerFromStore = publishAutomaticCopy(ctx, deps, f.holder, subject, item, msgID)
+		answerFromStore = publishAutomaticCopy(ctx, deps, f.holder, subject, item, msgID, func() error {
+			return f.staleResolution(deps)
+		})
 	} else {
 		refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
 			MsgID:   msgID,
@@ -422,6 +423,13 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 		answer <- err
 	}()
 	return answer
+}
+
+func (f *roleForward) staleResolution(deps Deps) error {
+	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
+		return fmt.Errorf("forward to %s: %w (resolved %s ago)", f.holder, errStaleRoleResolution, now.Sub(f.resolvedAt).Round(time.Second))
+	}
+	return nil
 }
 
 // keep stores item on the role's kept lane (bus.KeptRoleSubject) with one JetStream publish,
