@@ -98,12 +98,17 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	}
 }
 
+const (
+	durableCatalogueTagForTest = `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	durableCatalogueForTest    = `{"info":{"version":"2"},"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	durableConfirmationForTest = `{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`
+)
+
 func TestConfirmTaskLaunchRevalidatesTheDurableReportRoute(t *testing.T) {
 	t.Parallel()
-	const first = `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	const first = durableCatalogueTagForTest
 	const second = `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`
-	const durable = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
-	const retired = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	const retired = `{"info":{"version":"2"},"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
 	const launchPrefix = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/"
 	type receipt struct {
 		validator string
@@ -118,8 +123,8 @@ func TestConfirmTaskLaunchRevalidatesTheDurableReportRoute(t *testing.T) {
 		defer mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
-			tag, document := first, durable
-			if len(reads) >= 2 {
+			tag, document := first, durableCatalogueForTest
+			if len(reads) == 2 {
 				tag, document = second, retired
 			}
 			w.Header().Set("ETag", tag)
@@ -133,7 +138,7 @@ func TestConfirmTaskLaunchRevalidatesTheDurableReportRoute(t *testing.T) {
 			writeJSON(t, w, json.RawMessage(document))
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, launchPrefix):
 			binds = append(binds, r.URL.RequestURI())
-			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+			writeJSON(t, w, json.RawMessage(durableConfirmationForTest))
 		default:
 			http.NotFound(w, r)
 		}
@@ -146,24 +151,186 @@ func TestConfirmTaskLaunchRevalidatesTheDurableReportRoute(t *testing.T) {
 	confirm := func(launch uint64) (report.Confirmation, error) {
 		return client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", launch, binding)
 	}
-	for _, launch := range []uint64{1, 2} {
+	checkConfirmation := func(launch uint64) {
+		t.Helper()
 		got, err := confirm(launch)
 		if err != nil || got.Placement == nil || got.Placement.PlaceKey != "LEGION-208" || got.ReportWriteRoute != "reports" {
 			t.Fatalf("confirmation %d with the durable route = %+v (%v)", launch, got, err)
 		}
 	}
+	checkConfirmation(1)
+	checkConfirmation(2)
 	if got, err := confirm(3); err == nil || !strings.Contains(err.Error(), "does not advertise durable run reports") || got.Placement != nil {
 		t.Fatalf("confirmation after Dispatch removed the durable report route = %+v (%v), want refusal before binding", got, err)
 	}
+	checkConfirmation(4)
+	checkConfirmation(5)
 	mu.Lock()
 	defer mu.Unlock()
-	wantReads := []receipt{{"", http.StatusOK}, {first, http.StatusNotModified}, {first, http.StatusOK}}
+	wantReads := []receipt{
+		{"", http.StatusOK}, {first, http.StatusNotModified},
+		{first, http.StatusOK},
+		{"", http.StatusOK}, {first, http.StatusNotModified},
+	}
 	if !slices.Equal(reads, wantReads) {
 		t.Errorf("catalogue reads = %+v, want %+v", reads, wantReads)
 	}
-	wantBinds := []string{launchPrefix + "1?report_write_route=reports", launchPrefix + "2?report_write_route=reports"}
+	wantBinds := []string{
+		launchPrefix + "1?report_write_route=reports", launchPrefix + "2?report_write_route=reports",
+		launchPrefix + "4?report_write_route=reports", launchPrefix + "5?report_write_route=reports",
+	}
 	if !slices.Equal(binds, wantBinds) {
 		t.Errorf("binding writes = %q, want %q", binds, wantBinds)
+	}
+}
+
+func TestConfirmTaskLaunchRefusesAnUnreadableDurableReportCatalogue(t *testing.T) {
+	t.Parallel()
+	const launchPrefix = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/"
+	for _, tc := range []struct {
+		name, length, body, reason string
+		status                     int
+	}{
+		{"HTTP failure", "", `{"error":"catalogue unavailable"}`, "503", http.StatusServiceUnavailable},
+		{"truncated body", "1000", `{`, "could not read the response body", http.StatusOK},
+		{"invalid JSON", "", `{`, "the response does not match the expected JSON", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var validators, writes []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+					validators = append(validators, r.Header.Get("If-None-Match"))
+					if len(validators) == 1 {
+						w.Header().Set("ETag", durableCatalogueTagForTest)
+						writeJSON(t, w, json.RawMessage(durableCatalogueForTest))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if tc.length != "" {
+						w.Header().Set("Content-Length", tc.length)
+					}
+					w.WriteHeader(tc.status)
+					if _, err := io.WriteString(w, tc.body); err != nil {
+						t.Errorf("write catalogue reply: %v", err)
+					}
+				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, launchPrefix):
+					writes = append(writes, r.URL.RequestURI())
+					writeJSON(t, w, json.RawMessage(durableConfirmationForTest))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			warm := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			cold := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			confirm := func(client *HTTPClient, launch uint64) (report.Confirmation, error) {
+				return client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", launch, report.Binding{})
+			}
+			if got, err := confirm(warm, 1); err != nil || got.Placement == nil || got.ReportWriteRoute != "reports" {
+				t.Fatalf("confirmation before the catalogue failed = %+v (%v)", got, err)
+			}
+			_, coldErr := confirm(cold, 2)
+			if coldErr == nil || !strings.Contains(coldErr.Error(), tc.reason) {
+				t.Fatalf("first confirmation using the bad catalogue = %v, want %q", coldErr, tc.reason)
+			}
+			if got, err := confirm(warm, 3); err == nil || err.Error() != coldErr.Error() || got.Placement != nil {
+				t.Fatalf("confirmation with a prior good catalogue = %+v (%v), want the same refusal as a fresh client (%v)", got, err, coldErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"", "", durableCatalogueTagForTest}; !slices.Equal(validators, want) {
+				t.Errorf("catalogue request validators = %q, want %q", validators, want)
+			}
+			if want := []string{launchPrefix + "1?report_write_route=reports"}; !slices.Equal(writes, want) {
+				t.Errorf("binding writes = %q, want %q", writes, want)
+			}
+		})
+	}
+}
+
+func TestConfirmTaskLaunchRevalidatesConcurrentConfirmations(t *testing.T) {
+	t.Parallel()
+	const confirmations = 6
+	const launchPrefix = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/"
+	ctx := testwait.Context(t)
+	arrived := make(chan struct{}, confirmations)
+	ready := make(chan struct{})
+	release := sync.OnceFunc(func() { close(ready) })
+	var mu sync.Mutex
+	var reads int
+	var writes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			mu.Lock()
+			reads++
+			mu.Unlock()
+			select {
+			case arrived <- struct{}{}:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-ready:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("ETag", durableCatalogueTagForTest)
+			writeJSON(t, w, json.RawMessage(durableCatalogueForTest))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, launchPrefix):
+			mu.Lock()
+			writes = append(writes, r.URL.RequestURI())
+			mu.Unlock()
+			writeJSON(t, w, json.RawMessage(durableConfirmationForTest))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	var calls sync.WaitGroup
+	defer func() {
+		release()
+		calls.Wait()
+	}()
+	for launch := uint64(1); launch <= confirmations; launch++ {
+		calls.Go(func() {
+			got, err := client.ConfirmTaskLaunch(ctx, "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", launch, report.Binding{})
+			if err != nil || got.Placement == nil || got.Placement.PlaceKey != "LEGION-208" || got.ReportWriteRoute != "reports" {
+				t.Errorf("concurrent confirmation %d = %+v (%v)", launch, got, err)
+			}
+		})
+	}
+	for i := range confirmations {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d concurrent catalogue requests arrived: %v", i, confirmations, ctx.Err())
+		}
+	}
+	release()
+	calls.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if reads != confirmations {
+		t.Errorf("catalogue reads = %d, want %d", reads, confirmations)
+	}
+	slices.Sort(writes)
+	want := make([]string, 0, confirmations)
+	for i := 1; i <= confirmations; i++ {
+		want = append(want, launchPrefix+strconv.Itoa(i)+"?report_write_route=reports")
+	}
+	if !slices.Equal(writes, want) {
+		t.Errorf("binding writes = %q, want %q", writes, want)
 	}
 }
 

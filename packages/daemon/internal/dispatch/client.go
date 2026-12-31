@@ -40,7 +40,7 @@ type HTTPClient struct {
 	log          *slog.Logger
 	contract     string
 
-	durableReportTag atomic.Pointer[string]
+	durableReportTag *atomic.Pointer[string]
 }
 
 type Option func(*HTTPClient)
@@ -82,8 +82,9 @@ func New(baseURL string, contract int, transport http.RoundTripper, options ...O
 		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		log:      slog.Default(),
-		contract: strconv.Itoa(contract),
+		log:              slog.Default(),
+		contract:         strconv.Itoa(contract),
+		durableReportTag: new(atomic.Pointer[string]),
 	}
 	for _, option := range options {
 		option(c)
