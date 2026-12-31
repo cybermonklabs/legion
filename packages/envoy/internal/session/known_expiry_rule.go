@@ -313,7 +313,7 @@ func (e *KnownExpiry) EachOwed() iter.Seq[ExpiryCandidate] {
 // those behind another one. It is 0 where the record names none.
 func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
 	for owed := range e.EachOwed() {
-		if owed.StreamID == streamID && owed.Sequence >= from && (oldest == 0 || owed.Sequence < oldest) {
+		if owed.Sequence >= from && (oldest == 0 || owed.Sequence < oldest) {
 			oldest = owed.Sequence
 		}
 	}
