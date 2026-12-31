@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -33,7 +32,7 @@ type askBlock struct {
 type settlementReconciliation struct {
 	repairs          []blockRepair
 	events           []settlementEvent
-	retracted        []model.Ask
+	retracted        []asks.Ask
 	answeredGone     bool
 	owedCopies       []string
 	copied           []copiedBlock
@@ -44,6 +43,7 @@ type settlementReconciliation struct {
 	opened           map[string]string
 	openings         map[string]*asks.Event
 	sources          askBlockSources
+	askAuthors       map[string]model.Actor
 }
 
 type settlementEvent struct {
@@ -119,7 +119,10 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 			}
 		}
 		opening := r.openings[r.opened[block]]
-		payload := opening.Event.Payload.(model.AskEventPayload)
+		payload, err := model.AskOpened.Payload(opening.Event)
+		if err != nil {
+			return err
+		}
 		named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
 		payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
 		opening.Event.Payload = payload
@@ -303,11 +306,6 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	return changed
 }
 
-func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
-	return err
-}
-
 func (r *settlementReconciliation) nameVersion(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -346,7 +344,7 @@ func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 
 var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
 
-func settlementRetracted(ask model.Ask) bool {
+func settlementRetracted(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && settlementRetraction(*ask.Resolution)
 }
 
@@ -355,11 +353,11 @@ func settlementRetraction(resolution model.AskResolution) bool {
 		(resolution.Actor.SameAs(SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason))
 }
 
-func closeWithdrawn(ask model.Ask) bool {
+func closeWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
 }
 
-func deleteWithdrawn(ask model.Ask) bool {
+func deleteWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
 }
 
@@ -372,6 +370,19 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, issueClosed, copiedAskSources, owedCopiesOf)
+}
+
+func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit) (settlementReconciliation, error) {
+	if owner.IssueKey == nil {
+		return settlementReconciliation{}, fmt.Errorf("prepare close blocks of %s: the document has no issue owner", artifactID)
+	}
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
+}
+
+type oweCopySources func(context.Context, pgx.Tx, ...documentAsks) ([]string, error)
+
+func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -390,7 +401,7 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, copiedAskSources)
+	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -410,8 +421,7 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources}
-	var unindexed map[string]model.Actor
+	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]
@@ -423,7 +433,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		delete(rows, invalid.id)
 		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
-			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
+			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
 				BlockID:     invalid.id,
 				Reason:      reason,
 				DisturbedBy: actor,
@@ -467,14 +477,11 @@ func (s *Service) reconcileAskBlocks(
 			if !known {
 				continue
 			}
+			if author, stored := credit.askSources.recorded[block.id]; !stored || !author.SameAs(blockActor) {
+				reconciled.askAuthors[block.id] = blockActor
+			}
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite)
-				if _, stored := credit.askSources.recorded[block.id]; !stored {
-					if unindexed == nil {
-						unindexed = make(map[string]model.Actor)
-					}
-					unindexed[block.id] = blockActor
-				}
 				continue
 			}
 			opened := asks.New{
@@ -515,7 +522,7 @@ func (s *Service) reconcileAskBlocks(
 
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		if previous := model.NewAskEditPrevious(ask); !block.asks(previous) && decided {
+		if previous := ask.Previous(); !block.asks(previous) && decided {
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
@@ -536,7 +543,7 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.events = append(reconciled.events, settlementEvent{ask: edited})
 		}
-		repaired := documentOwnerEvent(owner, artifactID, "block.repaired", actor, model.BlockRepairedEventPayload{BlockID: block.id, DisturbedBy: actor})
+		repaired := documentOwnerEvent(model.BlockRepaired, owner, artifactID, actor, model.BlockRepairedEventPayload{BlockID: block.id, DisturbedBy: actor})
 		kept := ask
 		// kept for one release: stored-ask-state
 		if !stated {
@@ -549,8 +556,10 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
 	}
-	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
-		return settlementReconciliation{}, err
+	if issueClosed || owner.Retired {
+		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
+			return settlementReconciliation{}, err
+		}
 	}
 
 	for _, ask := range rows {
@@ -560,7 +569,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.retracted = append(reconciled.retracted, ask)
 	}
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
+	reconciled.owedCopies, err = oweCopies(ctx, tx, documentAsks{
 		artifactID: artifactID, owner: owner, asks: reconciled.retracted,
 	})
 	if err != nil {
@@ -819,7 +828,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
-func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]asks.Ask, error) {
 	blocks, err := asks.InBlocksUnchecked(ctx, tx, artifactID, nil)
 	if err != nil {
 		return nil, err
@@ -850,10 +859,10 @@ func unindexedAskWrite(node *pmdoc.Node) bool {
 	return withoutStoredAskAttributes(node) || changed
 }
 
-func documentOwnerEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {
-	event := model.Event{IssueKey: owner.IssueKey, Type: eventType, Actor: actor, Payload: payload}
+func documentOwnerEvent[T any](kind model.EventPayload[T], owner artifactOwner, artifactID string, actor model.Actor, payload T) model.Event {
+	on := model.Event{IssueKey: owner.IssueKey}
 	if owner.IssueKey == nil {
-		event.ArtifactID = &artifactID
+		on.ArtifactID = &artifactID
 	}
-	return event
+	return kind.New(on, actor, payload)
 }

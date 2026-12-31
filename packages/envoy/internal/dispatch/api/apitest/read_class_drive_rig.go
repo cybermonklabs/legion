@@ -168,7 +168,7 @@ var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{
 
 func ReadMayWrite(row, verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && LastUsedUpdate.MatchString(statement)

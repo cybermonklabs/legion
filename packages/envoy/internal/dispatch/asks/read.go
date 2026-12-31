@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,9 @@ func (d *Document) targets() []any {
 
 // openRequestOf is the test of an open approval request that names one of the documents of $1.
 var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
+
+const newestRequest = `
+		order by a.created_at desc, a.id desc limit 1`
 
 const (
 	documentColumns = `, ba.id is not null, ba.issue_key, coalesce(ba.project_key, ''), ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
@@ -102,8 +106,8 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 }
 
 // StoredUnchecked reads what Locked reads of an ask, its row's state among it, for a check of whether the
-// ask would refuse a write. It asks for no lock of the owner and knows of no write that a transaction
-// queued. It fails with pgx.ErrNoRows where no ask has the id.
+// ask would refuse a write. Its caller has found that the request may see the ask. It asks for no lock of
+// the owner and knows of no write that a transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
 func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
 	var read storedRead
 	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
@@ -149,9 +153,22 @@ func (r *storedRead) stored() Stored {
 	return stored
 }
 
-// OpenOfIssue reads the open asks of an issue in the order of their ids, for a close.
+// OpenOfIssue reads the open asks of an issue, as the queue leaves them, in the order of their
+// ids, for a close.
 func OpenOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issue string) ([]Stored, error) {
-	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RowOpenOf(`a`)+` order by a.id`, issue)
+	open, err := u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RowOpenOf(`a`), issue)
+	if err != nil {
+		return nil, err
+	}
+	open = slices.DeleteFunc(open, func(read Stored) bool { return read.Ask.State != StateOpen })
+	for id, kept := range u.known {
+		if kept.changed && kept.ask.State == StateOpen && kept.ask.IssueKey != nil && *kept.ask.IssueKey == issue &&
+			!slices.ContainsFunc(open, func(read Stored) bool { return read.Ask.ID == id }) {
+			open = append(open, kept.stored())
+		}
+	}
+	slices.SortFunc(open, func(a, b Stored) int { return cmp.Compare(a.Ask.ID, b.Ask.ID) })
+	return open, nil
 }
 
 // WithdrawnOfIssue reads the asks that a reopen of the issue opens again, in the order of their
@@ -208,8 +225,7 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 	}
 	newest, changed := u.changedRequests(artifactIDs)
 	read, err := u.read(ctx, lock, false, openRequestOf+`
-		and a.id <> all($2::uuid[])
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs, changed)
+		and a.id <> all($2::uuid[])`+newestRequest, artifactIDs, changed)
 	if err != nil {
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -75,8 +76,14 @@ type commentReadV2Query struct {
 
 type commentReadV2 struct {
 	displaymodel.ShapedComment
-	Replies []displaymodel.ShapedComment `json:"replies"`
-	Blocks  *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
+	Replies            []displaymodel.ShapedComment `json:"replies"`
+	Blocks             *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
+	SuggestionDecision *suggestionDecisionRead      `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+}
+
+type suggestionDecisionRead struct {
+	Actor model.Actor `json:"actor"`
+	At    string      `json:"at" format:"date-time"`
 }
 
 type commentStateInput struct {
@@ -199,12 +206,12 @@ func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := core.HeldV2(r.Context(), s.Deps.Store.Pool, id, "message", core.MessageHeldSQL)
+	held, err := core.HeldV2(r.Context(), s.Database(), id, "message", core.MessageHeldSQL)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !held && s.actsAsSession(r, supplied):
-		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.MissingMessageV2(id))
+		s.RefuseMissingMessage(w, r, s.Database(), core.MissingMessageV2(id))
 	case !held:
 		s.WriteHandlerError(w, r, core.MissingMessageV2(id))
 	}
@@ -222,14 +229,54 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	decision := new(suggestionDecisionRead)
 	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
+		suggestionDecision: decision,
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	if decision.At == "" {
+		decision = nil
+	}
+	core.WriteJSON(w, http.StatusOK, commentReadV2{
+		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, SuggestionDecision: decision,
+	})
+}
+
+func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment model.Comment, decision *suggestionDecisionRead) {
+	if comment.Suggestion == nil || comment.Suggestion.Accepted == nil || comment.DeletedAt != nil {
+		return
+	}
+	kind := "suggestion.rejected"
+	if *comment.Suggestion.Accepted {
+		kind = "suggestion.accepted"
+	}
+	batch.Queue(`
+		select actor, created_at from (
+			select id, actor, created_at, type, issue_key, artifact_id from public.events
+			where payload->>'id' = $1 and type in ('suggestion.accepted', 'suggestion.rejected')
+			offset 0
+		) as decisions
+		where type = $2 and issue_key is not distinct from $3::text
+			and artifact_id is not distinct from $4::uuid
+			and ($5::timestamptz is null or created_at <= $5)
+		order by id
+		limit 1
+	`, comment.ID, kind, comment.IssueKey, comment.ArtifactID, core.MentionCut(ctx)).QueryRow(func(row pgx.Row) error {
+		var at time.Time
+		err := row.Scan(&decision.Actor, &at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the decision of comment %s: %w", comment.ID, err)
+		}
+		decision.At = apiform.Timestamp(at)
+		return nil
+	})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -519,7 +566,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

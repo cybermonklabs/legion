@@ -160,7 +160,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
 	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
-	user, refused := admit(settings.Account, settings.Protected, r.level, req, r.deps.now(), decision, nil)
+	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now())
 	require.Nil(t, refused, "%+v", subject)
 	encoded, err := sign(r.issuer, req, user, nil)
 	require.NoError(t, err, "%+v", subject)
@@ -288,7 +288,7 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	consumers, err := natsgrant.DaemonConsumers(longestProjectKeys(1)[0])
 	require.NoError(t, err)
 	for _, consumer := range consumers {
-		if consumer.FixedName {
+		if consumer.NoGenerations {
 			continue
 		}
 		r.clientName = consumer.Name + "/" + strings.Repeat("0", consumernames.FreshSuffixLength)

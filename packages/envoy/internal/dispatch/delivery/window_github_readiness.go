@@ -208,7 +208,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
+			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
 			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
 		}
 		raw = data.Repository.Commit.Checks
@@ -256,12 +256,12 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
 		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", err, "github_readiness_rules")
 			return out
 		}
 		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
 		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_policy")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", err, "github_readiness_policy")
 			return out
 		}
 		begin := r.clock.Now()
@@ -275,7 +275,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
 	}
 	if result.err != nil {
-		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
+		cost.leftUnreadError(repo.full, p.Number, "could not read or verify the readiness rules", result.err, "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
@@ -284,12 +284,12 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	var err error
 	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if err != nil {
-		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
+		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
 	}
 	if mergeMatches {
 		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
 		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_merge_checks")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
 		}
 	}
 	return out

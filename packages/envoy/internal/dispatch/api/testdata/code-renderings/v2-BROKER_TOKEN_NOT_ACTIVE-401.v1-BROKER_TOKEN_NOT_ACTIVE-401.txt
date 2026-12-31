@@ -1,0 +1,3 @@
+v1 v2 BROKER_TOKEN_NOT_ACTIVE 401, v1 BROKER_TOKEN_NOT_ACTIVE 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"m"}
+v2 problem v2 BROKER_TOKEN_NOT_ACTIVE 401, v1 BROKER_TOKEN_NOT_ACTIVE 401	401	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#broker_token_not_active","title":"Unauthorized","status":401,"detail":"m","code":"BROKER_TOKEN_NOT_ACTIVE","error":"m"}
+v2 v2 BROKER_TOKEN_NOT_ACTIVE 401, v1 BROKER_TOKEN_NOT_ACTIVE 401	401	application/json	{}	{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"m"}
