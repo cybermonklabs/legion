@@ -265,9 +265,10 @@ func TestExactSessionTaskFromEnrolledPiReachesNativePi(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeout := "50000"
+	// The probe waits out the listener's 12 s task budget for a busy recipient.
+	timeout := "110000"
 	if os.Getenv("LEGION_EXACT_TASK_CONTROL") == "host-switch" {
-		timeout = "110000"
+		timeout = "170000"
 	}
 	command := exec.CommandContext(t.Context(), "bun", "test", "--timeout", timeout, "extensions/exact-session-task-omp.test.ts")
 	command.Dir = dir
