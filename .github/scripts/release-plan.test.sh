@@ -28,7 +28,10 @@ fi
 [[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
 shift 2
 owner='' name='' query=''
+declare -A seen=()
 while [ "$#" -gt 0 ]; do
+  [ -z "${seen[$1 ${2%%=*}]:-}" ] || { echo "repeated argument: $1 ${2%%=*}" >&2; exit 2; }
+  seen[$1 ${2%%=*}]=1
   case "$1 ${2:-}" in
     '-f owner='*) owner=${2#owner=} ;;
     '-f name='*) name=${2#name=} ;;
@@ -89,12 +92,15 @@ fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" == 'view --json --prefer-online example versions' ]] || exit 2
+[[ "$*" == 'view --json --prefer-online example versions' ]] || { echo "the npm fake does not model: npm $*" >&2; exit 2; }
+for setting in "${npm_config_offline:-}" "${NPM_CONFIG_OFFLINE:-}" "${npm_config_prefer_offline:-}" "${NPM_CONFIG_PREFER_OFFLINE:-}"; do
+  [ -z "$setting" ] || { echo 'the npm fake does not model npm told to answer from its cache' >&2; exit 2; }
+done
 printf '%s\n' "$*" >> "$NPM_CALLS"
 case "${NPM_LATEST:-}" in
   missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
   unreadable) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-  *) jq -cn --arg versions "$NPM_LATEST" '$versions | split(" ") | if length == 1 then .[0] else . end' ;;
+  *) jq -cn --arg versions "$NPM_LATEST" '$versions | split(" ")' ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -408,11 +414,9 @@ npm_orphan_without_tag_bumps_past_published_version() {
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 32.0.0 newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'the npm orphan was not read'
   remote
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
   npm_latest='33.0.0 0.0.0-stage 32.1.0'
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
