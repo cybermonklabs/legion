@@ -52,7 +52,7 @@ func LogSDK(classification logging.Classification, format string, v ...any) {
 	if classification == logging.Warn {
 		level = slog.LevelWarn
 	}
-	slog.Log(context.Background(), level, "dispatch: aws sdk", "message", fmt.Sprintf(format, v...))
+	slog.Log(context.Background(), level, "dispatch: aws sdk", "sdk_message", fmt.Sprintf(format, v...))
 }
 
 func (s *S3) Put(ctx context.Context, sha, mime string, body []byte) error {
