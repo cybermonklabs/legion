@@ -467,3 +467,95 @@ func rotateAccountToken(t *testing.T, path, token string) {
 		t.Fatalf("replace the account token: %v", err)
 	}
 }
+
+func TestFollowupTesterSessionRefusalsOverHTTP(t *testing.T) {
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "ses_alpha", session.SessionEntry{MachineID: "alpha-id", Host: "alpha-host", Title: "Alpha"})
+	register(t, d, "ses_beta", session.SessionEntry{MachineID: "beta-id", Host: "beta-host", Title: "Beta"})
+	server := httptest.NewServer(v1Routes(t, d))
+	t.Cleanup(server.Close)
+	for _, test := range []struct {
+		name string
+		raw  string
+		key  string
+	}{
+		{"empty_machine", "machine=", "machine"},
+		{"missing_machine_value", "machine", "machine"},
+		{"malformed_machine", "machine=%ZZ", "machine"},
+		{"invalid_limit", "limit=1001", "limit"},
+		{"too_many_parameters", "limit=1" + strings.Repeat("&ignored=1", 10000), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions?" + test.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			raw, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != 400 {
+				t.Fatalf("status=%d read=%v body=%.1024s, want 400", response.StatusCode, err, raw)
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &body); err != nil || len(body["error"]) <= 2 {
+				t.Fatalf("missing JSON error: %v %.1024s", err, raw)
+			}
+			if test.key == "" {
+				if _, exists := body["expected"]; exists {
+					t.Fatalf("keyless refusal included expected: %s", raw)
+				}
+				return
+			}
+			var expected []string
+			if err := json.Unmarshal(body["expected"], &expected); err != nil || !slices.Equal(expected, []string{test.key}) {
+				t.Fatalf("expected=%v error=%v, want [%s]", expected, err, test.key)
+			}
+		})
+	}
+}
+
+func TestFollowupTesterLegacySessionBytes(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	now.mu.Lock()
+	now.at = time.Unix(1700000000, 123000000)
+	now.mu.Unlock()
+	register(t, d, "ses_old", session.SessionEntry{MachineID: "old-id", Host: "old-host", Dir: "/fixture/old", Title: "Old"})
+	now.advance(90 * time.Second)
+	register(t, d, "ses_beta", session.SessionEntry{MachineID: "beta-id", Host: "beta-host", Dir: "/fixture/beta", Title: "Beta"})
+	register(t, d, "ses_alpha", session.SessionEntry{MachineID: "alpha-id", Host: "alpha-host", Dir: "/fixture/a+b", Title: "Alpha"})
+	server := httptest.NewServer(v1Routes(t, d))
+	t.Cleanup(server.Close)
+	for _, test := range []struct {
+		name string
+		raw  string
+		ids  []string
+	}{
+		{"default", "", []string{"ses_alpha", "ses_beta"}},
+		{"include", "?include=unresponsive", []string{"ses_alpha", "ses_beta", "ses_old"}},
+		{"select", "?ids=ses_beta,ses_alpha&dir=%2Ffixture%2Fa%2Bb&title=Al", []string{"ses_alpha"}},
+		{"empty", "?ids=", []string{}},
+	} {
+		response, err := server.Client().Get(server.URL + "/v1/sessions" + test.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != 200 || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+			t.Fatalf("%s: status=%d read=%v headers=%v", test.name, response.StatusCode, err, response.Header)
+		}
+		var rows []struct {
+			ID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
+			t.Fatalf("%s: wanted JSON array, got %q (%v)", test.name, raw, err)
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		if !slices.Equal(ids, test.ids) {
+			t.Fatalf("%s: IDs %q, want %q", test.name, ids, test.ids)
+		}
+		t.Logf("followup-body %s %x", test.name, raw)
+	}
+}
