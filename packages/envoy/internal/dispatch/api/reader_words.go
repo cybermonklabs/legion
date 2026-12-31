@@ -5,9 +5,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -39,7 +41,11 @@ func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.ReaderWordsForbidden, "a person reads their own recorded words alone; an agent's token reads any reader's")
 		return
 	}
-	words, total, err := s.Deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, query.Limit, query.Offset)
+	seen := store.WordsSeen{}
+	if viewer, held := core.ViewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) {
+		seen = store.WordsSeen{Clause: core.DefinitionVisible, Viewer: access.VisibilityArgument(viewer)}
+	}
+	words, total, err := s.Deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
