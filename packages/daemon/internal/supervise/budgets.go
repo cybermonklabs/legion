@@ -477,7 +477,7 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		if m.claim.Session != "" {
 			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before its task's next launch starts it",
 				"by", string(r.By), "session", m.claim.Session, "state", m.claim.State)
-			m.forgetSession(why)
+			_ = why
 		}
 		m.claim.authorizeFreshCodexLaunch()
 	}
