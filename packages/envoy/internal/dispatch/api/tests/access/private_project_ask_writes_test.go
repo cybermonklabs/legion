@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -252,6 +253,67 @@ func TestASessionAnswersTheSideQuestionsOfTheProjectsItsPersonSees(t *testing.T)
 					t.Errorf("%s is kept %d times, want %d", name, kept, want)
 				}
 			}
+		}
+	}
+}
+
+func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	ask := rig.OpenAsk(t, rig.Issue(t, apitest.BrokerTestProject, "The walk", nil))
+	send := func(request *http.Request, key string) *httptest.ResponseRecorder {
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.Serve(request)
+	}
+	requireRepeated := func(name string, first, again *httptest.ResponseRecorder) {
+		t.Helper()
+		apitest.RequireTaken(t, name, first, http.StatusAccepted)
+		if again.Code != http.StatusAccepted || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || again.Body.String() != first.Body.String() {
+			t.Errorf("%s, sent again under its key: %d %v %s, want the first answer replayed: %s", name, again.Code, again.Header(), again.Body, first.Body)
+		}
+	}
+	unnamed := map[string]any{"attempt": 1, "body": "The machine it runs on."}
+	named := map[string]any{"attempt": 1, "body": "The machine it runs on.", "actor": apitest.NamedSession(apitest.BrokerTestSession)}
+	routes := map[string]struct {
+		path    string
+		refused int
+	}{
+		"v1": {"/api/v1/messages/{id}/reply", http.StatusForbidden},
+		"v2": {"/api/v2/messages/{id}/replies", http.StatusNotFound},
+	}
+	for version, route := range routes {
+		path := strings.ReplaceAll(route.path, "{id}", storeSideQuestion(t, rig, "ask_id", ask, apitest.BrokerTestProject, apitest.BrokerTestSession))
+		shared := func() *httptest.ResponseRecorder {
+			return send(apitest.BrokerRequest(t, http.MethodPost, path, named, "Bearer agent-token", ""), "a-shared-token-answers-"+version)
+		}
+		requireRepeated("the answer of a token that proves no session, on "+path, shared(), shared())
+	}
+	rig.MakePrivate(t)
+
+	writer := rig.NamingTokenOf(apitest.ListedPerson)
+	const another = "another session of the same person"
+	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+	answer.Person, answer.Session, answer.Projects = apitest.ListedPerson, "ses_another_of_the_person", []string{apitest.PrivateTestProject}
+	rig.Broker.Says(another, answer)
+	for version, route := range routes {
+		for form, body := range map[string]map[string]any{"unnamed": unnamed, "named": named} {
+			path := strings.ReplaceAll(route.path, "{id}", storeSideQuestion(t, rig, "ask_id", ask, apitest.BrokerTestProject, apitest.BrokerTestSession))
+			as := func(token, key string) *httptest.ResponseRecorder {
+				return send(rig.Caller.Presenting(t, http.MethodPost, path, token, body), key)
+			}
+			key, name := "a-session-answers-"+version+"-"+form, "the "+form+" writer's answer on "+path
+			first := as(writer, key)
+			unkeyed, repeated := as(another, ""), as(another, key)
+			if unkeyed.Code < http.StatusBadRequest || form == "unnamed" && unkeyed.Code != route.refused {
+				t.Errorf("%s, sent by %s: %d %s, want %d", name, another, unkeyed.Code, unkeyed.Body, route.refused)
+			}
+			if repeated.Code != unkeyed.Code || repeated.Body.String() != unkeyed.Body.String() || repeated.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+				t.Errorf("%s, sent again under its key by %s: %d %v %s, want the refusal it gets without the key: %d %s", name, another,
+					repeated.Code, repeated.Header(), repeated.Body, unkeyed.Code, unkeyed.Body)
+			}
+			requireRepeated(name, first, as(writer, key))
 		}
 	}
 }

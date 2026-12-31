@@ -820,8 +820,9 @@ func (s *server) definitionAsksCaller(r *http.Request, id string, supplied *mode
 	return asked.asks(actor.ID), nil
 }
 
+const notTheDefinitionsWriter = "only the session a definition's side question went to answers it"
+
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
-	const notTheWriter = "only the session a definition's side question went to answers it"
 	id, ctx := r.PathValue("id"), r.Context()
 	asked, err := s.definitionQuestionOf(ctx, id)
 	if err != nil {
@@ -833,7 +834,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	switch {
 	case !asked.asks(actor.ID):
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheWriter)
+		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	case asked.answer != "":
 		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: asked.answer})
@@ -865,7 +866,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	if kept == "" {
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheWriter)
+		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -874,6 +875,38 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
 	return true
+}
+
+func (s *server) repeatsAsTheDefinitionsWriter(w http.ResponseWriter, r *http.Request, id string) bool {
+	var input messageReplyInput
+	var err error
+	if r.Body != http.NoBody {
+		err = core.DecodeJSON(r, &input)
+	} else if caller, _, _ := core.AdmittedCallerOf(r); !core.CredentialProvesSession(caller) {
+		unread := core.Errorf(apicode.KeyInFlight,
+			"the first request under this key ended while this one's body, which names its session, arrived and was not kept: ask again under the same key")
+		unread.RetryAfter = 1
+		err = unread
+	}
+	asks := false
+	if err == nil {
+		asks, err = s.definitionAsksCaller(r, id, input.Actor)
+	}
+	if asks {
+		return true
+	}
+	w.Header().Del(contracts.IdempotencyReplayedHeader)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case core.RequestAPIVersion(r) == core.ApiV2:
+		s.requireAnsweredMessageV2(w, r, id, input.Actor)
+	default:
+		if _, named := s.RequireActor(w, r, input.Actor); named {
+			core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
+		}
+	}
+	return false
 }
 
 func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
@@ -887,6 +920,9 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	}
 	if !defined {
 		return false
+	}
+	if !s.repeatsAsTheDefinitionsWriter(w, r, id) {
+		return true
 	}
 	var kept definitionAnswerRead
 	if err := json.Unmarshal(stored, &kept); err != nil {
