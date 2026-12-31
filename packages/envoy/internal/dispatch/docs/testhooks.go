@@ -809,6 +809,12 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// SetHistorySizeLimitForTest sets the time after which PostgreSQL ends the read of
+// StoredHistoryBytes. It is set before the first edit, since an edit uses it unlocked.
+func (s *Service) SetHistorySizeLimitForTest(limit time.Duration) {
+	s.historySizeLimit = limit
+}
+
 // OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
 // stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
 // anything, since a read uses it unlocked.
