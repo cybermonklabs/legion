@@ -33,24 +33,9 @@ func (w *waitingLanding) pull(number int) *mergewindow.PullRequest {
 	return &pulls[slices.IndexFunc(pulls, func(p mergewindow.PullRequest) bool { return p.Number == number })]
 }
 
-func (w *waitingLanding) answers() {
-	for i := range w.readiness.Snapshot.PullRequests {
-		if o := w.readiness.Snapshot.PullRequests[i].GitHubReadiness; o != nil {
-			o.ReadAt = w.now
-		}
-	}
-}
-
 func (w *waitingLanding) stepAfter(t *testing.T, d time.Duration) {
 	t.Helper()
 	w.now = w.now.Add(d)
-	w.step(t)
-}
-
-func (w *waitingLanding) answeredStepAfter(t *testing.T, d time.Duration) {
-	t.Helper()
-	w.now = w.now.Add(d)
-	w.answers()
 	w.step(t)
 }
 
@@ -63,26 +48,40 @@ func (w *waitingLanding) open(t *testing.T) bool {
 	return open && s.ID == w.staging
 }
 
-func (w *waitingLanding) cooling(t *testing.T) []int {
+// nextGroup records the group that the bot chooses while the landing is open.
+func (w *waitingLanding) nextGroup(t *testing.T, numbers ...int) {
 	t.Helper()
-	members := w.first(t).Members
-	cooldowns, err := w.s.StagingMemberCooldowns(t.Context(), stagingRepo, members)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cooling []int
-	for _, m := range members {
-		if cooldowns[m.Number].Active {
-			cooling = append(cooling, m.Number)
-		}
-	}
-	return cooling
+	w.group.Members = slices.DeleteFunc(slices.Clone(w.first(t).Members), func(m mergebot.Member) bool { return !slices.Contains(numbers, m.Number) })
+	w.recordGroup(t)
 }
 
-// Whatever a landing waits for, it waits LandingWaitLimit without a merge and no longer. A wait for
-// one member ends the landing for that member alone, which waits the first cooldown, so the next
-// group goes on without it. Any other wait ends the whole landing, and all its members wait.
-func TestALandingEndsWhatItWaitsForAtTheLimit(t *testing.T) {
+func (w *waitingLanding) warnings(reason string) int {
+	return len(logLines(w.logs.String(), "level=WARN", "a landing waits past its limit and stays open", reason))
+}
+
+// requireOpen fails unless the passed staging is in flight, with no failure and no departure.
+func (w *waitingLanding) requireOpen(t *testing.T, when string) {
+	t.Helper()
+	failure, left := landingFailureOf(t, w.stagingRig, w.staging), departures(t, w.stagingRig, w.staging)
+	if failure != "" || len(left) != 0 || !w.open(t) {
+		t.Fatalf("%s the landing ended: failure=%q left=%+v calls=%v\n%s", when, failure, left, w.g.calls, w.logs.String())
+	}
+}
+
+// requireLeft fails unless the landing ended for member number alone, as not ready with a reason
+// that starts with want.
+func (w *waitingLanding) requireLeft(t *testing.T, number int, want string) {
+	t.Helper()
+	left := departures(t, w.stagingRig, w.staging)
+	if len(left) != 1 || left[number].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[number].test, want) || w.open(t) {
+		t.Fatalf("left %+v, open %t; want #%d alone, not ready for %q\ncalls=%v\n%s", left, w.open(t), number, want, w.g.calls, w.logs.String())
+	}
+}
+
+// Whatever a landing waits for, it keeps its tested staging, and each LandingWaitLimit without a merge
+// it warns of the reason. It ends in one case: it waits for one member, and the bot's next group goes
+// on without that member. The member then leaves alone, and the others are staged at once.
+func TestALandingThatWaitsEndsOnlyWhereTheNextGroupGoesWithoutTheMember(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		hold   func(*waitingLanding)
@@ -125,70 +124,69 @@ func TestALandingEndsWhatItWaitsForAtTheLimit(t *testing.T) {
 			w := newWaitingLanding(t, 3)
 			row.hold(w)
 			w.step(t)
-			w.answeredStepAfter(t, mergebot.LandingWaitLimit-time.Second)
-			if failure := landingFailureOf(t, w.stagingRig, w.staging); failure != "" || !w.open(t) {
-				t.Fatalf("a landing that waits less than the limit ended: %q", failure)
+			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+			if w.warnings("") != 0 {
+				t.Fatalf("the bot warned before the limit:\n%s", w.logs.String())
 			}
 			w.stepAfter(t, time.Second)
-			want := "no merge for 10 minutes: " + row.reason
-			if failure := landingFailureOf(t, w.stagingRig, w.staging); !strings.HasPrefix(failure, want) || len(w.g.merges()) != 0 {
-				t.Fatalf("at the limit the landing says %q, want %q with no merge: %v\n%s", failure, want, w.g.calls, w.logs.String())
+			w.stepAfter(t, mergebot.LandingWaitLimit)
+			w.requireOpen(t, "after two limits, with every member in the next group,")
+			if got := w.warnings(row.reason); got != 2 || len(w.g.merges()) != 0 {
+				t.Fatalf("over two limits the bot warned %d times of %q and called %v, want 2 warnings and no merge:\n%s", got, row.reason, w.g.merges(), w.logs.String())
 			}
-			if w.open(t) {
-				t.Fatalf("the ended landing still holds the repository: %v", w.g.calls)
-			}
-			left, cooling := departures(t, w.stagingRig, w.staging), w.cooling(t)
 			if row.member == 0 {
-				if len(left) != 0 || !slices.Equal(cooling, []int{1, 2, 3}) {
-					t.Fatalf("a wait for no member left %+v and cools %v, want no departure and all three", left, cooling)
-				}
 				return
 			}
-			if len(left) != 1 || left[row.member].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[row.member].test, want) ||
-				!slices.Equal(cooling, []int{row.member}) {
-				t.Fatalf("a wait for #%d left %+v and cools %v, want that member alone", row.member, left, cooling)
+			others := slices.DeleteFunc([]int{1, 2, 3}, func(number int) bool { return number == row.member })
+			w.nextGroup(t, others...)
+			w.step(t)
+			w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
+			w.step(t)
+			next := w.all(t)
+			if len(next) != 2 || !slices.EqualFunc(next[1].Members, others, func(m mergebot.Member, number int) bool { return m.Number == number }) {
+				t.Fatalf("the others were not staged at once: %+v\n%s", next, w.logs.String())
 			}
 		})
+	}
+}
+
+// Before the limit no group takes a member out: a fact that comes back after some seconds costs no
+// test run. The same landing then merges from its staging.
+func TestALandingGoesOnFromItsStagingOnceTheFactIsThere(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	held := w.pull(2).GitHubReadiness
+	w.pull(2).GitHubReadiness = nil
+	w.step(t)
+	w.nextGroup(t, 1)
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "before the limit")
+	w.nextGroup(t, 1, 2)
+	w.stepAfter(t, 3*mergebot.LandingWaitLimit)
+	w.requireOpen(t, "long after the limit, with every member in the next group,")
+	w.pull(2).GitHubReadiness = held
+	w.landSteps(t, w.g, 2)
+	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatalf("the landing did not go on from its tested staging: merges=%v stagings=%d", got, len(w.all(t)))
 	}
 }
 
 // The error of a failed step stays in the bot's log: the reason goes on the pull requests, where
 // anyone can read it.
 func TestALandingsEndShowsNoErrorOnThePullRequests(t *testing.T) {
-	w := newWaitingLanding(t, 1)
-	w.g.failPrepare = true
+	w := newWaitingLanding(t, 2)
+	delete(w.g.pulls, 1)
 	w.step(t)
-	w.answeredStepAfter(t, mergebot.LandingWaitLimit)
-	const cause = "token was not minted"
-	if w.open(t) || strings.Contains(w.g.text("head-1"), cause) || !strings.Contains(w.g.text("head-1"), "no merge for 10 minutes") {
-		t.Fatalf("the pull request shows %q", w.g.text("head-1"))
+	w.nextGroup(t, 2)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	const cause, want = "no pull request #1", "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1"
+	w.requireLeft(t, 1, want)
+	for _, head := range []string{"head-1", "head-2"} {
+		if text := w.g.text(head); strings.Contains(text, cause) || !strings.Contains(text, want) {
+			t.Fatalf("the pull request at %s shows %q", head, text)
+		}
 	}
 	if len(logLines(w.logs.String(), "a landing waits past its limit and ends", cause)) != 1 {
 		t.Fatalf("the log does not name the error of the landing it ends:\n%s", w.logs.String())
-	}
-}
-
-// While GitHub answers for no pull request at all, to end a landing would only lose its test: it
-// stays open and warns once per limit. The first answer for another pull request ends it.
-func TestALandingStaysOpenWhileGitHubAnswersForNoPullRequest(t *testing.T) {
-	w := newWaitingLanding(t, 2)
-	held := w.pull(2).GitHubReadiness
-	w.pull(2).GitHubReadiness = nil
-	w.step(t)
-	warned := func() int {
-		return len(logLines(w.logs.String(), "level=WARN", "a landing waits past its limit and stays open", "Dispatch holds no GitHub facts of #2"))
-	}
-	for i := range 3 {
-		w.stepAfter(t, mergebot.LandingWaitLimit)
-		w.stepAfter(t, time.Second)
-		if !w.open(t) || landingFailureOf(t, w.stagingRig, w.staging) != "" || warned() != i+1 {
-			t.Fatalf("after %d limits: open=%t, %d warnings, want %d", i+1, w.open(t), warned(), i+1)
-		}
-	}
-	w.pull(2).GitHubReadiness = held
-	w.landSteps(t, w.g, 2)
-	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || !landed(t, w.stagingRig) {
-		t.Fatalf("GitHub's answer did not let the landing go on: %v", got)
 	}
 }
 
@@ -204,14 +202,14 @@ func TestALandingsLimitCountsFromItsLastMerge(t *testing.T) {
 	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
 		t.Fatalf("setup: the first member did not land: %v", got)
 	}
-	w.answeredStepAfter(t, mergebot.LandingWaitLimit-time.Second)
-	if !w.open(t) {
-		t.Fatalf("a landing ended %v after its last merge: %q", mergebot.LandingWaitLimit-time.Second, landingFailureOf(t, w.stagingRig, w.staging))
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	reason := "the merge window has not judged the default branch at " + w.g.main
+	if got := w.warnings(""); got != 0 {
+		t.Fatalf("the bot warned %d times less than the limit after the last merge:\n%s", got, w.logs.String())
 	}
 	w.stepAfter(t, time.Second)
-	want := "no merge for 10 minutes: the merge window has not judged the default branch at " + w.g.main
-	if failure := landingFailureOf(t, w.stagingRig, w.staging); failure != want || w.open(t) {
-		t.Fatalf("at the limit after the merge the landing says %q, want %q", failure, want)
+	if w.warnings(reason) != 1 || !w.open(t) {
+		t.Fatalf("at the limit after the merge the bot did not warn of %q:\n%s", reason, w.logs.String())
 	}
 }
 
@@ -237,7 +235,7 @@ func TestAFailedLandingEndsWhereItsFailureCannotBePosted(t *testing.T) {
 	if failure == "" || !w.open(t) {
 		t.Fatalf("setup: the landing did not fail and stay open: %q", failure)
 	}
-	w.answeredStepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 	if !w.open(t) {
 		t.Fatal("the failed landing ended before the limit")
 	}

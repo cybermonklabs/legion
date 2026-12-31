@@ -277,6 +277,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p},
 		Rules: judgedRules{r}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
+	mergebot.SweptForTest(r.b, stagingRepo)
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	stamp := time.Now().UTC()
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules(), GitHubReadinessCompleteAt: &stamp}

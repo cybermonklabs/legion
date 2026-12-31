@@ -16,20 +16,24 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head {
 		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
 	}
+	asked := pr
+	if pr.GitHubReadiness = pr.GitHubReadiness.AssumingNoConflict(); noConflictResult(asked) {
+		seen.evaluation = freeWithoutConflictResult(seen.evaluation, member)
+	}
 	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
 	switch {
 	case err == errPeerReadPending:
-		return nil, nil, memberWait(member, waitEndsOnceGitHubAnswers, fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number), nil)
+		return nil, nil, memberWait(member, fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number), nil)
 	case err == errNoWindowAdmission:
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
 		return nil, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
-	case !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:
-		return nil, []int{}, fmt.Errorf("member #%d is not ready: GitHub gave no conflict answer for %d minutes",
-			member.Number, int(mergewindow.ConflictAnswerLimit.Minutes()))
+	case !r.Ready && r.Check != "" && noConflictResult(asked) && !asked.GitHubReadiness.HeadShows(r.Check):
+		return nil, nil, memberWait(member, fmt.Sprintf(
+			"the head of #%d does not show the required check %s, and GitHub gives no conflict result, whose test merge could show it", member.Number, r.Check), nil)
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
 		fact, others := readinessFact(r)
-		wait := memberWait(member, waitEndsOnceGitHubAnswers, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
+		wait := memberWait(member, fmt.Sprintf("member #%d is not ready: %s", member.Number, fact), nil)
 		wait.named = others
 		return nil, others, wait
 	case !r.Ready:
@@ -37,6 +41,25 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, fmt.Errorf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
+}
+
+func noConflictResult(pr mergewindow.PullRequest) bool {
+	return pr.GitHubReadiness.AssumingNoConflict() != pr.GitHubReadiness
+}
+
+func freeWithoutConflictResult(e mergewindow.Evaluation, member Member) mergewindow.Evaluation {
+	awaits := slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
+		return h.Head == member.Head && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+			return v.Number == member.Number && v.AwaitsOnlyItsConflictResult()
+		})
+	})
+	if !awaits {
+		return e
+	}
+	own := func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head }
+	e.Admissions = append(slices.DeleteFunc(slices.Clone(e.Admissions), own),
+		mergewindow.Admission{Number: member.Number, Head: member.Head, Kind: mergewindow.Free})
+	return e
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
@@ -61,7 +84,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 	for _, member := range rest {
 		if rank := prs[member.Number].Rank; rank.HasIssue {
 			if _, found := revisions[rank.IssueKey]; !found {
-				return nil, memberWait(member, waitEndsAtLimit, fmt.Sprintf("Dispatch does not hold the issue of #%d", member.Number), nil)
+				return nil, memberWait(member, fmt.Sprintf("Dispatch does not hold the issue of #%d", member.Number), nil)
 			}
 		}
 	}
@@ -77,19 +100,19 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		for _, member := range rest {
 			pr := prs[member.Number]
 			facts, found := current[member.Number]
-			waits := func(end waitEnd, reason string) error {
-				return memberWait(member, end, fmt.Sprintf(reason, member.Number), nil)
+			waits := func(reason string) error {
+				return memberWait(member, fmt.Sprintf(reason, member.Number), nil)
 			}
 			switch {
 			case !found || facts.GitHub == nil:
-				return waits(waitEndsOnceGitHubAnswers, "Dispatch holds no GitHub facts of #%d")
+				return waits("Dispatch holds no GitHub facts of #%d")
 			case !pr.Rank.Known:
-				return waits(waitEndsAtLimit, "the delivery rank of #%d is not read")
+				return waits("the delivery rank of #%d is not read")
 			case pr.ClaimIssueMissing:
-				return waits(waitEndsAtLimit, "Dispatch does not hold the issue that #%d claims")
+				return waits("Dispatch does not hold the issue that #%d claims")
 			case facts.IssueKey != landingIssueKey(pr.Rank) || facts.HeadRef != pr.StoredHeadRef || facts.GitHub.Head != pr.Head ||
 				facts.GitHub.BaseRef != pr.BaseRef || !mergewindow.SameGitHubEvidence(facts.GitHub, pr.GitHubReadiness):
-				return waits(waitEndsAtLimit, "the facts of #%d changed again after each judgment of the merge window")
+				return waits("the facts of #%d changed again after each judgment of the merge window")
 			}
 		}
 		return ctx.Err()

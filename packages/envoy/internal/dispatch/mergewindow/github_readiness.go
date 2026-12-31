@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -10,8 +11,8 @@ import (
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
 // UNKNOWN is not affirmative conflict evidence: UnknownSince is the first of the reads in a row at
-// this head and target branch that got no conflict result, and ConflictUnanswered says that they
-// span ConflictAnswerLimit. Nil rules or check sets were not read whole.
+// this head and target branch that got no conflict result. Nil rules or check sets were not read
+// whole.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -31,12 +32,10 @@ type GitHubReadiness struct {
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	LastConflict        *GitHubLastConflict    `json:"last_conflict,omitempty"`
 	UnknownSince        time.Time              `json:"unknown_since,omitzero"`
-	ConflictUnanswered  bool                   `json:"conflict_unanswered,omitempty"`
 	ReadAt              time.Time              `json:"read_at"`
 }
 
-// ConflictAnswerLimit is how long reads may get no conflict result before GitHub counts as giving
-// none: the last result then ends, and a landing waits no longer for the next.
+// ConflictAnswerLimit is how long reads may get no conflict result before the last result ends.
 const ConflictAnswerLimit = 10 * time.Minute
 
 // GitHubLastConflict is the last conflict result GitHub gave at a head and target branch, with the
@@ -62,7 +61,7 @@ func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
 		case MergeableYes, MergeableConflicting:
 			o.LastConflict = &GitHubLastConflict{Conflict: held.Conflict, MergeCommit: held.MergeCommit, MergeChecks: held.MergeChecks}
 		default:
-			o.LastConflict, o.UnknownSince, o.ConflictUnanswered = held.LastConflict, held.UnknownSince, held.ConflictUnanswered
+			o.LastConflict, o.UnknownSince = held.LastConflict, held.UnknownSince
 		}
 	}
 	if !read {
@@ -72,7 +71,7 @@ func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
 		o.UnknownSince = o.ReadAt
 	}
 	if o.ReadAt.Sub(o.UnknownSince) >= ConflictAnswerLimit {
-		o.LastConflict, o.ConflictUnanswered = nil, true
+		o.LastConflict = nil
 	}
 }
 
@@ -87,6 +86,25 @@ func (o *GitHubReadiness) OnLastConflict() *GitHubReadiness {
 	last.Conflict, last.MergeCommit, last.MergeChecks = o.LastConflict.Conflict, o.LastConflict.MergeCommit, o.LastConflict.MergeChecks
 	last.MergeabilityPending, last.LastConflict = false, nil
 	return &last
+}
+
+// AssumingNoConflict is o judged as if GitHub had answered that the pull request conflicts with
+// nothing, and o itself where GitHub gave a result. GitHub's test merge comes with that result, so
+// the checks at the head alone count. Like OnLastConflict, it is never the stored observation.
+func (o *GitHubReadiness) AssumingNoConflict() *GitHubReadiness {
+	if o == nil || o.Conflict == MergeableYes || o.Conflict == MergeableConflicting {
+		return o
+	}
+	assumed := *o
+	assumed.Conflict, assumed.MergeChecks = MergeableYes, &GitHubReadinessChecks{Commit: "unanswered"}
+	assumed.MergeabilityPending, assumed.LastConflict = false, nil
+	return &assumed
+}
+
+// HeadShows is whether o has a check run or a commit status of the check name at the head. Where it
+// has none, the check can stand on GitHub's test merge alone.
+func (o *GitHubReadiness) HeadShows(name string) bool {
+	return o.HeadChecks != nil && slices.ContainsFunc(o.HeadChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name })
 }
 
 func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {

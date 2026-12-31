@@ -552,7 +552,7 @@ func TestTheFirstCoverageDropsTheKeptConflictResultOfAnUncoveredPullRequest(t *t
 	primeReadiness(t, r)
 	if tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = github_readiness || jsonb_build_object(
 			'last_conflict', jsonb_build_object('conflict', 'MERGEABLE', 'merge_checks', null),
-			'unknown_since', github_readiness->'read_at', 'conflict_unanswered', true)
+			'unknown_since', github_readiness->'read_at')
 		where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("setup: keep a conflict result for #7: %d rows, %v", tag.RowsAffected(), err)
 	}
@@ -567,7 +567,7 @@ func TestTheFirstCoverageDropsTheKeptConflictResultOfAnUncoveredPullRequest(t *t
 		t.Fatal("setup: the sweep did not cover the repository for the first time")
 	}
 	stored := readGitHubReadinessTest(t, r)
-	for _, field := range []string{"last_conflict", "unknown_since", "conflict_unanswered"} {
+	for _, field := range []string{"last_conflict", "unknown_since"} {
 		if stored[field] != nil {
 			t.Errorf("#7 keeps %s = %v from before the first coverage", field, stored[field])
 		}
@@ -706,13 +706,13 @@ func TestTheLastConflictResultEndsWhereGitHubGivesNoNewOne(t *testing.T) {
 	age(mergewindow.ConflictAnswerLimit - time.Minute)
 	sweep("an UNKNOWN before the limit", true)
 	age(time.Minute)
-	if stored := sweep("an UNKNOWN after the limit", false); stored["last_conflict"] != nil || stored["conflict_unanswered"] != true {
+	if stored := sweep("an UNKNOWN after the limit", false); stored["last_conflict"] != nil {
 		t.Fatalf("the last result was not dropped after the limit: %v", stored)
 	}
 	push("base-3", "base-4")
 	sweep("an UNKNOWN at a base after the limit", false)
 	answer("MERGEABLE", "base-4")
-	if stored := sweep("GitHub's answer", true); stored["unknown_since"] != nil || stored["conflict_unanswered"] != nil {
+	if stored := sweep("GitHub's answer", true); stored["unknown_since"] != nil {
 		t.Fatalf("GitHub's answer did not end the time: %v", stored)
 	}
 	push("base-4", "base-5")

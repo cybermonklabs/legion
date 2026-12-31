@@ -2,36 +2,32 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // LandingWaitLimit is how long a landing goes on without a merge, from the first step after its
-// staging passed or from its last merge, before what it waits for ends it: a wait for one member
-// ends the landing for that member alone, any other wait ends the whole landing. A failed step
-// counts as a wait. A landing stays open past the limit only while GitHub answers for no pull request
-// at all, or while GitHub still runs a stack merge.
+// staging passed or from its last merge, before the bot warns of what it waits for, and again each
+// time that long passes. The landing then stays open, since its members are tested. It ends only
+// where it waits for one member and the bot's next group goes on without that member.
 const LandingWaitLimit = 10 * time.Minute
 
-type waitEnd int
-
-const (
-	waitEndsAtLimit waitEnd = iota
-	waitEndsOnceGitHubAnswers
-	waitStaysOpen
-)
+// MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
+// It then sends the merge call without one, since GitHub decides at that call. It waits as long
+// after GitHub's first refusal before it calls again, and LandingWaitLimit after each later one.
+const MergeCallWait = time.Minute
 
 type landWait struct {
-	member *Member
-	named  []int
-	reason string
-	end    waitEnd
-	cause  error
+	member   *Member
+	named    []int
+	reason   string
+	cause    error
+	atGitHub bool
 }
 
 func (w *landWait) Error() string {
@@ -43,8 +39,8 @@ func (w *landWait) Error() string {
 
 func (w *landWait) Unwrap() error { return w.cause }
 
-func memberWait(m Member, end waitEnd, reason string, cause error) *landWait {
-	return &landWait{member: &m, named: []int{}, reason: reason, end: end, cause: cause}
+func memberWait(m Member, reason string, cause error) *landWait {
+	return &landWait{member: &m, named: []int{}, reason: reason, cause: cause}
 }
 
 const (
@@ -53,7 +49,7 @@ const (
 )
 
 func windowFactsUnread() *landWait {
-	return &landWait{reason: "the merge window has not read every fact of the repository", end: waitEndsOnceGitHubAnswers}
+	return &landWait{reason: "the merge window has not read every fact of the repository"}
 }
 
 func windowInputChanged() *landWait {
@@ -61,11 +57,11 @@ func windowInputChanged() *landWait {
 }
 
 func baseNotJudged(sha string) *landWait {
-	return &landWait{reason: fmt.Sprintf("the merge window has not judged the default branch at %s", sha), end: waitEndsOnceGitHubAnswers}
+	return &landWait{reason: fmt.Sprintf("the merge window has not judged the default branch at %s", sha)}
 }
 
 func (l *landing) readFailed(m Member, err error) error {
-	return memberWait(m, waitEndsOnceGitHubAnswers, fmt.Sprintf("GitHub does not answer the merge bot's read of #%d", m.Number), err)
+	return memberWait(m, fmt.Sprintf("GitHub does not answer the merge bot's read of #%d", m.Number), err)
 }
 
 func (l *landing) unitChangesWorkflows(ctx context.Context, unit []Member) (bool, error) {
@@ -87,6 +83,7 @@ type landingClock struct {
 	failing bool
 	at      time.Time
 	warned  time.Time
+	notDone time.Time
 }
 
 func (l *landing) step(ctx context.Context) error {
@@ -98,10 +95,10 @@ func (l *landing) step(ctx context.Context) error {
 		}
 		l.b.landingClocks[l.s.Repo] = clock
 	}
-	l.confirmed = clock.merged
+	l.clock, l.confirmed = clock, clock.merged
 	err := l.advance(ctx)
 	if failing := l.failure != ""; l.confirmed != clock.merged || failing != clock.failing {
-		clock.merged, clock.failing, clock.at, clock.warned = l.confirmed, failing, l.b.now(), time.Time{}
+		*clock = landingClock{staging: l.s.ID, merged: l.confirmed, failing: failing, at: l.b.now()}
 	}
 	if err == nil {
 		return nil
@@ -112,10 +109,9 @@ func (l *landing) step(ctx context.Context) error {
 func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
 	wait, waits := err.(*landWait)
 	if waits {
-		err = nil
+		err = wait.cause
 	} else {
-		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds",
-			end: waitEndsOnceGitHubAnswers, cause: err}
+		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds", cause: err}
 	}
 	now := l.b.now()
 	if ctx.Err() != nil || now.Sub(clock.at) < LandingWaitLimit {
@@ -125,27 +121,76 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	if wait.cause != nil {
 		log = log.With("error", wait.cause)
 	}
-	if wait.end == waitStaysOpen || wait.end == waitEndsOnceGitHubAnswers && !l.b.gitHubAnsweredSince(l.s.Repo, clock.at) {
-		if now.Sub(clock.warned) >= LandingWaitLimit {
-			clock.warned = now
-			log.Warn("dispatch: merge bot: a landing waits past its limit and stays open")
-		}
-		return err
-	}
-	if l.failure != "" {
+	if l.failure != "" && !wait.atGitHub {
 		log.Warn("dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and the sweep of unmerged checks goes on")
 		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
 		return err
 	}
-	log.Warn("dispatch: merge bot: a landing waits past its limit and ends")
-	reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
-	if m := wait.member; m != nil {
-		return l.leave(ctx, *m, l.memberHead(m.Number), reason, wait.named, true)
+	if m := wait.member; m != nil && l.failure == "" {
+		without, readErr := l.nextGroupGoesWithout(ctx, *m)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		if without {
+			log.Warn("dispatch: merge bot: a landing waits past its limit and ends, since the next group goes on without the member it waits for", "member", m.Number)
+			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
+			return l.failFor(ctx, *m, l.memberHead(m.Number), reason, wait.named)
+		}
 	}
-	if err := l.store.PauseLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+	if now.Sub(clock.warned) >= LandingWaitLimit {
+		clock.warned = now
+		log.Warn("dispatch: merge bot: a landing waits past its limit and stays open")
+	}
+	return err
+}
+
+func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, error) {
+	seen := l.b.latest[l.s.Repo]
+	if !seen.readinessCurrent() {
+		return false, nil
+	}
+	group, found, err := l.b.Store.LastGroup(ctx, l.s.Repo)
+	if err != nil || !found || len(group.Members) == 0 || group.Mode != l.b.Modes.Of(l.s.Repo) || group.BaseSHA != seen.snapshot.BaseSHA {
+		return false, err
+	}
+	_, takes := memberNumber(group.Members, m.Number)
+	return !takes, nil
+}
+
+func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult int) error {
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
 		return err
 	}
-	return l.fail(ctx, reason)
+	var last MergeAction
+	refusals := 0
+	for _, a := range merges {
+		if a.of(unit) && a.refusedByGitHub() {
+			last = a
+			refusals++
+		}
+	}
+	now, top := l.b.now(), unit[len(unit)-1]
+	if refusals > 0 && l.clock.notDone.IsZero() {
+		l.clock.notDone = now
+	}
+	switch {
+	case l.clock.notDone.IsZero():
+		if noResult >= 0 && now.Sub(l.clock.at) < MergeCallWait {
+			return memberWait(unit[noResult], fmt.Sprintf("GitHub gives no conflict result for #%d", unit[noResult].Number), nil)
+		}
+	case refusals == 0:
+		if now.Sub(l.clock.notDone) < MergeCallWait {
+			return memberWait(top, mergeCallNotSent(top), nil)
+		}
+	case now.Sub(l.clock.notDone) < MergeCallWait, refusals > 1 && now.Sub(l.clock.notDone) < LandingWaitLimit:
+		return memberWait(top, last.refusal(), nil)
+	}
+	return nil
+}
+
+func mergeCallNotSent(top Member) string {
+	return fmt.Sprintf("the merge call of #%d did not reach GitHub", top.Number)
 }
 
 func (l *landing) memberHead(number int) string {
@@ -155,12 +200,6 @@ func (l *landing) memberHead(number int) string {
 		}
 	}
 	return ""
-}
-
-func (b *Bot) gitHubAnsweredSince(repo string, since time.Time) bool {
-	return slices.ContainsFunc(b.latest[repo].snapshot.PullRequests, func(pr mergewindow.PullRequest) bool {
-		return pr.GitHubReadiness != nil && pr.GitHubReadiness.ReadAt.After(since)
-	})
 }
 
 type startHold struct {

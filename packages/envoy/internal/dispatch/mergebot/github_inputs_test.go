@@ -314,44 +314,6 @@ func TestLandingWaitsForAConflictResultGitHubHasNotComputed(t *testing.T) {
 	}
 }
 
-// A landing waits for a member's conflict result, but no longer than ConflictAnswerLimit: GitHub can
-// leave one pull request UNKNOWN for hours, and the repository has no other staging meanwhile. The
-// member then leaves as any member that is not ready, and nothing merges on the unknown result.
-func TestLandingEndsWhereGitHubGivesAMemberNoConflictAnswer(t *testing.T) {
-	r, g := newLandingRigWithSize(t, 2)
-	staging := r.first(t).ID
-	p := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
-	unknown := func(after time.Duration) {
-		held := *p.GitHubReadiness
-		o := held
-		o.Conflict, o.MergeabilityPending, o.MergeCommit, o.MergeChecks = "UNKNOWN", true, "", nil
-		o.ReadAt = held.ReadAt.Add(after)
-		o.KeepLastConflict(&held)
-		p.GitHubReadiness = &o
-		r.step(t)
-	}
-	for _, after := range []time.Duration{time.Second, mergewindow.ConflictAnswerLimit - time.Second} {
-		unknown(after)
-		if failure := landingFailure(t, r); failure != "" || len(g.posts()) != 0 || len(g.merges()) != 0 {
-			t.Fatalf("a landing that waits less than the limit gave up, posted or merged: failure=%q calls=%v", failure, g.calls)
-		}
-	}
-	unknown(time.Second)
-	want := "member #2 is not ready: GitHub gave no conflict answer for 10 minutes"
-	if failure := landingFailureOf(t, r, staging); failure != want || len(g.merges()) != 0 {
-		t.Fatalf("after the limit the landing ended with %q, want %q with no merge: %v", failure, want, g.calls)
-	}
-	if left := departures(t, r, staging); len(left) != 1 || left[2].reason != mergebot.LeftNotReady || left[2].test != want {
-		t.Fatalf("the member did not leave alone, as not ready with its reason: %+v", left)
-	}
-	if g.check("head-1") != "failure" || g.check("head-2") != "failure" || !strings.Contains(g.texts["head-2"], want) {
-		t.Fatalf("the pull requests do not show why nothing merged: calls=%v texts=%v", g.calls, g.texts)
-	}
-	if _, _, open, err := r.s.InFlightStaging(t.Context(), stagingRepo); err != nil || open {
-		t.Fatalf("the ended landing still holds the repository's staging: %t, %v", open, err)
-	}
-}
-
 func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	staged := r.first(t)

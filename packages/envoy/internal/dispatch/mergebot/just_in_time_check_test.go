@@ -78,7 +78,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
 		r.landSteps(t, g, 2)
-		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) != "" {
 			t.Fatalf("refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
 		if c := g.check("head-2"); c != "failure" {
@@ -87,7 +87,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		holdNewStagings(r)
 		r.step(t)
 		if got := g.merges(); len(got) != 2 {
-			t.Fatalf("the bot merged another member after it stopped the group: %v", got)
+			t.Fatalf("the bot called again at once, or merged another member before the refused one: %v", got)
 		}
 	})
 	t.Run("unknown outcome, not applied", func(t *testing.T) {
@@ -189,29 +189,6 @@ func TestMergeBotJustInTimeCheckStartsNoStagingWhileAStackMergeIsInDoubt(t *test
 	}
 }
 
-// The bot holds a repository's new stagings only where it lands there. Where the rules are not cut
-// over, the staging step reads no merge row and settles none, so a row in doubt would hold the
-// repository for as long as the rules stay that way, and nothing in the bot could end it.
-func TestMergeBotJustInTimeCheckStagesWhileInDoubtWhereItCannotLand(t *testing.T) {
-	r, g := lostStackRequest(t)
-	r.step(t)
-	if !discarded(t, r) {
-		t.Fatalf("control: the landing in doubt did not free its staging: %+v", r.first(t))
-	}
-	r.readiness.Snapshot.Rules.MergeQueue = true
-	r.group.BaseSHA = r.readiness.Snapshot.BaseSHA
-	r.recordGroup(t)
-	for range 6 {
-		r.step(t)
-	}
-	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
-		t.Errorf("with the rules not cut over the bot posted %v", failed)
-	}
-	if all := r.all(t); len(all) < 2 {
-		t.Fatalf("the bot started %d stagings where it cannot land, want a later one: a row in doubt holds a repository whose rows it never reads: %+v", len(all), all)
-	}
-}
-
 func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	failedOn := func(g *landingGitHub, heads ...string) []string {
 		var out []string
@@ -239,7 +216,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	})
 	t.Run("a stop of its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		g.refuse[3] = "Pull Request is not mergeable"
+		g.pulls[3].closed = true
 		r.landSteps(t, g, 3)
 		holdNewStagings(r)
 		r.step(t)
@@ -461,7 +438,7 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	const detail = "the grant this tunnel was opened with has ended"
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || landingFailure(t, r) != "" || !strings.Contains(r.logs.String(), detail) ||
 		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
 		rows[1].Action != mergebot.MergeFailurePosted ||
 		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
@@ -484,7 +461,7 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	}
 	g.mu.Unlock()
 	r.step(t)
-	if landed(t, r) || landingFailure(t, r) == "" || g.check("head-2") != "failure" || g.check("head-3") != "failure" {
+	if landed(t, r) || landingFailure(t, r) != "" || g.check("head-2") != "failure" || g.check("head-3") != "failure" {
 		t.Fatalf("failed stack merge: staging=%+v failure=%q head-2 %q head-3 %q", r.first(t), landingFailure(t, r), g.check("head-2"), g.check("head-3"))
 	}
 }

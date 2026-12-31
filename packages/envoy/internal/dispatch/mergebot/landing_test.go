@@ -443,6 +443,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g.members = len(r.group.Members)
 	r.b.StagingGitHub, r.b.Writes = g, g
 	r.b.WindowLease = landingLease(r.p)
+	mergebot.RestartForTest(r.b)
 	return g
 }
 
@@ -811,7 +812,7 @@ func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
 		}},
 	}}
 	r.step(t)
-	if st := r.first(t); len(g.calls) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" {
+	if st := r.first(t); len(g.posts())+len(g.merges()) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" {
 		t.Fatalf("pending read wrote to GitHub or ended the staging: calls=%v staging=%+v", g.calls, st)
 	}
 	r.readiness.Evaluation = original
@@ -838,7 +839,7 @@ func TestMergeBotLandsDirectAfterConflictReadRecovers(t *testing.T) {
 		}},
 	}}
 	r.step(t)
-	if st := r.first(t); len(g.calls) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" || len(departures(t, r, started.ID)) != 0 {
+	if st := r.first(t); len(g.posts())+len(g.merges()) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" || len(departures(t, r, started.ID)) != 0 {
 		t.Fatalf("pending conflict wrote to GitHub or ended the tested staging: calls=%v staging=%+v", g.calls, st)
 	}
 	r.readiness.Evaluation = original

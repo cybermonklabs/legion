@@ -147,14 +147,15 @@ func inDoubt(a MergeAction) bool {
 	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
 }
 
-func (a MergeAction) landingStop() string {
-	switch {
-	case a.RefusedKind == RefusedStackMergeFailed:
+func (a MergeAction) refusedByGitHub() bool {
+	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
+}
+
+func (a MergeAction) refusal() string {
+	if a.RefusedKind == RefusedStackMergeFailed {
 		return a.Refused
-	case a.RefusedKind == RefusedByGitHub && slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return !l.ObservedMerged && l.Commit == "" }):
-		return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
 	}
-	return ""
+	return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
 }
 
 func (a MergeAction) of(unit []Member) bool {
