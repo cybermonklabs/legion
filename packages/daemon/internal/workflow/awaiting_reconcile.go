@@ -586,7 +586,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		fmt.Fprintf(&task, " Your %s is approved %s and the design gate is open: %s, so act on it as on design-approved.",
 			document, approvedAtWords(*gate), DesignApprovedWake)
 	case !armed:
-		fmt.Fprintf(&task, " The design gate stays closed at version %d, and there is nothing to register: Dispatch reads the %s itself.",
+		fmt.Fprintf(&task, " The design gate is off, so it holds nothing at version %d, and there is nothing to register: Dispatch reads the %s itself.",
 			gate.LatestVersion, document)
 	case pending:
 		fmt.Fprintf(&task, " Your %s step is closed at version %d. It waits on approval request %s of version %d of %s. "+

@@ -142,6 +142,7 @@ type taskAdmissionRead struct {
 	ownsStandingWait bool
 	waitKnown        bool
 	positionalPlan   bool
+	approved         bool
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
 	err              error
@@ -202,7 +203,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		}
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
-			ownsStandingWait: ownsWait, waitKnown: waitKnown,
+			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
 			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
@@ -3052,19 +3053,23 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if a.taskAdmission == nil {
 		return facts, nil
 	}
-	facts.TaskTrees = make(map[string]bool)
+	facts.TaskTrees, facts.ApprovedTrees = make(map[string]bool), make(map[string]bool)
+	mark := func(root record.Issue) {
+		if runsAsTasks(ctx, root) {
+			facts.TaskTrees[root.Key] = true
+		}
+		if approvedInDispatch(ctx, root) {
+			facts.ApprovedTrees[root.Key] = true
+		}
+	}
 	for _, issue := range issues {
 		if !a.usesLegacyChildWaits(ctx, issue) {
 			facts.SuppressImplicitChildWaits(issue)
 		}
-		if runsAsTasks(ctx, issue) {
-			facts.TaskTrees[issue.Key] = true
-		}
+		mark(issue)
 	}
 	for _, root := range facts.Roots {
-		if runsAsTasks(ctx, root) {
-			facts.TaskTrees[root.Key] = true
-		}
+		mark(root)
 	}
 	return facts, nil
 }
@@ -3072,6 +3077,14 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 // runsAsTasks reports a root whose current Dispatch read shows its work as tasks. A root that
 // Dispatch shows on the earlier positional wire, or that this pass could not read, keeps the
 // local design gate.
+func approvedInDispatch(ctx context.Context, root record.Issue) bool {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false
+	}
+	read, known := knownTaskAdmission(ctx, root)
+	return known && read.err == nil && read.approved
+}
+
 func runsAsTasks(ctx context.Context, root record.Issue) bool {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false
