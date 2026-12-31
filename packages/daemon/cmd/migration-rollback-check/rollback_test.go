@@ -2360,15 +2360,15 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261231045510 })
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261231224941 })
 	if i < 0 {
-		t.Fatal("this commit embeds no migration 20261231045510")
+		t.Fatal("this commit embeds no migration 20261231224941")
 	}
 	sql := all[i].SQL
 	if sum := fileSum(sql); sum != fileSum(taskFenceSQL) {
-		t.Fatalf("20261231045510 has SHA-256 %s at this commit, want %s, the SHA-256 of taskFenceSQL", sum, fileSum(taskFenceSQL))
+		t.Fatalf("20261231224941 has SHA-256 %s at this commit, want %s, the SHA-256 of taskFenceSQL", sum, fileSum(taskFenceSQL))
 	}
-	shipped := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == 20261231045510 })
+	shipped := slices.IndexFunc(acceptedMigrations, func(r acceptedMigration) bool { return r.version == 20261231224941 })
 	var record acceptedMigration
 	if shipped >= 0 {
 		record = acceptedMigrations[shipped]
@@ -2384,7 +2384,7 @@ func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	}
 
 	if shipped < 0 {
-		t.Fatal("no compiled-in record of 20261231045510_task_fence_triggers")
+		t.Fatal("no compiled-in record of 20261231224941_task_fence_triggers")
 	}
 	if record.path != taskFencePath || record.fileSHA256 != fileSum(sql) {
 		t.Errorf("record names %s at SHA-256 %s, want %s at %s", record.path, record.fileSHA256, taskFencePath, fileSum(sql))
@@ -2539,10 +2539,10 @@ func TestARecordedPathThatIsASymlinkIsNotARegularFile(t *testing.T) {
 	}
 }
 
-// taskFenceSQL is #18058's 20261231045510_task_fence_triggers.up.sql at d23f2d3e, byte for byte
-// (SHA-256 92465a39db2f165c6b7b45df978eb1e7acdd12542b33722f6eeb819361e6ace3): a SET and a DO
+// taskFenceSQL is #18058's 20261231224941_task_fence_triggers.up.sql, byte for byte
+// (SHA-256 fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24): a SET and a DO
 // block that the classifier refuses, neither a CREATE TRIGGER.
-const taskFenceSQL = `-- 20261231045510_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
+const taskFenceSQL = `-- 20261231224941_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
 --
 -- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
 -- rollback keeps them recorded with their six tables, and a roll forward does not apply them again.
@@ -2558,7 +2558,7 @@ const taskFenceSQL = `-- 20261231045510_task_fence_triggers.up.sql — the fence
 -- and the daemon's restart retries the boot.
 --
 -- begin;
--- delete from schema_version where version = 20261231045510;
+-- delete from schema_version where version = 20261231224941;
 -- commit;
 set local lock_timeout = '500ms';
 
@@ -2595,33 +2595,33 @@ begin
 end $fence$;
 `
 
-const taskFencePath = daemon + "/internal/store/migrations/20261231045510_task_fence_triggers.up.sql"
+const taskFencePath = daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql"
 
 // The findings of taskFenceSQL's two statements: each statement's kind and the SHA-256 of its text,
 // computed outside the checker. The SET's text starts at the file's first byte, header included.
 const (
-	taskFenceSetFinding = "SET sha256:e3d0c99064ace3572c071f93469fa53a35651fea9f51efa8366cfa062d616681"
+	taskFenceSetFinding = "SET sha256:bdbbd1adb67ef8dc15395c4bbbd03ea38ce052c5efd58237577b5d9fc65eef09"
 	taskFenceDoFinding  = "DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d"
 )
 
 const taskFenceDo = "do $fence$"
 
 func taskFenceRecord(sql string, previous ...string) acceptedMigration {
-	return acceptedMigration{version: 20261231045510, path: taskFencePath, fileSHA256: fileSum(sql), previous: previous,
+	return acceptedMigration{version: 20261231224941, path: taskFencePath, fileSHA256: fileSum(sql), previous: previous,
 		findings: []string{taskFenceSetFinding, taskFenceDoFinding}, reason: "the task fence audit"}
 }
 
 // TestEachRefusedStatementPrintsItsRecordFinding runs check on #18058's task fence migration with no
 // record. Both statements refuse, and each refusal prints the finding a record lists to accept it.
 func TestEachRefusedStatementPrintsItsRecordFinding(t *testing.T) {
-	if got := fileSum(taskFenceSQL); got != "92465a39db2f165c6b7b45df978eb1e7acdd12542b33722f6eeb819361e6ace3" {
+	if got := fileSum(taskFenceSQL); got != "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24" {
 		t.Fatalf("taskFenceSQL has SHA-256 %s, not #18058's file", got)
 	}
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t)
 	err := check(io.Discard, "HEAD~1", "HEAD", false)
 	for _, want := range []string{
-		"cannot classify migration statement: -- 20261231045510_task_fence_triggers.up.sql",
+		"cannot classify migration statement: -- 20261231224941_task_fence_triggers.up.sql",
 		"set local lock_timeout = '500ms';\nrecord finding: " + taskFenceSetFinding + "\n",
 		"cannot classify migration statement: " + taskFenceDo,
 		"end $fence$;\nrecord finding: " + taskFenceDoFinding,
