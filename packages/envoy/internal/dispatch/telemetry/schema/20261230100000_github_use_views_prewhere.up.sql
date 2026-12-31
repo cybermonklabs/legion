@@ -169,7 +169,7 @@ WITH
         WHERE slot >= first_hour
     )
 SELECT slots.hour AS hour, scope_kind, CAST(scope_id AS String) AS scope_id, program, caller, resource, status_class,
-    CAST(calls AS Nullable(UInt64)) AS calls, state
+    CAST(figures.calls + (figures.calls > 0) AS Nullable(UInt64)) AS calls, state
 FROM slots
 INNER JOIN figures USING (hour, scope_kind, scope_id, program)
 WHERE state IN ('collected', 'incomplete') AND (resource != '' OR with_calls = 0)
