@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -425,7 +425,7 @@ async function withOlderRead(
     pinOf: (seq: number) => HTMLElement | null;
     user: UserEvent;
   }) => Promise<void>,
-  startedBy: "press" | "scroll" = "press"
+  startedBy: "press" | "press without a connection" | "scroll" = "press"
 ): Promise<void> {
   const user = userEvent.setup();
   const older = Promise.withResolvers<DispatchEvent[]>();
@@ -449,10 +449,14 @@ async function withOlderRead(
   try {
     const pinOf = (seq: number) =>
       document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`);
-    if (startedBy === "press") {
+    if (startedBy !== "scroll") {
       const loadOlder = await screen.findByRole("button", { name: "Load older" });
-      act(() => loadOlder.focus());
-      await user.keyboard("{Enter}");
+      if (startedBy === "press") {
+        act(() => loadOlder.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await pressWithoutConnection(user, loadOlder, "Load older");
+      }
       await waitFor(() => expect(loadOlder).toHaveTextContent("Loading…"));
       expect(loadOlder).toHaveFocus();
       drawEnd = true;
@@ -537,6 +541,15 @@ test("Load older retains its focus when the older read fails and the control bec
     expect(await screen.findByText("Could not load older activity.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
   });
+});
+
+test("Load older pressed without a connection hands the focus to the first row it adds", async () => {
+  await withOlderRead(async ({ land, pinOf }) => {
+    await land(message(0), message(-1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load older" })).toBeNull());
+    await afterFrameAndTasks();
+    expect(pinOf(0)).toHaveFocus();
+  }, "press without a connection");
 });
 
 test("rows that Load older adds leave the focus where the reader moved it during the read", async () => {

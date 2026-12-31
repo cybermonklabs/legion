@@ -200,7 +200,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       <QueryError
         error={log.error}
         message="Could not load the activity."
-        onRetry={() => void log.refetch()}
+        onRetry={() => log.refetch()}
         retrying={log.fetchStatus !== "idle"}
       />
     );
@@ -216,7 +216,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         <QueryError
           error={log.error}
           message="Could not refresh the activity."
-          onRetry={() => void log.refetch()}
+          onRetry={() => log.refetch()}
           retryLabel="Retry refresh"
           retrying={log.fetchStatus !== "idle"}
         />

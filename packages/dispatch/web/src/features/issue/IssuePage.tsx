@@ -498,10 +498,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         elementTiming={PAGE_ERROR}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
+        onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
       />
     );

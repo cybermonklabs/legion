@@ -266,6 +266,19 @@ test("Load older keeps the focus while the older Activity rows are read, and han
     created.getByRole("button", { name: "Pin", exact: true }),
     "the first older event takes the focus"
   ).toBeFocused();
+
+  // A reload keeps the reader's place, and the end of the list reads the older page by itself.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.reload();
+  await expect(older).toHaveText("Load older");
+  await page.context().setOffline(true);
+  await older.press("Enter");
+  await expect(older).toHaveText("Loading…");
+  await expect(older).toBeFocused();
+  await expect(created).toHaveCount(0);
+  await page.context().setOffline(false);
+  await expect(created).toBeVisible();
+  await expect(events.locator(":focus"), "the focus was lost with Load older").toBeVisible();
 });
 
 async function verifyGapDetection(

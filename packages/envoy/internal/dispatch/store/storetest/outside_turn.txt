@@ -22,15 +22,12 @@ internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
 internal/dispatch/api/conversations.(*Server).SettleRelayIntent
 internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
-internal/dispatch/api/core.(*Server).ApplyEdits
 internal/dispatch/api/core.(*Server).CreateIssueFrom
-internal/dispatch/api/core.(*Server).NameVersion
 internal/dispatch/api/core.(*Server).RepairIssueAsksOf
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
-internal/dispatch/api/core.(*Server).storeArtifact
 internal/dispatch/api/core.(*Server).writeIssueAttempt
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
 internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
@@ -40,8 +37,6 @@ internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
 internal/dispatch/api/delivery.(*MergeBotTeller).Tell
 internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
-internal/dispatch/api/documents.(*Server).openArtifactWrite
-internal/dispatch/api/documents.(*Server).rebuildDocument
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
 internal/dispatch/api/inbox.(*Server).dismissInboxThreads
 internal/dispatch/api/inbox.(*Server).markInboxReadThreads
@@ -99,10 +94,10 @@ internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
-internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
+internal/dispatch/docs.(*settlement).run
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

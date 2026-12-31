@@ -611,7 +611,7 @@ async function seed(stack: Stack): Promise<void> {
     key: project,
     name: "Ten heads in three repositories",
   });
-  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: own });
   await awaitDeliveryIntake(nats, 60_000, 250);
 
   const keys: string[] = [];
@@ -1054,8 +1054,7 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) =>
-            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),
@@ -1191,13 +1190,13 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   const asPerson = (method: string, path: string, body?: Json) =>
     callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
   const mint = async (name: string, scopes: string[]) => {
-    const minted = await asPerson("POST", "/api/v1/me/agent-tokens", { name, scopes });
+    const minted = await asPerson("POST", "/api/v2/me/agent-tokens", { name, scopes });
     return { id: textOf(minted.id), token: textOf(minted.token) };
   };
   const writer = await mint("results-many-heads-person", ["person"]);
   const reader = await mint("results-many-heads-read", ["read"]);
   const revoked = await mint("results-many-heads-revoked", ["person"]);
-  await asPerson("DELETE", `/api/v1/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
+  await asPerson("DELETE", `/api/v2/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
   const counts = async () => {
     const [heads = 0, branches = 0, events = 0] = (
       await psql(
