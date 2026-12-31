@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -255,5 +259,59 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 		where key = split_part($1, '-', 1)`, hidden)
 	if again, want := tour.Send(t, route, request, key), `{"later_member":true,`+whole[1:]; !isKeptAnswer(again, http.StatusOK) || again.Body.String() != want {
 		t.Errorf("the repeat answers %d %q, want the kept plan without %s and with every other byte, %q", again.Code, again.Body.String(), hidden, want)
+	}
+}
+
+func finalizedOn(t *testing.T, tour *testserver.RouteTour, issue string) string {
+	t.Helper()
+	tx, err := tour.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	event, err := api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
+		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+			Repository: apitest.ProtectedDeliveryRepo, Number: 1, Head: apitest.DeliveryHeadSHA(1), Base: "main",
+			Merge: strings.Repeat("d", 40), State: "merged", Protected: true,
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return strconv.FormatInt(event.ID, 10)
+}
+
+// TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered keeps a plan whose task holds an input of its own issue, with
+// the evidence that a merge of another project's issue delivered it, as a pull request that lands in another issue's
+// does. The task workflow's read leaves out such an input for a reader who doesn't see that other issue, and so must
+// the repeat.
+func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	steps := testserver.TourSteps()
+	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "PUT /api/v2/issues/{key}/plans/{id}" })
+	if at < 0 {
+		t.Fatal("the tour writes no plan")
+	}
+	route := tour.StepRoute(t, steps[at])
+	tour, request := steps[at].SetupMethod(t, tour)
+	hidden, key := tour.Issue(t).Key, uuid.NewString()
+	first := tour.Send(t, route, request, key)
+	requireWritten(t, "a plan", first, http.StatusOK)
+	whole, evidence := first.Body.String(), finalizedOn(t, tour, hidden)
+	input := fmt.Sprintf(`{"issue":%q,"repository":%q,"revision":%q,"evidence":%q}`,
+		request.Path["key"], apitest.ProtectedDeliveryRepo, strings.Repeat("d", 40), evidence)
+	held := strings.Replace(whole, `"tasks":[{`, `"tasks":[{"dependency_inputs":[`+input+`],`, 1)
+	apitest.SeedExec(t, tour.Database, "the kept plan holds an input that the other project's merge delivered",
+		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, key, held)
+	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"evidence":"`+evidence+`"`) {
+		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with the input %s", again.Code, again.Body.String(), input)
+	}
+	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, hidden)
+	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != whole {
+		t.Errorf("the repeat answers %d %q, want the kept plan without the input whose evidence %s recorded, %q", again.Code, again.Body.String(), hidden, whole)
 	}
 }
