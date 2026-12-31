@@ -12,7 +12,6 @@ import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
-  architectureSourcesQuery,
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
@@ -177,10 +176,15 @@ function contentTargets(
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+    ...new Set(
+      [
+        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
+        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+      ].map((document) => document.id)
+    ),
+  ];
 }
 
 function payloadValue(event: DispatchEvent, key: string): unknown {
@@ -1342,7 +1346,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       throw new Error("project event is missing its project");
     }
     return [
-      { queryKey: architectureSourcesQuery().queryKey },
       { queryKey: projectArchitectureSourcesQuery(event.project).queryKey },
       { queryKey: ["components", event.project] },
       { queryKey: ["architecture", event.project] },
