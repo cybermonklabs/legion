@@ -8,6 +8,7 @@ functions stand before those of the C library. What it hears goes to a file that
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import functools
 import hashlib
@@ -103,9 +104,11 @@ class Library:
         error = 0
         for place in (directory, "/dev/shm", tempfile.gettempdir()):
             notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
-            with contextlib.suppress(OSError):
-                os.makedirs(place, exist_ok=True)
             again = self._begin(os.fsencode(notes))
+            if again == errno.ENOENT:
+                with contextlib.suppress(OSError):
+                    os.makedirs(place, exist_ok=True)
+                again = self._begin(os.fsencode(notes))
             if not again:
                 told.is_listening, told.look = True, self._look[0]
                 if place not in _knows_mapped:  # this process has them mapped now, and nobody else
