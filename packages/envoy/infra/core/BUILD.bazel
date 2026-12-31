@@ -18,6 +18,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_role_service_live_test.go
 # gazelle:exclude layout_role_storage_live_test.go
+# gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude layout_waiting_edge_live_test.go
 # gazelle:exclude layout_waiting_items_live_test.go
@@ -298,6 +299,7 @@ go_test(
         "layout_reader_live_test.go",
         "layout_role_service_live_test.go",
         "layout_role_storage_live_test.go",
+        "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
         "layout_waiting_edge_live_test.go",
         "layout_waiting_items_live_test.go",
@@ -329,6 +331,7 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

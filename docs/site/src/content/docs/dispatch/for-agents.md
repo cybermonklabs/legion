@@ -377,7 +377,8 @@ the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
 It asks nothing, and the person reviews it on the issue's Decisions tab.
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
-it as a `:::reading` block.
+it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
+words back, and the answer to your `dispatch doc-edit` names the ask.
 
 When every ask block is settled and the spec proposes something the person has not already
 agreed to, run `dispatch request-approval` with a short `--summary` of what is new.
@@ -644,7 +645,7 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
 `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
 tag `testhooks`, serves, keep their `/api/v1` rules the same way.
@@ -694,6 +695,7 @@ no run-wait notice.
 The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
+The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.

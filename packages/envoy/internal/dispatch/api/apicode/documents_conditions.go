@@ -52,8 +52,8 @@ var (
 	// read it, so the write can carry text the delete took away. A count above the document's is
 	// DeleteCountAboveDocument.
 	DeletedSinceRead = Condition{"document deleted since its read"}
-	// NoSettledVersion is a review or an approval request of a document that has no settled
-	// version yet.
+	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
+	// no settled version yet.
 	NoSettledVersion = Condition{"no settled version"}
 	// VerificationDocumentMissing is an approval request with include_verification on an issue that
 	// has no Verification document.
