@@ -61,6 +61,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		"the report's header and its sizing name each change, both commits and that answer, and each line of a lacked change's routes and of "+
 		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
 		"server commit, refuses the run, naming the change and git's words or judge-input.json's run.server_commit_unread (default: none)")
+	factsFile := fs.String("facts", "", "a file of loadgen campaign-facts for the run's Dispatch commit, which says in place of -repo whether the build holds each of -named-changes")
 	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
 	var limits diskLimits
 	fs.Float64Var(&limits.ReadIOPS, "read-limit-iops", 0, "the read IOPS the shape's disk allows, provisioned or as Cloud SQL documents them for its disk type, size and vCPUs: each read IOPS line gives its highest minute's share of it, and the limiting resource reads the disk's share by it (with -read-limit-mibps; default: none, those shares unmeasured)")
@@ -219,7 +220,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err := in.comparedRoutes().checkExplained(explained); err != nil {
 		return usage(err)
 	}
-	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
+	if *factsFile == "" {
+		in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes)
+	} else {
+		var facts campaignFacts
+		if facts, err = readCampaignFacts(*factsFile); err == nil {
+			in.NamedChanges, err = heldChanges(run2, changes, facts.holds)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if *job != "" && in.CPUFile != podCPUFileName {

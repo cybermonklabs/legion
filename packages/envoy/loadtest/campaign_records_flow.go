@@ -74,7 +74,7 @@ func (c *campaign) restoreRecords(ctx context.Context, store campaignRecordsStor
 		if err != nil {
 			return err
 		}
-		if missing := missingCampaignInputs(st.Config); len(missing) > 0 {
+		if missing := missingCampaignInputs(st.Config, holdsFacts(restored)); len(missing) > 0 {
 			return fmt.Errorf("the campaign needs inputs outside -state that are not on this pod, each at its path: %s", strings.Join(missing, "; "))
 		}
 		return writeCampaignRecordsMarker(restored, held)
@@ -85,7 +85,10 @@ func (c *campaign) restoreRecords(ctx context.Context, store campaignRecordsStor
 	return nil
 }
 
-func missingCampaignInputs(cfg campaignConfig) []string {
+func missingCampaignInputs(cfg campaignConfig, facts bool) []string {
+	if facts {
+		cfg.Repo, cfg.RulesSeedDSNFile = "", ""
+	}
 	var missing []string
 	for _, p := range []struct{ flag, value string }{{"cluster-sh", cfg.ClusterSh}, {"harness-loadgen", cfg.HarnessLoadgen}} {
 		if _, err := exec.LookPath(p.value); err != nil && !errors.Is(err, fs.ErrPermission) {
@@ -96,7 +99,7 @@ func missingCampaignInputs(cfg campaignConfig) []string {
 	if cfg.RecallBuildLock != "" {
 		lock = filepath.Dir(cfg.RecallBuildLock)
 	}
-	for _, p := range []struct{ flag, value string }{{"repo", cfg.Repo}, {"rules-seed-dsn-file", cfg.RulesSeedDSNFile}, {"recall-build-lock's directory", lock}} {
+	for _, p := range []struct{ flag, value string }{{"repo", cfg.Repo}, {"rules-seed-dsn-file", cfg.RulesSeedDSNFile}, {"recall-build-lock's directory", lock}, {"recall-stages", cfg.RecallStages}} {
 		if _, err := os.Stat(p.value); p.value != "" && err != nil {
 			missing = append(missing, "-"+p.flag+" "+p.value)
 		}
@@ -111,8 +114,18 @@ func (c *campaign) endRecords(ctx context.Context) error {
 	if err := c.records.store.Stop(ctx); err != nil {
 		return fmt.Errorf("deleting the records' pod %s at the campaign's end: %w", c.st.Records.Name, err)
 	}
+	claims := attemptClaims(c.st)
 	for _, left := range c.recordsLeft() {
 		c.say("the claim %s stays: %s; once it may go, delete it with: %s", left.Name, left.Why, left.Delete)
+		claims = append(claims, left.Name)
+	}
+	for _, claim := range claims {
+		switch uid, err := c.records.store.UID(ctx, claim); {
+		case err != nil:
+			c.say("the UID of the claim %s was not read: %s", claim, err)
+		case uid != "":
+			c.say("%s=%s", claim, uid)
+		}
 	}
 	return nil
 }

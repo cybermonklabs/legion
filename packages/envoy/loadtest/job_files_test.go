@@ -129,7 +129,6 @@ case $3 in
     CMD=prepare COPY_DIR=/work/steps/shape
     cp -- "$JOB_FILES_WORK/steps/shape/instance.json" "$RUN_DIR/instance.json"
     printf '%s\n' '{"restore":{"snapshot":"2026-11-30T11:00:00Z","build_started_at":"2026-11-30T11:30:00Z"},"dispatch_env":{}}' >"$STATE"
-    OPT[guard-sql]=$1/guard.sql
     SCRATCH_STEPS='[]' SCRATCH_SIZE=123 PREPARE_GRAPH_DROP='[]' PREPARE_SEED_FIXTURE=null
     PREPARE_DISK='{}' PREPARE_BEFORE_WRITES='[]'
     SCRATCH_SETTINGS='{}' SCRATCH_TRACK_IO='{}'
@@ -138,7 +137,7 @@ case $3 in
     PREPARE_SEARCH_ITEMS='{"rows":{},"eligible":{},"queued":{}}'
     PREPARE_SEARCH_INDEX='CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)'
     PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f PREPARE_SEARCH_BUILD='{"outcome":"none","line":null,"failures":[]}'
-    PREPARE_MARK='{}' PREPARE_GUARD_BEFORE=passed PREPARE_GUARD_AFTER=passed
+    PREPARE_MARK='{}' PREPARE_GUARD_SHA256=1111 PREPARE_GUARD_BEFORE=passed PREPARE_GUARD_AFTER=passed
     PREPARE_GRAPH_BUILD_TIMEOUT=20h PREPARE_FIRST_COUNT=null
     prepare_ship
     ;;
@@ -182,9 +181,6 @@ esac`
 						if err := os.WriteFile(filepath.Join(step, name), b, 0o600); err != nil {
 							t.Fatal(err)
 						}
-					}
-					if err := os.WriteFile(filepath.Join(root, "guard.sql"), []byte("select true;\n"), 0o600); err != nil {
-						t.Fatal(err)
 					}
 					loadgen := "#!/usr/bin/env bash\nexec \"$JOB_FILES_TEST_BINARY\" -test.run '^TestJobFilesRoundTripsThroughCloudLogging$' -- \"$@\"\n"
 					if err := os.WriteFile(filepath.Join(root, "work", "loadgen"), []byte(loadgen), 0o700); err != nil {

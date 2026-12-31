@@ -319,6 +319,20 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"the Auth Proxy among up's flags", func(c *testCampaign) {
 			c.start = withCampaignArgs(t, c.start, "-up-args", "--sql-proxy-image", argAfter(c.start, "-sql-proxy-image"))
 		}, "--sql-proxy-image"},
+		{"a flag twice among up's", func(c *testCampaign) {
+			c.start = withCampaignArgs(t, c.start, "-up-args", "--runner-compute-class", "another-class")
+		}, "--runner-compute-class is given twice"},
+		{"up's flag among prepare's", func(c *testCampaign) {
+			c.start = withCampaignArgs(t, c.start, "-prepare-args", "--runner-compute-class", "example-class")
+		}, "--runner-compute-class is given twice"},
+		{"one variable twice", func(c *testCampaign) {
+			c.start = withCampaignArgs(t, c.start, "-prepare-args", "--dispatch-env", "EXAMPLE=1", "--dispatch-env", "EXAMPLE=2")
+		}, "--dispatch-env EXAMPLE is given twice"},
+		{"a flag and its value in one word", func(c *testCampaign) { c.start = withCampaignArgs(t, c.start, "-up-args", "--runner-cpu=4") }, "--runner-cpu=4"},
+		{"a value that a shell reads", func(c *testCampaign) { c.start = withCampaignArgs(t, c.start, "-up-args", "--runner-cpu", "$(id)") }, "$(id)"},
+		{"a reason with a quote", func(c *testCampaign) {
+			c.start = withCampaignArgs(t, c.start, "-up-args", "--chat-no-record", "the day\u2019s log is gone")
+		}, "--chat-no-record"},
 		{"a schedule start minute among the replay's flags", func(c *testCampaign) {
 			b, err := json.Marshal([]string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
 				"--schedule-start-minute", "3"})
@@ -394,6 +408,94 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || !strings.Contains(string(b), "a rehearsal ("+why+")") {
 		t.Errorf("the rehearsal's %s does not say it is one: %v\n%s", campaignResultFile, err, b)
+	}
+}
+
+func TestCampaignRehearsalRunsWithNoRecallCheckWhereItIsAskedForAndSaysSo(t *testing.T) {
+	t.Parallel()
+	const said = "recall check: not run in this rehearsal"
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(testNoCheckRehearsal(tc, "a first try")...); err != nil {
+		t.Fatalf("the rehearsal with no recall check ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	runs := 0
+	for _, name := range tc.cluster.creates {
+		switch tc.cluster.jobs[name].role {
+		case campaignRoleRecall:
+			t.Errorf("the rehearsal with no recall check made the check's Job %s", name)
+		case campaignRoleShape:
+			runs++
+		}
+	}
+	if runs == 0 || len(tc.tools.reports) == 0 || len(st.Dumps[0].Copies) == 0 {
+		t.Fatalf("the rehearsal made %d runs, %d reports and %d copies, want some of each", runs, len(tc.tools.reports), len(st.Dumps[0].Copies))
+	}
+	for _, cp := range st.Dumps[0].Copies {
+		if cp.Recall == nil || cp.Recall.NotRun != said {
+			t.Errorf("the state says of the copy %s's check %+v, want %q", cp.Key, cp.Recall, said)
+		}
+	}
+	files := []string{filepath.Join(st.Reports[len(st.Reports)-1], shapesReportMarkdownFile), filepath.Join(st.Reports[len(st.Reports)-1], shapesReportFile)}
+	for _, name := range []string{campaignStateFile, campaignResultFile, campaignPostDatabase, campaignPostStorage} {
+		files = append(files, filepath.Join(tc.state, name))
+	}
+	for _, file := range files {
+		if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), said) {
+			t.Errorf("%s does not say %q (%v):\n%s", filepath.Base(file), said, err, b)
+		}
+	}
+	if d := reportDecision(t, st.Reports[len(st.Reports)-1]); !strings.Contains(d, said) || strings.Contains(d, "has given no record") {
+		t.Errorf("the last report's decision is %q, want it to say %q in place of a check that gave no record", d, said)
+	}
+}
+
+func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
+	t.Parallel()
+	drop := func(args []string, name string) []string {
+		return slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == name })
+	}
+	for _, test := range []struct {
+		name, want string
+		start      func(t *testing.T, tc *testCampaign) []string
+	}{
+		{"a counted start with the flag", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			return append(tc.start, "-no-recall-check")
+		}},
+		{"a counted start with the flag and no check", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			return append(slices.DeleteFunc(dropFlags(tc.start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
+				"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run"), func(a string) bool { return a == "-recall-launcher" }), "-no-recall-check")
+		}},
+		{"a dry run that is no rehearsal", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			start := dropFlags(testNoCheckRehearsal(tc, "a first try"), "-rehearsal")
+			return append(start, "-schedule", argAfter(tc.start, "-schedule"), "-neighbour-releases", argAfter(tc.start, "-neighbour-releases"))
+		}},
+		{"a rehearsal with neither the check nor the flag", "give -recall-command", func(_ *testing.T, tc *testCampaign) []string {
+			return drop(testNoCheckRehearsal(tc, "a first try"), "-no-recall-check")
+		}},
+		{"a rehearsal with both", "-no-recall-check and -recall-command", func(_ *testing.T, tc *testCampaign) []string {
+			return append(testDryRunStart(tc.start), "-rehearsal", "a first try", "-floors", "none", "-no-recall-check")
+		}},
+		{"a rehearsal at ten times", "-floors none", func(_ *testing.T, tc *testCampaign) []string {
+			return append(dropFlags(testNoCheckRehearsal(tc, "a first try"), "-floors"), "-floors", floorsTenfold)
+		}},
+		{"a rehearsal of seed-shared", "seed-shared", func(t *testing.T, tc *testCampaign) []string {
+			table := testShapeTable()
+			table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
+			return append(testNoCheckRehearsal(tc, "a first try"), "-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", "seed-shared")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			err := tc.run(test.start(t, tc)...)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("the start ended with %v, want a refusal that names %q", err, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(tc.state, campaignStateFile)); len(tc.cluster.creates) != 0 || !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused start made the Jobs %v and a state (%v)", tc.cluster.creates, err)
+			}
+		})
 	}
 }
 

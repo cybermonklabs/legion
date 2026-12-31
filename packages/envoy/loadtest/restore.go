@@ -666,7 +666,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -686,13 +686,10 @@ so it goes into a file beside -dsn-file that only its owner may read; the log na
 number of its lines and what failed.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format
-dump the manifest names by seed.dump_sha256, whose parts are file artifacts of -seed-issue, which
-the issue pod fetches and its carrier (cluster.sh seed-carry) copies into -seed-dir, each under
-its part name, writing ready there last. It writes waiting into -seed-dir, waits at most
--seed-wait, looking every 10 s, for ready, and ends with an error naming the wait where none
-comes; then, before it loads anything, it refuses a part whose size or SHA-256 differs from the
-manifest's and joined parts whose SHA-256 is not seed.dump_sha256, removing each part from
--seed-dir once it is joined. It then loads the dump as a dump's custom-format part, and records
+dump the manifest names by seed.dump_sha256, whose parts, file artifacts of -seed-issue, lie in
+-seed-dir, each under its part name. Before it loads anything, it refuses a part whose size or
+SHA-256 differs from the manifest's and joined parts whose SHA-256 is not seed.dump_sha256,
+removing each part from -seed-dir once it is joined. It then loads the dump as a dump's custom-format part, and records
 the seed as the copy's source: kind seed, its dump's SHA-256 (seed_dump_sha256), the manifest's
 file name (seed_manifest) and SHA-256, the issue (seed_issue), the end of the manifest's replay
 window as its snapshot, and the restore's start as the copy's build's start.`)
@@ -700,8 +697,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required with -dump)")
 	seedManifestPath := flags.String("seed-manifest", "", "a schema 1 replay manifest whose seed is restored in place of a dump, recorded by its file name")
 	seedIssue := flags.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, recorded as the source's seed_issue (required with -seed-manifest)")
-	seedDir := flags.String("seed-dir", "", "the directory the seed's parts are carried into, which must hold them and the joined dump (required with -seed-manifest)")
-	seedWait := flags.Duration("seed-wait", time.Hour, "the most the restore waits for the carrier's ready in -seed-dir")
+	seedDir := flags.String("seed-dir", "", "the directory that holds the seed's parts, which must have room for the joined dump besides (required with -seed-manifest)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
 	acceptDumpFlags(flags)
@@ -716,13 +712,11 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	case *dir != "" && *prefix == "":
 		return errors.New("-dump-prefix is required: the bucket prefix the directory holds")
 	case *seedManifestPath != "" && *prefix != "":
-		return errors.New("-dump-prefix goes with -dump: a seed's parts are carried into -seed-dir")
+		return errors.New("-dump-prefix goes with -dump: a seed's parts are in -seed-dir")
 	case *seedManifestPath != "" && (*seedIssue == "" || *seedDir == ""):
-		return errors.New("-seed-issue and -seed-dir are required with -seed-manifest: the issue whose file artifacts the seed's parts are, and the directory they are carried into")
+		return errors.New("-seed-issue and -seed-dir are required with -seed-manifest: the issue whose file artifacts the seed's parts are, and the directory that holds them")
 	case *seedManifestPath == "" && (*seedIssue != "" || *seedDir != ""):
 		return errors.New("-seed-issue and -seed-dir go with -seed-manifest")
-	case *seedWait <= 0:
-		return fmt.Errorf("-seed-wait must be above 0, not %s", *seedWait)
 	case *dsnFile == "":
 		return errors.New("-dsn-file is required: the file holding the target database's DSN")
 	case *jobs < 1:
@@ -748,8 +742,8 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	logger := newLogger("restore")
 	var src copySource
 	if *seedManifestPath != "" {
-		if src, err = restoreSeed(ctx, dsn, restoreSeedOptions{Manifest: *seedManifestPath, Issue: *seedIssue, Dir: *seedDir, Wait: *seedWait,
-			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
+		if src, err = restoreSeed(ctx, dsn, restoreSeedOptions{Manifest: *seedManifestPath, Issue: *seedIssue, Dir: *seedDir,
+			Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
 	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept}, logger); err != nil {

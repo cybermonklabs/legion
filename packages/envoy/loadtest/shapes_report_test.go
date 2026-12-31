@@ -788,6 +788,44 @@ func TestShapesReportLetsNoRecallCheckGateAVerdictUnderRecallNotGating(t *testin
 	}
 }
 
+func TestShapesReportSaysThatNoRecallCheckRan(t *testing.T) {
+	const said = "recall check: not run in this rehearsal"
+	run := withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone)
+	root := t.TempDir()
+	if sum, err := runShapesReportIn(t, root, []string{"-recall-not-gating", "-rehearsal", "a first try", "-no-recall-check"}, run); sum.RecallCheck != said {
+		t.Fatalf("shapes.json's recall_check is %q (run error %v), want %q", sum.RecallCheck, err, said)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(b)
+	_, checks, _ := strings.Cut(md, "## Recall checks")
+	checks, _, _ = strings.Cut(checks, "\n## ")
+	if d := reportDecision(t, filepath.Join(root, "out")); !strings.Contains(d, said) || !strings.Contains(checks, said) || strings.Contains(md, "has given no record") {
+		t.Errorf("the decision %q and the section of the recall checks %q do not both say %q, or a check is said to have given no record", d, checks, said)
+	}
+	record := filepath.Join(root, "record.json")
+	if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-0", "server_commit": "`+testCommit+`", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "pass"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"a report of counted runs":   {[]string{"-no-recall-check"}, "-rehearsal"},
+		"a dry run, no rehearsal":    {[]string{"-recall-not-gating", "-no-recall-check"}, "-rehearsal"},
+		"a rehearsal with a record":  {[]string{"-recall-not-gating", "-rehearsal", "a first try", "-no-recall-check", "-recall", testCopy + "=" + record}, "-recall"},
+		"a gating rehearsal's check": {[]string{"-rehearsal", "a first try", "-no-recall-check"}, "-recall-not-gating"},
+	} {
+		root := t.TempDir()
+		args := append(append([]string{"-out", filepath.Join(root, "out")}, test.flags...), runArgs(t, root, []testRun{run})...)
+		if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-no-recall-check") || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: -no-recall-check answered %v, want a refusal that names it and %s", name, err, test.want)
+		}
+	}
+}
+
 func TestShapesReportTakesASetupStopOnADryRunsRecordAlone(t *testing.T) {
 	stop := func(root string) string {
 		path := filepath.Join(root, "setup-stop.json")
