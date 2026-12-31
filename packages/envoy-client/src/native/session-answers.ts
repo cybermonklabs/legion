@@ -374,13 +374,18 @@ function listAnswered(
   }
 }
 
-/** A list that names no newer notice than the last one is another part of it, or its repeat. */
+/** A list that names no newer notice than the last one is another part of it, or its repeat. A notice that still stands after `stored`
+ * goes in the next list too, so that one waits as for a newer notice. */
 function countNotices(turn: Turn, { notices }: ListCall, result: SessionListResult): void {
   const { tries, newest: before } = turn.state.confirming;
-  const newest = Math.max(before, ...notices.values());
+  const { saved } = turn.state.follows;
+  const isAgain = (topic: string, notice: number) =>
+    result.status === "stored" && saved.get(topic) === notice;
+  const settled = [...notices].filter(([topic, notice]) => !isAgain(topic, notice));
+  const newest = Math.max(before, ...settled.map(([, notice]) => notice));
   if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
     update(turn, { confirming: { tries: 0, newest } });
-  else if (newest > before)
+  else if (newest > before || settled.length < notices.size)
     update(turn, {
       confirming: {
         tries: tries + 1,
