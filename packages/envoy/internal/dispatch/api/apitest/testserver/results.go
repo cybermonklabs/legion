@@ -150,10 +150,42 @@ func ResultsGitHubCountedOptions(
 	routes ...apitest.GitHubRoute,
 ) (TestServerOptions, *githubtest.Counter) {
 	t.Helper()
+	// Read repos on each request, not a copy: a test may drop a repository after the server starts.
+	return resultsGitHubOptions(t, func(repo string) (string, bool) {
+		return defaultBranch, repos[repo]
+	}, held, answer, routes...)
+}
+
+// ResultsGitHubBranchesOptions is ResultsGitHubCountedOptions whose GitHub serves each repository
+// that branches names with the default branch it names.
+func ResultsGitHubBranchesOptions(
+	t *testing.T,
+	branches map[string]string,
+	held map[string]bool,
+	answer func(base, head string) (int, string),
+	routes ...apitest.GitHubRoute,
+) (TestServerOptions, *githubtest.Counter) {
+	t.Helper()
+	return resultsGitHubOptions(t, func(repo string) (string, bool) {
+		branch, served := branches[repo]
+		return branch, served
+	}, held, answer, routes...)
+}
+
+// resultsGitHubOptions serves a fake GitHub whose repositories, and their default branches, are
+// those branchOf answers when each request arrives.
+func resultsGitHubOptions(
+	t *testing.T,
+	branchOf func(repo string) (defaultBranch string, served bool),
+	held map[string]bool,
+	answer func(base, head string) (int, string),
+	routes ...apitest.GitHubRoute,
+) (TestServerOptions, *githubtest.Counter) {
+	t.Helper()
 	pemText := apitest.FixtureAppPEM(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-		if !repos[r.PathValue("owner")+"/"+r.PathValue("repo")] {
+		if _, served := branchOf(r.PathValue("owner") + "/" + r.PathValue("repo")); !served {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
@@ -166,7 +198,8 @@ func ResultsGitHubCountedOptions(
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("owner") + "/" + r.PathValue("repo")
-		if !repos[name] {
+		defaultBranch, served := branchOf(name)
+		if !served {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return

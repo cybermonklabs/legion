@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -378,8 +380,19 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	write("acme/widgets", 8, headOfFive, branch, "open", "", "", "2026-03-05T10:00:00Z")
 	write("acme/widgets", 9, headOfFive, "legion/ACME-9", "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
 	write("acme/tools", 10, headOfFive, branch, "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
+	// A rename keeps a repository's GitHub id, so a landing stored under the new name is read by it.
+	renamedAt := mergeTestTime(t, "2026-03-06T10:00:00Z")
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "acme/widgets-renamed", Number: 11, HeadSHA: headOfFive, HeadRef: branch, BaseRef: "main", State: "merged",
+		EventAt: &renamedAt, MergeCommitSHA: mergeOfFive, MergedAt: &renamedAt, PullRepositoryID: 41, PullRequestID: 4111,
+	}); err != nil {
+		t.Fatalf("store acme/widgets-renamed#11: %v", err)
+	}
+	if byID, err := LandingOf(ctx, pool, "acme/widgets", branch, 41, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11, 6, 5, 7}) {
+		t.Fatalf("LandingOf(%s) with the repository's GitHub id = %v, %v; want #11, #6, #5, #7", branch, numbersOf(byID), err)
+	}
 
-	landed, err := LandingOf(ctx, pool, "acme/widgets", branch, HeadAnswers{})
+	landed, err := LandingOf(ctx, pool, "acme/widgets", branch, 0, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("LandingOf(%s): %v", branch, err)
 	}
@@ -554,5 +567,133 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 		if pull, found, err := MergedPullRequestOf(ctx, pool, none.repo, none.number, HeadAnswers{}); err != nil || found {
 			t.Fatalf("MergedPullRequestOf(%s, %d) = %+v, %v, %v; want no merged pull request", none.repo, none.number, pull, found, err)
 		}
+	}
+}
+
+// A merge is followed through a joiner of its own repository, told by GitHub's repository id where
+// both rows carry one: a rename keeps the id, so a joiner stored under the new name counts, and a
+// pull request of the repository that later took the old name does not, though it has the same
+// base and the merge as its head. Where the joiner carries no id, the names decide, and the landed
+// merge carries the id of the merge it joins.
+func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testing.T) {
+	t.Parallel()
+	const (
+		base           = "legion/HEAD-70"
+		own, other     = int64(41), int64(42)
+		headOfSeventy  = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+		mergeOfSeventy = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
+		mergeOfJoiner  = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+	)
+	for _, tc := range []struct {
+		name           string
+		repo           string
+		repositoryID   int64
+		wantThrough    bool
+		wantLandedRepo string
+		wantLandedID   int64
+	}{
+		{name: "a pull request of the repository that took the old name", repo: "acme/widgets", repositoryID: other,
+			wantLandedRepo: "acme/widgets", wantLandedID: own},
+		{name: "a joiner stored under the new name", repo: "acme/widgets-renamed", repositoryID: own,
+			wantThrough: true, wantLandedRepo: "acme/widgets-renamed", wantLandedID: own},
+		{name: "a joiner under the old name that carries no id", repo: "acme/widgets",
+			wantThrough: true, wantLandedRepo: "acme/widgets", wantLandedID: own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			mergedAt := mergeTestTime(t, "2026-03-01T10:00:00Z")
+			joinedAt := mergeTestTime(t, "2026-03-02T10:00:00Z")
+			joiner := PullRequestHead{
+				Repo: tc.repo, Number: 80, HeadSHA: mergeOfSeventy, HeadRef: "merge-queue/80", BaseRef: base, State: "merged",
+				EventAt: &joinedAt, MergeCommitSHA: mergeOfJoiner, MergedAt: &joinedAt,
+			}
+			if tc.repositoryID > 0 {
+				joiner.PullRepositoryID, joiner.PullRequestID = tc.repositoryID, tc.repositoryID*100+80
+			}
+			for _, row := range []PullRequestHead{{
+				Repo: "acme/widgets", Number: 70, HeadSHA: headOfSeventy, HeadRef: "legion/HEAD-7", BaseRef: base, State: "merged",
+				EventAt: &mergedAt, MergeCommitSHA: mergeOfSeventy, MergedAt: &mergedAt, PullRepositoryID: own, PullRequestID: own*100 + 70,
+			}, joiner} {
+				if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+					t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
+				}
+			}
+			pull, found, err := MergedPullRequestOf(ctx, pool, "acme/widgets", 70, HeadAnswers{})
+			if err != nil || !found {
+				t.Fatalf("MergedPullRequestOf(acme/widgets, 70) = %+v, %t, %v; want acme/widgets#70", pull, found, err)
+			}
+			if pull.MergedThrough != tc.wantThrough {
+				t.Errorf("acme/widgets#70 merged through %s#80 = %t, want %t", tc.repo, pull.MergedThrough, tc.wantThrough)
+			}
+			landed, known := pull.LandedMerge()
+			wantCommit := mergeOfSeventy
+			if tc.wantThrough {
+				wantCommit = mergeOfJoiner
+			}
+			if !known || landed.Repo != tc.wantLandedRepo || landed.MergeCommitSHA != wantCommit || landed.RepositoryID != tc.wantLandedID {
+				t.Errorf("acme/widgets#70 landed at %s#%d's merge %s with the repository id %d (known %t), want %s's merge %s with the id %d",
+					landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, tc.wantLandedRepo, wantCommit, tc.wantLandedID)
+			}
+		})
+	}
+}
+
+// A joiner that carries no GitHub repository id takes the id of the merge it joins and cannot change
+// it: where the next joiner carries another repository's id, the walk stops at the id-less joiner,
+// so a repository that took the old name does not land the merge through it.
+func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
+	t.Parallel()
+	const (
+		base       = "main"
+		own, other = int64(41), int64(42)
+	)
+	for _, tc := range []struct {
+		name   string
+		source string
+		rows   []PullRequestHead
+	}{{
+		name:   "from the merge under the new name through a joiner of its id under the old name",
+		source: "acme/widgets-renamed",
+		rows: []PullRequestHead{
+			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
+			{Repo: "acme/widgets", Number: 80, PullRepositoryID: own},
+			{Repo: "acme/widgets", Number: 90},
+			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
+		},
+	}, {
+		name:   "every row under the old name",
+		source: "acme/widgets",
+		rows: []PullRequestHead{
+			{Repo: "acme/widgets", Number: 70, PullRepositoryID: own},
+			{Repo: "acme/widgets", Number: 90},
+			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			head := strings.Repeat("a", 40)
+			for k, row := range tc.rows {
+				at := mergeTestTime(t, fmt.Sprintf("2026-03-0%dT10:00:00Z", k+1))
+				row.HeadSHA, row.HeadRef, row.BaseRef, row.State = head, fmt.Sprintf("work/%d", row.Number), base, "merged"
+				row.MergeCommitSHA, row.EventAt, row.MergedAt = fmt.Sprintf("%040d", row.Number), &at, &at
+				if row.PullRepositoryID > 0 {
+					row.PullRequestID = row.PullRepositoryID*1000 + int64(row.Number)
+				}
+				if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+					t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
+				}
+				head = row.MergeCommitSHA
+			}
+			pull, found, err := MergedPullRequestOf(ctx, pool, tc.source, 70, HeadAnswers{})
+			if err != nil || !found {
+				t.Fatalf("MergedPullRequestOf(%s, 70) = %+v, %t, %v; want %s#70", tc.source, pull, found, err, tc.source)
+			}
+			if landed, known := pull.LandedMerge(); !pull.MergedThrough || !known || landed.Number != 90 || landed.MergeCommitSHA != fmt.Sprintf("%040d", 90) || landed.RepositoryID != own {
+				t.Errorf("%s#70 merged through %t, landed at %s#%d's merge %s with the repository id %d (known %t); want #90's merge with the id %d",
+					tc.source, pull.MergedThrough, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, own)
+			}
+		})
 	}
 }

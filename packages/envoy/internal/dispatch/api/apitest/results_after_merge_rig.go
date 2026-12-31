@@ -28,6 +28,39 @@ type AfterMergeGitHub struct {
 	Compares          map[string]int
 	PullReads         map[int]int
 	BeforeExactBranch func()
+	replaced          map[string]afterMergeReplacement
+}
+
+// afterMergeReplacement is a repository that took a name after GitHub renamed the repository the
+// fixture's pull requests are in (AfterMergeGitHub.Replace).
+type afterMergeReplacement struct {
+	defaultBranch string
+	id            int64
+}
+
+// Replace makes repo the name of a repository that took it after GitHub renamed the one the
+// fixture's pull requests are in: GitHub answers for repo with id and defaultBranch, and no
+// compare there finds a commit that holds another.
+func (g *AfterMergeGitHub) Replace(repo, defaultBranch string, id int64) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.replaced == nil {
+		g.replaced = map[string]afterMergeReplacement{}
+	}
+	g.replaced[strings.ToLower(repo)] = afterMergeReplacement{defaultBranch: defaultBranch, id: id}
+}
+
+// Repository answers GET /repos/{owner}/{repo}: the repository's id (TestRepositoryIDOf) and the
+// default branch main, or a replacement's own (Replace).
+func (g *AfterMergeGitHub) Repository(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("owner") + "/" + r.PathValue("repo")
+	id, branch := TestRepositoryIDOf(name), "main"
+	g.Mu.Lock()
+	if replacement, replaced := g.replaced[strings.ToLower(name)]; replaced {
+		id, branch = replacement.id, replacement.defaultBranch
+	}
+	g.Mu.Unlock()
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, id, name, branch)
 }
 
 func (g *AfterMergeGitHub) Carry(branch string, commits ...string) {
@@ -121,6 +154,9 @@ func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
 				behind = behind || slices.Contains(g.Carries[branch], head)
 			}
 		}
+	}
+	if _, replaced := g.replaced[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]; replaced {
+		behind = false
 	}
 	g.Mu.Unlock()
 	switch {

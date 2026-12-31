@@ -85,6 +85,44 @@ func (c *ComparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	return linked
 }
 
+// branchCommitRepositoryOf is commitRepositoryOf for a check read on a branch (after_merge,
+// default_branch), whose bases are the merges of the issue's own repository: a row that names
+// another name of that repository (renamedOwn) is the issue's own.
+func (c *ComparisonReader) branchCommitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
+	if c.renamedOwn(ctx, issueKey, commitRepo) {
+		return commitRepository{}
+	}
+	return c.commitRepositoryOf(ctx, issueKey, commitRepo)
+}
+
+// branchRowRepository is rowRepository for a check read on a branch, as branchCommitRepositoryOf.
+func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
+	if c.renamedOwn(ctx, issueKey, commitRepo) {
+		return ""
+	}
+	return c.rowRepository(ctx, issueKey, commitRepo)
+}
+
+// renamedOwn answers whether commitRepo, the repository a result row names, is a name of the
+// issue's own repository by GitHub's id: a merged pull request of the issue is stored under that
+// name with the id that the issue's project recorded for its repository (ownRepositoryID). GitHub
+// keeps a repository's id across a rename, and a repository that later takes a name has another.
+// The before_merge read keeps comparing names, as a renamed repository's pull request bases there
+// name the new name (headBasis), which the row names too.
+func (c *ComparisonReader) renamedOwn(ctx context.Context, issueKey string, commitRepo *string) bool {
+	if commitRepo == nil {
+		return false
+	}
+	id, read := c.ownRepositoryID(ctx, issueKey)
+	own, answered := c.RepositoryOf(ctx, issueKey)
+	if !read || id <= 0 || !answered || own == nil {
+		return false
+	}
+	return slices.ContainsFunc(c.mergesIn(ctx, issueKey, *own, false).pulls, func(pull delivery.MergedPullRequest) bool {
+		return pull.RepositoryID == id && strings.EqualFold(pull.Repo, *commitRepo)
+	})
+}
+
 func ParentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
 	held := false
 	for _, head := range heads {

@@ -30,19 +30,31 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, nil)
+	return newCloseRig(t, project, nil, nil)
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, []string{project})
+	return newCloseRig(t, project, []string{project}, nil)
 }
 
-func newCloseRig(t *testing.T, project string, ruled []string) CloseRig {
+// NewCloseRigServing is NewCloseRig whose GitHub also serves each repository that branches names,
+// with the default branch it names, such as the new name of a repository that GitHub renamed.
+// apitest.CloseRepo's default branch is main unless branches names another.
+func NewCloseRigServing(t *testing.T, project string, branches map[string]string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, nil, branches)
+}
+
+func newCloseRig(t *testing.T, project string, ruled []string, branches map[string]string) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	defaults := map[string]string{apitest.CloseRepo: "main"}
+	for repo, branch := range branches {
+		defaults[repo] = branch
+	}
+	options, _ := ResultsGitHubBranchesOptions(t, defaults, nil, func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
