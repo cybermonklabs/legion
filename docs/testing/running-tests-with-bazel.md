@@ -149,7 +149,7 @@ If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 The exception's `from` field records where its cap came from, not where the case runs now.
-For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+If a suite has a `<target>_shards_test` checker, ask it for the case's exact name using the same Bazel configuration as the test:
 
 ```sh
 bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
@@ -165,7 +165,9 @@ Where a `go_test_part` takes those cases, run them under that part instead: `san
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
-To compare a slow or failing case at two commits, ask the checker at each commit and compare the two shards that it names.
+For a suite without a checker, such as `daemon_test`, find the case's one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+To compare a slow or failing case at two commits, find its shard at each commit and compare the two unfiltered runs.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
