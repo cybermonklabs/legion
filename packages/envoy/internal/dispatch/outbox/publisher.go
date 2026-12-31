@@ -2459,12 +2459,16 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
 	eventID := events.EnvelopeEventID(event.ID)
+	dedupeKey := eventID
+	if event.Type == "comment.created" {
+		dedupeKey += ":" + uuid.NewString()
+	}
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",
 		SourceEventID:  fmt.Sprint(event.ID),
 		Topic:          topic,
-		DedupeKey:      eventID,
+		DedupeKey:      dedupeKey,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
 		PayloadSummary: summary,
 		Payload:        string(payload),
