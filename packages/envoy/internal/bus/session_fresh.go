@@ -135,7 +135,7 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 
 // SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
 // session consumer handles deleted by finishing a delete an earlier call left open, a delete the
-// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
+// server accepted (consumernames Selection.Deleted): Ensure, EnsurePlaced, PrepareAt, Info,
 // UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
 // once the selection step that finished it has returned, whatever the call answers after it, and
 // SessionReadFloor, whose Info is made on a handle of c's own, unless ReadSessionConsumersThrough
@@ -362,8 +362,13 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, unplaced, &lowered),
 		Lower:  startSeq,
+
+		StartDoubted: unplaced != AtOwnStart,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)
+	if lowered.unplaced {
+		s.setUntoldGap(sessionID, err != nil)
+	}
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, err
 	}

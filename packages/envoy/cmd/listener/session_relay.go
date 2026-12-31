@@ -913,6 +913,8 @@ func relayTransportProofToken(suffix string) (string, bool) {
 
 const relayEdgeInFlight = 16
 
+const relayLacksATopic = "session relay waits: the session's consumer lacks a topic that is stored for the session, and no registration changes the consumer while it is not known which path serves the session"
+
 func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig, bindings *bindEvidenceHolder) (*sessionRelays, error) {
 	inbox := delivery.consumers.NewInbox()
 	if cfg.edge != nil {
@@ -1681,6 +1683,10 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // creates it again: the relay looks again (lookAgain) and pauses until the next registration only
 // once the consumer has been missing for relayMissingBound.
 //
+// While it is not known which path serves the session, the restart changes nothing and pulls from the
+// consumer as it stands. It waits where that consumer lacks a stored topic: the place that a pull
+// confirms would pass the messages of that topic, and no later filter brings them back.
+//
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
 // filter it sets, on the plan it is about to store, through that plan's write (registerPass): so
@@ -1805,15 +1811,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
+	serves := true
 	switch {
 	case side == sessionpath.NotKnown:
-		start, _, err = m.delivery.consumers.Standing(locked, sessionID, filter)
+		start, serves, err = m.delivery.consumers.Standing(locked, sessionID, filter)
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
 	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
+	}
+	if err == nil && !serves {
+		unlock()
+		m.logger.Info(relayLacksATopic, slog.String("session_id", sessionID), slog.String("consumer", start.Name), slog.Any("filter", filter))
+		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	mayWait := !run.missingUntil.IsZero() || run.lost != nil && run.lost.MayLeaveRequest()
 	if err == nil {
@@ -1832,13 +1844,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		requestLeft, unfollowed := run.requestLeft, run.unfollowed
-		publish = m.restarted(run, at, start, filter)
 		if side == sessionpath.NotKnown {
+			publish = m.goesOn(run, at, start, filter)
 			if mayWait {
-				requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+				run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 			}
-			run.requestLeft, run.unfollowed = requestLeft, unfollowed
+		} else {
+			publish = m.restarted(run, at, start, filter)
 		}
 	}
 	unlock()
@@ -1949,8 +1961,13 @@ func relayRestartCallBudget() time.Duration {
 }
 
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
+	run.requestLeft, run.unfollowed = time.Time{}, false
+	return m.goesOn(run, at, start, filter)
+}
+
+func (m *sessionRelays) goesOn(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
 	run.restartedAt.Store(at)
-	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 	m.consumerCounts().started(run.sessionID, start)
 	return m.relayStarted(run, start)
 }

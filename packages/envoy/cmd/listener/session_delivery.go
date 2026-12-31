@@ -467,11 +467,12 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.afterRepairPlan != nil {
 			m.afterRepairPlan()
 		}
-		ensure := m.consumers.Ensure
+		var start bus.SessionConsumerStart
 		if want.noPlace {
-			ensure = m.consumers.EnsureAfterStop
+			start, err = m.consumers.EnsurePlaced(ctx, sessionID, want.filter)
+		} else {
+			start, err = m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
 		}
-		start, err := ensure(ctx, sessionID, want.filter, want.start)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
 		switch {
@@ -540,7 +541,8 @@ const (
 // ask of its consumer. It answers what it found (registeredFinding): the target, built from a
 // record that records consumer delivery and the row read beside it; a bucket that holds no record
 // of the session; a record that records no consumer delivery and so names no consumer to repair; a
-// row missing while the session is not gone, which the read held; or a read that did not answer,
+// row missing while the session is not gone, which the read held; or, as registeredReadFailed, a
+// session that is not known to be on the path this listener serves, or a read that did not answer,
 // after which the bucket's ask is unknown. The caller leaves the consumer as it is for each finding
 // that builds no target, and tells them apart in what it leaves the fence driving it
 // (repairRegistered).
@@ -620,7 +622,10 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredHeld, nil
 	}
 	start := entry.ConsumerStart
-	if ackFloor > 0 {
+	switch {
+	case ackFloor > 0 && side.NoPlace:
+		start = ackFloor + 1
+	case ackFloor > 0:
 		start = max(start, ackFloor+1)
 	}
 	filter, err := m.storedRowFilter(ctx, d.registry, sessionID, topics)
@@ -629,7 +634,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
-	return registeredConsumer{filter: filter, start: start, revision: revision, noPlace: side.NoPlace}, registeredTargetBuilt, nil
+	return registeredConsumer{filter: filter, start: start, revision: revision, noPlace: side.NoPlace && ackFloor == 0}, registeredTargetBuilt, nil
 }
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
@@ -725,7 +730,9 @@ func versionPart(version string, i int) (int, bool) {
 // consumerFor creates the session's consumer when the stream holds none and otherwise updates it
 // to the current filter, before the registration answers; it refuses a registration that asks for
 // none, unless its client reads its relay subject unasked (readsUnaskedRelay), and one that this
-// listener can give none. The consumer is created at the sequence after its
+// listener can give none. While it is not known which path serves the session, it creates and updates
+// nothing. A session whose last move left no place starts at the oldest message that the stream holds,
+// whatever its resume point names (prepareFor). Else the consumer is created at the sequence after its
 // resume point's seq when that point carries a seq, 0 included (which gives sequence 1), and names
 // the stream's current identity. The consumer call lowers that start to the floor the session's
 // resume record holds plus one when that is lower and the record names the same identity, and
@@ -738,7 +745,7 @@ func versionPart(version string, i int) (int, bool) {
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
-// first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
+// first sequence. Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
@@ -802,7 +809,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // In the fixed naming mode a create of a missing consumer does not hold the registration for as
 // long as the hub takes over it (sendCreate): its start is fixed under the session's lock
-// (bus.SessionConsumers.Prepare), the create is sent on a goroutine of its own, and a create
+// (bus.SessionConsumers.PrepareAt), the create is sent on a goroutine of its own, and a create
 // still in flight after the grace is answered with that start and its gap, and lands on its own
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
 // answers with that same start, and the gap that start and its own resume point give (resumeGap),
@@ -890,8 +897,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
 	if creating := m.inFlight(body.SessionID); creating != nil {
-		if m.askSide(ctx, body.SessionID, &asked.told).Side == sessionpath.NotOld {
+		side := m.askSide(ctx, body.SessionID, &asked.told)
+		switch {
+		case side.Side == sessionpath.NotOld:
 			return sessionDeliveryOutcome{}, asked.refusal(body.SessionID, errServedElsewhere), unlock
+		case side.Side == sessionpath.NotKnown && !registeredAs(d, body.SessionID, topics):
+			return sessionDeliveryOutcome{}, asked.refusal(body.SessionID, &sideNotKnownError{lack: side.Lack}), unlock
 		}
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
@@ -1019,7 +1030,7 @@ type consumerCreate struct {
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
 // answered, when that create failed after the answer (land), and the failure. The session's next
-// registration uses that start for recovery (bus.SessionConsumers.Prepare's kept), so the
+// registration uses that start for recovery (bus.SessionConsumers.PrepareAt's kept), so the
 // session is never started later than it was told, and its answer warns of the failure.
 type keptCreate struct {
 	start uint64

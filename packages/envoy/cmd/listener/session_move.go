@@ -96,6 +96,9 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.relay != nil {
 		m.relay.pathChanged(sessionID)
 	}
+	if m.configuredNoGrant() {
+		return
+	}
 	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
@@ -155,12 +158,7 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 }
 
 func (m *sessionDelivery) standing(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string) (bus.SessionConsumerStart, error) {
-	if d == nil {
-		return bus.SessionConsumerStart{}, errNothingStands
-	}
-	entry, state := d.sessions.Lookup(sessionID)
-	row, _, found := d.registry.CachedWithRevision(sessionID)
-	if state == session.Gone || entry.Delivery != session.DeliveryConsumer || !found || row.Stopped || !sameTopics(row, topics) {
+	if !registeredAs(d, sessionID, topics) {
 		return bus.SessionConsumerStart{}, errNothingStands
 	}
 	start, serves, err := m.consumers.Standing(ctx, sessionID, filter)
@@ -168,6 +166,15 @@ func (m *sessionDelivery) standing(ctx context.Context, d *listenerDeps, session
 		return bus.SessionConsumerStart{}, errNothingStands
 	}
 	return start, err
+}
+
+func registeredAs(d *listenerDeps, sessionID string, topics []string) bool {
+	if d == nil {
+		return false
+	}
+	entry, state := d.sessions.Lookup(sessionID)
+	row, _, found := d.registry.CachedWithRevision(sessionID)
+	return state != session.Gone && entry.Delivery == session.DeliveryConsumer && found && !row.Stopped && sameTopics(row, topics)
 }
 
 func sameTopics(row store.Interest, topics []string) bool {

@@ -2912,7 +2912,7 @@ answer, no responders and a lost connection end the read at once. A read that as
 
 In the fixed naming mode a registration does not wait for as long as the hub takes over the create
 of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
-(`bus.SessionConsumers.Prepare`), the create is sent on its own 5 s bound, and the registration
+(`bus.SessionConsumers.PrepareAt`), the create is sent on its own 5 s bound, and the registration
 waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
 answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
 lands at exactly that start. While it is in flight, a registration of the same session answers
