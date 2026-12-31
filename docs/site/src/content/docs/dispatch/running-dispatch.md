@@ -914,6 +914,10 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, live pages, the outbox and the private-projects list can lag. The first failure logs at WARN and the read that ends them at INFO.
+
+`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
+
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
@@ -1387,12 +1391,13 @@ The [lease pool](/legion/dispatch/reference/limits/) also reserves connections f
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
-for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of display trees, for the health check, for publishing notifications,
-for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+for saving what people type in documents, for loading documents, for checking documents, for compacting documents,
+for the background fill of display trees, for the health check, for publishing notifications, for delivering messages, for the slots of its reads from GitHub's GraphQL API,
+for reading where the event log is safe to stream from (the event horizon) and how far it has come (the event wakes), for building indexes in the background,
+and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
-The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
 and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
 A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
 It opens the first time the server has one to send.
@@ -1525,9 +1530,8 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
-The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
-The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
+The keyword fill and the BM25 counts fill run in `worker`, and pause while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
+The search word counts' walk does not pause; it follows the BM25 counts fill in one job, `search counts`, on that job's lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1545,10 +1549,11 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
 | Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Event wakes | Every role | 1 | — | — | `dispatch-event-wakes` |
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
-| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Lease | `worker` | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
 | Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
 | Delivery relay | `worker` | 4 | — | — | `dispatch-relay` |
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
@@ -1560,18 +1565,17 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
-| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
-Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
-| `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
+| `rooms` | 71 | 0 |
+| `worker` or `rooms,worker` | 141 | 50 |
 | `api,worker` or `all` | 142 | 50 |
 
 A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.

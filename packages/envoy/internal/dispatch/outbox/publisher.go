@@ -87,6 +87,7 @@ type Deps struct {
 	SessionCopyForm subjectnames.SessionCopyForm
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
+	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)

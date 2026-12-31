@@ -176,6 +176,8 @@ Delivery's locks of a head write and of the pass over stored pull requests go th
 The registry times no take that goes through `store`.
 
 - `delivery-change-log`: a group write queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
+  A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).
+  The registry times neither.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
