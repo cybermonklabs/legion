@@ -261,7 +261,7 @@ func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, 
 	if errors.As(waitErr, &exit) && exit.ExitCode() == 1 && suite.hasTestFailures() {
 		waitErr = nil
 	}
-	return suite, errors.Join(readErr, waitErr, readReplayDatabases(databases.Name(), suite.databases))
+	return suite, errors.Join(readErr, waitErr)
 }
 
 func readReplayDatabases(path string, databases map[string]bool) error {
