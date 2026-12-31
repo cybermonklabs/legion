@@ -459,7 +459,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	}
 	defer database.Close(ctx)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	announcedBaseCommit(t, ctx, database)
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ONE","name":"One answer"}`, http.StatusCreated)

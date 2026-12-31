@@ -2630,7 +2630,7 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	kvwatchtest.AwaitFollowing(t, "the registry's first read of the interest bucket to complete", reg.watcher)
 	reg.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
+	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe())
 	reg.watcher.Start()
 	kvwatchtest.AwaitFollowing(t, "the started watcher to complete its read of the interest bucket", reg.watcher)
 	for i := range 20 {
