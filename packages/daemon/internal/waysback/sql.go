@@ -361,7 +361,7 @@ func prepare(text string, comments bool) (statements []string, refusal string) {
 // begin and trailing commit taken off, or a refusal that says why it cannot run there.
 func checkBlock(block string) (statements []string, refusal string) {
 	if strings.Contains(block, "<PROJECT>") {
-		return nil, "its way back holds <PROJECT>: it runs once for each project with that project's key, and a migration's way back runs once for the schema every project of the database shares, so run it by hand as the guide says"
+		return nil, "its way back holds <PROJECT>: it runs once for each project with that project's key, and a migration's way back runs once for the schema every project of the database shares, so run the rollback by hand, as 'legiond ways-back --help' says"
 	}
 	return prepare(block, false)
 }

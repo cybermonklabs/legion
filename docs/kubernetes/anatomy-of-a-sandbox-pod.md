@@ -876,8 +876,10 @@ done
 
 A roll forward puts the marks back at its boot without needing any manual step.
 Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
-To roll back the store migration as well, take it back with the other ways back of the rollback, as [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: `legiond ways-back` with the release the rollback goes to as its target runs the way back of `20261204093820_gateway_class` in its place, with every daemon of the database stopped, where it accepts the rollback's selection. Where it refuses only a way back that holds `<PROJECT>` or an optional part, take the manual route that guide gives; every other refusal stops the rollback until what it names is resolved.
-On that manual route, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place, with every daemon of the database stopped.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped.
+
+`legiond ways-back`, with the release the rollback goes to as its target, runs that way back in its place among the other ways back of the rollback, in one transaction, where it accepts the rollback's selection.
+Where it refuses the rollback for a reason that `legiond ways-back --help` says leaves the rollback to run by hand, run that way back by hand in its place; every other refusal stops the rollback until what it names is resolved.
 
 ## Provision step times
 

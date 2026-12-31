@@ -9,8 +9,8 @@ import (
 var sqlFiles embed.FS
 
 // SQLFiles returns each .sql file of this package by name: the procedures a rollback runs
-// (*_way_back.sql, "The SQL that belongs to no migration" in
-// docs/kubernetes/the-ways-back-a-rollback-runs.md) and the checks an operator runs by hand.
+// (*_way_back.sql, each of which waysback.Features ties to the change it takes back) and the
+// checks an operator runs by hand.
 func SQLFiles() map[string]string {
 	entries, err := fs.ReadDir(sqlFiles, ".")
 	if err != nil {

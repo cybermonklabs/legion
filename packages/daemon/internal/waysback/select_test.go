@@ -82,7 +82,7 @@ func TestTheRunnerRefusesASelectionThatIsNotAnEarlierRelease(t *testing.T) {
 	}
 }
 
-func TestTheRunnerRefusesTheBlockAThatStep4OfTheGuideAdds(t *testing.T) {
+func TestTheRunnerRefusesARollbackThatNeedsBlockAOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	newer := []migrations.Migration{
@@ -91,9 +91,9 @@ func TestTheRunnerRefusesTheBlockAThatStep4OfTheGuideAdds(t *testing.T) {
 	}
 	_, refusals := selectSteps([]recordedVersion{{doneByChecks, at}, {treeRun, at}}, []int{doneByChecks}, newer, nil)
 	if !slices.ContainsFunc(refusals, func(refusal string) bool {
-		return strings.Contains(refusal, "20261201223437_done_by_checks") && strings.Contains(refusal, "step 4")
+		return strings.Contains(refusal, "20261201223437_done_by_checks") && strings.Contains(refusal, "block A")
 	}) {
-		t.Fatalf("the selection refused %q, want step 4's block A of 20261201223437_done_by_checks refused by name", refusals)
+		t.Fatalf("the selection refused %q, want the block A of 20261201223437_done_by_checks refused by name", refusals)
 	}
 }
 

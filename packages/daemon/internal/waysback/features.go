@@ -1,14 +1,13 @@
 package waysback
 
 // Feature names the commit that brought the change a procedure of packages/daemon/internal/store
-// (a *_way_back.sql file, "The SQL that belongs to no migration" in
-// docs/kubernetes/the-ways-back-a-rollback-runs.md) takes back. A procedure applies to a rollback
+// (a *_way_back.sql file) takes back. A procedure applies to a rollback
 // when its commit is not an ancestor of the target revision: the target then lacks the change, so
 // its daemon cannot read the rows the procedure rewrites or deletes.
 //
 // The file's own first commit is not that test. Some files were moved into the store package long
 // after their change (fee55f80 moved plan_needs, step_variant, followed_topic and check_look out of
-// the guide on 2026-12-10, and 14bf4b8d moved deployment_roles out of docs/rollbacks on
+// the rollback guide on 2026-12-10, and 14bf4b8d moved deployment_roles out of docs/rollbacks on
 // 2026-12-29), so a target can lack the file and still run the change.
 type Feature struct {
 	File   string

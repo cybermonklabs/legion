@@ -1,7 +1,8 @@
 # Rollback files
 
-Each store migration carries its own way back, the last paragraph of its file's header, or says that it carries none.
-[The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how `legiond ways-back` runs the ways back a rollback needs in one transaction, and, where it refuses only a way back that holds `<PROJECT>` or an optional part, how an operator prints them and runs them by hand instead.
+Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
+
+`legiond ways-back` runs the ways back a rollback needs in one transaction; `legiond ways-back --help` says what it refuses, and when an operator runs them by hand instead.
 A migration that carries no way back stays recorded at a rollback, or needs the database restored from a backup, as its header and `waysback.NoWayBack` say.
 
 ## What a new migration adds

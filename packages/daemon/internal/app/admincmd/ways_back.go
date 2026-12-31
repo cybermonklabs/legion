@@ -16,7 +16,13 @@ import (
 )
 
 const waysBackLong = `Take the database legion.yaml names back to an earlier release, with this release's image, before
-that release's image starts (docs/kubernetes/the-ways-back-a-rollback-runs.md).
+that release's image starts.
+
+A run takes no step that a migration's header asks for outside its way back. First, while this
+release still runs, read the header of each migration that --plan lists, and take the steps it asks
+for before its way back. Then stop every daemon of the database, and keep each stopped until the
+earlier release's image is pinned. After the run, take the steps the headers ask for after their
+ways back, make legion.yaml one the earlier release takes, and only then pin that release's image.
 
 In one transaction it runs, in this order: each procedure of packages/daemon/internal/store whose
 feature commit the target lacks, once for each project; the delete of the queued outbox rows of
@@ -35,16 +41,30 @@ store still cannot say. It prints each notice the server sends.
 It refuses before any write: a daemon that runs on the database (a session named as a daemon's hold,
 or one that holds a project's daemon lock or leader gate, or the claim index build's lock); another
 session or a prepared transaction that holds a lock on schema_version, after which it reads nothing
-more; a way back that holds <PROJECT>, an optional block,
-more than one transaction or a statement that runs only outside one; a migration that carries no way
-back and that waysback.NoWayBack does not name Kept; a project that rolls back past
-20261228153458_task_workflow_imports with work staged for Dispatch's task workflow; in a run that
-writes, a sequence of the database that the run's role cannot alter, whatever its grants; a file of
-packages/daemon/internal/store with no rule; and a queued
-outbox row of a kind with no rule, or whose rule names a procedure that does not apply. A run holds,
-until it ends, schema_version, which a daemon's boot reads before its first write, the daemon lock
-and the leader gate of every project of the database, the claim index build's lock, and, where it
-writes, every sequence of the database, so a daemon that starts during the run waits for its end.
+more; a way back that holds <PROJECT>, an optional block, more than one transaction or a statement
+that runs only outside one; a rollback that takes 20261204000400_tree_run back and keeps
+20261201223437_done_by_checks, which needs block A of the way back of 20261201223437_done_by_checks;
+a migration that carries no way back and that waysback.NoWayBack does not name Kept; a project that
+rolls back past 20261228153458_task_workflow_imports with work staged for Dispatch's task workflow;
+in a run that writes, a sequence of the database that the run's role cannot alter, whatever its
+grants; a file of packages/daemon/internal/store with no rule; and a queued outbox row of a kind
+with no rule, or whose rule names a procedure that does not apply. A run holds, until it ends,
+schema_version, which a daemon's boot reads before its first write, the daemon lock and the leader
+gate of every project of the database, the claim index build's lock, and, where it writes, every
+sequence of the database, so a daemon that starts during the run waits for its end.
+
+Where it refuses for nothing but a way back that holds <PROJECT>, an optional block or block A of
+20261201223437_done_by_checks, run the rollback by hand instead of this command, with every daemon
+still stopped, through psql -X -v ON_ERROR_STOP=1: each procedure that --plan names, then the delete
+of the queued rows it names, then the way back of each migration it lists, in its order, from the
+last paragraph of the migration's header. Run a way back that holds <PROJECT> once for each project,
+with the project's key in its place; run a part that an inner comment marks only where that comment
+says; run block A of 20261201223437_done_by_checks once for each project, at the place of
+20261201223437 in that order; and run in one transaction the ways back whose headers ask for one.
+Every other refusal stops the rollback until what it names is resolved. A migration that
+waysback.NoWayBack names Restore has no way back: a rollback past it restores the project's database
+from a point-in-time clone of a moment before that migration applied (its schema_version.applied_at),
+by the deployment's restore procedure.
 
 Where a migration's way back runs, every project of the database rolls back: leave --project out,
 or name every project of the database. Where none runs, it takes the rows of the projects --project

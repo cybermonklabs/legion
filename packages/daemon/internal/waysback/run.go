@@ -1,7 +1,7 @@
 // Package waysback runs, inside one transaction, the ways back that take a daemon store back to an
 // earlier release: those of the migrations the store recorded and that release does not hold, and
-// the procedures of packages/daemon/internal/store whose change that release lacks
-// (docs/kubernetes/the-ways-back-a-rollback-runs.md).
+// the procedures of packages/daemon/internal/store whose change that release lacks. The help of
+// legiond ways-back says how an operator runs it, and what to do where it refuses.
 package waysback
 
 import (
