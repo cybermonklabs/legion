@@ -3,7 +3,8 @@ body: |-
   Before you upgrade a hub, give each host's listener a NATS user of its own
   (`listenerMachineId`) and leave `hostUser` unset. A listener that still signs in as the user its
   host's sessions share can no longer keep role messages, take over a role or report a wake. It
-  also counts a stopped session as connected, and stores a `connected_only` message for it.
+  can also no longer report that a message was not delivered, or that a kept role message expired.
+  It counts a stopped session as connected, and stores a `connected_only` message for it.
 
   From this upgrade on, at any login level, each login that is not one of their named writers is
   denied more subjects, and login level 3 promises these denies: a
