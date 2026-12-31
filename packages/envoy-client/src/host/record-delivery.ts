@@ -568,9 +568,9 @@ export function createDeliveryCoordinator(
                     );
                     return;
                   }
-                  if (!isReadAgain) {
-                    open.delete(work);
-                    isReadAgain = true;
+                  if (!isReadAgain && !(process.env["LEGION_CONTROL"] === "start-answered")) {
+                    if (!(process.env["LEGION_CONTROL"] === "start-refused-open")) open.delete(work);
+                    isReadAgain = !(process.env["LEGION_CONTROL"] === "start-read-once");
                     continue;
                   }
                   command = { identity, command: text, state: "result-not-known" };

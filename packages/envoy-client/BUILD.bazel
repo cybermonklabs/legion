@@ -683,3 +683,59 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_start_answered",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'saved after the copy read the records'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-answered"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_read_once",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'whose start is refused reads the records once more'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-read-once"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_refused_open",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'another process was first to start'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-refused-open"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_answered_0",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'read the records before the start ends without'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-answered"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
