@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -707,5 +709,69 @@ func TestAMainReportAtAMergeCommitAppendsTheIssuesEvent(t *testing.T) {
 	}
 	if events := rig.reportEvents(t, merged); !slices.Equal(events, []int64{id}) {
 		t.Fatalf("after the same report again, %s holds test_report.recorded of reports %v, want [%d]", merged, events, id)
+	}
+}
+
+// A report's write opens its transaction in its turn (store.Pool.BeginInTurn), and its opening
+// takes the lock of its repository's test reports and then the lock of each issue the report can
+// append test_report.recorded on. So a report that meets a write holding such an issue waits for
+// its turn with no connection and no lock, and once that write ends it stores the report and
+// appends the issue's event.
+func TestATestReportWaitsItsTurnForTheIssuesItAppendsTo(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	token := rig.token(testReportMerge, func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+	})
+	body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit},
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.SpecResultsProject+"/test-reports", token, body)
+	pool := rig.Deps.Store.Pool
+	holder, err := pool.BeginInTurn(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	})
+	if err != nil {
+		t.Fatalf("hold the lock of %s: %v", issue, err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	lockWaits := func() int {
+		t.Helper()
+		var waits int
+		if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waits); err != nil {
+			t.Fatalf("count the backends that wait for a lock: %v", err)
+		}
+		return waits
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(request) }()
+	testwait.Eventually(t, "the report to wait for the lock of "+issue, func() bool {
+		return pool.WritersInMemoryForTest() != 0 || lockWaits() != 0
+	})
+	if inMemory, inPostgres := pool.WritersInMemoryForTest(), lockWaits(); inMemory == 0 || inPostgres != 0 {
+		t.Errorf("while %s is held, %d writers wait for their turn with no connection and %d backends wait in Postgres for a lock; "+
+			"want the report to wait for its turn, with no connection", issue, inMemory, inPostgres)
+	}
+	var free bool
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select pg_try_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`,
+		apitest.SpecResultsRepository).Scan(&free); err != nil {
+		t.Fatalf("try the lock of %s's test reports: %v", apitest.SpecResultsRepository, err)
+	}
+	if !free {
+		t.Errorf("the report holds the lock of %s's test reports while it waits for %s; want its opening to take both locks or neither",
+			apitest.SpecResultsRepository, issue)
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatalf("end the write that holds %s: %v", issue, err)
+	}
+	answer := testwait.Receive(t, "the report's answer once the write that holds "+issue+" ends", answered)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	id := apitest.DecodeBody[testReportReceipt](t, answer).ReportID
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{id}) {
+		t.Fatalf("%s holds test_report.recorded of reports %v, want [%d]", issue, events, id)
 	}
 }
