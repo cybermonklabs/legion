@@ -4,18 +4,36 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
+	profile, err := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "cold-edit-fixture.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := profile.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	for _, shape := range heaviestAdmittedShapes(t) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			memory, artifactID := storedCopy(t, shape, nil).open(t)
 			server := memory.start(t)
+			startEdit := time.Now()
 			peak := server.peakAboveIdle(t, func() {
 				answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
 				if answer.status != http.StatusOK {
@@ -23,6 +41,7 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 				}
 				memory.waitForSettled(t, artifactID)
 			})
+			t.Logf("cold edit and settlement window: %s", time.Since(startEdit))
 			server.kill(t)
 			t.Logf("%s: a cold one-word edit and its settlement, %d MiB above idle", shape.name, peak>>20)
 			if peak > requestMemoryBound {

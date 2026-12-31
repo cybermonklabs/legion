@@ -155,17 +155,67 @@ func postMemoryFixture(ctx context.Context, handler http.Handler, path string, b
 func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot chan struct{}, write func(context.Context, http.Handler) error) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	uploadStarted := time.Now()
 	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
 		return write(ctx, handler)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("cold fixture upload router and shutdown: %s", time.Since(uploadStarted))
 	h.drainSnapshotFixture(t, "", documentIndexSlot)
 }
 
 func (h *memoryHarness) drainSnapshotFixture(t *testing.T, origin string, documentIndexSlot chan struct{}) {
 	t.Helper()
+	probeCtx, cancelProbe := context.WithCancel(t.Context())
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		counts := map[string]int{}
+		var failures, polls int
+		defer func() {
+			t.Logf("cold block database samples: polls=%d failures=%d active=%v", polls, failures, counts)
+		}()
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-probeCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			rows, err := h.database.Pool.Query(probeCtx, `
+				select coalesce(wait_event_type, 'running') || '/' || coalesce(wait_event, '-') || ' ' || left(regexp_replace(trim(query), '\s+', ' ', 'g'), 160)
+				from pg_stat_activity
+				where datname = current_database() and state = 'active' and pid <> pg_backend_pid()`)
+			if err != nil {
+				if probeCtx.Err() == nil {
+					failures++
+				}
+				continue
+			}
+			polls++
+			for rows.Next() {
+				var statement string
+				if err := rows.Scan(&statement); err != nil {
+					failures++
+					break
+				}
+				counts[statement]++
+			}
+			if rows.Err() != nil && probeCtx.Err() == nil {
+				failures++
+			}
+			rows.Close()
+		}
+	}()
+	defer func() {
+		cancelProbe()
+		<-probeDone
+	}()
 	h.drainAfterSnapshotBuild(t, origin, documentIndexSlot)
+	cancelProbe()
+	<-probeDone
 	began := time.Now()
 	drained, err := h.database.DrainSearchItemsQueue(testwait.Context(t), dispatchversions.HeadForm)
 	if err != nil {
