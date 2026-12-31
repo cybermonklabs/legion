@@ -6,9 +6,11 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -116,8 +118,10 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
 	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	for _, path := range []string{
 		"/api/v1/issues/" + results.parent + "/results", "/api/v1/issues/" + results.parent + "/results?results=standing",
+		"/api/v1/issues/" + results.parent + "/results?" + past, "/api/v1/issues/" + results.parent + "/results?results=standing&" + past,
 		"/api/v1/issues/" + results.parent + "/results?check=both&at=" + apitest.FormerA, "/api/v2/issues/" + results.parent + "/checks",
 	} {
 		every, _ := results.checks(t, path, apitest.SightControl)
@@ -139,7 +143,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 			}
 			for _, block := range []string{"both", "hidden"} {
 				check, asked := seen[block]
-				if !asked {
+				if !asked || strings.Contains(path, past) {
 					continue
 				}
 				whole, evidence := every[block], []string{}
@@ -213,15 +217,12 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 				t.Errorf("GET %s names the hidden result %s to %s", path, id, reader)
 			}
 		}
-		if role := subjectOf(seen["role"]); seen["role"].PassStands.Answer != model.PassStandsYes || role.Answer != model.PassStandsYes || len(role.Roles)+len(role.Results) != 0 || role.NoRole {
-			t.Errorf("%s reads that role stands by %+v, want yes, with no role and no result", reader, role)
-		}
 		if conflict := subjectOf(seen["conflict"]); seen["conflict"].PassStands.Answer != model.PassStandsUnknown || conflict.Answer != model.PassStandsUnknown ||
 			conflict.Reason != model.PassStandsReasonPassAndFail || !slices.Equal(conflict.Results, []string{passed}) {
 			t.Errorf("%s reads that conflict stands by %+v, want unknown, for a pass and a fail, by %s alone", reader, conflict, passed)
 		}
 		for check, want := range map[string]displaymodel.CheckPassStands{
-			"both": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},
+			"both": {}, "role": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},
 		} {
 			got := seen[check].PassStands
 			evidence := displaymodel.CheckPassStands{Roles: got.Roles, NoRole: got.NoRole, Results: got.Results, Commit: got.Commit}

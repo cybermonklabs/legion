@@ -827,19 +827,13 @@ func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *test
 	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
 	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
 	rig.MakePrivate(t)
-	routes := api.ServerRoutesForTest(rig.Served)
-	patch := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method+" "+route.Pattern == "PATCH /api/v2/issues/{key}"
-	})
-	if patch < 0 {
-		t.Fatal("the server mounts no PATCH /api/v2/issues/{key}")
-	}
+	patch := testserver.IntrospectionRoute(t, api.ServerRoutesForTest(rig.Served), "PATCH /api/v2/issues/{key}")
 	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
 		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
 	}}
 	for _, key := range []string{below, alone} {
 		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: &routes[patch], Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
+			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
 		}))
 		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
 			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
@@ -877,8 +871,8 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	}
 	answer := testwait.Receive(t, "the clear's answer", answered)
 	apitest.RequireRefused(t, answer, http.StatusConflict, "PARENT_CONTENDED")
-	if strings.Contains(answer.Body.String(), above) {
-		t.Errorf("the refused clear names the parent that its writer does not see: %s", answer.Body)
+	if body := answer.Body.String(); strings.Contains(body, above) || strings.Contains(body, "'s parent") {
+		t.Errorf("the refused clear tells its writer of a parent that they do not see: %s", body)
 	}
 	if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and parent_key = $2", key, above); stored != 1 {
 		t.Errorf("the clear removed a parent that was set after it read the issue")
