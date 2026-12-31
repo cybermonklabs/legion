@@ -52,7 +52,11 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
-    *'rdeps($graph,'*) if [ -f .git/proof-results ]; then cat .git/proof-results; fi ;;
+    *'rdeps($graph,'*)
+        if [ -f proof-results ]; then cat proof-results
+        elif [ -f .git/proof-results ]; then cat .git/proof-results
+        fi
+        ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -597,6 +601,23 @@ sh_test rule //scripts:stage1_skeleton_test
         result = self.select(self.commit(), rows, mode=('larger',))
         self.assertEqual([f'//{package}:local_test', *proofs], result.stdout.splitlines())
         self.assertIn(f'filter("^(//{package}:)"', (self.root / 'proof-query').read_text())
+
+    def test_larger_selects_a_proof_that_loses_a_deleted_build_package(self):
+        macro = 'scripts/e2e/lib/proofs.bzl'
+        proof = '//scripts:phase_entry_converge_test'
+        self.write('scripts/e2e/lib/BUILD.bazel')
+        self.write(macro, 'phase_data = ["//pkg/nested:fixture"]\n')
+        self.write('pkg/nested/BUILD', 'filegroup(name = "fixture", srcs = ["removed"])\n')
+        self.base = self.commit()
+        comparison = self.comparison('')
+        self.write('base/proof-results', proof + '\n')
+        (self.root / 'pkg/nested/BUILD').unlink()
+        self.write(macro, 'phase_data = []\n')
+        self.git('commit', '-qam', 'remove the old proof input and its package')
+        rows = 'source file //pkg:BUILD.bazel\nsource file //scripts/e2e/lib:BUILD.bazel\n'
+        result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
+        self.assertEqual([proof], result.stdout.splitlines())
+        self.assertIn('//pkg/nested:', (comparison / 'proof-query').read_text())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')

@@ -21,6 +21,7 @@ The separate `Full CI` workflow has one job, not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 For the daemon live proofs listed in `.github/scripts/ci-required.py`, the selector also checks whether Bazel lists a changed source file in the test's dependencies.
 If a `BUILD` or `BUILD.bazel` file changes, the selector includes each daemon live proof that depends on any target in the affected Bazel package.
+Full CI also checks the comparison base for proofs whose dependency on the package disappeared in the tested tree.
 It uses the changed package's tests as a fallback for other inputs the source query cannot resolve.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
