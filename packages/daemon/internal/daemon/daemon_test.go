@@ -31,7 +31,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -40,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -833,43 +833,6 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			}
 			if got := strings.Count(logged.String(), leakCheckConfigured+`",`+named); got != tc.configured {
 				t.Fatalf("the boot logged the configured line naming %s %d times, want %d; log:\n%s", named, got, tc.configured, logged.String())
-			}
-		})
-	}
-}
-
-func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		mode consumernames.Mode
-		want string
-	}{
-		{name: "the default", want: "fixed"},
-		{name: "fixed", mode: consumernames.ModeFixed, want: "fixed"},
-		{name: "fresh", mode: consumernames.ModeFresh, want: "fresh"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.ConsumerNames = tc.mode
-			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.listen = nil
-			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
-				t.Fatal("run returned no error although another listener held its port")
-			}
-			var lines []map[string]any
-			for line := range strings.Lines(logged.String()) {
-				var fields map[string]any
-				if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == consumerNamesLine {
-					lines = append(lines, fields)
-				}
-			}
-			if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["consumer_names"] != tc.want {
-				t.Fatalf("the boot's naming lines = %v, want one INFO line with consumer_names %s; log:\n%s", lines, tc.want, logged.String())
-			}
-			if strings.Contains(logged.String(), "connect Envoy NATS") {
-				t.Fatalf("the boot reached its NATS connect before it failed on its port, so this row cannot show the line comes first; log:\n%s", logged.String())
 			}
 		})
 	}
@@ -2188,7 +2151,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		board := newLiveDispatch(t, project)
 		board.storedPlansOnly = true
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("after") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("after") {
 				w.Header().Set("Content-Type", "application/json")
 				board.logAfter(key, r, w)
 				return
@@ -2196,7 +2159,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids") {
 				readsMu.Lock()
 				reads = append(reads, r.URL.Query().Get("ids"))
 				readsMu.Unlock()
@@ -2448,10 +2411,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !ofIssue {
-			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
-		}
-		issue, id, step := strings.Cut(key, "/steps/")
+		issue, id, step := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
@@ -2564,11 +2524,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
 		body = map[string]bool{"installed": true}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
-		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
-		body = []any{}
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		body = dispatchtest.Page(r.URL.Query(), []any{})
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
 	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":

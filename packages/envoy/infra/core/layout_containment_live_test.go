@@ -665,7 +665,9 @@ func accountStreams(t *testing.T, data []byte) int {
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
 	in := catchupInputs(t, nil)
-	allow := []string{"$JS.API.INFO"}
+	const records = "KV_" + native.TransfersBucket
+	record := "$KV." + native.TransfersBucket + ".k1"
+	allow := []string{"$JS.API.INFO", record}
 	for _, c := range in.CatchupStorageCalls {
 		allow = append(allow, c.Call)
 	}
@@ -678,7 +680,9 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 		requests[1]:                              native.MailboxStream,
 	}
 	for _, stream := range catchupBuckets {
-		publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		if stream != records {
+			publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		}
 	}
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -696,7 +700,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			if step == natslayout.StepContainment {
 				stores = natslayout.StoreAccount
 			}
-			for _, stream := range []string{"KV_" + native.TransfersBucket, "KV_" + topology.SessionRecordsBucket} {
+			for _, stream := range []string{"KV_" + topology.SessionRecordsBucket} {
 				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
 			}
 
@@ -744,7 +748,10 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
 
+			storeOn(t, side(records), record, "stored "+record)
 			before := held()
+			requireNoRespondersTo(t, c.Conn, record, []byte("catch-up"))
+			require.Equal(t, before, held(), "catch-up's put of a record of a move was stored")
 			for subject := range publishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}
