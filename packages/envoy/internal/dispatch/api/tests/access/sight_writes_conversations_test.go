@@ -80,9 +80,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 		if theirs != "" {
 			w.alice("a hidden session's follow of the comment", put, "/api/v1/comments/"+theirs+"/followers/"+sightVisibleQuestionFollower, nil)
 			mine = sightMadeID(ask("a reply to the hidden agent, which cites a hidden issue", post, v+"/issues/{key}/comments", on+"/comments", map[string]any{"body": "Agreed." + cite, "reply_to": theirs}))
+			ask("a follow of the hidden agent's comment", put, v+"/comments/{id}/followers/{session_id}", v+"/comments/"+theirs+"/followers/"+own, nil)
+			ask("the end of that follow", remove, v+"/comments/{id}/followers/{session_id}", v+"/comments/"+theirs+"/followers/"+own, nil)
 			if first {
-				ask("a follow of the hidden agent's comment", put, v+"/comments/{id}/followers/{session_id}", v+"/comments/"+theirs+"/followers/"+own, nil)
-				ask("the end of that follow", remove, v+"/comments/{id}/followers/{session_id}", v+"/comments/"+theirs+"/followers/"+own, nil)
 				ask("the hidden agent's comment resolved", post, v+"/comments/{id}/resolve", v+"/comments/"+theirs+"/resolve", nil)
 				ask("the hidden agent's comment opened again", post, v+"/comments/{id}/reopen", v+"/comments/"+theirs+"/reopen", nil)
 				ask("the thread read", put, v+"/me/threads/{id}/read", v+"/me/threads/"+theirs+"/read", map[string]any{"read_through": now()})

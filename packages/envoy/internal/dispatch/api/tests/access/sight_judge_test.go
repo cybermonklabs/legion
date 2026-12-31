@@ -254,7 +254,7 @@ func sightUnmarked(body string) string {
 	return string(rest)
 }
 
-var sightTexts = regexp.MustCompile(`(^|\.)(\(body\)|body|reply_body|text|markdown|href|content|snippet|excerpt|quote|title|description|value|note|question|reason)$`)
+var sightTexts = regexp.MustCompile(`(^|\.)(\(body\)|body|reply_body|text|markdown|href|content|snippet|excerpt|quote|title|description|value|note|question|reason|observed)$`)
 
 var (
 	sightNames       = regexp.MustCompile(`^([A-Z][A-Z0-9]*-\d+|.*[0-9a-f]{8}-[0-9a-f]{4}-.*|session-.*|\d+)$`)
@@ -312,7 +312,7 @@ func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
 func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apitest.SightCall, response, nobodys *httptest.ResponseRecorder) {
 	j.t.Helper()
 	if response.Code != nobodys.Code {
-		j.leak(route, "(tells) status", reader, fmt.Sprintf("%d, and %d at a made-up name\t%s", response.Code, nobodys.Code, call.Target))
+		j.leak(route, fmt.Sprintf("(tells) status %d, not %d", response.Code, nobodys.Code), reader, "as at a made-up name\t"+call.Target)
 		return
 	}
 	here, there := sightFlat(j.bare(response)), sightFlat(j.bare(nobodys))

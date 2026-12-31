@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +27,10 @@ const (
 	sightBothUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f1"
 	sightListUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f2"
 	sightBareUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f3"
+	sightAnswersInSeen   = "session-that-answers-in-SEEN"
+	sightAnswersAlone    = "session-that-answers-alone-in-SEEN"
+	sightAskedByOutsider = "session-that-the-outsider-asked"
+	sightAskedSigns      = "session-that-the-outsider-asked-and-that-signs"
 )
 
 func (p sightPlanter) plantMembersAgents() {
@@ -36,11 +42,7 @@ func (p sightPlanter) plantMembersAgents() {
 		{testserver.SightHiddenAgentSession, apitest.SightHidden, &p.f.HiddenAgent},
 		{testserver.SightSeenAgentSession, apitest.SightSeen, &p.f.SeenAgent},
 	} {
-		caller := testserver.NewBrokerCaller(p.t)
-		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		answer.Person, answer.Session, answer.Projects = apitest.SightControl, agent.session, []string{agent.project}
-		p.tour.BrokerSays(agent.session, answer)
-		*agent.into = testserver.TourCaller{Token: agent.session, Broker: caller}
+		*agent.into = sightAgentOf(p.t, p.tour, agent.session, apitest.SightControl, agent.project)
 	}
 	session := testserver.SightHiddenAgentSession
 	p.tour.Listener.Mu.Lock()
@@ -120,6 +122,143 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 		p.f.Rig.Handler.ServeHTTP(response, p.f.HiddenAgent.Broker.PresentingUpload(p.t, path, p.f.HiddenAgent.Token, word+".txt", "text/plain", []byte("A file.\n")))
 		file, _ := p.wrote("the agent's upload to "+path, response, http.StatusCreated, word)
 		p.keep("artifact", file.Artifact.ID)
+	}
+}
+
+func (p sightPlanter) placed(session, project string) {
+	p.t.Helper()
+	p.exec("the place of "+session, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+	p.exec("the tie of "+session+" to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
+}
+
+func (p sightPlanter) plantAnsweredByBoth(visible string) {
+	p.t.Helper()
+	remarks := "/api/v1/issues/" + visible + "/comments"
+	remark, _ := p.wrote("the outsider's comment on a visible issue", p.as(apitest.SightOutsider, http.MethodPost, remarks, map[string]any{"body": "Which way here?"}), http.StatusCreated)
+	p.wrote("a hidden agent's reply there, which everybody sees", p.signed(http.MethodPost, remarks, map[string]any{"body": "Or this way.", "reply_to": remark.ID}), http.StatusCreated)
+	direct := func(session string) string { return "/api/v1/agents/" + session + "/messages" }
+	p.placed(sightAnswersInSeen, apitest.SightSeen)
+	p.placed(sightAnswersAlone, apitest.SightSeen)
+	type conversation struct {
+		word        string
+		visibleToo  bool
+		asked, like sightSeeded
+	}
+	conversations := []*conversation{{word: "planted124second", visibleToo: true}, {word: "planted124only"}}
+	for _, one := range conversations {
+		for session, asked := range map[string]*sightSeeded{sightAnswersInSeen: &one.asked, sightAnswersAlone: &one.like} {
+			*asked, _ = p.wrote("the outsider's message to a visible agent", p.as(apitest.SightOutsider, http.MethodPost, direct(session),
+				map[string]any{"body": "Which way?", "delivery": "btw"}), http.StatusCreated)
+			if one.visibleToo {
+				p.wrote("the visible agent's answer", p.agent(http.MethodPost, "/api/v1/messages/"+asked.ID+"/reply",
+					map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "That way."}), http.StatusCreated)
+			}
+		}
+		p.silent.pairs = append(p.silent.pairs, [2]string{one.asked.ID, one.like.ID})
+	}
+	for _, one := range conversations {
+		said, _ := p.wrote("a hidden agent's answer in that conversation", p.signed(http.MethodPost, direct(sightAnswersInSeen), map[string]any{
+			"body":     "Or this way." + p.f.Plant(one.word, "what a hidden agent says in the outsider's conversation with a visible one", "messages, session "+sightAnswersInSeen),
+			"delivery": "btw", "in_reply_to": one.asked.ID}), http.StatusCreated, one.word)
+		p.keep("named", said.ID)
+		if p.silent.since == "" {
+			p.silent.since = said.CreatedAt
+		}
+	}
+	const threads = "?kind=reply,agent&limit=200"
+	p.silent.reads = map[string][]string{
+		"GET /api/v1/me/replies": {"/api/v1/me/replies" + threads, "/api/v1/me/replies" + threads + "&state=inbox", "/api/v1/me/replies" + threads + "&state=unread"},
+		"GET /api/v2/me/threads": {"/api/v2/me/threads" + threads, "/api/v2/me/threads" + threads + "&state=inbox", "/api/v2/me/threads" + threads + "&state=unread"},
+		"GET /api/v2/me/inbox":   {"/api/v2/me/inbox"},
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route, path := "GET "+version+"/agents/{session_id}/messages", version+"/agents/"+sightAnswersInSeen+"/messages"
+		p.call(route, path, nil)
+		p.silent.reads[route] = []string{path}
+	}
+}
+
+func (p sightPlanter) plantAskedOfHidden() {
+	p.t.Helper()
+	p.placed(sightAskedByOutsider, apitest.SightHidden)
+	signs := sightAgentOf(p.t, p.tour, sightAskedSigns, apitest.SightControl, apitest.SightHidden)
+	p.wroteResponse("the first call of the asked agent that signs", p.f.ServeAgent(p.t, signs, http.MethodGet, "/api/v1/whoami", nil, ""), http.StatusOK)
+	title := "An agent that was asked." + p.f.Plant("planted125title", "the title of the session of a hidden agent that the outsider asked", "the listener's session list")
+	p.tour.Listener.Mu.Lock()
+	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
+		p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
+			"session_id": session, "title": title, "dir": "/w/hidden", "machine_id": "m4", "roles": []string{},
+			"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
+		})
+	}
+	p.tour.Listener.Mu.Unlock()
+	failure := "It does not take it." + p.f.Plant("planted125error", "why a question of the outsider's side did not reach a hidden agent", "message_deliveries and events, message.delivery")
+	asker := sightAgentOf(p.t, p.tour, "session-of-outsider-that-asks", apitest.SightOutsider, apitest.SightHidden)
+	p.silent.asker = &asker
+	p.silent.asked = map[string][]string{
+		"GET /api/v1/me/replies": {
+			"/api/v1/me/replies?kind=reply,agent&limit=200", "/api/v1/me/replies?kind=reply,agent&limit=200&state=inbox",
+			"/api/v1/me/replies?kind=reply,agent&limit=200&state=unread",
+		},
+		"GET /api/v2/me/threads": {
+			"/api/v2/me/threads?kind=reply,agent&limit=200", "/api/v2/me/threads?kind=reply,agent&limit=200&state=inbox",
+			"/api/v2/me/threads?kind=reply,agent&limit=200&state=unread",
+		},
+		"GET /api/v2/me/inbox": {"/api/v2/me/inbox"}, "GET /api/v1/events/log": {"/api/v1/events/log"}, "GET /api/v2/events": {"/api/v2/events"},
+	}
+	question := map[string]any{"body": "What do you know?", "delivery": "btw"}
+	for _, side := range []struct {
+		who string
+		ask func(path string) *httptest.ResponseRecorder
+	}{
+		{"person", func(path string) *httptest.ResponseRecorder {
+			return p.as(apitest.SightOutsider, http.MethodPost, path, question)
+		}},
+		{"agent", func(path string) *httptest.ResponseRecorder {
+			return p.f.ServeAgent(p.t, asker, http.MethodPost, path, question, uuid.NewString())
+		}},
+	} {
+		for session, hidden := range map[string]func(path string, body map[string]any) *httptest.ResponseRecorder{
+			sightAskedByOutsider: func(path string, body map[string]any) *httptest.ResponseRecorder {
+				return p.agent(http.MethodPost, path, body)
+			},
+			sightAskedSigns: func(path string, body map[string]any) *httptest.ResponseRecorder {
+				return p.f.ServeAgent(p.t, signs, http.MethodPost, path, body, uuid.NewString())
+			},
+		} {
+			message, sent := p.wrote("a question of the outsider's side to a hidden agent", side.ask("/api/v1/agents/"+session+"/messages"), http.StatusCreated)
+			if !sent {
+				continue
+			}
+			word := "planted125" + side.who
+			if session == sightAskedSigns {
+				word += "signed"
+			}
+			said, _ := p.wrote("the hidden agent's answer to it", hidden("/api/v1/messages/"+message.ID+"/reply", map[string]any{
+				"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1,
+				"body": "This." + p.f.Plant(word, "what a hidden agent answers somebody of the outsider's side", "messages, session "+session),
+			}), http.StatusCreated, word)
+			p.keep("named", said.ID)
+			p.exec("the event of a failed delivery of that question", `insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
+				select project_key, issue_key, artifact_id, seq, 'message.delivery', actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
+					'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'failed', 'error', $4::text), false
+				from events where type = 'message.created' and payload->>'id' = $1`, message.ID, session, title, failure)
+			p.exec("the failure of that attempt", `update message_deliveries set state = 'failed', error = $2 where message_id = $1`, message.ID, failure)
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				route, path := "GET "+version+"/messages/{id}", version+"/messages/"+message.ID
+				p.call(route, path, nil)
+				if side.who == "agent" {
+					p.silent.asked[route] = append(p.silent.asked[route], path)
+				}
+			}
+		}
+	}
+	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			route, path := "GET "+version+"/agents/{session_id}/messages", version+"/agents/"+session+"/messages"
+			p.call(route, path, nil)
+			p.silent.asked[route] = append(p.silent.asked[route], path)
+		}
 	}
 }
 
@@ -265,6 +404,7 @@ type sightPast struct {
 	search string
 	hit    sightHit
 	tokens []string
+	bearer string
 	run    string
 }
 
@@ -299,12 +439,12 @@ func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 		if found, wrote := p.wroteResponse("a search of "+who+" that finds a hidden issue", p.as(login, http.MethodGet, path, nil), http.StatusOK); wrote {
 			own.search, own.hit = sightHitOf(found, hidden)
 		}
-		for range 2 {
+		for range 3 {
 			token, _ := p.wrote("a token of "+who+" that lists HIDDEN", p.as(login, http.MethodPost, "/api/v1/me/agent-tokens",
 				map[string]any{"name": "a token of " + who, "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}}), http.StatusCreated)
-			own.tokens = append(own.tokens, token.ID)
+			own.tokens, own.bearer = append(own.tokens, token.ID), token.Token
 		}
-		own.run = p.plantOwnRun(who, login, above.Key)
+		own.run = p.plantOwnRun(who, login, own.bearer, above.Key)
 	}
 	words, path := search(times[sightAgentReader])
 	own := &sightPast{words: words}
@@ -320,9 +460,8 @@ func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 	return past
 }
 
-func (p sightPlanter) plantOwnRun(who, login, issue string) string {
+func (p sightPlanter) plantOwnRun(who, login, token, issue string) string {
 	p.t.Helper()
-	token := testserver.PersonalTokenOwnedBy(p.t, p.tour.Database, login, model.ScopePerson)
 	bearer := func(method, path string, body any) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		p.f.Rig.Handler.ServeHTTP(response, apitest.BrokerRequest(p.t, method, path, body, "Bearer "+token, ""))
@@ -333,6 +472,7 @@ func (p sightPlanter) plantOwnRun(who, login, issue string) string {
 	if !started {
 		return ""
 	}
+	p.f.OwnRuns = append(p.f.OwnRuns, run.ID)
 	p.wrote("the end of that run", bearer(http.MethodPut, "/api/v2/going-runs/"+run.ID+"/state", map[string]any{"state": "stopped"}), http.StatusOK)
 	word := "planted122" + strings.ReplaceAll(who, "-", "") + "row"
 	change, err := json.Marshal(map[string]any{"tool": "dispatch_issue_update", "class": "field", "arguments": map[string]any{"issue": issue, "title": "Hidden words " + word}})

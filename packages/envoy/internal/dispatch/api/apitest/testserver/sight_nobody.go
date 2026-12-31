@@ -3,13 +3,17 @@
 package testserver
 
 import (
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-const sightNobodysID = "00000000-0000-4000-8000-0000000000fe"
+const (
+	sightNobodysID   = "00000000-0000-4000-8000-0000000000fe"
+	sightNobodysLink = "acme/nobodys#1"
+)
 
 func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	other := call
@@ -54,6 +58,12 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 		if strings.Count(id, "-") == 4 && len(id) == len(sightNobodysID) {
 			pairs = append(pairs, apitest.SightPrefix(id), apitest.SightPrefix(sightNobodysID))
 		}
+	}
+	for _, run := range f.OwnRuns {
+		pairs = append(pairs, run, sightNobodysID)
+	}
+	for _, link := range f.HiddenLinks {
+		pairs = append(pairs, link, sightNobodysLink, url.QueryEscape(link), url.QueryEscape(sightNobodysLink))
 	}
 	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
 	return strings.NewReplacer(pairs...)

@@ -153,8 +153,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			w.tour.Listener.Mu.Lock()
 			w.tour.Listener.Interests[sightVisibleDocumentFollower] = []string{contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">")}
 			w.tour.Listener.Mu.Unlock()
-			w.try(writer, "", sightWrite{step: "a hidden follower's end on the project's document", method: remove, pattern: v + "/artifacts/{id}/subscribers/{session_id}",
-				path: at + "/subscribers/" + sightVisibleDocumentFollower, headers: trees, sent: []string{cited}})
+			w.try(writer, "", sightWrite{step: "a hidden follower's end on the project's document", method: remove, pattern: "/api/v2/artifacts/{id}/subscribers/{session_id}",
+				path: "/api/v2/artifacts/" + document + "/subscribers/" + sightVisibleDocumentFollower, headers: trees, sent: []string{cited}})
 		}
 
 		ask("the spec's approval asked for", post, v+"/artifacts/{id}/approval-requests", v+"/artifacts/"+spec+"/approval-requests", map[string]any{"summary": "Please read it, " + writer.who + "." + cite})

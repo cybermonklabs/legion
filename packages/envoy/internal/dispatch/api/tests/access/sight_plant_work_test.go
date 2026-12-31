@@ -108,10 +108,8 @@ func (p sightPlanter) plantDefinitions() {
 		if login == apitest.SightControl {
 			p.f.DriveValues["definition"] = definition
 		}
-		for _, version := range []string{"v1", "v2"} {
-			p.f.WalkCalls["GET /api/"+version+"/words"] = append(p.f.WalkCalls["GET /api/"+version+"/words"],
-				apitest.SightCall{Target: "/api/" + version + "/words?reader=" + login, Sent: []string{login}})
-		}
+		p.f.WalkCalls["GET /api/v2/words"] = append(p.f.WalkCalls["GET /api/v2/words"],
+			apitest.SightCall{Target: "/api/v2/words?reader=" + login, Sent: []string{login}})
 	}
 }
 

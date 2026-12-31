@@ -35,6 +35,7 @@ const (
 	sightTokenReader       = "personal-token"
 	sightSharedReader      = "shared-token"
 	sightUnseeingReader    = "outsiders-agent-for-HIDDEN"
+	sightUnseeingSession   = "session-of-outsider-2"
 )
 
 type sightCaller struct {
@@ -156,7 +157,7 @@ func (w *sightWalk) admit() {
 	w.agent = sightCaller{who: sightAgentReader, agent: &w.f.SeenAgent}
 	w.noList = sightCaller{who: sightNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}}
 	w.shared = sightCaller{who: sightSharedReader, bearer: "agent-token", refusedElsewhere: true}
-	w.unseeing = sightCaller{who: sightUnseeingReader, agent: w.agentOf("session-of-outsider-2", apitest.SightOutsider, apitest.SightHidden),
+	w.unseeing = sightCaller{who: sightUnseeingReader, agent: w.agentOf(sightUnseeingSession, apitest.SightOutsider, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-outsider-3", apitest.SightOutsider, "ZNOPE"), refusedElsewhere: true}
 	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
 		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
@@ -255,9 +256,15 @@ func (w *sightWalk) read(reader sightCaller, route core.ApiRouteForTest, call ap
 
 func (w *sightWalk) agentOf(session, person, project string) *testserver.TourCaller {
 	w.t.Helper()
-	caller := testserver.NewBrokerCaller(w.t)
+	caller := sightAgentOf(w.t, w.tour, session, person, project)
+	return &caller
+}
+
+func sightAgentOf(t *testing.T, tour *testserver.RouteTour, session, person, project string) testserver.TourCaller {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	answer.Person, answer.Session, answer.Projects = person, session, []string{project}
-	w.tour.BrokerSays(session, answer)
-	return &testserver.TourCaller{Token: session, Broker: caller}
+	tour.BrokerSays(session, answer)
+	return testserver.TourCaller{Token: session, Broker: caller}
 }

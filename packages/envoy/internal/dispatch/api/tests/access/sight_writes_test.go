@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -22,6 +23,7 @@ import (
 
 type sightWrite struct {
 	step, method, pattern, path string
+	twin                        string
 	file                        string
 	body                        map[string]any
 	headers                     map[string]string
@@ -88,7 +90,7 @@ const sightRefusesAll = "every caller is refused here"
 func (w *sightWalk) atNobodys(write sightWrite) (sightWrite, bool) {
 	w.t.Helper()
 	other := write
-	other.path = w.f.NobodysEach(write.path)
+	other.path = cmp.Or(write.twin, w.f.NobodysEach(write.path))
 	changed := other.path != write.path
 	if write.body != nil {
 		encoded, err := json.Marshal(write.body)

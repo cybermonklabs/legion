@@ -81,14 +81,6 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		ask("the address of the daemon", put, v+key+"/legion/daemon", at+"/legion/daemon", map[string]any{"state_url": sightHiddenDaemon(w.t)})
 		ask("the daemon removed", remove, v+key+"/legion/daemon", at+"/legion/daemon", nil)
 
-		set := w.send(w.member, sightWrite{step: "the session for new issues", method: put, path: v + "/settings/new-issue", body: map[string]any{"label": "sight", "session": hidden}})
-		if set.Code != http.StatusOK {
-			w.t.Errorf("seed the hidden session as the one for new issues: %d %.300s", set.Code, set.Body.String())
-		}
-		ask("the hidden session for new issues removed", remove, v+"/settings/new-issue", v+"/settings/new-issue", nil)
-		w.try(writer, "", sightWrite{step: "the hidden session for new issues", method: put, pattern: v + "/settings/new-issue", path: v + "/settings/new-issue",
-			body: map[string]any{"label": "sight", "session": hidden}, sent: []string{hidden}, pair: true})
-		w.send(sightCaller{login: "alice"}, sightWrite{step: "the setting back", method: remove, path: v + "/settings/new-issue"})
 		w.try(writer, "", sightWrite{step: "a deploy", method: post, pattern: v + "/deploys", path: v + "/deploys",
 			body: map[string]any{"repo": "acme/visible", "program": "sight-" + uuid.NewString()[:8], "commit": apitest.TourDeployCommit}})
 
@@ -97,6 +89,15 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		ask("a step of the visible issue", put, v+"/issues/{key}/steps/{id}", on+"/steps/"+run, apitest.TourStepStart())
 		ask("the commits of that step", put, v+"/issues/{key}/steps/{id}/commit-set", on+"/steps/"+run+"/commit-set", apitest.TourCommits())
 	}
+	const setting = "/api/v2/settings/new-issue"
+	set := w.send(w.member, sightWrite{step: "the session for new issues", method: put, path: setting, body: map[string]any{"label": "sight", "session": hidden}})
+	if set.Code != http.StatusOK {
+		w.t.Errorf("seed the hidden session as the one for new issues: %d %.300s", set.Code, set.Body.String())
+	}
+	ask("the hidden session for new issues removed", remove, setting, setting, nil)
+	w.try(writer, "", sightWrite{step: "the hidden session for new issues", method: put, pattern: setting, path: setting,
+		body: map[string]any{"label": "sight", "session": hidden}, sent: []string{hidden}, pair: true})
+	w.send(sightCaller{login: "alice"}, sightWrite{step: "the setting back", method: remove, path: setting})
 	w.reset()
 }
 

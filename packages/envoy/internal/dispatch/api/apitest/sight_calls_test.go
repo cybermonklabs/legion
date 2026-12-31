@@ -25,6 +25,8 @@ func TestHeldMarkersLosesNoWordToAValueThatTheCallSent(t *testing.T) {
 		{"another key after the one named", `{"error":"HIDDEN-1, HIDDEN-2"}`, []string{"HIDDEN-1"}, []string{SightHidden}},
 		{"a key that begins the one named", `{"error":"HIDDEN-1, HIDDEN-12"}`, []string{"HIDDEN-12"}, []string{SightHidden}},
 		{"a longer value that holds the project", `{"href":"/agents/session-of-HIDDEN-0001"}`, []string{"session-of-HIDDEN-0001"}, nil},
+		{"an address that the call sent, in a link's query", `{"href":"/issues/SEEN-1/spec?q=dispatch%3A%2F%2FHIDDEN-1+way"}`, []string{"dispatch://HIDDEN-1"}, nil},
+		{"another address in a link's query", `{"href":"/issues/SEEN-1/spec?q=dispatch%3A%2F%2FHIDDEN-12+way"}`, []string{"dispatch://HIDDEN-1"}, []string{SightHidden}},
 		{"the longer of two words", `{"title":"planted11childnote"}`, nil, []string{"planted11childnote"}},
 		{"the project itself, which no echo excuses", `{"project":"HIDDEN"}`, []string{SightHidden}, []string{SightHidden}},
 	} {

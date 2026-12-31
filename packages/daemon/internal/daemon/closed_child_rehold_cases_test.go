@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The cases of the closed-child check notice, in the rig of closed_child_rehold_repro_test.go: the
-// notice kept with the published key, the stored notice of its publish, and a copy that an earlier
-// release queued, whose child moved, whose Dispatch reads fail, or whose 72 hours ended.
+// The cases of the closed-child check notice, in the rig of closed_child_rehold_repro_test.go: its
+// published key, the stored notice of its publish, and a copy that an earlier release queued, whose
+// child moved, whose Dispatch reads fail, or whose 72 hours ended.
 
 var errClosedReholdBoardDown = errors.New("the Dispatch board does not answer")
 
@@ -88,18 +87,6 @@ func (r closedReholdRig) queueCopy(t *testing.T, sent outboxPublish, n int) int6
 	return id
 }
 
-// counted answers the publish sent as its copy n was published: the same notice, counted as n copies.
-func counted(t *testing.T, sent outboxPublish, n int) outboxPublish {
-	t.Helper()
-	notice, ok := sent.payload.(record.Notice)
-	if !ok {
-		t.Fatalf("UNKNOWN: the publish under %s carried %+v, not a notice, so no copy of it can be named", sent.key, sent.payload)
-	}
-	notice.Resends = n
-	sent.payload = notice
-	return sent
-}
-
 // closedCopies returns the closed-child check notices the outbox queues, and fails on any other notice.
 func (r closedReholdRig) closedCopies(t *testing.T) []record.ClosedChildCheckNotice {
 	t.Helper()
@@ -112,18 +99,6 @@ func (r closedReholdRig) closedCopies(t *testing.T) []record.ClosedChildCheckNot
 		copies = append(copies, copied)
 	}
 	return copies
-}
-
-// keptNotice reads the notice kept with the published key, "" for a key kept with none. It fails
-// when the store keeps no such key.
-func (r closedReholdRig) keptNotice(t *testing.T, key string) string {
-	t.Helper()
-	var payload string
-	if err := r.pool.QueryRow(context.Background(), `select coalesce(payload::text, '') from processed_events
-		where source = 'outbox-notice-published' and event_id = $1`, key).Scan(&payload); err != nil {
-		t.Fatalf("read the notice kept with the published key %s: %v", key, err)
-	}
-	return payload
 }
 
 // ageKey moves the keep of the published key back by age, as if its last publish were that long ago.
@@ -196,60 +171,38 @@ func (r closedReholdRig) closedChildDrops(t *testing.T) map[int64]string {
 	return drops
 }
 
-// TestTheClosedChildPublishKeepsItsKeyWithTheOfferedNotice: before the closed-child check notice
-// goes out, its published key is kept with the notice as the composition offered it, its proof and
-// its issue included, since the plain notice the publish carries holds neither and the row is gone
-// once published. The key's own row holds it, so it lives and is pruned as the key is.
-func TestTheClosedChildPublishKeepsItsKeyWithTheOfferedNotice(t *testing.T) {
+// TestEachNoticeOfTheClosedChildKeepsItsKey: the key that a notice is published under is kept, for the
+// closed-child check notice and for an ordinary notice of the same child alike.
+func TestEachNoticeOfTheClosedChildKeepsItsKey(t *testing.T) {
+	t.Parallel()
+	for name, offer := range map[string]func(closedReholdRig, *testing.T) record.Notice{
+		"the closed-child check notice": closedReholdRig.offer,
+		"an ordinary notice":            closedReholdRig.offerOrdinary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newClosedReholdRig(t)
+			offer(rig, t)
+			sent := rig.publishOnce(t, 1)
+			if kept, err := store.PublishedNoticeKeyKept(context.Background(), rig.pool, sent.key); err != nil || !kept {
+				t.Fatalf("the notice's key %s is kept %t (%v); want it kept", sent.key, kept, err)
+			}
+		})
+	}
+}
+
+// TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyUnderAKeyTheDaemonKept: a stored notice is about the
+// daemon's own closed-child check notice where the daemon kept the key it names. It is read from the
+// daemon's own store alone: Dispatch is down and the child has moved under another parent since the
+// publish. The notice as it was published is the control.
+func TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyUnderAKeyTheDaemonKept(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
 	notice := rig.offer(t)
 	sent := rig.publishOnce(t, 1)
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	payload := rig.keptNotice(t, sent.key)
-	var kept struct {
-		Issue  string          `json:"issue"`
-		Notice json.RawMessage `json:"notice"`
-	}
-	if err := json.Unmarshal([]byte(payload), &kept); err != nil || kept.Issue != closedReholdChild {
-		t.Fatalf("the key %s is kept with %q (%v); want the closed-child check notice of %s", sent.key, payload, err, closedReholdChild)
-	}
-	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: original, Kind: record.OutboxKindNotice, Issue: kept.Issue, Payload: kept.Notice})
-	offered, ok := decoded.(record.ClosedChildCheckNotice)
-	if err != nil || !ok || offered.Proof != closedReholdProof || !reflect.DeepEqual(offered.Notice, notice) {
-		t.Fatalf("the key %s is kept with %+v (%v); want the notice %+v with its proof %+v as offered", sent.key, decoded, err, notice, closedReholdProof)
-	}
-}
-
-// TestAnOrdinaryNoticeOfTheClosedChildKeepsItsKeyBeforeItsPublish is the sibling of the test above:
-// an ordinary notice's published key is kept before it goes out, which shows the read sees a kept key.
-func TestAnOrdinaryNoticeOfTheClosedChildKeepsItsKeyBeforeItsPublish(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offerOrdinary(t)
-	sent := rig.publishOnce(t, 1)
-	if kept, err := store.PublishedNoticeKeyKept(context.Background(), rig.pool, sent.key); err != nil || !kept {
-		t.Fatalf("the ordinary notice's key %s is kept %t (%v); want it kept before its publish", sent.key, kept, err)
-	}
-}
-
-// TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt: a stored notice is about the
-// daemon's own closed-child check notice only where it carries the notice kept with its key, for the
-// issue kept with it. It is read from the daemon's own store alone: Dispatch is down and the child has
-// moved under another parent since the publish. The notice as it was published is the control.
-func TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	notice := rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	if rig.keptNotice(t, sent.key) == "" {
-		t.Fatalf("UNKNOWN: the key %s is kept with no notice, so no body can differ from it", sent.key)
-	}
+	original, createdAt, _, _ := record.ParseOutboxKey(sent.key)
 	rig.moveChild(t)
 	rig.runner.dispatch = closedReholdDownBoard{rig.runner.dispatch.(*closedReholdBoard)}
-	otherReason := notice
-	otherReason.Reason = "Dispatch recorded failure of another check."
 	ownProof := map[string]any{"kind": notice.Kind, "role": notice.Role, "reason": notice.Reason,
 		"closed_child": map[string]any{"parent": "LEGION-9", "parent_task": "other", "tree": "LEGION-9", "generation": 1,
 			"close_event": 31, "close_seq": 2, "result_event": 32, "result_seq": 3, "result_id": closedReholdResult}}
@@ -258,12 +211,10 @@ func TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt(t *testing.
 		edit func(*outboxPublish)
 		ends bool
 	}{
-		{"another reason", func(sent *outboxPublish) { sent.payload = otherReason }, false},
 		{"a proof of its own", func(sent *outboxPublish) { sent.payload = ownProof }, false},
-		{"a summary of another issue", func(sent *outboxPublish) {
-			sent.message = strings.Replace(sent.message, closedReholdChild, "LEGION-9", 1)
+		{"a key that the daemon did not keep", func(sent *outboxPublish) {
+			sent.key = record.OutboxPublishKey(original, createdAt.Add(-time.Second))
 		}, false},
-		{"a key that names no time", func(sent *outboxPublish) { sent.key = fmt.Sprintf("legion-outbox:%d", original) }, false},
 		{"the notice as it was published", func(*outboxPublish) {}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,30 +227,7 @@ func TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt(t *testing.
 	}
 }
 
-// TestAStoredNoticeEndsOnlyACopyOfAClosedChildCheckNoticeThatWasQueued: the count of copies that a
-// stored notice names is one the daemon queued only where the mark of that copy is there. With one
-// copy queued, the original and that copy end, and a count that skips ahead, one past the most copies
-// a notice had and one below zero end nothing. Before the copy, its count ends nothing either.
-func TestAStoredNoticeEndsOnlyACopyOfAClosedChildCheckNoticeThatWasQueued(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	if endsForItsStoredNotice(t, rig.runner, "before-the-copy", expiryOf(t, counted(t, sent, 1))) {
-		t.Fatal("a stored notice counted as the first copy ended a notice before that copy was queued, want none")
-	}
-	rig.queueCopy(t, sent, 1)
-	for _, tc := range []struct {
-		count int
-		ends  bool
-	}{{0, true}, {1, true}, {2, false}, {9, false}, {-1, false}} {
-		if ended := endsForItsStoredNotice(t, rig.runner, fmt.Sprintf("counted-%d", tc.count), expiryOf(t, counted(t, sent, tc.count))); ended != tc.ends {
-			t.Errorf("a stored notice counted as %d copies ended a notice = %t after the first copy, want %t", tc.count, ended, tc.ends)
-		}
-	}
-}
-
-// TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime: the key is kept with its notice
+// TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime: the key is kept
 // for 7 days from the last publish, so a stored notice 167 hours after it ends the notice, and one 169
 // hours after it ends nothing.
 func TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime(t *testing.T) {

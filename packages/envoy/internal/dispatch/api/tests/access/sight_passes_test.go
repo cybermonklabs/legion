@@ -39,7 +39,7 @@ var sightTellingKinds = []string{sightOpenKind, sightCountedKind}
 
 var sightDecisions = map[string]sightDecision{
 	"agent": {"the id of a hidden agent that wrote, sent or got something visible, follows or claimed it, or changed or deleted it",
-		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
+		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000, and for later routes dispatch://INFRA-7181/comment/f13eef0e-4e17-48ec-bb12-2dab73f4d730"},
 	"broadcast": {"the id of the hidden broadcast, on something visible that names it",
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	"collaborator": {"the id of a hidden agent in the list of those who work on a visible issue",
@@ -48,8 +48,8 @@ var sightDecisions = map[string]sightDecision{
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	sightItemKind: {"the id of something hidden other than an agent, where it is the whole value",
 		"dispatch://INFRA-7181/comment/c15e2cec-628d-4c75-8cf3-a94a9aac2d16"},
-	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until its team has repaired it",
-		"dispatch://INFRA-7181/comment/c15e2cec-628d-4c75-8cf3-a94a9aac2d16"},
+	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until the repair is on main: #18327 for a mark (/me/marks/{kind}/{id}), #19002 for the state of a run (/going-runs/{id}/state)",
+		"dispatch://INFRA-7181/comment/7f7848dd-93d7-447e-99a8-cf6ca96e329d, and for a mark dispatch://INFRA-7181/comment/ccb48454-1910-43d1-b1bf-7f404560179b"},
 	sightCountedKind: {"that something hidden from the reader still counts in what a write may do",
 		"dispatch://INFRA-10018/spec@v8"},
 	"person": {"a person's name and address, until somebody from outside the company is on a private project's list",
@@ -229,7 +229,7 @@ func (j *sightJudge) unneeded(routes map[string]core.ApiRouteForTest, mine map[s
 }
 
 const (
-	sightRefusedKey  = "the key in the request, in its refusal"
+	sightRefusedKey  = "the key or id in the request, in its refusal"
 	sightRefusedList = "the project in the request, in the refusal of a new token"
 	sightTokensList  = "the project in the reader's own token"
 	sightAskedOf     = "the project in the reader's own question"
@@ -254,6 +254,8 @@ var sightEchoes = map[string]string{
 	"PUT /api/v2/issues/{key}/steps/{id}/rating":                                                                        sightRefusedKey,
 	"GET /api/v1/references":                                                                                            sightRefusedKey,
 	"GET /api/v2/references":                                                                                            sightRefusedKey,
+	"GET /api/v1/handoffs/{id}":                                                                                         sightRefusedKey,
+	"GET /api/v2/handoffs/{id}":                                                                                         sightRefusedKey,
 	"POST /api/v1/me/agent-tokens":                                                                                      sightRefusedList,
 	"POST /api/v2/me/agent-tokens":                                                                                      sightRefusedList,
 	"GET /api/v1/me/agent-tokens":                                                                                       sightTokensList,
@@ -276,27 +278,29 @@ const (
 )
 
 func (j *sightJudge) pastEchoes(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder, body string) string {
-	if !strings.Contains(body, apitest.SightHidden) {
-		return body
-	}
 	name := sightRouteName(route)
 	edit := j.pastOwnRow(sightEchoes[name], reader, call)
 	if response.Code >= http.StatusBadRequest {
-		edit = pastRefusedKeys(sightEchoes[name], call)
+		edit = j.pastRefusedKeys(sightEchoes[name], call)
 	}
 	var answer any
 	if edit == nil || json.Unmarshal([]byte(body), &answer) != nil {
 		return body
 	}
-	edit(answer)
-	rest, err := json.Marshal(answer)
-	if err != nil {
-		j.t.Fatalf("write the rest of %s: %v", body, err)
+	written := func() string {
+		text, err := json.Marshal(answer)
+		if err != nil {
+			j.t.Fatalf("write the rest of %s: %v", body, err)
+		}
+		return string(text)
 	}
-	if strings.Count(string(rest), apitest.SightHidden) < strings.Count(body, apitest.SightHidden) {
+	whole := written()
+	edit(answer)
+	rest := written()
+	if rest != whole {
 		j.echoed[name] = true
 	}
-	return string(rest)
+	return rest
 }
 
 var (
@@ -305,7 +309,7 @@ var (
 	sightSaid          = regexp.MustCompile(`(?:\bproject )?[\w:/.-]*\w`)
 )
 
-func pastRefusedKeys(rule string, call apitest.SightCall) func(any) {
+func (j *sightJudge) pastRefusedKeys(rule string, call apitest.SightCall) func(any) {
 	var echoes, quoted []string
 	switch rule {
 	case sightRefusedKey:
@@ -324,6 +328,11 @@ func pastRefusedKeys(rule string, call apitest.SightCall) func(any) {
 			}
 			if document := sightNamedDocument.FindStringSubmatch(value); document != nil {
 				echoes = append(echoes, apitest.SightHidden+"/"+document[1])
+			}
+			for _, id := range sightID.FindAllString(value, -1) {
+				if slices.Contains(j.markers, id) {
+					echoes = append(echoes, id)
+				}
 			}
 		}
 	case sightRefusedList:
@@ -435,7 +444,10 @@ func sightLeaveOut(row map[string]any, field string, own func(string) bool) {
 	}
 }
 
-const sightTestItem = "4cab940b-914a-40b0-958f-6b6132bcbfd2"
+const (
+	sightTestItem   = "4cab940b-914a-40b0-958f-6b6132bcbfd2"
+	sightTestMarker = "5dbc051c-a25b-41c1-869a-7c7243cdc0e3"
+)
 
 func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	t.Helper()
@@ -447,6 +459,7 @@ func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	f.PlantOf("person", "planted55name", "", "")
 	f.Plant("planted06original", "", "")
 	f.Plant("planted89claimed", "", "")
+	f.WalkMarkers = append(f.WalkMarkers, sightTestMarker)
 	return &sightJudge{t: t, f: f, found: map[sightLeak]string{}, own: map[string]map[string]bool{}, echoed: map[string]bool{}, let: map[sightDecided]map[string]bool{},
 		asked: map[string]map[string]bool{}, known: map[sightLeak]bool{},
 		markers: append([]string{apitest.SightHidden, "HIDDEN-1", "HIDDEN-2", "HIDDEN-12", apitest.SightHiddenSession, testserver.SightHiddenAgentSession, sightTestItem}, f.WalkMarkers...)}
@@ -479,6 +492,7 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 	t.Parallel()
 	const get, post, put, patch, reader = http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, sightOutsiderReader
 	const plan, references, tokens, questions, unsubscribe = "/api/v2/issues/{key}/plans/{id}", "/api/v2/references", "/api/v2/me/agent-tokens", "/api/v2/going-requests", "/api/v2/agents/{session_id}/unsubscribe-requests"
+	const handoff = "/api/v2/handoffs/{id}"
 	const askedDocument = "/api/v2/references?to=dispatch%3A%2F%2FHIDDEN%2Fartifact%2Fquoted-md%23b-1"
 	const ok, created, refused, missing = http.StatusOK, http.StatusCreated, http.StatusForbidden, http.StatusNotFound
 	topic := func(key string) string { return contracts.LegacyDispatchIssueSubject(key, ">") }
@@ -528,6 +542,12 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 		{"another document than the query's", get, references, askedDocument, nil, missing, refusal("no document at HIDDEN/notes-md"), said},
 		{"the project of the query's document", get, references, askedDocument, nil, missing, refusal("no project HIDDEN holds quoted-md"), said},
 		{"a hidden agent on a visible issue", get, references, "/api/v2/references?to=dispatch%3A%2F%2FSEEN-4", nil, ok, `{"node":{"changed_by":[{"id":"` + testserver.SightHiddenAgentSession + `"}]}}`, []string{"node.changed_by[].id"}},
+		{"the id in the path", get, handoff, "/api/v2/handoffs/" + sightTestItem, nil, missing, refusal("handoff " + sightTestItem + " not found"), nil},
+		{"another id than the path's", get, handoff, "/api/v2/handoffs/9391d206-e9f4-4ade-9c30-9bc1beb937bd", nil, missing, refusal("handoff " + sightTestItem + " not found"), said},
+		{"the path's id in an answer that is no refusal", get, handoff, "/api/v2/handoffs/" + sightTestItem, nil, ok, refusal("handoff " + sightTestItem + " not found"), said},
+		{"a hidden title beside the path's id", get, handoff, "/api/v2/handoffs/" + sightTestItem, nil, missing, refusal("handoff " + sightTestItem + " of planted06original"), said},
+		{"the id in the query's address", get, references, "/api/v2/references?to=dispatch%3A%2F%2FHIDDEN-1%2Fcomment%2F" + sightTestItem, nil, missing, refusal("no comment at " + sightTestItem), nil},
+		{"another id than the query's", get, references, "/api/v2/references?to=dispatch%3A%2F%2FHIDDEN-1%2Fcomment%2F9391d206-e9f4-4ade-9c30-9bc1beb937bd", nil, missing, refusal("no comment at " + sightTestItem), said},
 		{"the issues of the project in the query", get, "/api/v1/issues", "/api/v1/issues?limit=5&project=HIDDEN", nil, ok, `{"issues":[{"key":"HIDDEN-1"}]}`, []string{"issues[].key"}},
 
 		{"the reader's own tokens", get, tokens, tokens, nil, ok, `{"items":[{"id":"own-token","projects":["HIDDEN"]}]}`, nil},
@@ -619,6 +639,7 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"an agent that works on a visible issue", collaborators, "", `{"items":[{"kind":"session","session_id":"` + agent + `"}]}`, nil},
 		{"the title and project of that agent", collaborators, "", `{"items":[{"session_id":"` + agent + `","title":"planted89claimed","project":"HIDDEN"}]}`, []string{"items[].project", "items[].title"}},
 		{"the bare id of something hidden", events, "", `{"items":[{"payload":{"result_id":"` + sightTestItem + `"}}]}`, nil},
+		{"the id of something known only as a marker", events, "", `{"items":[{"payload":{"result_id":"` + sightTestMarker + `"}}]}`, nil},
 		{"a hidden title in its place", events, "", `{"items":[{"payload":{"result_id":"planted06original"}}]}`, []string{"items[].payload.result_id"}},
 		{"a hidden title behind the id", events, "", `{"items":[{"payload":{"result_id":"` + sightTestItem + ` planted06original"}}]}`, []string{"items[].payload.result_id"}},
 		{"the id in a sentence", events, "", `{"items":[{"payload":{"result_id":"See ` + sightTestItem + `."}}]}`, []string{"items[].payload.result_id"}},
@@ -727,6 +748,9 @@ func TestATypedAddressPassesInASnippetAndAsAName(t *testing.T) {
 		{"a hidden title beside the name's address", targets, "name", "As [said](dispatch://HIDDEN-1" + rest + " planted06original", true},
 		{"an address that nobody typed in a name", targets, "name", "As [said](dispatch://HIDDEN-2" + rest, true},
 		{"an address that nobody typed in a name, with a mark inside", targets, "name", "As [said](dispatch://<mark>HIDDEN</mark>-2" + rest, true},
+		{"the typed address in what a result observed", "/api/v2/issues/{key}/checks", "observed", "carried from 1111111: As [said](dispatch://HIDDEN-1" + rest, false},
+		{"a hidden title beside the result's address", "/api/v2/issues/{key}/checks", "observed", "carried from 1111111: As [said](dispatch://HIDDEN-1" + rest + " planted06original", true},
+		{"an address that nobody typed in what a result observed", "/api/v2/issues/{key}/checks", "observed", "As [said](dispatch://HIDDEN-2" + rest, true},
 		{"the typed address as a name on another row", "/api/v2/agents", "name", "As [said](dispatch://HIDDEN-1" + rest, true},
 	} {
 		var want []string

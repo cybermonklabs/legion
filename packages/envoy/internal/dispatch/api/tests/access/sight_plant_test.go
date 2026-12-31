@@ -20,19 +20,22 @@ import (
 )
 
 type sightPlanter struct {
-	t    *testing.T
-	tour *testserver.RouteTour
-	f    *testserver.SightFixture
-	kept *[]sightKept
-	pins map[string][]string
+	t      *testing.T
+	tour   *testserver.RouteTour
+	f      *testserver.SightFixture
+	kept   *[]sightKept
+	pins   map[string][]string
+	silent *sightSilent
 }
 
 type sightSeeded struct {
-	ID       string `json:"id"`
-	Key      string `json:"key"`
-	Document string `json:"primary_artifact_id"`
-	Address  string `json:"address"`
-	Artifact struct {
+	ID        string `json:"id"`
+	Key       string `json:"key"`
+	Document  string `json:"primary_artifact_id"`
+	Address   string `json:"address"`
+	Token     string `json:"token"`
+	CreatedAt string `json:"created_at"`
+	Artifact  struct {
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	} `json:"artifact"`
@@ -46,7 +49,7 @@ type sightSeeded struct {
 func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture, routed sightRouted) {
 	t.Helper()
 	nameSightRecipients(tour, f)
-	p := sightPlanter{t: t, tour: tour, f: f, kept: &[]sightKept{}, pins: map[string][]string{}}
+	p := sightPlanter{t: t, tour: tour, f: f, kept: &[]sightKept{}, pins: map[string][]string{}, silent: &sightSilent{}}
 	p.plantConversation()
 	p.plantHandoff()
 	p.plantNearCopy()
@@ -59,6 +62,8 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	p.plantReasoning(hub)
 	p.plantDelivery(hub)
 	p.plantMembersAgents()
+	p.plantAnsweredByBoth(hub.Issue)
+	p.plantAskedOfHidden()
 	acted, undone := p.plantPublicActs()
 	routed = p.plantRouted()
 	p.askByMeaning()
@@ -70,7 +75,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 		f.SeenMore = append(f.SeenMore, moved)
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
-	routed.kept, routed.pins = *p.kept, p.pins
+	routed.kept, routed.pins, routed.silent = *p.kept, p.pins, *p.silent
 	return hub, routed
 }
 

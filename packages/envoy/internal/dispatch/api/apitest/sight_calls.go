@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -138,7 +139,7 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 	slices.SortFunc(longestFirst, longest)
 	for _, sent := range longestFirst {
 		if sent != SightHidden && slices.ContainsFunc(present, func(marker string) bool { return strings.Contains(sent, marker) }) {
-			body = WithoutEcho(body, sent)
+			body = WithoutEcho(WithoutEcho(body, sent), url.QueryEscape(sent))
 		}
 	}
 	slices.SortStableFunc(present, longest)

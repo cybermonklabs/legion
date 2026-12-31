@@ -77,6 +77,11 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}, ""); reviewed.Code != http.StatusCreated {
 		t.Fatalf("review HIDDEN's spec: %d %s", reviewed.Code, reviewed.Body.String())
 	}
+	spec := f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)
+	if spec == "x" {
+		t.Fatal("HIDDEN's issue holds no document")
+	}
+	f.PlantedIDs["named"] = append(f.PlantedIDs["named"], spec)
 	if f.HiddenHandoff == "" {
 		f.HiddenHandoff = tour.Handoff(t, issue)
 	}
@@ -97,6 +102,8 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	tour.WriteTwoTasks(t, issue)
 	seedHiddenReportReads(t, tour, f)
 	f.Plant(testserver.TourHolders[0].Session, "a session that holds a role on a hidden issue", issue.Key)
+	apitest.SeedExec(t, tour.Database, "place that session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		testserver.TourHolders[0].Session, apitest.SightHidden)
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 	tour.PublishRoleHolderSessionSet(t, issue, testserver.TourSessionHolders(issue))
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -143,7 +150,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
 	}
 	apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
-		"/api/v1/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
+		"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
 	if sub := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.SightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
@@ -183,6 +190,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		"/api/v1/projects/"+apitest.SightHidden+"/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}, "alice"), http.StatusOK)
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 		seedOwnAnswers(t, f, login)
+		seedOwnReviews(t, f, login)
 	}
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
@@ -226,9 +234,7 @@ func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
 		t.Fatal("HIDDEN's creates recorded no near-copy check")
 	}
 	f.PlantedIDs["check"] = append(f.PlantedIDs["check"], check)
-	for _, version := range []string{"v1", "v2"} {
-		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
-	}
+	f.WalkValues["GET /api/v2/near-copy-checks/{id} {id}"] = check
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {

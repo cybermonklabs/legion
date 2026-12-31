@@ -52,6 +52,7 @@ type sightRouted struct {
 	past                           map[string]*sightPast
 	kept                           []sightKept
 	pins                           map[string][]string
+	silent                         sightSilent
 }
 
 func (p sightPlanter) hiddenSession(session string, topics ...string) {

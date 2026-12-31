@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -27,6 +28,8 @@ type SightFixture struct {
 	HiddenChild, SeenWaiting  string
 	HiddenSession, HiddenFile string
 	HiddenHandoff             string
+	HiddenLinks               []string
+	OwnRuns                   []string
 	WalkValues, seenValues    map[string]string
 	WalkMarkers               []string
 	WalkReadAs                map[string]TourCaller
@@ -76,6 +79,11 @@ func (f *SightFixture) OfKind(kind string) []string {
 	case "item":
 		agents := f.OfKind("agent")
 		_, ids := f.hiddenIDs()
+		for _, marker := range f.WalkMarkers {
+			if uuid.Validate(marker) == nil {
+				ids = append(ids, marker)
+			}
+		}
 		values = slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(agents, id) })
 	case "broadcast", "definition":
 		values = append([]string{f.DriveValues[kind]}, f.PlantedIDs[kind]...)

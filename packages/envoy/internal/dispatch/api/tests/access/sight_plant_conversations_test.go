@@ -377,6 +377,7 @@ func (p sightPlanter) plantExternalLinks(hub apitest.ProjectFixture) {
 		p.exec("the GitHub link "+link, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 			issue, "https://github.com/"+sightWindowRepo+"/"+link)
 	}
+	p.f.HiddenLinks = []string{sightWindowRepo + "#41", sightWindowRepo + "#42"}
 	for _, number := range []string{"41", "42", "43"} {
 		p.call("GET /api/v1/issues/resolve", "/api/v1/issues/resolve", url.Values{"ref": {sightWindowRepo + "#" + number}})
 	}
@@ -481,6 +482,7 @@ func (p sightPlanter) plantQuestions(reasoned sightReasoned) {
 	const pattern = "/references/questions"
 	source := func(kind, id string) {
 		if id != "" {
+			p.keep("named", id)
 			p.call("GET /api/v1"+pattern, "/api/v1"+pattern, url.Values{"kind": {kind}, "id": {id}})
 		}
 	}

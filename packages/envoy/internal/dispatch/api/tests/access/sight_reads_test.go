@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -183,7 +184,90 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			w.t.Errorf("%s: no call with %s answers the member, and sightUnreadOptions does not name it: %s", name, option, unread[option])
 		}
 	}
+	w.besideSilent(route)
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+type sightSilent struct {
+	since        string
+	pairs        [][2]string
+	reads, asked map[string][]string
+	asker        *testserver.TourCaller
+}
+
+func (w *sightWalk) besideSilent(route core.ApiRouteForTest) {
+	w.t.Helper()
+	name := sightRouteName(route)
+	for _, target := range w.routed.silent.asked[name] {
+		call := apitest.SightCall{Target: target}
+		answered := w.send(sightCaller{who: sightUnseeingReader, agent: w.routed.silent.asker}, sightWrite{step: "a read of what the hidden agent answered", method: route.Method, path: target})
+		w.judge.answer(route, sightUnseeingReader, call, answered)
+		if !taken(answered) {
+			w.judge.tells(route, sightUnseeingReader, call, answered, sightAnswerOf(http.StatusOK, ""))
+		}
+	}
+	for _, target := range w.routed.silent.reads[name] {
+		ask := func(target string) *httptest.ResponseRecorder {
+			return w.send(w.outsider, sightWrite{step: "a read beside a hidden answer", method: route.Method, path: target})
+		}
+		answered := ask(target)
+		like := answered
+		if other := strings.ReplaceAll(target, sightAnswersInSeen, sightAnswersAlone); other != target {
+			like = ask(other)
+		}
+		if !taken(answered) || !taken(like) {
+			w.t.Errorf("%s at %s answers the outsider %d and %d %.300s", name, target, answered.Code, like.Code, answered.Body.String())
+			continue
+		}
+		call, shown := apitest.SightCall{Target: target + " (a conversation with a hidden answer, beside one like it without)"}, false
+		for _, pair := range w.routed.silent.pairs {
+			here, there := w.routed.silent.rows(answered, pair[0]), w.routed.silent.rows(like, pair[1])
+			shown = shown || there != "[]"
+			w.judge.tells(route, w.outsider.who, call, sightAnswerOf(http.StatusOK, here), sightAnswerOf(http.StatusOK, there))
+		}
+		if !shown {
+			w.t.Errorf("%s at %s shows the outsider none of their conversations that have no hidden answer, so it proves nothing: %.300s", name, target, like.Body.String())
+		}
+	}
+	w.sound(name)
+}
+
+func (s sightSilent) rows(answer *httptest.ResponseRecorder, name string) string {
+	var decoded any
+	if json.Unmarshal(answer.Body.Bytes(), &decoded) != nil {
+		return "[]"
+	}
+	rows := []any{}
+	var find func(value any)
+	find = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, one := range value {
+				if text, err := json.Marshal(one); err == nil && strings.Contains(string(text), name) {
+					rows = append(rows, one)
+				}
+			}
+		case map[string]any:
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				find(value[key])
+			}
+		}
+	}
+	find(decoded)
+	text, err := json.Marshal(rows)
+	if err != nil {
+		return err.Error()
+	}
+	hidden, err := time.Parse(time.RFC3339Nano, s.since)
+	if err != nil {
+		return err.Error()
+	}
+	return sightTimes.ReplaceAllStringFunc(strings.ReplaceAll(string(text), sightAnswersAlone, sightAnswersInSeen), func(at string) string {
+		if when, err := time.Parse(time.RFC3339Nano, at); err == nil && !when.Before(hidden) {
+			return "the hidden answer's time or later"
+		}
+		return at
+	})
 }
 
 func (w *sightWalk) ownSearches(route core.ApiRouteForTest, readers []sightCaller) {
