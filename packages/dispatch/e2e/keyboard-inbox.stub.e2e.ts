@@ -39,12 +39,12 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/ec072540-1f4a-42b0-82cd-9c17785b1d8c",
+    request: "GET //stub/api/v1/artifacts/5e7fb353-348d-4b36-9478-bbdfd611da64",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/67c516e7-365e-4b68-80c7-9dfa30c949b7",
+    request: "GET //stub/api/v1/artifacts/3f1a36f3-2491-4063-8aea-5ec4f7fc27f9",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
