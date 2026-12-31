@@ -184,9 +184,17 @@ function refusedAcrossABreak(copies: Parameters<typeof page>[0], waitMs?: number
   ack(rig.word("m1", "handled")).word("m3", "never");
   if (waitMs !== undefined) {
     const refusal = { code: "unavailable", retry_after_ms: waitMs } as const;
-    rig.event({ kind: "answer", call: rig.last("refuse").call, answer: { request_id: "late", refusal } });
+    rig.event({
+      kind: "answer",
+      call: rig.last("refuse").call,
+      answer: { request_id: "late", refusal },
+    });
   }
-  rig.event({ kind: "down" }).event({ kind: "close", withinMs: 10_000 }).event({ kind: "up" }).run();
+  rig
+    .event({ kind: "down" })
+    .event({ kind: "close", withinMs: 10_000 })
+    .event({ kind: "up" })
+    .run();
   const host_handled = { message_id: "m1", log_id: "l1", log_seq: 10n };
   return rig.answer("mail", page(copies, 2n, { more: true, host_handled }));
 }

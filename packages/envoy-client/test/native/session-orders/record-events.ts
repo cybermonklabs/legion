@@ -1,5 +1,6 @@
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import { SESSION } from "../session-judge/context";
+import { observesLists } from "./list-stores";
 import { wayOf } from "./ways";
 import type { World } from "./world";
 import { receivesChanged } from "./world-wire";
@@ -56,6 +57,7 @@ export function playRecord(world: World, event: string): boolean | undefined {
       const { cameBy, log } = world.own.plain;
       if (cameBy.has(SESSION) || log.last === 0n) return false;
       world.service.move(SESSION, log.last);
+      observesLists(world);
       return true;
     }
     default:

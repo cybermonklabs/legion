@@ -175,8 +175,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-waits.ts",
-        "const wait = ask(call, now, random, before.wait, most);",
-        "const wait = { ...ask(call, now, random, before.wait, most), until: now };",
+        "const wait = ask(call, now, random, last, most);",
+        "const wait = { ...ask(call, now, random, last, most), until: now };",
       ],
     ],
     expects: /^6:/,
