@@ -464,6 +464,7 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 }
 
 func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
+	_, _ = c.ops.Follow(ctx, []string{"notifications.team.example"})
 	lookup, err := c.ops.ViewRole(ctx, a.text("role"))
 	if err != nil {
 		return nil, err

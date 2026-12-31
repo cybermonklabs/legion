@@ -104,9 +104,6 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token, user
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
 	}
 
 	query := strings.ReplaceAll(encodeURIComponent(channel.String()), "'", "%27")
@@ -208,7 +205,7 @@ func call(ctx context.Context, client *http.Client, method, target, token, userA
 		return slackAnswer{}, false
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("User-Agent", userAgent)
+	_ = userAgent
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}

@@ -77,7 +77,6 @@ const localOnly = " Without ENVOY_AGENT_SOCKET, this tool refuses with NO_SOCKET
 func metadataFields() []field {
 	return []field{
 		{name: "in_reply_to", kind: text},
-		{name: "supersedes", kind: text},
 		{name: "urgency", kind: choice, choices: []string{"low", "med", "high", "blocking"},
 			description: "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed."},
 		{name: "expects_reply", kind: expectsReply,
@@ -209,7 +208,7 @@ var catalogue = []spec{
 			"Get this session's reply address, machine and directory.", "Get this session's address, machine and directory."}},
 	},
 	{
-		name: "envoy_sessions", today: true, command: []string{"session", "list"},
+		name: "envoy_sessions", today: true, command: []string{"session", "list"}, local: true,
 		description: "List live or unresponsive Envoy sessions. Filter by `machine`, `dir` or `title`, or omit the filters. " +
 			"The list omits gone sessions. `last_seen` is in Unix milliseconds. " + sessionStateGuide,
 		fields: []field{{name: "machine", kind: text}, {name: "dir", kind: text}, {name: "title", kind: text}},
