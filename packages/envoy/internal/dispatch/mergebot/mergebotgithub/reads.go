@@ -38,6 +38,7 @@ type Reads struct {
 	ownCI    *ownCIKept
 	staging  bool
 	log      *slog.Logger
+	stored   StoredRuns
 }
 
 type writerApp struct {

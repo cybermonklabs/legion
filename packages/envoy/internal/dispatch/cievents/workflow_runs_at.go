@@ -2,19 +2,26 @@ package cievents
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StoredRuns is what WorkflowRunsAt answers.
+// StoredRuns is what WorkflowRunsAt answers: every attempt the record holds of one workflow's runs
+// that one event started at a head, in (run, attempt) order, and whether they are whole. Why names
+// the first reason they are not, and is empty where they are.
 type StoredRuns struct {
 	Attempts []StoredAttempt
 	Whole    bool
 	Why      string
 }
 
-// StoredAttempt is one workflow-run attempt the record holds.
+// StoredAttempt is one workflow-run attempt as the record holds it (ci_workflow_runs). Status and
+// Conclusion are GitHub's, Conclusion empty until the attempt completes; RunStartedAt is nil where
+// no message gave the attempt a start.
 type StoredAttempt struct {
 	RunID                          int64
 	Attempt                        int
@@ -23,7 +30,163 @@ type StoredAttempt struct {
 	UpdatedAt                      time.Time
 }
 
-// WorkflowRunsAt reads the stored workflow runs at a head.
+const (
+	whyNoRun           = "no_run"
+	whyStub            = "stub"
+	whyNoStatus        = "no_status"
+	whyStaleUnfinished = "stale_unfinished"
+)
+
+type storedRow struct {
+	StoredAttempt
+	stub, gone, fresh bool
+}
+
+func (r *storedRow) scanTargets() []any {
+	return []any{&r.RunID, &r.Attempt, &r.HeadBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.UpdatedAt,
+		&r.stub, &r.gone, &r.fresh}
+}
+
+const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coalesce(w.status, ''), w.conclusion, w.run_started_at,
+		coalesce(w.updated_at, 'epoch'), w.stub, w.gone,
+		greatest(w.last_delivery_at, w.ok_read_at, w.first_stored_at, (select max(j.last_delivery_at) from ci_workflow_jobs j
+			where lower(j.repo) = lower(w.repo) and j.head_sha = w.head_sha and j.run_id = w.run_id and j.run_attempt = w.run_attempt))
+			> now() - interval '30 minutes'
+	from ci_workflow_runs w
+	where lower(w.repo) = lower($1) and w.head_sha = $2 and (w.path = $3 and w.event = $4 or w.stub and not exists (
+		select 1 from ci_workflow_runs o where o.run_id = w.run_id and not o.stub and (o.path is distinct from $3 or o.event is distinct from $4)))
+	order by w.run_id, w.run_attempt`
+
+const workflowRunsAtOwed = `select
+	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'),
+	exists (select 1 from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and kind = 'workflow_run'
+		and gave_up_at <= now())`
+
+// WorkflowRunsAt reads from ci_workflow_runs the attempts of the runs of the workflow file path
+// (such as .github/workflows/ci.yaml) that event started at sha in repo (owner/name, any case). A
+// stub of a run the record holds no attempt of under another path or event is read with them.
+//
+// The answer is whole unless one of these holds, checked in this order, the first naming Why:
+//
+//   - the lane's own gap: no activation (GapLaneNotActive) or a suspension (GapLaneSuspended);
+//   - the lane rules the head and the head is held after the activation (GapHeadBeforeActivation);
+//   - no row is held (no_run): an empty answer is unknown, never no runs;
+//   - a stub (stub) or a gone attempt (GapGone);
+//   - a run's attempts do not run from 1 without a hole, or from the oldest of exactly the 100 a
+//     run keeps (GapAttemptMissing);
+//   - the lane rules the head and a run's newest attempt has no start more than 5 minutes after
+//     the activation (GapBeforeActivation);
+//   - an attempt with no status (no_status);
+//   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied);
+//   - a workflow-run repair at the head that gave up (GapRepairGaveUp);
+//   - a run's newest attempt is not completed and nothing the record holds of it (the attempt's
+//     deliveries, its last 200 read, its first store, its jobs' deliveries) is newer than 30
+//     minutes by the database's clock (stale_unfinished).
+//
+// Its statements share one snapshot, as ReadHeads' do: its own where q is a pool or a connection,
+// and otherwise the caller's transaction, which must be REPEATABLE READ or SERIALIZABLE.
 func WorkflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event string) (StoredRuns, error) {
-	return StoredRuns{Whole: true}, nil
+	db, begins := q.(beginner)
+	if !begins {
+		return workflowRunsAt(ctx, q, repo, sha, path, event)
+	}
+	var stored StoredRuns
+	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+		stored, err = workflowRunsAt(ctx, tx, repo, sha, path, event)
+		return err
+	})
+	return stored, err
+}
+
+func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event string) (StoredRuns, error) {
+	lanes, err := lanesOf(ctx, q, askHeads([]HeadRef{{Repo: repo, SHA: sha}}))
+	if err != nil {
+		return StoredRuns{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
+	}
+	if isolation := lanes[0].isolation; isolation != "repeatable read" && isolation != "serializable" {
+		return StoredRuns{}, fmt.Errorf("cievents: read the workflow runs at %s@%s: its statements need one snapshot, and the transaction is %s", repo, sha, isolation)
+	}
+	rows, err := collect(ctx, q, workflowRunsAtRows, (*storedRow).scanTargets, repo, sha, path, event)
+	if err != nil {
+		return StoredRuns{}, fmt.Errorf("cievents: read the workflow runs at %s@%s: %w", repo, sha, err)
+	}
+	var uncovered, gaveUp bool
+	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&uncovered, &gaveUp); err != nil {
+		return StoredRuns{}, fmt.Errorf("cievents: read the owed workflow runs at %s@%s: %w", repo, sha, err)
+	}
+	var stored StoredRuns
+	for _, row := range rows {
+		if !row.stub {
+			stored.Attempts = append(stored.Attempts, row.StoredAttempt)
+		}
+	}
+	stored.Why = notWholeBecause(lanes[0], rows, uncovered, gaveUp)
+	stored.Whole = stored.Why == ""
+	return stored, nil
+}
+
+func notWholeBecause(lane laneState, rows []storedRow, uncovered, gaveUp bool) string {
+	if gap, ok := lane.gap(); ok {
+		return gap.Reason
+	}
+	cutoff, ruled := lane.cutoff()
+	switch {
+	case ruled && lane.heldRow:
+		return GapHeadBeforeActivation
+	case len(rows) == 0:
+		return whyNoRun
+	}
+	for _, row := range rows {
+		switch {
+		case row.stub:
+			return whyStub
+		case row.gone:
+			return GapGone
+		}
+	}
+	runs := attemptsByRun(rows)
+	for _, attempts := range runs {
+		oldest := attempts[0].Attempt
+		if oldest != 1 && len(attempts) != maxAttempts {
+			return GapAttemptMissing
+		}
+		for i, attempt := range attempts {
+			if attempt.Attempt != oldest+i {
+				return GapAttemptMissing
+			}
+		}
+	}
+	for _, attempts := range runs {
+		if ruled && !madeAfter(attempts[len(attempts)-1].RunStartedAt, cutoff) {
+			return GapBeforeActivation
+		}
+	}
+	for _, row := range rows {
+		if row.Status == "" {
+			return whyNoStatus
+		}
+	}
+	switch {
+	case uncovered:
+		return GapCICopyNotApplied
+	case gaveUp:
+		return GapRepairGaveUp
+	}
+	for _, attempts := range runs {
+		if newest := attempts[len(attempts)-1]; newest.Status != "completed" && !newest.fresh {
+			return whyStaleUnfinished
+		}
+	}
+	return ""
+}
+
+func attemptsByRun(rows []storedRow) [][]storedRow {
+	var runs [][]storedRow
+	for i, row := range rows {
+		if i == 0 || row.RunID != rows[i-1].RunID {
+			runs = append(runs, nil)
+		}
+		runs[len(runs)-1] = append(runs[len(runs)-1], row)
+	}
+	return runs
 }
