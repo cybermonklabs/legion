@@ -99,7 +99,9 @@ func newLoggedRelay(t *testing.T, database *store.Store) (*EventStreamRelay, *st
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	deps := newRelayDeps(t, database)
 	deps.Log = func() *slog.Logger { return logger }
-	return NewEventStreamRelay(deps, t.Context()), logged
+	relay := NewEventStreamRelay(deps, t.Context())
+	wakeOnCommits(t, relay)
+	return relay, logged
 }
 
 type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }

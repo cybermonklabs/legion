@@ -61,9 +61,8 @@ type CommittedSubscription struct {
 // fields for the server alone, such as result_sources, event_projects and each reference's project:
 // pass no payload on, and send a page only what the API's EncodeLiveEvent makes of the event.
 // A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
-// at the relay's next look at the log. A reset that leaves the log empty notifies nobody: the
-// process's LogWaker brings that look about, and without one the subscription stands until the next
-// commit.
+// at the relay's next look at the log, which the process's LogWaker brings about, also where the
+// reset leaves the log empty.
 func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (CommittedSubscription, error) {
 	var subscription CommittedSubscription
 	err := r.join(ctx, func(g *relayGeneration) {
