@@ -9,9 +9,9 @@
   A subagent that such a stop ended starts no turn, and the agent knows at its next message that it does not run.
   One case runs with a model that has the first version of Codex's subagents by itself, and shows that its subagent runs the second.
   `--case message-ids` runs `TestMessageIDsOnCodex` or `TestMessageIDsOnClaudeCode`: the program's saved conversation has each message in one row, under the ID that the launcher gave it.
-  Messages come as prompts, with the same words, with a large picture, while a tool runs, while the model writes, and just before a person's stop.
+  Messages come as prompts, with the same words, with a large picture, while a tool runs, while the model writes, and just before a death.
   The IDs are still there after a compaction and after a death, and a message that comes again starts no turn.
-  A compaction does not make a message look answered.
+  A message that the model did not read before the death gets its turn, also when a person orders a compaction first.
   Run it for both programs before a version of an adapter, of `.claude-code-pin` or of `.codex-pin` moves, and after a change of `change-acp-adapter.sh`: no program promises to keep the ID.
   It fails when the program, or the adapter of Claude Code, has another version than the image.
 

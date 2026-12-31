@@ -23,11 +23,20 @@ func (r *runner) find(id string, t *turn) (shown, read bool) {
 	return shown, shown
 }
 
+// shows looks for a message in the conversation under these IDs. Until Codex has compacted, its request for the summary
+// looks like an answer to each message before it. So a look never says that the model read a message while a compaction
+// runs, or when a turn began or ended during the look.
 func (r *runner) shows(id, conversation string, sent []string) (shown Shown, there, read bool) {
 	if len(sent) == 0 {
 		return Shown{}, false, true
 	}
+	r.mu.Lock()
+	steps, compacts := r.steps, r.turn != nil && r.turn.kind == journal.KindCompact
+	r.mu.Unlock()
 	shown, err := r.program.Shows(conversation, sent)
+	r.mu.Lock()
+	shown.Read = shown.Read && !compacts && r.steps == steps
+	r.mu.Unlock()
 	if err != nil {
 		r.log.Error("look for a message in the conversation", "message", id, "error", err)
 	}

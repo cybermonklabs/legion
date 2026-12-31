@@ -37,9 +37,10 @@ type jobs struct {
 // is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
 // message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
 // jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look that
-// finds an unseen message lasts until slow is closed.
+// finds an unseen message lasts until slow is closed. Each look begins with looks.
 type script struct {
 	slow   chan struct{}
+	looks  func()
 	took   []agentrun.Job
 	failed atomic.Bool
 	untold atomic.Value
@@ -133,6 +134,9 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 }
 
 func (p jobs) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	if p.looks != nil {
+		p.looks()
+	}
 	if p.unread.Load() {
 		return agentrun.Shown{}, errors.New("the disk is away")
 	}
@@ -144,6 +148,19 @@ func (p jobs) Shows(conversation string, sent []string) (agentrun.Shown, error) 
 		}
 	}
 	return shown, err
+}
+
+// compacts is the turn of a compaction in Codex: until it ends, its request for the summary looks like an answer.
+func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
+	s.unseen.Store(false)
+	defer s.unseen.Store(true)
+	turn.Say("This is a summary.")
+	select {
+	case <-time.After(takes):
+		return agentruntest.Outcome{}
+	case <-turn.Done():
+		return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+	}
 }
 
 func (r *rig) sendJob(job map[string]any) {
@@ -794,14 +811,16 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		ends  agentruntest.Outcome
-		stops string
-		later []string
+		ends     agentruntest.Outcome
+		stops    string
+		compacts bool
+		later    []string
 	}{
 		"the turn ends well":                      {later: []string{"What came in before this message, at the very end of your turn"}},
 		"the turn fails, and the new try sees it": {ends: agentruntest.Overloaded(), later: []string{"This is a new try."}},
 		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stops: "Do it."},
 		"a person stops the next turn":            {stops: "And now?", later: []string{"And now?"}},
+		"a compaction comes first":                {compacts: true, later: []string{"/compact", "What came in before this message, at the very end of your turn"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -812,10 +831,12 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				r.launch()
 				finish := make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					switch turn.Text() {
-					case "Do it.":
-					case "And now?":
+					switch {
+					case turn.Text() == "Do it.":
+					case turn.Text() == "And now?":
 						return turn.Hold()
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						return s.compacts(turn, time.Minute)
 					default:
 						s.unseen.Store(false)
 						return turn.Reply("BGW7A3F")
@@ -836,6 +857,12 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 					pass(time.Second)
 					r.turn("m-2", tc.stops)
 					pass(time.Second)
+				}
+				if tc.compacts {
+					s.unread.Store(true)
+					close(finish)
+					pass(time.Second)
+					r.compact()
 				}
 				var stopped *stream[launcherwire.StopAnswer]
 				if tc.stops != "" {
