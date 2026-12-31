@@ -203,7 +203,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "supervise"})
 }
 
 func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
