@@ -93,6 +93,10 @@ func TestAnOpenPageStartsAgainWhenAMessageIsTakenBack(t *testing.T) {
 	got := newScreen(t).apply(before.Frames)
 	secondTurn(l)
 	v.waitFor("the second turn", got, func() bool { return got.results["c-2"].Kind != "" })
+	old := place{log: "log-1", line: 4, picture: noPicture}.cursor()
+	if _, err := source.History(t.Context(), dispatchSession, old); err != nil {
+		t.Errorf("a place before the message is taken back = %v, want its rows", err)
+	}
 	l.takesBack(6)
 	v.waitForTheEnd()
 	if _, dials := l.counted(); dials != 1 {
@@ -111,7 +115,6 @@ assistant
 	if before.Earlier != nil {
 		t.Fatal("the first page was not all of the conversation")
 	}
-	old := place{log: before.Conversation.ID, line: 4, picture: noPicture}.cursor()
 	if _, err := source.History(t.Context(), dispatchSession, old); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("a place from before = %v, want %v", err, agentstream.ErrNoResponder)
 	}
