@@ -473,6 +473,81 @@ func TestATestsInstallationTakesAwayItsOwnLineAlone(t *testing.T) {
 	}
 }
 
+// unittestLines are lines 1212 and 1870 of the log of theorem-labs/machcsl-linux-task's job
+// 163520312835 (30 Dec 2026): Python unittest's report of a subtest whose label holds "Too Many
+// Requests", as its verbose result line and as the head of its failure, after the test runner's
+// process prefix "[1] ". The reader at 5106229f counted each an unclassified refusal (INFRA-3663).
+var unittestLines = []string{
+	"2026-12-30T19:43:53.0648465Z [1]   test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart (test_release_tags.RefusalMarkTest.test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart) [Too Many Requests on ssh's stderr] ... FAIL",
+	"2026-12-30T19:47:25.0241659Z [1] FAIL: test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart (test_release_tags.RefusalMarkTest.test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart) [Too Many Requests on ssh's stderr]",
+}
+
+// A line of Python unittest's report names a test, and its words are no refusal: the verbose
+// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped, expected failure,
+// unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...",
+// each with or without a label, a process prefix ("[1] ") and an indent. A label or a skip's reason
+// that names a real installation is a test's words too. Mutant: no unittest rule (each line counts;
+// fails).
+func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
+	if got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), unittestLines,
+		[]string{"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1."})...); len(got) != 0 {
+		t.Errorf("lines 1212 and 1870 of job 163520312835: Scan = %q, want none", got)
+	}
+	const test = "test_reads_gh (test_release_tags.RefusalMarkTest.test_reads_gh)"
+	for _, line := range []string{
+		test + " [gh: Too Many Requests (HTTP 429)] ... ok",
+		"  " + test + " [gh: Too Many Requests (HTTP 429)] ... ERROR",
+		"[12] test_reads_gh (test_release_tags.RefusalMarkTest) ... skipped 'gh: Too Many Requests (HTTP 429) is printed on the other path'",
+		"[0] " + test + " [an ERR packet: API rate limit exceeded for installation ID 170684165.] ... expected failure",
+		test + " [Too Many Requests] ... unexpected success",
+		"ERROR: " + test + " [gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)]",
+		"[3]   FAIL: " + test + " [Too Many Requests on ssh's stderr]",
+	} {
+		lines := slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
+			"2026-12-30T19:48:24.0000000Z " + line,
+			"2026-12-30T19:48:25.0000000Z ##[error]Process completed with exit code 1.",
+		})
+		if got := scanLines(t, lines...); len(got) != 0 {
+			t.Errorf("%q: Scan = %q, want none", line, got)
+		}
+	}
+}
+
+// The unittest rule takes away only a line of unittest's report in its whole shape. A real refusal
+// counts as before, the package's own cases of a 429 and of "Too Many Requests" among them, and so
+// does a line that has the start of a unittest line and more, or a part of its shape that is not
+// unittest's. Mutants, each from a looser rule: "FAIL: " with anything after it (the FAIL: gh row
+// counts nothing; fails); a head with text after its path (the ERROR: row; fails); a result line
+// with any result (the "... gh:" row; fails); a path of any text in parentheses (the "(HTTP 429)"
+// row; fails); a label up to the last "]" of the line (the "[ok] ... [retry]" row; fails); the
+// shape found anywhere in the line (the gh row that ends with a result line; fails).
+func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
+	const test = "test_publish (scripts.publish_test)"
+	for _, c := range []struct {
+		line, want string
+	}{
+		{"gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"[1] gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"##[error]HTTP 429: Too Many Requests (https://api.github.com/repos/acme/widgets/pulls)", "unclassified unknown"},
+		{"fatal: unable to access 'https://github.com/example/widgets/': The requested URL returned error: 429", "git_transport unknown"},
+		{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 429)", "primary installation:170684165"},
+		{"FAIL: gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"ERROR: " + test + " gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + " ... gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"FAIL: test_publish (HTTP 429) [Too Many Requests]", "unclassified unknown"},
+		{"FAIL: " + test + " [ok] gh: Too Many Requests [retry]", "unclassified unknown"},
+		{"gh: Too Many Requests (HTTP 429) after " + test + " ... FAIL", "unclassified unknown"},
+	} {
+		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), []string{
+			"2026-12-28T03:00:01.0000000Z " + c.line,
+			"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1.",
+		})
+		if got := scanLines(t, lines...); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%q: Scan = %q, want %q", c.line, got, []string{c.want})
+		}
+	}
+}
+
 // realRefusalShapes are the shapes in which a job's clients print GitHub's refusal of a real
 // installation, 170684165, at the primary limit: gh's REST line with each refusal status, gh's
 // and GraphQL's words for a query, gh's line with GitHub's request ID, Octokit's error, an
