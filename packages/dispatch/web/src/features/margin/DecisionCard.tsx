@@ -81,6 +81,7 @@ export function DecisionCard({
     route !== undefined && "key" in route ? route.key : undefined
   );
   const {
+    content: headingContent,
     reads,
     taskComments,
     tree: headingTree,
@@ -90,6 +91,7 @@ export function DecisionCard({
     authorLine: false,
     decision: shown,
     heading: {
+      content: headingContent,
       node: (
         <MarkdownBody
           taskComments={taskComments}
@@ -116,7 +118,7 @@ export function DecisionCard({
     <article
       aria-current={selected ? "true" : undefined}
       aria-label={`Decision: ${heading}`}
-      className={`rounded-xl border p-3 text-sm shadow-sm ${
+      className={`rounded-lg border p-3 text-sm shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
       } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
       data-decision-unsure={unsure ? "true" : undefined}

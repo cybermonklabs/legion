@@ -44,7 +44,7 @@ type TaskNoticeMessage struct {
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
-	dedupeID  string
+	DedupeID  string `json:"-" dispatch:"private"`
 	launch    *launchNoticeWrite
 }
 
@@ -73,6 +73,11 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	for _, notice := range notices {
 		messages = append(messages, TaskNoticeMessage{Session: notice.Session, Body: taskDependentNoticeBody(notice)})
 	}
+	defects, err := TaskDefectNotices(ctx, tx, issue, workflow, before)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, defects...)
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -83,7 +88,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			}
 			messages = append(messages, TaskNoticeMessage{
 				Session: fix.LatestLaunch().Session, Body: body, sourceID: finding.Event.ID, sourceSeq: int64(finding.Event.Seq),
-				dedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
+				DedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
@@ -114,6 +119,32 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	return AppendTaskNotices(ctx, tx, broker, issue, messages)
 }
 
+func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
+	defects := workflow.NewDefects(before)
+	if len(defects) == 0 {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(defects))
+	for _, defect := range defects {
+		task, merge := defect.Attempt, ""
+		if attempt := workflow.Attempt(defect.Attempt); attempt != nil {
+			task, merge = attempt.Task, workflow.AttemptDeliveryMerge(attempt)
+		}
+		body := fmt.Sprintf("Dispatch recorded a defect in delivered task `%s` (attempt `%s`", task, defect.Attempt)
+		if merge != "" {
+			body += fmt.Sprintf(", merged at `%s`", merge)
+		}
+		body += fmt.Sprintf(") from report `%s`. Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+			defect.Receipt, defect.Receipt)
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body})
+	}
+	return messages, nil
+}
+
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
 	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, graphstore.LatestEvent, notices)
 }
@@ -121,7 +152,7 @@ func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, is
 func AppendTaskLaunchNotice(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notice TaskNoticeMessage,
 	id string, requester model.Actor, noticeKey string) ([]model.Event, []string, error) {
 	write := launchNoticeWrite{id: id, requester: requester}
-	notice.launch, notice.dedupeID = &write, noticeKey
+	notice.launch, notice.DedupeID = &write, noticeKey
 	events, err := AppendTaskNotices(ctx, tx, broker, issue, []TaskNoticeMessage{notice})
 	return events, write.intents, err
 }
@@ -205,8 +236,8 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 			ConnectedOnly: exact,
 		}
-		if notice.dedupeID != "" {
-			intent.DedupeID = notice.dedupeID
+		if notice.DedupeID != "" {
+			intent.DedupeID = notice.DedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `

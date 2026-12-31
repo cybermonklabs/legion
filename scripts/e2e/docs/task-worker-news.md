@@ -7,7 +7,6 @@
   the implementer that starts after it is told of version 3, and not of version 2, which it started with;
   a second approval of version 2 tells nobody again;
   a version that is approved while the daemon is stopped reaches the implementer after the daemon starts, once;
-  an exhausted delivery recovers after restart in approval order, including when Dispatch loses the listener's reply.
   No GitHub, no cluster
 
 ```sh
@@ -17,7 +16,10 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 It needs the same host, PostgreSQL and tools as [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), and makes the same four checks.
 The driver builds Dispatch and the Envoy listener of the checkout and starts them as [`check-states.sh`](./check-states.md#check-statessh) does, with their events on the run's own broker, so the daemon hears of an approval at once.
-The driver is `TestATaskWorkerIsToldANewApprovalLive` (`packages/daemon/internal/daemon/design_news_workers_live_test.go`, `-tags e2e`).
+The default runs `TestATaskWorkerIsToldANewApprovalLive`.
+Pass `missed-notice` to run `TestATaskWorkerCatchesUpAfterAMissedNoticeLive`, which checks that an exhausted delivery recovers after restart in approval order.
+Pass `lost-reply` to run `TestATaskWorkerCatchesUpAfterALostNoticeReplyLive`, which checks recovery when Dispatch loses the listener's reply.
+All three drivers are in `packages/daemon/internal/daemon/design_news_workers_live_test.go` and use `-tags e2e`.
 
 It seeds nothing in the daemon's store.
 A person creates the issue in Dispatch with a spec, gives it the label `legion` and sets it to `todo`.

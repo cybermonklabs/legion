@@ -83,6 +83,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 
 	t.Run("a forged future foreign issue event", func(t *testing.T) {
 		r, read, _ := newRankCueBus(t)
+		r.store(r.issueUpdated("OTHER-1", "todo", 1))
 		event := r.issueUpdated("OTHER-1", "todo", 50)
 		r.handled(r.publishForeign(event))
 		requireRankCueAbsent(t, r, event.ID, read)
