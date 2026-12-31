@@ -16,15 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
-// and gives its transaction back the bound in force before (store.ExecLockWait): another write of
-// the same group, channel list or owner holds it through its whole transaction, and an owner write
-// holds the person it names for share (OwnerAllowed) through its own, which a change of that
-// person's kind and an invited person's passkey sign-in (PrepareInvitedMember) wait behind
+// and gives its transaction back the bound in force before (store.ExecLockWait, and
+// advisorystore/lockwait.go for the registry's takes): another write of the same group, channel
+// list or owner holds it through its whole transaction, and an owner write holds the person it
+// names for share (OwnerAllowed) through its own, which a change of that person's kind and an
+// invited person's passkey sign-in (PrepareInvitedMember) wait behind
 // (storetest.RequireLockWaitsPastTheRolesDefault). A first passkey sign-in of a new person holds
 // the row it created through its own transaction too, whose link lock waits past the default, and
 // a second sign-in of that person waits behind it. An enrollment holds its link's row from its
@@ -32,11 +34,14 @@ import (
 // default, and a removal that withdraws the person's unused links (withdrawUnlistedLinks) waits
 // behind it. An invited person's passkey sign-in holds their row for update from its settlement
 // through its link's and sessions' lock waits, and an owner write that names them (OwnerAllowed)
-// waits behind it. The session owners' lock that accessrule.RecordReachedProjects takes is held to
-// the same in its own package.
+// waits behind it. A session's tie waits so for both its locks: behind a change that holds its
+// person's sessions exclusive, as accessrule.RecordReachedProjects does, and behind another proof
+// of the same session. The session owners' lock that accessrule.RecordReachedProjects takes is
+// held to the same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
+	const login = "waits@example.test"
 	database := storetest.Open(t)
 	const member, newPerson = "member@example.test", "new-invitee@example.test"
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, member); err != nil {
@@ -68,11 +73,16 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := PrepareInvitedMember(ctx, tx, newPerson, nil)
 		return err
 	}
-	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
-		return TieSessionIn(ctx, tx, "ses_lock_wait", member)
-	}
 	enrollingLink := func(ctx context.Context, tx pgx.Tx) error { return store.LockPasskeyLink(ctx, tx, unlistedLink) }
 	withdrawal := func(ctx context.Context, tx pgx.Tx) error { return withdrawUnlistedLinks(ctx, tx, unlisted) }
+	personChange := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
+		return err
+	}
+	otherProof := func(ctx context.Context, tx pgx.Tx) error {
+		return lockSessionTie(ctx, tx, "ses_waits", "another@example.test")
+	}
+	tie := func(ctx context.Context, tx pgx.Tx) error { return lockSessionTie(ctx, tx, "ses_waits", login) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
@@ -80,9 +90,10 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a member's row behind an owner write (SetMemberKind)", Hold: ownerWrite, Wait: memberKind},
 		{Name: "an invited person's row behind an owner write (PrepareInvitedMember)", Hold: ownerWrite, Wait: invitedMember},
 		{Name: "a new invited person's row behind another first sign-in of theirs (PrepareInvitedMember)", Hold: newInvitedMember, Wait: newInvitedMember},
-		{Name: "a session's person and proof (TieSession)", Hold: sessionTie, Wait: sessionTie},
 		{Name: "an unlisted person's unused link behind its enrollment (withdrawUnlistedLinks)", Hold: enrollingLink, Wait: withdrawal},
 		{Name: "a person's row behind their passkey sign-in (OwnerAllowed)", Hold: invitedMember, Wait: ownerWrite},
+		{Name: "a session's tie behind its person's change (lockSessionTie)", Hold: personChange, Wait: tie},
+		{Name: "a session's tie behind another proof of it (lockSessionTie)", Hold: otherProof, Wait: tie},
 	})
 }
 
