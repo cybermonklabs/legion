@@ -609,6 +609,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	} else {
 		placed, err := w.bootStore.IssueTree(ctx, issue)
 		if errors.Is(err, pgx.ErrNoRows) {
+			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue has no recorded tree yet", err)
 			return nil
 		}
 		if err != nil {

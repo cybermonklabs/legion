@@ -81,6 +81,36 @@ func TestATaskWorkerStartsInTheTreeOfItsIssue(t *testing.T) {
 	})
 }
 
+func TestATaskOfAnIssueWithNoRecordedTreeStartsFromAPacedReadOnceTheTreeIsRecorded(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	keyTheIssuesRow := func(from, to string) {
+		t.Helper()
+		if row, err := p.st.Pool().Exec(p.ctx, `update issues set key = $2 where key = $1`, from, to); err != nil || row.RowsAffected() != 1 {
+			t.Fatalf("give the row of %s the key %s: %d rows, %v", from, to, row.RowsAffected(), err)
+		}
+	}
+	const anotherIssue = "LEGION-999"
+	keyTheIssuesRow(p.issue, anotherIssue)
+
+	p.deliverSettled()
+	if spawned := p.rt.CallsOf("Spawn"); len(spawned) != 0 {
+		t.Fatalf("a task of an issue with no recorded tree got %d processes, want none", len(spawned))
+	}
+	if !p.w.taskIssues.owesRetry() {
+		t.Fatal("the task of an issue with no recorded tree owes no paced read, so nothing starts it once the tree is recorded")
+	}
+	const line = "task launch: its issue has no recorded tree yet; its claim waits for the next paced read of the issue"
+	if lines := loggedLines(t, p.logs.String(), line); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != p.issue {
+		t.Fatalf("the log says of the waiting task %v, want one warning that names %s", lines, p.issue)
+	}
+
+	keyTheIssuesRow(anotherIssue, p.issue)
+	p.nextPacedRead(0)
+	p.started(pacedLaunchHead)
+	p.startsInTree(p.issue)
+}
+
 type podWithoutTheWorkersLauncher struct{ *fake.Runtime }
 
 func (podWithoutTheWorkersLauncher) FindTaskProcess(_ context.Context, worker claim.Token, _ uint64) (runtime.Locator, bool, error) {
