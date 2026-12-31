@@ -39,17 +39,56 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 // (revisionQuietEvents), the most frequent of an issue's events, none of which the bot's reads
 // take: each one counted would have the window judge the repository again for nothing. A type not
 // named there counts, so a new type moves the revision until it is named. The placement part is a
-// digest of the open heads of repo that the gate places for the issue (merge_bot_claimed_heads, for
-// no requested pull request, with the open heads whose row names the issue as the broader
-// attribution's): each head's number, head, the branch the gate answers, whether it is in the
-// repository, its current claim or none, and whether its claim is unread. A claim that names or
-// stops naming the issue, goes stale or is read again, writes no event, and still moves it.
+// digest of the open heads the gate places for the issue. It follows merge_bot_claimed_heads with
+// no requested pull request and with the open heads attributed to the issue as broad candidates.
+// It records each head's number, commit, branch as the gate answers it, repository membership,
+// current claim or none, and whether the claim is unread. A claim that changes, goes stale or is
+// read again writes no event and still moves the revision.
 func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error) {
 	revisions := make(map[string]string, len(issues))
 	if len(issues) == 0 {
 		return revisions, nil
 	}
-	rows, err := s.pool.Query(ctx, `select i.key,
+	rows, err := s.pool.Query(ctx, `with requested as materialized (
+		select key from issues where key = any($1::text[])
+	), candidates as materialized (
+		select i.key, h.number
+		from requested i join pull_request_heads h on h.issue_key = i.key
+		where lower(h.repo) = lower($3) and h.state = 'open'
+		union
+		select i.key, c.number
+		from requested i join merge_bot_pull_request_claims c on c.body_issue_key = i.key
+		cross join lateral check_states_issue_repo(i.key) r
+		where c.body_issue_key <> '' and lower(c.repo) = lower($3)
+			and coalesce(not r.too_deep and lower(r.repo) = lower(c.repo), false)
+		union
+		select i.key, case when pg_input_is_valid(part[3], 'integer') then part[3]::integer end
+		from requested i join issue_external_links l on l.issue_key = i.key
+		cross join lateral regexp_match(lower(l.url), '^https://github[.]com/([^/]+)/([^/]+)/pull/([1-9][0-9]*)$') as parsed(part)
+		where part[1] || '/' || part[2] = lower($3)
+	), head_claims as materialized (
+		select h.number, h.head_sha, h.head_ref, h.url,
+			pull_request_head_in_repo(h.repo, h.number) as in_repo,
+			merge_bot_claimed_issue(h) as issue_key,
+			h.checked_at is null or exists (
+				select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number
+			) as unread
+		from (select distinct number from candidates) n
+		join pull_request_heads h on h.number = n.number and lower(h.repo) = lower($3)
+		where h.state = 'open'
+	), head_placements as materialized (
+		select h.number, h.issue_key, h.unread,
+			format('%s %s %s %s %L %s', h.number, h.head_sha,
+				case when h.in_repo then h.head_ref else '' end, h.in_repo, h.issue_key, h.unread) as placement
+		from head_claims h
+		where h.in_repo or h.number = 0 or merge_bot_linked_issue(h.url) is not null
+	), placements as (
+		select c.key, md5(string_agg(h.placement, ';' order by h.number)) as digest
+		from candidates c join head_placements h on h.number = c.number
+		where h.issue_key = c.key or h.unread or h.issue_key is null
+		group by c.key
+	)
+	select i.key,
 		coalesce((select max(e.seq) from events e where e.issue_key=i.key and not (e.type like any ($2::text[]))),0)::text || '/' ||
 		coalesce((select max(c.id) from design_gate_changes c where c.issue=i.key),0)::text || '/' ||
 		coalesce((select max(latest.seq) from workflow_tuples p
@@ -65,10 +104,8 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 			) latest
 			where p.to_kind='issue' and p.to_id=i.key and p.kind='part_of' and p.asserted
 				and p.from_kind in ('plan', 'step')),0)::text || '/' ||
-		coalesce((select md5(string_agg(format('%s %s %s %s %L %s', h.number, h.head_sha, h.head_ref, h.in_repo, h.issue_key, h.unread), ';' order by h.number))
-			from merge_bot_claimed_heads($3, i.key, array(select b.number from pull_request_heads b
-				where lower(b.repo)=lower($3) and b.issue_key=i.key and b.state='open'), 0) h),'')
-		from issues i where i.key=any($1::text[])`, issues, revisionQuietEvents, repo)
+		coalesce(p.digest, '')
+		from requested i left join placements p on p.key = i.key`, issues, revisionQuietEvents, repo)
 	if err != nil {
 		return nil, err
 	}
