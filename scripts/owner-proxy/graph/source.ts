@@ -22,14 +22,6 @@ type GraphItemsRead =
   | { ok: true; items: GraphOpenItem[]; owner: string[]; waiting_on: string[] }
   | { ok: false; reason: string };
 
-export interface AskState {
-  id: string;
-  open: boolean;
-  state: string;
-  selected: string[];
-  text: string | null;
-}
-
 export type DispatchGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
