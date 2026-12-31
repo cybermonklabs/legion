@@ -275,10 +275,11 @@ func (m *Mail) put(d *delivery, message Message) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		// A message that a person took back was in the conversation.
+		failed := refused != "" && refused != "taken_back"
 		switch e := d.envelope; {
-		case d.attempt > 0:
+		case d.attempt > 0 && (failed || d.event.toOneSession()):
 			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
-		case refused != "" && refused != "taken_back" && fromAgent(e):
+		case failed && fromAgent(e):
 			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
 		case d.left != nil:
 			m.tell(d, func() bool { return <-d.left })
