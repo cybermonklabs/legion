@@ -26,9 +26,14 @@ import (
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
+// TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed: main's trigger writes one
+// controller.feed larger than 64 KiB when an issue with 1,000 open children of its own project
+// leaves the parent its priority came from, a change that names the issue and each child. The
+// controller that held the role reads part zero; its replacement, and nobody else, reads every part
+// and rebuilds the stored feed byte for byte.
 func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) {
 	t.Parallel()
-	const partSize, inherited = 16384, 280
+	const partSize, seeded = 16384, 1000
 	const first, replacement, outside = "ses_feed_before", "ses_feed_after", "ses_other_controller"
 	ctx := t.Context()
 	_, url := testnats.Start(t)
@@ -53,7 +58,7 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	}
 	var claimErr error
 	var claimReads int
-	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{ControllerFeedWrites: true, IssuesTestOptions: apitest.IssuesTestOptions{
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{
 		ControllerFeedHolder: func(ctx context.Context, project string) (string, error) {
 			claimReads++
 			if claimErr != nil {
@@ -77,19 +82,18 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	rig.Broker.Says("unbound", unbound)
 	ancestor := rig.Issue(t, apitest.BrokerTestProject, "Ancestor with a priority", map[string]any{"priority": 2})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the priority cascade", map[string]any{"parent": ancestor.Key})
-	title := strings.Repeat("設計 ", 36)
 	if _, err := rig.Database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, apitest.BrokerTestProject); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.Database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, created_by, rank, parent_key)
-		select $1 || '-' || n, $1, n, $3 || n, '{"kind":"user","id":"alice"}', 'U' || n, $2
-		from generate_series(1000, $4::int) n
-	`, apitest.BrokerTestProject, parent.Key, title, 1000+inherited-2); err != nil {
+		select $1 || '-' || n, $1, n, 'Inheritor ' || n, '{"kind":"user","id":"alice"}', 'U' || n, $2
+		from generate_series(1000, $3::int) n
+	`, apitest.BrokerTestProject, parent.Key, 1000+seeded-1); err != nil {
 		t.Fatalf("seed inheriting issues: %v", err)
 	}
 	before := apitest.LastEventID(t, rig.Database)
-	feedIssuePatch(t, rig, parent.Key, map[string]any{"parent": nil})
+	patchFeedIssue(t, rig, "move the parent out from under its ancestor", parent.Key, map[string]any{"parent": nil})
 	var id int64
 	var retained []byte
 	if err := rig.Database.Pool.QueryRow(ctx, `select id, convert_to(payload::text, 'UTF8')
@@ -97,7 +101,7 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 		t.Fatal(err)
 	}
 	if len(retained) <= 65536 || apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = 'controller.feed'`, before) != 1 {
-		t.Fatalf("expected one retained cascade above 64 KiB, got a %d-byte row", len(retained))
+		t.Fatalf("expected one feed above 64 KiB, got a %d-byte row", len(retained))
 	}
 	absentID := apitest.LastEventID(t, rig.Database) + 1
 	partPath := func(eventID int64, offset, project string) string {
@@ -166,31 +170,30 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 		t.Fatal("replacement did not receive the identical stored JSON")
 	}
 	var feed model.ControllerFeedEventPayload
-	if err := json.Unmarshal(restored, &feed); err != nil || len(feed.Changes) != inherited {
-		t.Fatalf("replacement received %d changes, want %d, decode error %v", len(feed.Changes), inherited, err)
+	if err := json.Unmarshal(restored, &feed); err != nil || len(feed.Changes) != seeded+1 {
+		t.Fatalf("replacement received %d changes, want %d, decode error %v", len(feed.Changes), seeded+1, err)
 	}
 	t.Logf("the successor reconstructed %d identical stored bytes, %d parts, %d changes, and %d text bytes", len(restored), (len(restored)+partSize-1)/partSize, len(feed.Changes), len(feed.Text))
-	want := map[string]string{parent.Key: parent.Title}
-	for n := 1000; n < 1000+inherited-1; n++ {
-		want[fmt.Sprintf("%s-%d", apitest.BrokerTestProject, n)] = fmt.Sprintf("%s%d", title, n)
+	children := make([]string, 0, seeded)
+	for n := 1000; n < 1000+seeded; n++ {
+		children = append(children, fmt.Sprintf("%s-%d", apitest.BrokerTestProject, n))
 	}
 	lines := strings.Split(feed.Text, "\n")
-	if len(lines) != inherited {
-		t.Fatalf("replacement received %d text lines, want %d", len(lines), inherited)
+	if want := "The priority of " + parent.Key + " is now none"; len(lines) != 2 || lines[0] != want {
+		t.Fatalf("replacement received %d text lines starting %.200q, want 2 starting %q", len(lines), feed.Text, want)
+	}
+	if want := "The priority of " + strings.Join(children, ", ") + " is now none"; lines[1] != want {
+		t.Fatalf("replacement's second line has %d bytes starting %.200q, want %d bytes starting %.200q", len(lines[1]), lines[1], len(want), want)
 	}
 	for i, change := range feed.Changes {
-		name, ok := want[change.Issue]
-		if !ok || name != change.Title || change.Field != "resolved_priority" ||
-			change.Before == nil || *change.Before != "2" || change.After != nil {
-			t.Fatalf("unexpected or duplicate priority change %+v", change)
+		issue := parent.Key
+		if i > 0 {
+			issue = children[i-1]
 		}
-		if line := fmt.Sprintf("Resolved priority of %s %q changed from P2 to none.", change.Issue, name); lines[i] != line {
-			t.Fatalf("line %d = %q, want %q", i, lines[i], line)
+		if change.Kind != "level" || change.Issue != issue || change.Field != "resolved_priority" ||
+			change.Before != nil || change.After == nil || *change.After != "none" {
+			t.Fatalf("change %d = %+v, want %s's priority now none", i, change, issue)
 		}
-		delete(want, change.Issue)
-	}
-	if len(want) != 0 {
-		t.Fatalf("the replacement lost %d changes", len(want))
 	}
 	apitest.RequireRefused(t, readPart("successor", (len(retained)+partSize-1)/partSize*partSize), http.StatusNotFound, apicode.NotFound.V1Name())
 	for _, offset := range []string{"1", "-16384", "2147483648"} {

@@ -350,7 +350,7 @@ func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
 
 func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	t.Parallel()
-	rig, readers := newEventLogRig(t, testserver.TestServerOptions{ControllerFeedWrites: true})
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
 	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Seen notes", "# Seen notes\n")

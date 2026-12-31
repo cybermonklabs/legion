@@ -69,7 +69,7 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 
 func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{ControllerFeedWrites: true}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
 	apitest.RequireTaken(t, "Bob's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": "OTHER", "name": "Bob's project"}, "bob"), http.StatusCreated)
 	apitest.RequireTaken(t, "Alice's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",

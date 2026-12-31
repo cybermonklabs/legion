@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -635,5 +636,348 @@ func requireAFeedAndACreateCommitAtOnce(t *testing.T, published bool) {
 	slices.Sort(kinds)
 	if want := []string{"created " + madeKey, "membership " + child.Key}; !slices.Equal(kinds, want) {
 		t.Fatalf("TEAM's feeds name %v, want %v: %+v", kinds, want, feeds)
+	}
+}
+
+func newTriggerFeedRig(t *testing.T) *testserver.ControllerAPIRig {
+	t.Helper()
+	return testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Settle: time.Hour})
+}
+
+func createFeedPriority(t *testing.T, rig *testserver.ControllerAPIRig, id, title string) {
+	t.Helper()
+	apitest.RequireTaken(t, "create priority "+id, rig.AsPerson(t, http.MethodPost, "/api/v1/priorities", map[string]any{"id": id, "title": title}), http.StatusCreated)
+}
+
+func patchFeedIssue(t *testing.T, rig *testserver.ControllerAPIRig, what, key string, fields map[string]any) {
+	t.Helper()
+	apitest.RequireTaken(t, what, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, fields), http.StatusOK)
+}
+
+func requireNoFeeds(t *testing.T, database *store.Store, what string, since int64) {
+	t.Helper()
+	if feeds := feedsSince(t, database, since); len(feeds) != 0 {
+		t.Fatalf("%s wrote feeds %+v, want none", what, feeds)
+	}
+}
+
+func latestPriorityWrite(t *testing.T, database *store.Store, id string) int64 {
+	t.Helper()
+	return apitest.CountRows(t, database, `select id from events where type = 'priority.updated' and payload->>'id' = $1 order by id desc limit 1`, id)
+}
+
+func priorityRank(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var rank string
+	if err := database.Pool.QueryRow(t.Context(), `select attributes->>'rank' from priority_nodes where id = $1 and kind = 'priority'`, id).Scan(&rank); err != nil {
+		t.Fatalf("read the rank of priority %s: %v", id, err)
+	}
+	return rank
+}
+
+func requireOneIssueFeed(t *testing.T, database *store.Store, what string, since int64, eventType, project, issue, kind, text string) {
+	t.Helper()
+	feeds := requireOneFeedEach(t, database, what, since, eventType, sourceEventID(t, database, issue, eventType), kind, map[string][]string{project: {issue}})
+	requireFeedText(t, what, feeds[project], text)
+}
+
+func requirePriorityFeeds(t *testing.T, database *store.Store, what string, since int64, id, text string, projects ...string) map[string]controllerFeed {
+	t.Helper()
+	want := map[string][]string{}
+	for _, project := range projects {
+		want[project] = []string{""}
+	}
+	feeds := requireOneFeedEach(t, database, what, since, "priority.updated", latestPriorityWrite(t, database, id), "priority", want)
+	for _, feed := range feeds {
+		requireFeedText(t, what, feed, text)
+	}
+	return feeds
+}
+
+// TestAnIssueCreatedUnderAnotherProjectsParentGivesOnlyItsProjectOneFeed: an issue created in BRK
+// under a parent of OTH that has a priority and serves a priority, the new issue serving two
+// priorities itself, gives BRK exactly one controller.feed, naming the new issue and its creation
+// and neither the parent nor its title, and gives OTH none.
+func TestAnIssueCreatedUnderAnotherProjectsParentGivesOnlyItsProjectOneFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	createFeedPriority(t, rig, "parent-work", "Parent work")
+	createFeedPriority(t, rig, "child-work", "Child work")
+	parent := rig.Issue(t, apitest.OtherControllerProject, "Parent in the other project", map[string]any{"priority": 2, "advances": []string{"parent-work"}})
+	since := newestEventID(t, rig.Database)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "New child in this project", map[string]any{"parent": parent.Key, "advances": []string{"parent-work", "child-work"}})
+	requireOneIssueFeed(t, rig.Database, "a create under another project's parent", since, "issue.created", apitest.BrokerTestProject, issue.Key, "created",
+		"Created "+issue.Key+": New child in this project")
+}
+
+// TestEachCloseOfAnIssueGivesItsProjectOneFeed: a close gives the issue's project exactly one
+// controller.feed naming the issue and its close, a reopen gives none, and a second close gives one
+// more.
+func TestEachCloseOfAnIssueGivesItsProjectOneFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	parent := rig.Issue(t, apitest.OtherControllerProject, "Parent of the closed issue", nil)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Close this child", map[string]any{"parent": parent.Key})
+	text := "Closed " + issue.Key + ": Close this child"
+
+	since := newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "a close", issue.Key, map[string]any{"status": "done"})
+	requireOneIssueFeed(t, rig.Database, "a close", since, "issue.closed", apitest.BrokerTestProject, issue.Key, "closed", text)
+
+	since = newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "a reopen", issue.Key, map[string]any{"status": "todo"})
+	requireNoFeeds(t, rig.Database, "a reopen", since)
+	patchFeedIssue(t, rig, "a second close", issue.Key, map[string]any{"status": "done"})
+	requireOneIssueFeed(t, rig.Database, "a reopen and a second close", since, "issue.closed", apitest.BrokerTestProject, issue.Key, "closed", text)
+}
+
+// TestALevelChangeGivesEachProjectOneFeedForTheWholeCascade: an issue that leaves the parent its
+// priority came from gives one controller.feed to each project whose open issues take the change:
+// BRK's names the issue and its three children, OTH's names only OTH's grandchild and no issue of
+// BRK, and neither names the child of OTH with a priority of its own.
+func TestALevelChangeGivesEachProjectOneFeedForTheWholeCascade(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	ancestor := rig.Issue(t, apitest.BrokerTestProject, "Source of the priority level", map[string]any{"priority": 2})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Root of the cascade", map[string]any{"parent": ancestor.Key})
+	var children []string
+	for _, title := range []string{"First inheritor", "Second inheritor", "Third inheritor"} {
+		children = append(children, rig.Issue(t, apitest.BrokerTestProject, title, map[string]any{"parent": parent.Key}).Key)
+	}
+	foreign := rig.Issue(t, apitest.OtherControllerProject, "Foreign inheritor", map[string]any{"parent": children[1]})
+	own := rig.Issue(t, apitest.OtherControllerProject, "Not an inheritor", map[string]any{"parent": parent.Key, "priority": 3})
+
+	const what = "a level change"
+	since := newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "a move out from under the ancestor", parent.Key, map[string]any{"parent": nil})
+	feeds := requireOneFeedEach(t, rig.Database, what, since, "issue.updated", sourceEventID(t, rig.Database, parent.Key, "issue.updated"), "level",
+		map[string][]string{apitest.BrokerTestProject: append([]string{parent.Key}, children...), apitest.OtherControllerProject: {foreign.Key}})
+	requireFeedText(t, what, feeds[apitest.BrokerTestProject],
+		"The priority of "+parent.Key+" is now none\nThe priority of "+strings.Join(slices.Sorted(slices.Values(children)), ", ")+" is now none")
+	requireFeedText(t, what, feeds[apitest.OtherControllerProject], "The priority of "+foreign.Key+" is now none")
+	requireForeignWriteHidden(t, what, feeds[apitest.OtherControllerProject], append([]string{ancestor.Key, parent.Key, own.Key}, children...)...)
+}
+
+// TestAPriorityRenameGivesEachMemberProjectOneFeed: a rename of a priority that an issue of BRK
+// serves, with children in BRK and OTH that serve it through that issue, gives each project one
+// controller.feed naming the priority's old and new titles. The priority.updated event itself has
+// no project, no issue and no notification.
+func TestAPriorityRenameGivesEachMemberProjectOneFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	const id, what = "release", "a priority rename"
+	createFeedPriority(t, rig, id, "Release candidate")
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Select a candidate", map[string]any{"advances": []string{id}})
+	rig.Issue(t, apitest.OtherControllerProject, "Package the candidate", map[string]any{"parent": parent.Key})
+	rig.Issue(t, apitest.BrokerTestProject, "Publish the candidate", map[string]any{"parent": parent.Key})
+
+	since := newestEventID(t, rig.Database)
+	apitest.RequireTaken(t, what, rig.AsPerson(t, http.MethodPatch, "/api/v1/priorities/"+id, map[string]any{"title": "Stable release"}), http.StatusOK)
+	feeds := requirePriorityFeeds(t, rig.Database, what, since, id, "Renamed priority Release candidate to Stable release",
+		apitest.BrokerTestProject, apitest.OtherControllerProject)
+	for _, feed := range feeds {
+		requireChange(t, what, feed, "priority", "", "title", "Stable release")
+	}
+	var ownerless, quiet bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select project_key is null and issue_key is null, not notify from events where id = $1`,
+		latestPriorityWrite(t, rig.Database, id)).Scan(&ownerless, &quiet); err != nil || !ownerless || !quiet {
+		t.Fatalf("the rename's priority.updated: without project and issue %t, without notification %t, err %v", ownerless, quiet, err)
+	}
+}
+
+// TestAMoveUnderAnotherParentGivesOnlyTheMovedIssuesProjectOneFeed: an issue of BRK that moves from
+// one parent of OTH to another changes the priority that it and its grandchild in BRK serve. BRK
+// gets one controller.feed naming the issue and the priority it now serves, and no second copy for
+// the grandchild; OTH, whose issues serve what they served, gets none. The issue serving the old
+// priority itself then gives BRK one more feed, naming both priorities.
+func TestAMoveUnderAnotherParentGivesOnlyTheMovedIssuesProjectOneFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	createFeedPriority(t, rig, "old-work", "Work before the move")
+	createFeedPriority(t, rig, "new-work", "Work after the move")
+	old := rig.Issue(t, apitest.OtherControllerProject, "Former parent", map[string]any{"advances": []string{"old-work"}})
+	next := rig.Issue(t, apitest.OtherControllerProject, "New parent", map[string]any{"advances": []string{"new-work"}})
+	child := rig.Issue(t, apitest.BrokerTestProject, "Moved child", map[string]any{"parent": old.Key})
+	rig.Issue(t, apitest.BrokerTestProject, "Grandchild stays with child", map[string]any{"parent": child.Key})
+
+	since := newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "a move under another parent", child.Key, map[string]any{"parent": next.Key})
+	feeds := requireOneFeedEach(t, rig.Database, "a move under another parent", since, "issue.updated", sourceEventID(t, rig.Database, child.Key, "issue.updated"), "membership",
+		map[string][]string{apitest.BrokerTestProject: {child.Key}})
+	requireFeedText(t, "a move under another parent", feeds[apitest.BrokerTestProject], child.Key+" now serves Work after the move")
+
+	since = newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "the moved issue serves the old priority itself", child.Key, map[string]any{"advances": []string{"old-work"}})
+	feeds = requireOneFeedEach(t, rig.Database, "a priority served again", since, "issue.updated", sourceEventID(t, rig.Database, child.Key, "issue.updated"), "membership",
+		map[string][]string{apitest.BrokerTestProject: {child.Key, child.Key}})
+	requireFeedText(t, "a priority served again", feeds[apitest.BrokerTestProject], child.Key+" now serves Work after the move, Work before the move")
+}
+
+// TestAPriorityDeletionReachesAProjectWhoseOnlyMemberIsAClosedInheritor: the deletion of a priority
+// that an open issue of BRK serves gives one controller.feed to BRK and one to OTH, whose only issue
+// serving the priority serves it through BRK's issue and is closed, each naming the deleted
+// priority. Both issues stay recorded as the priority's issues.
+func TestAPriorityDeletionReachesAProjectWhoseOnlyMemberIsAClosedInheritor(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	const id, what = "retire", "a priority deletion"
+	createFeedPriority(t, rig, id, "Retire this priority")
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Own member", map[string]any{"advances": []string{id}})
+	child := rig.Issue(t, apitest.OtherControllerProject, "Inherited member", map[string]any{"parent": parent.Key})
+	patchFeedIssue(t, rig, "close the inherited member", child.Key, map[string]any{"status": "done"})
+
+	since := newestEventID(t, rig.Database)
+	apitest.RequireTaken(t, what, rig.AsPerson(t, http.MethodDelete, "/api/v1/priorities/"+id, nil), http.StatusNoContent)
+	feeds := requirePriorityFeeds(t, rig.Database, what, since, id, "Deleted priority Retire this priority", apitest.BrokerTestProject, apitest.OtherControllerProject)
+	for _, feed := range feeds {
+		requireChange(t, what, feed, "priority", "", "deleted", "true")
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from priority_members where priority_id = $1`, id); got != 2 {
+		t.Fatalf("the deleted priority keeps %d issues, want 2", got)
+	}
+}
+
+// TestStatusRankCommentPlanAndPriorityDetailEditsGiveNoFeed: a status change that keeps an issue's
+// priority, a move of the issue in its project's order, a comment, a plan, and an edit of a
+// priority's owner and description that keeps its title give no project a controller.feed.
+func TestStatusRankCommentPlanAndPriorityDetailEditsGiveNoFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	const id = "quiet"
+	createFeedPriority(t, rig, id, "Quiet priority")
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Ordinary issue updates", map[string]any{"advances": []string{id}, "priority": 1})
+	neighbour := rig.Issue(t, apitest.BrokerTestProject, "The next issue on the board", nil)
+
+	since := newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, "a status change that keeps the priority", issue.Key, map[string]any{"status": "in_progress", "priority": 1})
+	patchFeedIssue(t, rig, "a move in the project's order", issue.Key, map[string]any{"rank": map[string]string{"after": neighbour.Key}})
+	apitest.RequireTaken(t, "comment", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Work continues."}), http.StatusCreated)
+	apitest.RequireTaken(t, "write the plan", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "plan.md", "content": "# Plan\n"}), http.StatusCreated)
+	apitest.RequireTaken(t, "edit the priority's details", rig.AsPerson(t, http.MethodPatch, "/api/v1/priorities/"+id,
+		map[string]any{"title": "Quiet priority", "owner": "bob", "description": "Just details."}), http.StatusOK)
+	requireNoFeeds(t, rig.Database, "writes that create, close or change no priority", since)
+}
+
+// TestACloseThatChangesTheIssuesPriorityGivesOneFeed: a close that also sets the issue's own
+// priority gives its project one controller.feed naming the close and the new priority.
+func TestACloseThatChangesTheIssuesPriorityGivesOneFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	const what = "a close with a priority change"
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Close and reprioritize", map[string]any{"priority": 3})
+	since := newestEventID(t, rig.Database)
+	patchFeedIssue(t, rig, what, issue.Key, map[string]any{"status": "done", "priority": 1})
+	feeds := requireOneFeedEach(t, rig.Database, what, since, "issue.closed", sourceEventID(t, rig.Database, issue.Key, "issue.closed"), "closed",
+		map[string][]string{apitest.BrokerTestProject: {issue.Key}})
+	requireFeedText(t, what, feeds[apitest.BrokerTestProject], "Closed "+issue.Key+": Close and reprioritize\nThe own priority of "+issue.Key+" is now P1")
+	requireChange(t, what, feeds[apitest.BrokerTestProject], "level", issue.Key, "priority", "P1")
+}
+
+// TestAWriteRefusedAtCommitLeavesNoFeed: a close whose commit a deferred constraint refuses on the
+// controller.feed it writes answers 500 and leaves the issue open, with no new event and no feed.
+// Once the constraint is gone, the same close writes exactly one feed.
+func TestAWriteRefusedAtCommitLeavesNoFeed(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Refuse this close at commit", nil)
+	since := newestEventID(t, rig.Database)
+	apitest.SeedExec(t, rig.Database, "a function that refuses a feed", `
+		create function refuse_feed_commit() returns trigger language plpgsql as $$
+		begin raise exception 'test refuses the feed at commit'; end; $$`)
+	apitest.SeedExec(t, rig.Database, "a deferred constraint on each feed", `
+		create constraint trigger refuse_feed_commit after insert on events
+		deferrable initially deferred for each row when (new.type = 'controller.feed')
+		execute function refuse_feed_commit()`)
+	apitest.RequireTaken(t, "a close refused at commit", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}),
+		http.StatusInternalServerError)
+	var status string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, issue.Key).Scan(&status); err != nil || status != "triage" {
+		t.Fatalf("the refused close left %s %q, err %v; want triage", issue.Key, status, err)
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and issue_key = $2`, since, issue.Key); got != 0 {
+		t.Fatalf("the refused close left %d events of %s, want none", got, issue.Key)
+	}
+	requireNoFeeds(t, rig.Database, "a close refused at commit", since)
+
+	apitest.SeedExec(t, rig.Database, "remove the deferred refusal", `drop trigger refuse_feed_commit on events`)
+	patchFeedIssue(t, rig, "the close again", issue.Key, map[string]any{"status": "done"})
+	requireOneIssueFeed(t, rig.Database, "the close again", since, "issue.closed", apitest.BrokerTestProject, issue.Key, "closed",
+		"Closed "+issue.Key+": Refuse this close at commit")
+}
+
+// TestAPriorityRenameAndMoveInOneEditGivesOneFeedNamingBoth: one edit that renames a priority and
+// moves it in the priority order gives BRK, whose issue serves it, one controller.feed naming the
+// rename and the move, and gives OTH, whose issue serves another priority, none.
+func TestAPriorityRenameAndMoveInOneEditGivesOneFeedNamingBoth(t *testing.T) {
+	t.Parallel()
+	rig := newTriggerFeedRig(t)
+	const what = "a rename and a move"
+	createFeedPriority(t, rig, "first", "Already first")
+	createFeedPriority(t, rig, "moved", "Old title")
+	rig.Issue(t, apitest.BrokerTestProject, "Member of moved only", map[string]any{"advances": []string{"moved"}})
+	rig.Issue(t, apitest.OtherControllerProject, "Member of first only", map[string]any{"advances": []string{"first"}})
+	before := priorityRank(t, rig.Database, "moved")
+
+	since := newestEventID(t, rig.Database)
+	apitest.RequireTaken(t, what, rig.AsPerson(t, http.MethodPatch, "/api/v1/priorities/moved",
+		map[string]any{"title": "New title", "rank": map[string]any{"before": "first"}}), http.StatusOK)
+	after := priorityRank(t, rig.Database, "moved")
+	if after == "" || after >= before {
+		t.Fatalf("the priority's rank moved from %q to %q, want an earlier rank", before, after)
+	}
+	feeds := requireOneFeedEach(t, rig.Database, what, since, "priority.updated", latestPriorityWrite(t, rig.Database, "moved"), "priority",
+		map[string][]string{apitest.BrokerTestProject: {"", ""}})
+	feed := feeds[apitest.BrokerTestProject]
+	requireFeedText(t, what, feed, "Renamed priority Old title to New title\nMoved priority New title in the priority order")
+	want := []model.ControllerFeedChange{
+		{Kind: "priority", Priority: "moved", Title: "New title", Field: "title", Before: new("Old title"), After: new("New title")},
+		{Kind: "priority", Priority: "moved", Title: "New title", Field: "rank", Before: &before, After: &after},
+	}
+	if !reflect.DeepEqual(feed.payload.Changes, want) {
+		t.Errorf("%s: BRK's feed names changes %+v, want %+v", what, feed.payload.Changes, want)
+	}
+}
+
+// TestAFeedToAnotherProjectNamesNoPrivateSourceOrWriter: a change of the priority of an issue of a
+// private project gives BRK, whose public child takes the change, a controller.feed that names only
+// the child and the system writer, and nothing of the private issue, its title, the writer's
+// working directory or the private project. The private project's own feed keeps the writer and its
+// origin.
+func TestAFeedToAnotherProjectNamesNoPrivateSourceOrWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	rig.MakePrivate(t)
+	const title, cwd, what = "Private source plan", "/workspace/private-plan", "a private issue's priority change"
+	source := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"priority": 1})
+	child := rig.Issue(t, apitest.BrokerTestProject, "Public inheritor", map[string]any{"parent": source})
+
+	since := newestEventID(t, rig.Database)
+	apitest.RequireTaken(t, what, rig.Send(t, apitest.NamingToken, http.MethodPatch, "/api/v1/issues/"+source, map[string]any{
+		"priority": 2,
+		"actor": map[string]any{
+			"kind": "session", "id": apitest.BrokerTestSession,
+			"origin": map[string]any{"cwd": cwd, "session_title": title},
+		},
+	}), http.StatusOK)
+	feeds := requireOneFeedEach(t, rig.Database, what, since, "issue.updated", sourceEventID(t, rig.Database, source, "issue.updated"), "level",
+		map[string][]string{apitest.PrivateTestProject: {source}, apitest.BrokerTestProject: {child}})
+	public := feeds[apitest.BrokerTestProject]
+	requireFeedText(t, what, public, "The priority of "+child+" is now P2")
+	requireForeignWriteHidden(t, what, public, source)
+	encoded, err := json.Marshal(public.payload)
+	if err != nil {
+		t.Fatalf("encode BRK's feed: %v", err)
+	}
+	for _, secret := range []string{source, title, cwd, apitest.PrivateTestProject} {
+		if strings.Contains(string(encoded), secret) {
+			t.Errorf("%s: BRK's feed names %q: %s", what, secret, encoded)
+		}
+	}
+	private := feeds[apitest.PrivateTestProject]
+	requireFeedText(t, what, private, "The own priority of "+source+" is now P2")
+	if writer := private.payload.Write.Actor; writer.Kind != "session" || writer.ID != apitest.BrokerTestSession || writer.Origin == nil || writer.Origin.Cwd != cwd ||
+		writer.Project == nil || *writer.Project != apitest.PrivateTestProject {
+		t.Errorf("%s: the private project's own feed names the writer %+v, want session %s with cwd %s in %s", what, writer, apitest.BrokerTestSession, cwd, apitest.PrivateTestProject)
 	}
 }
