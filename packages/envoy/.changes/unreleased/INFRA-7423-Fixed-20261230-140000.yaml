@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After an accepted suggestion, the server checks that the text is still in the document, and later writes to the issue wait until this check has ended. The check now waits at most 5 s for another read of the same document, and then reads the stored document. Before, it could wait for that read without end.
+time: 2026-12-30T14:00:00Z
+custom:
+  Issue: INFRA-7423

@@ -316,7 +316,7 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 			g.leakCheckInstalled = true
 			g.connectRunning(workerToken, kept.Sandbox.Generation)
 			g.eventually("the tester's reconnected launcher to report its running generation", func() bool {
-				state, ready := r2.launchers.state(workerToken, kept.Sandbox.PodUID)
+				state, ready := r2.launchers.State(workerToken, kept.Sandbox.PodUID)
 				return ready && state.Child != nil
 			})
 			before := countOf(g.sent(workerToken), shimwire.TypeLauncherLeakCheck)

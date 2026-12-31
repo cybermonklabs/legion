@@ -3,7 +3,6 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -47,13 +46,7 @@ func TestTheGitHubLinkRelayPageServesItsScriptToABrowserThatSendsNoCredential(t 
 			if !opened || !closed {
 				t.Fatalf("the relay page holds no inline script: %s", response.Body.String())
 			}
-			want := []string{policyAt(address.host, scriptSources(script)) + "; frame-ancestors 'none'"}
-			if address.fallback {
-				want = fallbackPolicies(scriptSources(script))
-			}
-			if got := response.Header().Values("Content-Security-Policy"); !slices.Equal(got, want) {
-				t.Errorf("the relay page's Content-Security-Policy is %q, want separate header values %q, which admit its own script", got, want)
-			}
+			requirePagePolicy(t, "the relay page", address.host, scriptSources(script), framedByNoSite.policy, address.fallback, response.Header())
 
 			start := httptest.NewRequest(http.MethodPost, linkOrigin+"/auth/github/start", nil)
 			start.Host = address.host
@@ -63,16 +56,14 @@ func TestTheGitHubLinkRelayPageServesItsScriptToABrowserThatSendsNoCredential(t 
 			}
 			onward := httptest.NewRecorder()
 			handler.ServeHTTP(onward, start)
-			if onward.Code != http.StatusOK || !strings.Contains(onward.Body.String(), `<meta http-equiv="refresh"`) {
-				t.Fatalf("the link start's onward page: %d %s, want 200 and a page that continues to GitHub", onward.Code, onward.Body.String())
+			location := onwardDestination(t, onward)
+			if location.Scheme+"://"+location.Host != linkSettings.WebOrigin || location.Path != "/login/oauth/authorize" {
+				t.Fatalf("the link start sent the browser to %q, want the configured GitHub authorization page", location)
 			}
-			want = []string{policyAt(address.host, "") + "; frame-ancestors 'none'"}
-			if address.fallback {
-				want = fallbackPolicies("")
+			if strings.Contains(onward.Body.String(), "<script") {
+				t.Fatal("the onward page contains a script")
 			}
-			if got := onward.Header().Values("Content-Security-Policy"); !slices.Equal(got, want) {
-				t.Errorf("the link start's onward page's Content-Security-Policy is %q, want separate header values %q with no script hash", got, want)
-			}
+			requirePagePolicy(t, "the onward page without an inline script", address.host, "", framedByNoSite.policy, address.fallback, onward.Header())
 		})
 	}
 }

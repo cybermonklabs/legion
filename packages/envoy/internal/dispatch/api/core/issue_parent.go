@@ -190,8 +190,10 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []strin
 	return visible, nil
 }
 
+const parentNotFoundText = "parent issue %s not found"
+
 func parentNotFound(parent string) error {
-	return Errorf(apicode.ParentInput, "parent issue %s not found", parent)
+	return Errorf(apicode.ParentInput, parentNotFoundText, parent)
 }
 
 func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
@@ -393,8 +395,8 @@ func (e openForeignChildrenError) Error() string {
 		e.issue, named)
 }
 
-func (e openForeignChildrenError) body(code string) ForeignChildOpenError {
-	return ForeignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
+func (e openForeignChildrenError) body(name string) ForeignChildOpenError {
+	return ForeignChildOpenError{Code: name, Error: e.Error(), Issues: e.children}
 }
 
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of

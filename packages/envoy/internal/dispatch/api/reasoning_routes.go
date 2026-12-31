@@ -23,17 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const (
-	codeLensKindRequired          = "LENS_KIND_REQUIRED"
-	codeLensInput                 = "LENS_INPUT"
-	codeFindingInput              = "FINDING_INPUT"
-	codeRiskInput                 = "RISK_INPUT"
-	codeConstraintInput           = "CONSTRAINT_INPUT"
-	codePointerInput              = "POINTER_INPUT"
-	codeInvalidPointer            = "INVALID_POINTER"
-	codeVisibilityWiderThanParent = "VISIBILITY_WIDER_THAN_PARENT"
-)
-
 func writtenAuthor(node graphstore.Node) *core.ReasoningAuthor {
 	kind, id, ok := graphstore.AuthorOf(node.MadeBy)
 	if !ok || !graphstore.AddressFits(id) {

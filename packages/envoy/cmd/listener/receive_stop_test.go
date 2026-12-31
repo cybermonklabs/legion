@@ -516,6 +516,7 @@ func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T)
 	requireFrames(t, []relayedFrame{frame}, item)
 	standIn.reply(frame, bus.RelayReplyDone)
 	testwait.Receive(t, "the owed role receipt to block", writing)
+	awaitDurableState(t, receiver.client, receiver.consumer, 0, seq)
 	started := time.Now()
 	stopped := startStopWrites(t, receiver)
 	select {
