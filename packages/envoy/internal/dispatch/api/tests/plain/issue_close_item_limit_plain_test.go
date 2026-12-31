@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"runtime/pprof"
 	"strings"
 	"sync/atomic"
@@ -327,10 +328,42 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 
 func startPlainClosePhases(t *testing.T) func(string) {
 	start := time.Now()
+	samples := []metrics.Sample{
+		{Name: "/gc/cycles/total:gc-cycles"},
+		{Name: "/gc/heap/allocs:bytes"},
+		{Name: "/gc/heap/live:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/scan/heap:bytes"},
+		{Name: "/cpu/classes/gc/mark/assist:cpu-seconds"},
+		{Name: "/cpu/classes/gc/mark/dedicated:cpu-seconds"},
+		{Name: "/cpu/classes/gc/mark/idle:cpu-seconds"},
+	}
 	return func(name string) {
 		now := time.Now()
 		t.Logf("plain-close-phase %s %d", name, now.Sub(start).Nanoseconds())
+		metrics.Read(samples)
+		t.Logf("plain-close-heap %s cycles=%d allocated=%d live=%d objects=%d scan=%d assist=%.6f dedicated=%.6f idle=%.6f",
+			name, samples[0].Value.Uint64(), samples[1].Value.Uint64(), samples[2].Value.Uint64(),
+			samples[3].Value.Uint64(), samples[4].Value.Uint64(), samples[5].Value.Float64(),
+			samples[6].Value.Float64(), samples[7].Value.Float64())
+		if name == "fill_window" {
+			snapshotPlainCloseHeap(t)
+		}
 		start = now
+	}
+}
+
+func snapshotPlainCloseHeap(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), t.Name()+"-before-close-heap.pprof")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := pprof.Lookup("heap").WriteTo(file, 0)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("write the pre-close heap profile: %v, close: %v", writeErr, closeErr)
 	}
 }
 
