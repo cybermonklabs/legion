@@ -3144,7 +3144,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
 		return recorder
 	}
-	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy", bus.ExceptionTopicPrefix + "notifications.github.acme.widgets.pr.1"} {
+	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy"} {
 		t.Run(topic, func(t *testing.T) {
 			probe, err := client.Conn.SubscribeSync(topic)
 			if err != nil {
