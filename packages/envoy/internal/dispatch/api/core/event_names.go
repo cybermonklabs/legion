@@ -77,7 +77,7 @@ func (s *Server) cutEventNames(ctx context.Context, events []model.Event, viewer
 	for session := range named {
 		sessions = append(sessions, session)
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), sessions, viewer)
+	seen, err := s.ProjectVisibleSessions(ctx, sessions, viewer)
 	if err != nil {
 		return err
 	}
