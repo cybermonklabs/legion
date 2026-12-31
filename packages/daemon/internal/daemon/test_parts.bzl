@@ -60,6 +60,10 @@ _STOPPED_HELPER_BOUND = [
     "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound",
 ]
 
+_NEXT_CHANGE_DOORS = [
+    "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK +
     _KEPT_PROPERTY +
@@ -69,7 +73,8 @@ PART_TESTS = (
     _STATE_EVENT_WIRE +
     _TASK_LAUNCH_ROLES +
     _HELD_CHILD_START +
-    _STOPPED_HELPER_BOUND
+    _STOPPED_HELPER_BOUND +
+    _NEXT_CHANGE_DOORS
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -246,6 +251,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         images = [],
         services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_next_change_doors_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEXT_CHANGE_DOORS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
