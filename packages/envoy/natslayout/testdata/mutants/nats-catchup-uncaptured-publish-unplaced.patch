@@ -1,4 +1,4 @@
-# nats-catchup-uncaptured-publish-unplaced: a notification publish of the storage grant that no capture holds finds no stream, so the grant's lists, dead letters and notices are refused.
+# nats-catchup-uncaptured-publish-unplaced: a notification publish of the storage grant that no capture holds finds no stream, so the grant's lists and dead letters are refused.
 # package: ./natslayout/
 # must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/no-capture
 # must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
