@@ -231,6 +231,39 @@ func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsIt
 	}
 }
 
+// TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge: a pass has found the deploy that holds
+// a pull request's merge. Before it stores that, the pull request is opened again and merged at another
+// commit. The pass then stores nothing, and the next one finds the deploy that holds the second merge.
+func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	rig.merged(t, "acme/widgets", 1, commitNumbered(101), merged)
+	ofFirst := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	listed, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the pass lists %v (%v), want acme/widgets#1 alone", listed, err)
+	}
+
+	if _, err := rig.pool.Exec(rig.ctx, `delete from delivery_pull_requests where repo = 'acme/widgets' and number = 1`); err != nil {
+		t.Fatalf("delete the row, as the reopen does: %v", err)
+	}
+	rig.merged(t, "acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour))
+	if err := attributePullRequest(rig.ctx, rig.pool, listed[0], ofFirst); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.shownDeploys(t)["acme/widgets"]; got != 0 {
+		t.Errorf("the second merge shows the deploy %d of the first, want none", got)
+	}
+
+	ofSecond := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(3*time.Hour))
+	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerBehind)
+	rig.pass(t)
+	if got := rig.shownDeploys(t)["acme/widgets"]; got != ofSecond {
+		t.Errorf("after the next pass the pull request shows the deploy %d, want %d, whose commit holds the second merge (%d holds the first)", got, ofSecond, ofFirst)
+	}
+}
+
 func TestAPullRequestIsNotDeployedByACommitThatDoesNotContainItsMergeWhateverTheTimes(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)

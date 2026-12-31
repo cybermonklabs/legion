@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A pull request that is opened again and merged at another commit no longer shows the deploy of its first merge. That could happen when the second merge was stored while Dispatch asked GitHub which deploy holds the first one, and no later pass corrected it.
+time: 2026-12-31T18:48:00Z
+custom:
+  Issue: INFRA-10020

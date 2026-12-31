@@ -17,7 +17,7 @@ import (
 // shows the deploy that the first one gave it, whatever GitHub answers, and a row that showed none
 // before is in the change log. No pass looks for another deploy of either row, also where the second
 // one is stored after the pass has given the deploys of other rows. A pass that listed the second row
-// before the first one had its deploy gives it that deploy too, not the one it found.
+// before the first one had its deploy stores nothing of what it found.
 func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) {
 	t.Parallel()
 	merge := commitNumbered(101)
@@ -85,9 +85,8 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 				}, late); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				rig.pass(t)
 			}
+			rig.pass(t)
 
 			if got := rig.deployOf(t, "acme/widgets", 1); got != first {
 				t.Errorf("KEPT TABLE: after the second pass the pull request is deployed by %d (the late one is %d), want %d still", got, late, first)
@@ -114,7 +113,8 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 
 // TestADeployThatTheReleaseBeforeIsStoringStays: a server of the release before writes without the
 // lease. Its transaction holds the deploy of a pull request's one row when a second row is stored and a
-// pass gives the pull request another deploy. Both rows then show the first one.
+// pass gives the pull request another deploy. That pass stores nothing, and after the next one both rows
+// show the first deploy.
 func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -147,6 +147,7 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	if err := testwait.Receive(t, "the pass's write beside the earlier release's to end", attributed); err != nil {
 		t.Fatal(err)
 	}
+	rig.pass(t)
 	if got := rig.deployOf(t, "acme/widgets", 1); got != first {
 		t.Errorf("KEPT TABLE: the pull request is deployed by %d (the pass's is %d), want %d still", got, late, first)
 	}
