@@ -327,12 +327,11 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...defined("repo", repo === "" ? null : repo),
     ...defined("parent", parent === "" ? null : parent),
   };
-  // A fold posts no reason message ahead of its write, so only one that changes the status is checked.
-  if (reason !== undefined && (foldedInto === undefined || issuesBefore !== undefined)) {
-    await checkStatusChange(context, options, closeBasis);
-  }
   let closingNote: ClosingNote | undefined;
+  // A fold posts no reason message ahead of its write, so only a close that posts one is checked
+  // first. A fold never comes with include_children or unlink_children: the command refuses that.
   if (reason !== undefined && foldedInto === undefined) {
+    await checkStatusChange(context, options, closeBasis);
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
