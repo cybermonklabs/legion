@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -171,6 +172,44 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			t.Errorf("DeleteCohort through a failing transport answered %v; want an error naming DELETE /v1/nats-hold/records, with no query and no signature", err)
 		}
 	})
+}
+
+func TestTheClientKnowsEachWordThatTheHoldsRoutesRefuseWith(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../cmd/cipher-refgen/testdata/refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct{ Routes map[string][]string }
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t)
+	c := r.client(t)
+	refusals := map[string]bool{}
+	for route, answers := range listed.Routes {
+		if _, path, _ := strings.Cut(route, " "); path != "/v1/nats-hold" && !strings.HasPrefix(path, "/v1/nats-hold/") {
+			continue
+		}
+		for _, refusal := range answers {
+			refusals[refusal] = true
+		}
+	}
+	if len(refusals) == 0 {
+		t.Fatal("the list of the broker's refusals names none of the hold's routes")
+	}
+	for refusal := range refusals {
+		number, word, _ := strings.Cut(refusal, " ")
+		status, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatalf("the refusal %q names no status: %v", refusal, err)
+		}
+		r.once(func(req *http.Request) bool { return req.URL.Path == "/v1/nats-hold/cutover" }, answer(status, `{"error":"`+word+`","code":"`+word+`"}`))
+		var route *holdrecord.RouteError
+		if _, err := c.Cutovers(context.Background()); !errors.As(err, &route) || route.Status != status || route.Code != word {
+			t.Errorf("the refusal %s is read as %v, want a RouteError with its status and its word", refusal, err)
+		}
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

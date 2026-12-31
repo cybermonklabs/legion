@@ -135,6 +135,11 @@ const (
 // pgxpool: that is one more trip. The pool looks for the end of the connection without a question to the
 // server, and leaves only one that has ended.
 //
+// PostgreSQL can keep a plan from the time when a table was nearly empty, which would read all of it at each
+// login once it is full. So the connections run with enable_seqscan off, and every statement on the pool needs
+// a fitting index: without one PostgreSQL still reads the whole table, and gives no error. It can also read
+// all of another index, where that one has the order that the statement asks for.
+//
 // The pool calls ready on each new connection, for the statements that a login makes on it. One that the
 // database refuses something there stays in the pool, since the tables may be missing still, and
 // PreparePools calls ready on it again. One that gives no answer leaves the pool.
@@ -142,6 +147,7 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config := d.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}

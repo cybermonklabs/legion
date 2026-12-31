@@ -3,12 +3,12 @@
 # must fail: TestAnEmptyListIsAList
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -67,7 +67,7 @@
+@@ -77,7 +77,7 @@
  			id = case when ` + same + ` then held.id else excluded.id end,
  			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
  			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
 -		where ` + same + ` or held.ends_at <= clock_timestamp()
 +		where ` + same + ` or held.ends_at <= clock_timestamp() or held.projects = '{}'
+ 			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
  		returning id`
  }
- 

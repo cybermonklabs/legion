@@ -21,12 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func awaitSearchItem(t *testing.T, database *store.Store, key searchItemKey) (searchItemState, bool) {
@@ -115,30 +115,6 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *dutytest.Run {
-	t.Helper()
-	return dutytest.RunWoken(t, dutytest.Loop{
-		Name:     "the loop",
-		Build:    build,
-		Within:   poolguard.WithTransactionTracking,
-		Register: func(end func()) { testcleanup.Add(t, end) },
-	})
-}
-
-func restAfter(t *testing.T, run *dutytest.Run, passes int64, what string) {
-	t.Helper()
-	for {
-		wait := run.Next(t, what)
-		if wait.Passes < passes {
-			continue
-		}
-		if wait.OK {
-			t.Fatalf("%s: after %d passes the worker arms a timer for %v, want a rest", what, wait.Passes, wait.At)
-		}
-		return
-	}
-}
-
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (EventsChannel), and through no timer of the worker's. The worker's
 // loop runs as RunSearchItemsWorker runs it, on a wake on EventsChannel of a listener hub of the
@@ -156,15 +132,15 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
-	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 
 	comment := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
-	restAfter(t, run, 3, "the worker's wait after the comment's notification")
+	apitest.RestAfter(t, run, 3, "the worker's wait after the comment's notification")
 	const where = `where kind = $1 and id = $2`
 	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
 	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
@@ -195,11 +171,11 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
 	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
-	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 	const where = `where kind = $1 and id = $2`
 	if stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]; !held || strings.Contains(stored.text, "capybara") {
 		t.Fatalf("before the restore search_items holds %+v (a row: %v) for the ask, want its row with the wording it was seeded with", stored, held)
@@ -211,7 +187,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	searchItemsCommit(t, database, "restore the ask's decided wording", []searchItemsStatement{searchItemsSQL(`
 		update asks set (question, options, multiple, urgency) = ('Which index holds the capybara?', options, multiple, urgency)
 		 where id = $1::uuid`, ask.id)})
-	restAfter(t, run, 3, "the worker's wait after the restore's commit")
+	apitest.RestAfter(t, run, 3, "the worker's wait after the restore's commit")
 	live, wanted := expectedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	if !wanted || !held || stored != live || !strings.Contains(stored.text, "capybara") {
@@ -223,11 +199,84 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		select artifact_id, number, created_at, search from artifact_versions where artifact_id = $1`, document.id); err != nil {
 		t.Fatalf("write the document's document_search row: %v", err)
 	}
-	restAfter(t, run, 4, "the worker's wait after the commit of the document's document_search row")
+	apitest.RestAfter(t, run, 4, "the worker's wait after the commit of the document's document_search row")
 	live, wanted = expectedSearchItems(t, database, where, document.kind, document.id)[document]
 	stored, held = storedSearchItems(t, database, where, document.kind, document.id)[document]
 	if !wanted || !held || stored != live {
 		t.Fatalf("search_items holds %+v (a row: %v) for the document after the pass the commit of its document_search row woke, want %+v (a row: %v)", stored, held, live, wanted)
+	}
+}
+
+// One pass of the worker empties a queue of four files of 700 KB and the issue they are on, though its
+// first batch takes the issue alone and the files go a few at a time (store.SearchItemsBatch), and
+// ends in a rest.
+//
+// Negative control: a worker that reads a batch of few rows as the queue's last leaves files queued.
+func TestOnePassOfTheWorkerWritesEveryLargeFile(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	const files = 4
+	for n := range files {
+		searchItemsCommit(t, database, "seed a large file",
+			insertSearchFile(uuid.NewString(), fmt.Sprintf("service-%d.log", n), strings.Repeat("wombat ", 100_000)))
+	}
+	if read, err := database.ExtractFileTexts(ctx, nil, store.FileTextLane{}); err != nil || len(read.Texts) != files {
+		t.Fatalf("the extractor read the text of %d files (%v), want %d", len(read.Texts), err, files)
+	}
+	if next := search.SearchItemsWorkerForTest(database, nil, clock.Real()).Pass(ctx); !next.IsZero() {
+		t.Errorf("after its pass the worker asks to run again at %v, want a rest", next)
+	}
+	if queued, held := apitest.CountRows(t, database, `select count(*) from search_items_queue`),
+		apitest.CountRows(t, database, `select count(*) from search_items where kind = 'document'`); queued != 0 || held != files {
+		t.Errorf("after one pass the queue holds %d rows and the table %d files, want 0 and %d", queued, held, files)
+	}
+}
+
+// Seven files wait, and a pass of the worker writes them in batches of one, two and four. The last one
+// is full and leaves the queue empty, so the pass ends at its read of the queue and sends no batch that
+// comes back short. Three files that wait later still start at one, whatever size the first ones
+// reached. A stall makes the batches smaller and never larger, so the test asks that the batch of the
+// oldest file took it alone, and logs the batches in their order.
+//
+// Negative control: a size of files that outlives the read of an empty queue writes the later three in
+// one batch.
+func TestAWorkerThatFindsItsQueueEmptyStartsTheNextFilesAtOne(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	worker := search.SearchItemsWorkerForTest(database, nil, clock.Real())
+	pass := func(what string) {
+		t.Helper()
+		if next := worker.Pass(ctx); !next.IsZero() {
+			t.Fatalf("after its pass over %s the worker asks to run again at %v, want a rest", what, next)
+		}
+		if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 {
+			t.Fatalf("the pass over %s left %d queue rows, want none", what, queued)
+		}
+	}
+	pass("the issue")
+	for _, burst := range []int{7, 3} {
+		ids := make([]string, burst)
+		for n := range ids {
+			ids[n] = uuid.NewString()
+			searchItemsCommit(t, database, "seed a short file", insertSearchFile(ids[n], fmt.Sprintf("burst-%d-%d.log", burst, n), "wombat"))
+		}
+		if read, err := database.ExtractFileTexts(ctx, nil, store.FileTextLane{}); err != nil || len(read.Texts) != burst {
+			t.Fatalf("the extractor read the text of %d files (%v), want %d", len(read.Texts), err, burst)
+		}
+		pass(fmt.Sprintf("%d files", burst))
+		var batches []int
+		if err := database.Pool.QueryRow(ctx, `select array_agg(files order by oldest)
+			from (select count(*) as files, min(array_position($1::text[], id)) as oldest from search_items where id = any($1) group by xmin::text) batches`, ids).Scan(&batches); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the pass wrote %d files in batches of %v", burst, batches)
+		if len(batches) == 0 || batches[0] != 1 {
+			t.Errorf("the pass wrote %d files in batches of %v, want the oldest file alone in the first", burst, batches)
+		}
 	}
 }
 
@@ -251,7 +300,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, map[string]string{"lock_timeout": "2s"})}
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	wake := make(chan struct{}, 1)
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return api.SearchItemsWorkerForTest(counted, wake, fake) })
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return search.SearchItemsWorkerForTest(counted, wake, fake) })
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
 		t.Fatalf("after its boot pass found the queue empty the worker waits %+v, want a rest after one pass", rest)
@@ -297,8 +346,8 @@ func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	const rows = 7
 	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
 	wake := make(chan struct{}, 1)
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return search.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
@@ -343,8 +392,8 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 		}))
 	})
 	for pass, want := range [][]string{{"first", "second", "slow"}, {"slow"}} {
-		if drain := api.DrainSearchItemsQueueForTest(ctx, worker); drain != api.SearchItemsDrainFailedForTest {
-			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, api.SearchItemsDrainFailedForTest)
+		if drain := search.DrainSearchItemsQueueForTest(ctx, worker); drain != search.SearchItemsDrainFailedForTest {
+			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, search.SearchItemsDrainFailedForTest)
 		}
 		var queued []string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.body order by q.id), '{}')
@@ -392,7 +441,7 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, 
 func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	wakes := hubtest.Wakes(t, database, core.EventsChannel, "search_items_queue_test_marker")
+	wakes := hubtest.Wakes(t, database, events.EventsChannel, "search_items_queue_test_marker")
 	queued, marker := wakes[0], wakes[1]
 	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
 	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
@@ -836,7 +885,7 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+			if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch}); err != nil || batch.Taken != 1 {
 				t.Fatalf("the caller-owned batch took %d queue rows (%v), want one", batch.Taken, err)
 			}
 			var applied bool
@@ -880,7 +929,7 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+		if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch}); err != nil || batch.Taken != 1 {
 			t.Fatalf("the first batch took %d queue rows (%v), want one", batch.Taken, err)
 		}
 		searchItemsCommit(t, database, "edit the comment the open batch has read",

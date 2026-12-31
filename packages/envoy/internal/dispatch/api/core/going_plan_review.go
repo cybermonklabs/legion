@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -10,9 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
+func (s *Server) OwnGoingSignInStands(ctx context.Context, q Queryer, signIn GoingGrant) error {
+	defer AuthTimeOf(ctx).Span()()
+	return s.GoingSignInStands(ctx, q, signIn, true, CurrentGoingMembership)
+}
+
 func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q Queryer, grant GoingGrant) error {
 	if grant.Kind == GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, q, grant, true, CurrentGoingMembership); err != nil {
+		if err := s.OwnGoingSignInStands(ctx, q, grant); err != nil {
 			return EndedSignInRefusal(err, "your sign-in ended")
 		}
 	}
@@ -27,12 +31,4 @@ func EndedSignInRefusal(err error, message string) error {
 		return Errorf(apicode.GoingPlanChanged, "%s", message)
 	}
 	return err
-}
-
-func goingRowRefusal(code, message string) json.RawMessage {
-	body, _ := json.Marshal(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, message})
-	return body
 }

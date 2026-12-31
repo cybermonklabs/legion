@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -245,10 +246,15 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindAuditRead, "audit-read/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindAuditDrill, "audit-drill/-/*", natscred.AuditDrillUser, natsgrant.AuditDrillInbox},
 	{natsgrant.KindAuditDrillControl, "audit-drill-control/-/*", natscred.AuditDrillControlUser, natsgrant.AuditDrillControlInbox},
+	{natsgrant.KindConnectionCut, "connection-cut/-/*", natscred.ConnectionCutUser, natsgrant.ConnectionCutInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
+	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
+	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 }
 
 // Every kind the auth service admits at the hub has an entry in rigServices: each kind config
@@ -398,6 +404,8 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
+var sessionAuthority = native.TokenAnswer{Scope: oauthwire.ProjectScopePerson, OnBehalfOf: "person:person@example.com"}
+
 type rigSessionsRoute struct {
 	url      string
 	mu       sync.Mutex
@@ -412,6 +420,8 @@ type rigSession struct {
 
 func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 	t.Helper()
+	authority, err := json.Marshal(sessionAuthority)
+	require.NoError(t, err)
 	r := &rigSessionsRoute{sessions: map[string]rigSession{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if err := req.ParseForm(); err != nil {
@@ -431,6 +441,7 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 			answer = oauthwire.Introspection{
 				Active: true, Session: s.id, Person: "person@example.com",
 				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
+				Authority:  authority,
 				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 			}
 		}

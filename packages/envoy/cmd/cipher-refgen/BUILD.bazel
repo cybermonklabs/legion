@@ -44,5 +44,6 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )

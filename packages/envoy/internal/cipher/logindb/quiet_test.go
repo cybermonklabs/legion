@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +92,7 @@ func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
 		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(format('%I', tablename) order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
 		return tables
 	}
-	for _, released := range []int{2} {
+	for released, altered := range map[int][]string{2: {"session_path_changes"}, 3: {"session_path_changes", "session_lists"}} {
 		t.Run(filepath.Base(names[released-1]), func(t *testing.T) {
 			t.Parallel()
 			databaseURL := storetest.DatabaseURL(t)
@@ -110,7 +111,7 @@ func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
 			requireDue(t, login, true, "over the tables of an older release")
 			var standing []string
 			for _, table := range tables(t, login) {
-				if table != all.Table {
+				if table != all.Table && !slices.Contains(altered, table) {
 					standing = append(standing, table)
 				}
 			}
