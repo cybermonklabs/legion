@@ -14,6 +14,7 @@ import { newSendKey } from "../../../lib/send-key";
 import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
 import type { EndAction } from "../run-states";
+import { valueName } from "./call-values";
 import {
   type KeptRun,
   PLAN_TICK_ATTRIBUTE,
@@ -198,9 +199,13 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    return one.row.class === "create_plain"
-      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
-      : `you had changed the words of ${name}`;
+    if (one.row.class === "create_plain") {
+      return `you had changed the title of ${name} to “${one.edit ?? ""}”`;
+    }
+    if (one.values !== undefined) {
+      return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
+    }
+    return `you had changed the words of ${name}`;
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -243,6 +248,7 @@ function restingModel(
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
     failure: undefined,
@@ -263,6 +269,7 @@ function restingModel(
     toggle: live.toggle,
     undo: local.undo,
     undoRun: live.undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
@@ -739,6 +746,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended,
     failure: shownFailure,
@@ -778,6 +786,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     toggle: live.toggle,
     undo: local.undo,
     undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     words: turns[0] ?? asked,
     worked: run?.used.working_ms,

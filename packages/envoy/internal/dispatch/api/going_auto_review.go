@@ -51,14 +51,6 @@ func reviewWaits(reason string) goingplan.RowReview {
 	return goingplan.RowReview{Outcome: goingplan.ReviewWaits, Reason: reason}
 }
 
-// autoReviewOptIn is the one place the gate learns whether a row's write may run in Auto-review:
-// "" when it may go on to the judgment, else the reason it waits for the person. Only the route the
-// row calls can let it on: the row goes to the judgment only where the catalogue's operation for
-// its call says it need not wait (goingapi.Operation.Waits), which is where the route's own
-// declaration says Auto-review may run it (goingapi.Declared.Auto) and the write is not the
-// person's own act. A route that says nothing waits, and so does a row that names no operation of
-// the catalogue, a row of any other tool, and every row of a server that mounts no catalogue. A
-// create that writes text waits whatever its route says.
 func (s *server) autoReviewOptIn(row goingplan.Row) string {
 	if !goingplan.IsCall(row.Tool) {
 		return reviewAlwaysWaits
@@ -100,10 +92,6 @@ type goingRowLookups struct {
 	openAsks    func(key string) ([]string, error)
 }
 
-// goingRowEvents is the events the write of row is modelled to store, as its route stores them.
-// An issue below a changed issue that takes its priority gets an issue.updated whose changed
-// fields are only the resolved priority and its source (queueInheritedPriorityEvents), a quiet
-// event that neither the issue's route nor its claimant nor a subscriber of its topic is sent.
 func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look goingRowLookups) ([]goingRowEvent, error) {
 	actor := model.Actor{Kind: "user", ID: login}
 	arguments := call.Body
@@ -205,14 +193,6 @@ func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
 	return look.parentOf(row.Issue)
 }
 
-// autoReviewHolds answers why a row Auto-review would pass must wait for the person, or "": an
-// agent session holds the claim of its issue, or an event its write is modelled to store
-// (goingRowEvents) would reach an agent session, by the outbox's destinations or by a session that
-// listens on one of its owner subjects. The reason is agent_session where the person login can
-// read an issue such an event is about, and always_waits, the reason of any row that waits
-// whatever the judgment says, where they can read none of them, so that it tells them nothing of
-// an issue they may not read. The model foresees the events a write stores most often;
-// autoReviewWritten checks the ones it did store before it commits.
 func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
 	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
 		return reviewAgentSession, err
@@ -298,13 +278,6 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	return "", nil
 }
 
-// autoReviewWritten answers, inside the write of a row Auto-review passed and before it commits,
-// why the row must wait for the person after all, or "": an agent session now holds the claim of
-// its issue (not asked of a claim row, whose own write sets the claim), or an event the write
-// stored, stored with an id in stored, would reach an agent session, by the outbox's destinations
-// or by a session that listens on one of its owner subjects. These are the events the outbox will
-// send, whatever goingRowEvents foresaw. As in autoReviewHolds, the reason is always_waits where
-// the person login can read the item of none of the events that would reach a session.
 func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row goingplan.Row, login string, stored []int64) (string, error) {
 	if row.Class != goingtools.Claim {
 		if held, err := autoReviewSessionClaims(ctx, tx, row.Issue); err != nil || held {
@@ -341,8 +314,6 @@ func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	return "", nil
 }
 
-// autoReviewSight is what the person login may read, as at a browser with no credential that
-// narrows it, for the reason a row of their run gives them.
 func autoReviewSight(ctx context.Context, q store.Queryer, login string) ([]byte, error) {
 	viewer, err := access.RecordedViewer(ctx, q, model.Actor{Kind: "user", ID: login})
 	if err != nil {
@@ -351,7 +322,6 @@ func autoReviewSight(ctx context.Context, q store.Queryer, login string) ([]byte
 	return access.VisibilityArgument(viewer), nil
 }
 
-// autoReviewSeenIssues is the keys among keys of the issues a person with sight may read.
 func autoReviewSeenIssues(ctx context.Context, q store.Queryer, sight []byte, keys []string) (map[string]bool, error) {
 	seen := make(map[string]bool, len(keys))
 	if len(keys) == 0 {
@@ -372,9 +342,6 @@ func autoReviewSeenIssues(ctx context.Context, q store.Queryer, sight []byte, ke
 	return seen, nil
 }
 
-// autoReviewSplitStored splits the ids of stored events into those whose item a person with sight
-// may read, with the events that name no item, and those whose item they may not read. An id that
-// names no stored event is in neither.
 func autoReviewSplitStored(ctx context.Context, q store.Queryer, sight []byte, ids []int64) (seen, hidden []int64, err error) {
 	if len(ids) == 0 {
 		return nil, nil, nil
@@ -418,10 +385,6 @@ func autoReviewSessionClaims(ctx context.Context, q store.Queryer, issue string)
 	return session, nil
 }
 
-// autoReviewHeard reports whether an agent session listens on one of subjects, the owner subjects of
-// a change's events: whether the listener holds a session's subscription to a topic that delivers a
-// message sent on one (envoy.Client.ListInterests), as the write's recipients name them. With no
-// listener, or one that does not answer, it reports true, so the row waits.
 func (s *server) autoReviewHeard(ctx context.Context, subjects []string) bool {
 	if len(subjects) == 0 {
 		return false
@@ -481,10 +444,6 @@ func goingShownValue(value json.RawMessage) string {
 	}
 }
 
-// autoReviewYes is how sure each yes-or-no judgment of a row must be before the row passes. It is
-// above the usual 0.7 because a wrong yes writes a change the person did not ask for, while a
-// wrong no only leaves the row waiting for their tick; on the live sets 0.7 passed a change asked
-// for only after a later event, and 0.8 passed none.
 const autoReviewYes = 0.8
 
 const autoReviewNo = 0.3
@@ -494,12 +453,6 @@ const goingAutoReviewReading = "The person's words are `request`. `earlier` hold
 	"and those words and `request` together are one request. The assistant's replies are left out: only the person's own " +
 	"words can ask for a change. `opened_on` is the item the person had open. The words may ask for several changes."
 
-// goingAutoReviewQuestions are the judgment's questions for each candidate row: a choice of whether
-// the row is one of the changes the words ask for (same item, action and value), and three
-// yes-or-no judgments, each one narrow: whether the words ask the assistant itself (not another
-// person, and not a report of what someone else wants), whether they want the change now (not
-// later or once something else happens), and whether they decide on it (not a question, a wish
-// or a refusal). goingAutoReviewVerdict reads the answers.
 func goingAutoReviewQuestions(plan goingplan.Plan, candidates []int) map[string]agentloop.Question {
 	questions := make(map[string]agentloop.Question, 4*len(candidates))
 	for _, index := range candidates {
@@ -535,10 +488,6 @@ func goingCriteria(criteria map[string]string) json.RawMessage {
 	return body
 }
 
-// goingAutoReviewVerdict reads the judgment's answers for one row: asked when the choice is yes and
-// every yes-or-no judgment is at least autoReviewYes; not asked when the choice is no or a judgment
-// is below autoReviewNo; unsure otherwise, also when an answer is missing, is of another type, or
-// holds a judgment outside 0 to 1.
 func goingAutoReviewVerdict(answers map[string]agentloop.Decision, index int) string {
 	id := fmt.Sprintf("row_%d", index)
 	choice, found := answers[id]
@@ -562,9 +511,6 @@ func goingAutoReviewVerdict(answers map[string]agentloop.Decision, index int) st
 	return reviewUnsure
 }
 
-// goingAutoReviewTurn is one earlier turn of the person in the conversation: their words alone. The
-// assistant's reply to it is left out, so that text the assistant wrote, which may carry what a
-// page or an issue said, never reads as the person asking for a change they then seem to confirm.
 type goingAutoReviewTurn struct {
 	Words string `json:"words"`
 }
@@ -647,8 +593,6 @@ func goingAutoReviewed(plan *goingplan.Plan) bool {
 	return false
 }
 
-// autoReview judges a new waiting plan of a run in Auto-review and approves the rows that pass,
-// under the run's lease. It returns the plan as it now stands, released to the run's person.
 func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, plan *goingplan.Plan) (*goingplan.Plan, error) {
 	if plan == nil || plan.Mode != goingrun.ModeAutoReview || plan.State != agentwire.StateWaiting || goingAutoReviewed(plan) {
 		return nil, nil
@@ -776,8 +720,6 @@ const (
 	goingRowApproved        = "approved"
 )
 
-// autoReviewWaitsAgain puts a row Auto-review passed back to waiting, with every row still
-// approved, where its claim or its delivery changed before its write, and parks the run.
 func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, reason string) *agentwire.Error {
 	tx, err := a.s.begin(ctx)
 	if err != nil {

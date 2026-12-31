@@ -118,9 +118,6 @@ func WouldDeliverStored(ctx context.Context, db store.Queryer, ids []int64) (boo
 	return reaches, owners, nil
 }
 
-// heardOwnerSubjects is the owner subjects item is sent on that a session subscribed to one of them
-// hears: none for a quiet event (events.Quiet), whose envelope says so and which a session's client
-// drops from a topic it subscribed to.
 func heardOwnerSubjects(item *batchEvent) []string {
 	if events.Quiet(item.event) {
 		return nil

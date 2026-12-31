@@ -33,10 +33,6 @@ type autoReviewJudge struct {
 	listener *autoReviewListener
 }
 
-// autoReviewListener is an Envoy listener whose sessions subscribe to every event of the issues
-// watch names, in both topic forms. It answers a read of who listens on a subject
-// (envoy.Client.ListInterests) with the session that watches the issue the subject names, a list
-// of sessions with none, and any other request with 404.
 type autoReviewListener struct {
 	mu       sync.Mutex
 	watched  map[string]string
@@ -476,8 +472,6 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 	}
 }
 
-// autoReviewOtherIssue is a new issue the person alice can read, or, with private, one in a project
-// of bob's that is private to him, which alice reads with a status other than 200.
 func autoReviewOtherIssue(t *testing.T, w commandWitness, private bool) string {
 	t.Helper()
 	var key string
