@@ -27,8 +27,8 @@ func requireServedVersion(t *testing.T, service *Service, id, what, holds string
 	}
 }
 
-// A write proves the version it stores to its own process, so a text read serves it with no build
-// of the room's read, which each edit drops.
+// A version names the schema its text was made under, so a text read serves it with no build of the
+// room's read, which each edit drops.
 func TestATextReadAfterAWriteOfThisProcessBuildsNoDocumentRead(t *testing.T) {
 	t.Parallel()
 	replace := func(find, with string) []model.EditOp {
@@ -58,8 +58,7 @@ func TestATextReadAfterAWriteOfThisProcessBuildsNoDocumentRead(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				ledger := ledgerFrom(ctx)
-				_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+				_, err = ledgerFrom(ctx).QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 				return err
 			})
 		}},
@@ -79,26 +78,68 @@ func TestATextReadAfterAWriteOfThisProcessBuildsNoDocumentRead(t *testing.T) {
 	}
 }
 
-// A process that did not store a version compares it with its room's rendering once.
-func TestATextReadComparesAVersionOfAnotherProcessOnce(t *testing.T) {
+// A process that did not store a version trusts the schema the version names. A version that an
+// earlier release stored names none, so it is compared with the room's rendering after each edit.
+func TestATextReadComparesOnlyAnotherProcesssVersionThatNamesNoSchema(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	id := createDocument(t, database, "# First")
-	writer := newTestServiceOn(t, database)
-	writer.settle = heldRoomIdleTimeout
-	seedSettledDocument(t, writer, id, "The quick fox.\n")
-	reader := newTestServiceOn(t, database)
-	reader.settle = heldRoomIdleTimeout
-	holdRoomsResident(t, reader)
-	newRoomPeer(t, reader, id, 1, reuseAlice, nil)
-	requireServedVersion(t, reader, id, "the first read", "quick", 1)
-	live := reader.srv.GetDoc(id)
-	reader.renderingOf(live).moveGeneration()
-	requireServedVersion(t, reader, id, "a read after the room dropped its own", "quick", 0)
+	for _, row := range []struct {
+		name   string
+		store  string
+		builds int64
+	}{
+		{name: "a version of this release"},
+		{name: "a version of the release before", builds: 1, store: `
+			update artifact_version_forms form set schema_digest = '' from artifact_versions version
+			where form.version_id = version.id and version.artifact_id = $1`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			id := createDocument(t, database, "# First")
+			writer := newTestServiceOn(t, database)
+			writer.settle = heldRoomIdleTimeout
+			seedSettledDocument(t, writer, id, "The quick fox.\n")
+			if row.store != "" {
+				if tag, err := database.Pool.Exec(t.Context(), row.store, id); err != nil || tag.RowsAffected() == 0 {
+					t.Fatalf("store the version as the release before does: %v, %v", tag, err)
+				}
+			}
+			reader := newTestServiceOn(t, database)
+			reader.settle = heldRoomIdleTimeout
+			holdRoomsResident(t, reader)
+			newRoomPeer(t, reader, id, 1, reuseAlice, nil)
+			requireServedVersion(t, reader, id, "the first read", "quick", row.builds)
+			requireServedVersion(t, reader, id, "a second read", "quick", 0)
+			reader.renderingOf(reader.srv.GetDoc(id)).moveGeneration()
+			requireServedVersion(t, reader, id, "a read after the room dropped its own", "quick", row.builds)
+		})
+	}
 }
 
-// An install ends the proof of a stored version: the version of the schema before it, which spells
-// the room's callouts otherwise, is compared and not served.
+// A version leaves out what an old ask in the room holds of its answer, so its text is not the
+// room's, and a text read answers from the room.
+func TestATextReadAfterANamedVersionKeepsTheAnswerAnOldAskHolds(t *testing.T) {
+	t.Parallel()
+	service, id := newTestService(t)
+	service.settle = heldRoomIdleTimeout
+	held := seedAnsweredAskBlock(t, service, id)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.NamedVersion(ctx, id, "The answer is in", reuseAlice)
+		return err
+	}); err != nil {
+		t.Fatalf("name a version: %v", err)
+	}
+	waitForLandedAppends(t, service, id)
+	if stored := latestVersionMarkdown(t, service, id); strings.Contains(stored, "selected=") {
+		t.Fatalf("the version holds %q, want it without the answer's selection, so that its text is not the room's", stored)
+	}
+	if text, _, err := service.TextWithToken(t.Context(), id); err != nil || text != held {
+		t.Errorf("after the named version the text read answered %q (%v), want the room's %q", text, err, held)
+	}
+}
+
+// After an install a stored version names another schema than the served one: the version of the
+// schema before it, which spells the room's callouts otherwise, is compared and not served.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestATextReadAfterAnInstallServesNoVersionOfTheSchemaBeforeIt(t *testing.T) {

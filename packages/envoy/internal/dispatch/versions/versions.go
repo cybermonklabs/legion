@@ -222,17 +222,18 @@ func SchemaVersionOf(alias string) string {
 	return "(select version_form.schema_version " + formRowOf(alias) + ")"
 }
 
+// SchemaDigestOf reads the digest of the block schema under which a stored version's text was made.
+// It is empty for a version that a release before the column stored, which belongs to the immutable
+// deployment baseline.
+func SchemaDigestOf(alias string) string {
+	return "coalesce((select version_form.schema_digest " + formRowOf(alias) + "), '')"
+}
+
 func (f Form) TextOf(alias string) string {
 	if f.head() {
 		return TextOf(alias)
 	}
 	return colPrefix(alias) + "markdown"
-}
-
-// SchemaDigestOf reads the effective schema that produced a stored version's spelling.
-// An empty legacy stamp belongs to the immutable deployment baseline.
-func SchemaDigestOf(alias string) string {
-	return "coalesce((select version_form.schema_digest " + formRowOf(alias) + "), '')"
 }
 
 func (f Form) SizeOf(alias string) string {
@@ -504,20 +505,22 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	return out, nil
 }
 
-func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {
+// Newest reads a document's newest version, the block schema that its text was made under, as
+// SchemaDigestOf reads it, and the head of the document's updates that it stores.
+func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, schemaDigest string, docUpdateVersion int64, err error) {
 	var size *int
 	metadata, stored, err = scanVersion(q.QueryRow(ctx, `
-		select `+versionColumns+`, `+SizeOf("v")+`, v.doc_update_version
+		select `+versionColumns+`, `+SizeOf("v")+`, `+SchemaDigestOf("v")+`, v.doc_update_version
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid
 		 order by v.number desc
 		 limit 1
-	`, artifactID), &size, &docUpdateVersion)
+	`, artifactID), &size, &schemaDigest, &docUpdateVersion)
 	if err != nil {
-		return Metadata{}, Stored{}, 0, err
+		return Metadata{}, Stored{}, "", 0, err
 	}
 	metadata.Size = size
-	return metadata, stored, docUpdateVersion, nil
+	return metadata, stored, schemaDigest, docUpdateVersion, nil
 }
 
 func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
@@ -563,13 +566,14 @@ func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil})
+	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil, p.SchemaDigest})
 	if p.TaskRunStarts != nil {
-		args[len(args)-1] = p.TaskRunStarts
+		args[len(args)-2] = p.TaskRunStarts
 	}
 	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
 	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
 	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+3)
+	schemaDigest := "$" + strconv.Itoa(len(p.Args)+4)
 
 	var statement strings.Builder
 	if p.With != "" {
@@ -593,8 +597,6 @@ func Insert(p InsertParams) (string, []any, error) {
 		statement.WriteString(" from ")
 		statement.WriteString(p.From)
 	}
-	schemaDigest := "$" + strconv.Itoa(len(args)+1)
-	args = append(args, p.SchemaDigest)
 	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
 		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion
 	if p.Returning == "" {

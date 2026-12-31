@@ -2471,14 +2471,15 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if err != nil {
 		return renderedTree{}, err
 	}
-	if tree, err = storableVersionTree(ctx, tx, artifactID, tree); err != nil {
-		return renderedTree{}, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	storable, err := storableVersionTree(ctx, tx, artifactID, tree)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil
+	markdown, offsets, err := documentMarkdownWithOffsets(storable)
+	if err != nil {
+		return renderedTree{}, err
+	}
+	return renderedTree{tree: storable, markdown: markdown, offsets: offsets, otherTree: storable != tree}, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -2555,7 +2556,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 			if err != nil {
 				return renderedTree{}, authorCapture{}, err
 			}
-			rendered = renderedTree{tree: tree, markdown: markdown, offsets: offsets}
+			rendered = renderedTree{tree: tree, markdown: markdown, offsets: offsets, otherTree: true}
 		}
 	} else if rendered, err = render(); err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2602,12 +2603,12 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	schemaDigest     string
 	taskRunStarts    map[string]int
-	proved           *provedVersion
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+	return holdsRenderingUnder(pmdoc.ServedSchema(), v.markdown, v.rendererVersion, v.schemaVersion, v.schemaDigest, rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {
@@ -2636,7 +2637,11 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 			return pending, nil
 		}
 	}
-	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
+	return newestVersionRow(ctx, tx, artifactID)
+}
+
+func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {
+	metadata, stored, schemaDigest, docUpdateVersion, err := versions.Newest(ctx, q, artifactID)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
@@ -2653,6 +2658,7 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 		docUpdateVersion: docUpdateVersion,
 		rendererVersion:  stored.RendererVersion,
 		schemaVersion:    stored.SchemaVersion,
+		schemaDigest:     schemaDigest,
 	}, nil
 }
 
@@ -2678,6 +2684,39 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 	return changed, nil
 }
 
+// ChangedSinceVersion reports whether a document that reads as markdown has content that its latest
+// version does not hold, by the rule on which a settlement writes a version. Read the text first: an
+// edit that only the document's open room holds counts too.
+func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error) {
+	changed, err := s.editedSinceVersion(ctx, artifactID)
+	if err != nil || !changed {
+		return false, err
+	}
+	latest, err := newestVersionRow(ctx, s.store.Pool, artifactID)
+	if err != nil {
+		return false, err
+	}
+	return !latest.holds(markdown), nil
+}
+
+func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {
+	if live := s.srv.GetDoc(artifactID); live != nil && len(s.unstoredSnapshot(artifactID, live)) > 0 {
+		return true, nil
+	}
+	var changed bool
+	if err := s.store.Pool.QueryRow(ctx, `
+		select exists(
+			select 1 from doc_updates
+			where artifact_id = $1 and content_changed and version > (
+				select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			)
+		)
+	`, artifactID).Scan(&changed); err != nil {
+		return false, fmt.Errorf("check content updates since the latest version: %w", err)
+	}
+	return changed, nil
+}
+
 type versionWriteResult struct {
 	version model.Version
 	changes model.ReferenceChanges
@@ -2698,6 +2737,7 @@ type renderedTree struct {
 	head     *int64
 	again    func() (renderedTree, error)
 
+	otherTree    bool
 	droppedLinks int
 }
 
@@ -2772,7 +2812,9 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 }
 
 func (s *Service) stampedVersion(artifactID string, rendered renderedTree, schema pmdoc.Schema) stagedVersion {
-	return stagedVersion{rendered: rendered, stamp: renderStampOf(s.logger, artifactID, rendered.tree, schema), since: pmdoc.DocumentSince(rendered.tree)}
+	stamp := renderStampOf(s.logger, artifactID, rendered.tree, schema)
+	stamp.otherTree = rendered.otherTree
+	return stagedVersion{rendered: rendered, stamp: stamp, since: pmdoc.DocumentSince(rendered.tree)}
 }
 
 func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (versionTaskRuns, error) {
@@ -2831,14 +2873,10 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, err
 	}
 	if ledger != nil {
-		queued := latestVersionRow{
+		ledger.queuedVersion(artifactID, latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
-			schemaVersion: schemaVersion, taskRunStarts: runs.starts,
-		}
-		if stamp.Token != nil {
-			queued.proved = provedVersionOf(number, stamp.schema, markdown, *stamp.Token)
-		}
-		ledger.queuedVersion(artifactID, queued)
+			schemaVersion: schemaVersion, schemaDigest: stamp.schema, taskRunStarts: runs.starts,
+		})
 	}
 	return version, nil
 }
@@ -2857,10 +2895,10 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		With:          RenderStampHead,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
 		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
-		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
+		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, stamp.otherTree},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
-		SchemaDigest:  stamp.SchemaDigest,
+		SchemaDigest:  stamp.schema,
 		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {
