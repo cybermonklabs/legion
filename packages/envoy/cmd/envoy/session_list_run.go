@@ -18,7 +18,7 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return opsFailure(err)
 		}
-		return emitValue(cmd, clikit.List, list, sessionLines(list.Items)+fmt.Sprintf("%d sessions; the first page counted %d.\n", len(list.Items), list.Total))
+		return emitValue(cmd, clikit.List, list, sessionLines(list.Items)+fmt.Sprintf("%d sessions\n", len(list.Items)))
 	}
 	limit, _ := cmd.Flags().GetInt("limit")
 	page, err := ops.ListSessions(cmd.Context(), filter, limit)

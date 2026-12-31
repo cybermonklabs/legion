@@ -914,8 +914,6 @@ func Problem(err error) problem.Problem {
 		switch {
 		case listener.Applied == listenerclient.AppliedUnknown:
 			p.Hint = "The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."
-		case listener.Code == "ALL_NEEDS_ONE_PAGE":
-			p.Hint = "This listener answers one page only. Narrow the selectors (machine, dir, title) until one page of 1000 holds every session, or read one page with a limit."
 		case len(listener.Expected) > 0:
 			p.Hint = "The listener expects: " + strings.Join(listener.Expected, ", ") + "."
 		}

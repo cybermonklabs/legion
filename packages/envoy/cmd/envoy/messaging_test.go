@@ -314,7 +314,7 @@ func TestCommandGoHarnessWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "go-harness", tc.answers...)
 			scriptMessages(r)
-			r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}, {SessionID: sessionC}})
+			r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB, sessionC))
 			if tc.noBroker {
 				for _, name := range envoyopstest.BrokerVariables {
 					delete(r.Env, name)
@@ -474,7 +474,7 @@ func TestCommandPublishKeep(t *testing.T) {
 func TestCommandBroadcastPreviewThenSend(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	scriptMessages(r)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}}, []listenerwire.SessionInfo{{SessionID: sessionC}})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB, sessionC))
 	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
 	preview := rigEnvoy(t, r, "omp", "", "session", "broadcast", "--dry-run", "--json")
 	var snapshot struct {
@@ -488,7 +488,7 @@ func TestCommandBroadcastPreviewThenSend(t *testing.T) {
 		t.Fatalf("the preview sent %d messages", len(got))
 	}
 	joined := "1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c"
-	r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionC}}, []listenerwire.SessionInfo{{SessionID: joined}})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionC, joined))
 	c := rigEnvoy(t, r, "omp", "hello", "session", "broadcast", "--message-file", "-", "--invocation-id", invocation, "--json")
 	if c.exit != 0 {
 		t.Fatalf("broadcast: exit %d, %q", c.exit, c.stderr)
@@ -515,75 +515,68 @@ func TestCommandBroadcastPreviewThenSend(t *testing.T) {
 		}
 	}
 	for _, request := range r.Requests("/v1/sessions") {
-		if request.Query.Get("exclude_ids") != sessionA || request.Query.Get("machine") != envoyopstest.Machine {
-			t.Errorf("list query %v; want the caller excluded and this machine", request.Query)
+		if request.Query.Get("exclude_ids") != sessionA || request.Query.Get("machine") != envoyopstest.Machine || request.Query.Has("limit") || request.Query.Has("page_token") {
+			t.Errorf("list query %v; want the caller excluded, this machine, and no limit or page token", request.Query)
 		}
 	}
 }
 
-func pageAnswer(total int, next string, items ...string) listenerclienttest.Answer {
-	header := http.Header{listenerwire.SessionsTotalHeader: {itoa(total)}}
-	if next != "" {
-		header.Set("Link", "<"+next+`>; rel="next"`)
-	}
+func wholeList(items ...string) listenerclienttest.Answer {
 	rows := make([]listenerwire.SessionInfo, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, listenerwire.SessionInfo{SessionID: item})
 	}
 	body, _ := json.Marshal(rows)
-	return listenerclienttest.Answer{Header: header, Body: string(body)}
-}
-
-func itoa(n int) string {
-	data, _ := json.Marshal(n)
-	return string(data)
+	return listenerclienttest.Answer{Body: string(body)}
 }
 
 func TestCommandAllSessions(t *testing.T) {
-	refilling := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"1"}}, Body: `{"error":"the session copy is refilling","code":"refilling"}`}
-	next := "/v1/sessions?limit=1000&page_token=p2"
 	for _, tc := range []struct {
 		name    string
 		args    []string
-		answers []listenerclienttest.Answer
-		exit    int
-		code    string
-		items   int
-		reads   int
+		limited bool
 	}{
-		{"sessions come and go", []string{"session", "list", "--all", "--json"}, []listenerclienttest.Answer{pageAnswer(3, next, sessionA, sessionB), pageAnswer(2, "")}, 0, "", 2, 2},
-		{"a followed page refills twice", []string{"session", "list", "--all", "--json"}, []listenerclienttest.Answer{pageAnswer(2, next, sessionA), refilling, refilling, pageAnswer(2, "", sessionB)}, 0, "", 2, 4},
-		{"one page only", []string{"session", "list", "--all", "--json"}, []listenerclienttest.Answer{pageAnswer(5, "", sessionA, sessionB)}, 1, "ALL_NEEDS_ONE_PAGE", 0, 1},
-		{"broadcast while sessions come and go", []string{"session", "broadcast", "--message-file", "-", "--json"}, []listenerclienttest.Answer{pageAnswer(3, next, sessionB), pageAnswer(1, "", sessionC)}, 0, "", 2, 2},
+		{"session list --all", []string{"session", "list", "--all", "--json"}, false},
+		{"session broadcast", []string{"session", "broadcast", "--message-file", "-", "--json"}, false},
+		{"session broadcast --dry-run", []string{"session", "broadcast", "--dry-run", "--json"}, false},
+		{"session list keeps its page", []string{"session", "list", "--json"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			scriptMessages(r)
-			r.Listener.Script(http.MethodGet, "/v1/sessions", tc.answers...)
+			answer := wholeList(sessionB, sessionC)
+			if tc.limited {
+				answer.Header = http.Header{listenerwire.SessionsTotalHeader: {"5"}}
+			}
+			r.Listener.Script(http.MethodGet, "/v1/sessions", answer)
 			c := rigEnvoy(t, r, "omp", "hello", tc.args...)
-			if got := len(r.Requests("/v1/sessions")); got != tc.reads {
-				t.Errorf("%d session reads; want %d", got, tc.reads)
-			}
-			if tc.exit != 0 {
-				problem := expectFailure(t, c, tc.exit, tc.code)
-				if hint, _ := problem["hint"].(string); !strings.Contains(hint, "Narrow the selectors") {
-					t.Errorf("problem %v does not say to narrow the selectors", problem)
-				}
-				return
-			}
 			if c.exit != 0 {
 				t.Fatalf("exit %d, %q", c.exit, c.stderr)
 			}
+			reads := r.Requests("/v1/sessions")
+			if len(reads) != 1 {
+				t.Fatalf("%d session reads; want one", len(reads))
+			}
+			if query := reads[0].Query; query.Has("limit") != tc.limited || query.Has("page_token") {
+				t.Errorf("list query %v; want a limit only on the bounded page, and no page token", query)
+			}
+			if tc.limited {
+				var page []json.RawMessage
+				if err := json.Unmarshal([]byte(c.stdout), &page); err != nil || len(page) != 2 {
+					t.Errorf("output %q: %v; want the page as a bare array of two", c.stdout, err)
+				}
+				return
+			}
 			var out struct {
 				Items []json.RawMessage `json:"items"`
-				Total int               `json:"total"`
+				Total *int              `json:"total"`
 				Sent  []json.RawMessage `json:"sent"`
 			}
 			if err := json.Unmarshal([]byte(c.stdout), &out); err != nil {
 				t.Fatalf("output %q: %v", c.stdout, err)
 			}
-			if got := len(out.Items) + len(out.Sent); got != tc.items || out.Total == got && tc.name != "a followed page refills twice" {
-				t.Errorf("output %s; want %d sessions and a total that differs from them", c.stdout, tc.items)
+			if got := len(out.Items) + len(out.Sent); got != 2 || out.Total == nil || *out.Total != got {
+				t.Errorf("output %s; want two sessions and a total equal to them", c.stdout)
 			}
 		})
 	}
