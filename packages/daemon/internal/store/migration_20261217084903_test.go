@@ -112,7 +112,6 @@ func checkWaysBackLeaveTheReleaseBefore(t *testing.T, rolledBack *Store, head []
 		return !keptAfterSliceRollback(line) && !severalMergesRollbackResidue(line) && line != recovery
 	})
 	stays := shapeTables(base)
-	maps.Copy(stays, shapeTables(kept))
 	made := map[string]bool{}
 	for _, migration := range all {
 		if migration.Version <= below {
