@@ -159,10 +159,10 @@ function ReadersTree({
   const acts = useNodeActs({
     forget,
     issueKey,
-    login: reader,
     onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
     onUndone: setCameBack,
     treeNow,
+    login: reader,
   });
   created.current = (key, stored) =>
     acts.remember({
