@@ -105,7 +105,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
-import { everyRow } from "./whole-list";
+import { everyRow as wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -2546,7 +2546,7 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return everyRow(
+    return wholeList(
       (page) => this.read("/api/v2/machine-logins", {}, page),
       (login) => login.credential_id
     );
@@ -2557,7 +2557,7 @@ export class DispatchApiClient {
   }
 
   getSignIns() {
-    return everyRow(
+    return wholeList(
       (page) => this.read("/api/v2/me/signins", {}, page),
       (signIn) => signIn.signin_id
     );
