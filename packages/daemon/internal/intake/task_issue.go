@@ -1110,7 +1110,7 @@ func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, me
 		return false, nil
 	}
 	names := func(issue string, event, revision int64) bool {
-		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
+		return (issue == hint.Issue || event == hint.Event) && revision == hint.Revision
 	}
 	switch cause := soleIssueNotificationError(err).(type) {
 	case *DispatchEventNotStoredError:
