@@ -435,7 +435,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		if waited {
 			pause, waitedPause = waitedPause, nextPause(waitedPause)
 		}
-		lost := what + " gave up waiting for a lock"
+		lost, reachedBound := what+" gave up waiting for a lock", false
 		switch {
 		case lostDeadlock(err):
 			lost = what + " lost a deadlock"
@@ -443,10 +443,12 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " was refused a lock"
 		case lostSerialization(err):
 			lost = what + " could not serialize"
+		default:
+			reachedBound = true
 		}
 		attempted := func(more ...any) []any {
 			fields := []any{key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget}
-			if !lostDeadlock(err) {
+			if reachedBound {
 				fields = append(fields, "lock_timeout", bound)
 			}
 			return append(append(fields, more...), "reason", err.Error())
