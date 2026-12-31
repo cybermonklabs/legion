@@ -649,6 +649,9 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 			if waited8, _ := readPair(8); askedAgain != 0 || !waited8.Equal(oldRead) {
 				t.Fatalf("the refresh right after the omitted alias asked for #8 %d times and stamped %v; want no read for 30 s and the old read %v", askedAgain, waited8, oldRead)
 			}
+			if lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh")); len(lines) != 1 {
+				t.Fatalf("the refresh right after the omitted alias asked GitHub for nothing, so it must log no summary: %s", logs.String())
+			}
 			backdateMergeableAttempt(t, r, 8, 30*time.Second)
 			if err := r.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
@@ -660,8 +663,8 @@ func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
 				t.Fatalf("the refresh 30 s later did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
 			}
 			lines = logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
-			if len(lines) != 3 || lines[2]["missing_pull_aliases"] != float64(0) {
-				t.Fatalf("the last summary must have no missing aliases: %s", logs.String())
+			if len(lines) != 2 || lines[1]["missing_pull_aliases"] != float64(0) {
+				t.Fatalf("the refresh 30 s later must log a summary with no missing aliases: %s", logs.String())
 			}
 		})
 	}
