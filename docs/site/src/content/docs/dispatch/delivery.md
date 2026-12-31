@@ -60,11 +60,11 @@ While a project is private, and for a limited member at any time, a view leaves 
 may not see: a pull request that an issue of such a project holds or links, or that names one in its
 title or branch, with what is counted from it, and an unowned P0 of such a project. Three bare
 numbers count every pull request all the same: `unfetchable_count`, and `deploys_with_prs` and
-`with_prs_per_day` of `measures`. `pipeline` leaves out the check runs of such a pull request, and a run that
-no stored pull request explains. A priority that comes from such an issue stays without the issue's
-key. A session that the reader may not see is shown by its id, also where it made or changed a session
-group, and a session group that holds one is left out; its other sessions stand under their own
-titles. The last error of the reconcile, which can name any issue, is given as
+`with_prs_per_day` of `measures`. `pipeline` leaves out the check runs of such a pull request, and a
+run that no stored pull request explains. A priority that comes from such an issue stays without the
+issue's key. A session that the reader may not see is shown by its id, also where it made or changed
+a session group, and a session group that holds one is left out; its other sessions stand under
+their own titles. The last error of the reconcile, which can name any issue, is given as
 `The last delivery reconcile failed.` to a reader who does not see every project. When a reader's
 access changes, the next answer of an open view follows it.
 
