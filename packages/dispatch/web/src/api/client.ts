@@ -59,6 +59,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
@@ -550,7 +551,9 @@ export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
 
 type WriteVerb = Lowercase<WriteMethod>;
 
-export function writeRequest<M extends WriteVerb, P extends PathsOf<M>>(
+type WriteRoute<M extends WriteVerb> = PathsOf<M> & ("delete" extends M ? DeleteRoute : unknown);
+
+export function writeRequest<M extends WriteVerb, P extends WriteRoute<M>>(
   verb: M,
   pattern: P,
   params: PathParams<Op<P, M>>,
@@ -665,30 +668,28 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/issues/{key}/subscribers/{session_id}", {
-      key,
-      session_id: sessionId,
-    }),
-  };
+  return writeRequest("delete", "/api/v2/issues/{key}/subscribers/{session_id}", {
+    key,
+    session_id: sessionId,
+  });
 }
 
 export function unsubscribeArtifactRequest(id: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/artifacts/{id}/subscribers/{session_id}", {
-      id,
-      session_id: sessionId,
-    }),
-  };
+  return writeRequest("delete", "/api/v2/artifacts/{id}/subscribers/{session_id}", {
+    id,
+    session_id: sessionId,
+  });
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v1/asks/{id}/followers/{session_id}", { id, session_id: sessionId }),
-  };
+  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+    id,
+    session_id: sessionId,
+  }) as WriteRequest<void>;
+}
+
+export function deleteCommentRequest(id: string) {
+  return writeRequest("delete", "/api/v2/comments/{id}", { id }, {});
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
@@ -1418,7 +1419,7 @@ export class DispatchApiClient {
     return this.send<Answer<Op<P, "patch">>>(writeRequest("patch", pattern, params, body), bounds);
   }
 
-  private async remove<P extends PathsOf<"delete">>(
+  private async remove<P extends DeleteRoute>(
     pattern: P,
     params: PathParams<Op<P, "delete">>,
     bounds: WriteBounds

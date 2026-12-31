@@ -22,6 +22,7 @@ import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
@@ -39,6 +40,8 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -763,6 +766,36 @@ test.each([
     }
   }
 );
+
+test("a Remove whose answer was lost and whose repeat finds no project says so, and the person stays listed", async () => {
+  const keys: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", ({ request }) => {
+      keys.push(request.headers.get("Idempotency-Key"));
+      if (keys.length === 1) return Response.error();
+      return Response.json(
+        { code: "PROJECT_NOT_FOUND", error: "no project CORE" },
+        { status: 404 }
+      );
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5_000 });
+    await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
+    expect(screen.queryAllByRole("alert").map(({ textContent }) => textContent)).toEqual([
+      "Remove guest@example.com from CORE access: no project CORE",
+    ]);
+    expect(onTheList()).toEqual(["guest@example.com"]);
+    expect(keys).toEqual([expect.any(String), keys[0] ?? null]);
+  } finally {
+    page.restore();
+  }
+});
 
 test("an access change that nobody confirmed says so, and what making it again does", async () => {
   answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));

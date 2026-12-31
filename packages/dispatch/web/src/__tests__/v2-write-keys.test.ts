@@ -1,17 +1,22 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
 
 import {
+  ApiError,
+  askFollowerRequest,
   commentBodyRequest,
   createApiClient,
   type DispatchApiClient,
+  deleteCommentRequest,
   projectAccessPersonRequest,
   projectAccessRequest,
   type WriteBounds,
 } from "../api/client";
-import { unsubscribeWrite } from "../features/issue/unsubscribe-write";
+import { type DeleteRoute, NOT_FOUND_ON_REPEAT } from "../api/delete-routes";
+import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { settle } from "./fake-clock";
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
 const V2_PATHS = join(import.meta.dir, "../../../../contracts/schemas/dispatch-openapi-v2/paths");
@@ -134,9 +139,10 @@ function changesIn(file: string): readonly string[] {
     const paths = textsOf(request.path) ?? [UNREAD];
     for (const method of methods.filter((each) => !["GET", "PATCH", "POST"].includes(each))) {
       for (const path of paths) {
-        if (path !== UNREAD && !path.startsWith("/api/v2")) continue;
+        const checked = [UNREAD, "DELETE"].includes(method) || path.startsWith("/api/v2");
+        if (path !== UNREAD && !checked) continue;
         const at = path === UNREAD || method === UNREAD ? ` in ${file}` : "";
-        found.push(`${method} ${path.replaceAll(/\{[^}]*\}/gu, "{}")}${at}`);
+        found.push(`${method} ${unnamed(path)}${at}`);
       }
     }
   };
@@ -144,45 +150,35 @@ function changesIn(file: string): readonly string[] {
   return found;
 }
 
-const keptByAnEarlierPage = {
-  carried: "DELETE",
-  detail: null,
-  key: "press-1",
-  keyed: false,
-  kind: "write",
-  label: "Planner unsubscribed from CORE-1",
-  login: "alice",
-  made: "saved",
-  presentation: "indicator",
-  pressedAt: 1_700_000_000_000,
-  request: { method: "DELETE", path: "/api/v1/issues/CORE-1/subscribers/planner" },
-  sent: true,
-  state: { status: "sending" },
-  target: null,
-} as const;
+type Send = (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>;
 
-const CHANGES: Readonly<
-  Record<string, (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>>
-> = {
-  "DELETE /api/v2/artifacts/{}/subscribers/{}": (api, bounds) =>
+const DELETES: Readonly<Record<DeleteRoute, Send>> = {
+  "/api/v1/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
+  "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
+    api.send(askFollowerRequest("ask-1", "planner"), bounds),
+  "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
+  "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
+  "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
-  "DELETE /api/v2/comments/{}": (api, bounds) =>
-    api.send({ body: {}, method: "DELETE", path: "/api/v2/comments/comment-1" }, bounds),
-  "DELETE /api/v2/issues/{}/subscribers/{}": (api, bounds) =>
+  "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
+  "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeIssueSession("CORE-1", "planner", bounds),
-  "DELETE /api/v2/me/agent-tokens/{}": (api, bounds) => api.revokeAgentToken("token-1", bounds),
-  "DELETE /api/v2/me/github-account": (api, bounds) => api.disconnectGitHubAccount(bounds),
-  "DELETE /api/v2/me/push-subscriptions/{}": (api, bounds) =>
+  "/api/v2/me/agent-tokens/{id}": (api, bounds) => api.revokeAgentToken("token-1", bounds),
+  "/api/v2/me/github-account": (api, bounds) => api.disconnectGitHubAccount(bounds),
+  "/api/v2/me/push-subscriptions/{id}": (api, bounds) =>
     api.deletePushSubscription("push-1", bounds),
-  "DELETE /api/v2/projects/{}/access/persons/{}": (api, bounds) =>
+  "/api/v2/projects/{key}/access/persons/{email}": (api, bounds) =>
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", false), bounds),
-  "DELETE /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
+  "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": (api, bounds) =>
     api.deleteArchitectureSource("CORE", "acme/infra", bounds),
-  "DELETE /api/v2{}": (api, bounds) => {
-    const request = unsubscribeWrite.kind.adopts?.(keptByAnEarlierPage)?.request;
-    if (request == null) throw new Error("the earlier unsubscribe was not adopted");
-    return api.send(request, bounds);
-  },
+};
+
+const unnamed = (route: string): string => route.replaceAll(/\{[^}]*\}/gu, "{}");
+
+const CHANGES: Readonly<Record<string, Send>> = {
+  ...Object.fromEntries(
+    Object.entries(DELETES).map(([route, send]) => [`DELETE ${unnamed(route)}`, send])
+  ),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
@@ -214,10 +210,11 @@ const PASSED_ON = [
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-store.ts",
+  "? ? in features/writes/write-store.ts",
 ];
 
 // SLOW(>=2s): it parses each source file of the web app that can write.
-test("the calls above are every PUT and DELETE to /api/v2 in the web app's source, beside the places that pass on a request built elsewhere", () => {
+test("the calls above are every DELETE, and every PUT to /api/v2, in the web app's source, beside the places that pass on a request built elsewhere", () => {
   const files = readdirSync(WEB_SRC_ROOT, { recursive: true, encoding: "utf8" }).filter(
     (file) =>
       /\.tsx?$/u.test(file) &&
@@ -232,7 +229,8 @@ test("the calls above are every PUT and DELETE to /api/v2 in the web app's sourc
 
 test("each PUT and DELETE to /api/v2 carries its press's key exactly where the server reads one", async () => {
   const withoutKey: string[] = [];
-  for (const [change, send] of Object.entries(CHANGES)) {
+  const toV2 = Object.entries(CHANGES).filter(([change]) => change.includes(" /api/v2/"));
+  for (const [change, send] of toV2) {
     const sent: { key: string | null; method: string; path: string }[] = [];
     const api = createApiClient(async (input, init) => {
       const key = new Headers(init?.headers).get("Idempotency-Key");
@@ -254,4 +252,33 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     if (!reads) withoutKey.push(change);
   }
   expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
+});
+
+test("each DELETE whose answer was lost and whose repeat is answered 404 ends as its route's row says", async () => {
+  jest.useFakeTimers();
+  try {
+    const ended: Record<string, string> = {};
+    for (const [route, send] of Object.entries(DELETES)) {
+      let sends = 0;
+      const api = createApiClient(() => {
+        sends += 1;
+        return sends === 1
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : Promise.resolve(Response.json({ code: "NOT_FOUND", error: "gone" }, { status: 404 }));
+      });
+      const ending = writeUnderKey((bounds) => send(api, bounds), `press of ${route}`, {
+        carried: null,
+      }).then(
+        (answer) => (answer === null ? "done" : "answered"),
+        (error: unknown) => (error instanceof ApiError && error.status === 404 ? "failed" : error)
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      ended[route] = String(await ending);
+      expect(sends, route).toBe(2);
+    }
+    expect(ended).toEqual(NOT_FOUND_ON_REPEAT);
+  } finally {
+    jest.useRealTimers();
+  }
 });
