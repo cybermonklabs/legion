@@ -1154,4 +1154,21 @@ BROWSER_SPLIT_SPECS = {
             2185,
         ],
     },
+    "e2e/wr-version-moved.e2e.ts": {
+        "seconds": 20000,
+        "shards": [
+            2214,
+            2215,
+            2216,
+            2217,
+            2218,
+            2219,
+            2220,
+            2221,
+            2222,
+            2223,
+        ],
+        "size": "enormous",
+        "workers": 1,
+    },
 }
