@@ -146,6 +146,25 @@ func (r *replacementRig) active() (pod *mpPod, said string) {
 	return r.pods[0], "no pod says that it is active"
 }
 
+func (r *replacementRig) cutAt(t *testing.T, began time.Time, sessions []string) mpCut {
+	t.Helper()
+	cut := mpCut{began: began, positions: map[string]mpCutPosition{}}
+	for _, sessionID := range sessions {
+		name, _ := bus.SessionConsumerName(sessionID)
+		info, err := r.publisher.client.JS().ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			cut.positions[sessionID] = mpCutPosition{err: err}
+			t.Logf("replacement cut %+.2f s: %s's consumer was not read: %v", time.Since(began).Seconds(), sessionID, err)
+			continue
+		}
+		cut.positions[sessionID] = mpCutPosition{floor: info.AckFloor.Stream, delivered: info.Delivered.Stream, open: info.NumAckPending}
+		t.Logf("replacement cut %+.2f s: %s's consumer has its ack floor at stream sequence %d, delivered through %d, %d open",
+			time.Since(began).Seconds(), sessionID, info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending)
+	}
+	cut.restored = time.Now()
+	return cut
+}
+
 func (r *replacementRig) claim(sessionID, role string, until time.Time) replacementRigRole {
 	got := replacementRigRole{last: "no claim was sent"}
 	var tried time.Time
@@ -265,6 +284,7 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 			if !testwait.Holds(45*time.Second, 20*time.Millisecond, func() bool { return r.allLogged(refusedRedial) }) {
 				t.Fatalf("the server refused the main connection's login of pod-a %t, pod-b %t, want both", r.mainLogged(a, refusedRedial), r.mainLogged(b, refusedRedial))
 			}
+			cut := r.cutAt(t, refused, sessions)
 			granted.Regrant(t, back, other)
 			replaced := time.Now()
 			origin = replaced
@@ -359,8 +379,8 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 			for index, pod := range r.pods {
 				outputs[index] = pod.Output.String()
 			}
-			wrong, resent := r.serving.notOnceUnlessResent(owed, outputs...)
-			t.Logf("replacement session %d sessions receive again; of their %d messages %d are missing or doubled and %d came again after a logged resend: %v", len(again), len(owed), len(wrong), len(resent), resent)
+			wrong, resent := r.serving.notOnceUnlessResentOrCut(owed, &cut, outputs...)
+			t.Logf("replacement session %d sessions receive again; of their %d messages %d are missing or doubled and %d came again after a logged resend or across the cut: %v", len(again), len(owed), len(wrong), len(resent), resent)
 			if len(wrong) > 0 {
 				t.Errorf("%d of %d messages of the sessions that receive again are missing or doubled: %v", len(wrong), len(owed), wrong)
 			}

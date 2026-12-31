@@ -14,8 +14,8 @@
     {
       "name": "image",
       "attribute_versions": {
-        "link": { "since": 26, "creatable_since": 26 },
-        "linkTitle": { "since": 26, "creatable_since": 26 }
+        "link": { "since": 26, "creatable_since": 27 },
+        "linkTitle": { "since": 26, "creatable_since": 27 }
       }
     },
     { "name": "html" },
@@ -176,7 +176,7 @@
           "targets": ["plan_task"],
           "scope": "document",
           "since": 20,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "steps": {
           "kind": "string",
@@ -233,22 +233,22 @@
         "role": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "agent": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "model": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "fixes_defect": {
           "kind": "string",
           "since": 24,
-          "creatable_since": 25
+          "creatable_since": 27
         }
       },
       "since": 3,
