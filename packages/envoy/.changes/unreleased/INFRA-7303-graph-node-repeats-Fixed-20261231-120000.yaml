@@ -8,11 +8,10 @@ body: |-
   the repeat, as a fresh read reads it. Where the caller may not read one, or it is gone or stale,
   the repeat answers `ANSWER_NOT_KEPT` at the first answer's status, and the write is not made
   again. The repeat of a write that took a node to gone still gets its answer, if the caller may see
-  that node. A kept refusal of these routes goes back only to the agent that got it and to its
-  person at their own sign-in, since it can name a node that another caller may not read; any other
-  caller of the key gets `ANSWER_NOT_KEPT` at the refusal's status, and may send the request again
-  under a new key. This covers the lens routes of /api/v1 and /api/v2, and the risk, constraint,
-  finding, pointer, node state, settle and pre-mortem conversion routes.
+  that node. These routes no longer keep a refusal, which could name a node that another caller of
+  the key may not read: a repeat of a refused request runs again as its caller's own request, and
+  answers what a fresh request answers. This covers the lens routes of /api/v1 and /api/v2, and the
+  risk, constraint, finding, pointer, node state, settle and pre-mortem conversion routes.
 time: 2026-12-31T12:00:00Z
 custom:
   Issue: INFRA-7303

@@ -222,7 +222,7 @@ func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) er
 	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
 		return nil
 	}
-	if held.AnsweredAgent(caller) {
+	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {
 		return nil
 	}
 	_, hides, err := s.ViewerHidingRows(r, caller)

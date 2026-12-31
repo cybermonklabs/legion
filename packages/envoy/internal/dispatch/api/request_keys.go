@@ -212,6 +212,9 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		} else {
 			run(answer, r.WithContext(runs))
 		}
+		if mounted.WithholdsStoredSuccess != nil && answer.FinalStatus()/100 != 2 {
+			core.DropKeyedAnswer(runs)
+		}
 		stopRenewing()
 		running.Store(false)
 		refusal, named := s.invocationRefusal(r, answer)
