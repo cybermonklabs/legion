@@ -270,10 +270,14 @@ const StoppedNote = "The stop ended your background "
 // content, which came after Since and before Until, each in another millisecond: a conversation keeps
 // no shorter time, so a message in the same millisecond can be from the other side of the limit. More
 // says that other blocks can follow. A zero Until sets no limit.
+//
+// With Seen, Shows finds the message only when a request to the model came after it. The runner sets it for a
+// message that it put into a turn that ran, so only a program that takes such a message reads it.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock
 	More   bool
+	Seen   bool
 	Since  time.Time
 	Until  time.Time
 }

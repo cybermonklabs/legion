@@ -38,12 +38,22 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
 	files, err := c.files(id)
 	found := false
 	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
+		there := false
 		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			found = line.is(sought)
+			there = there || line.is(sought)
+			found = there && (!sought.Seen || line.seen())
 			return !found
 		})
 	}
 	return found, err
+}
+
+// seen says whether the model saw each message that is in the conversation before this row. At the end of a
+// turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
+// to a request after it does say it, and so does a person's stop after it: the request that was stopped had the
+// message, or else the next one has it.
+func (r row) seen() bool {
+	return r.Type == "token_usage_record" || r.Payload.Type == "turn_aborted"
 }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
@@ -97,11 +107,55 @@ func begins(held, want []part, more bool) bool {
 	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
 }
 
+// unheard gives the IDs of the jobs, each a command that ended, which the model still takes for running. Before
+// a request, Codex tells the model which commands run on after their first answer and which of them ended, where
+// that changed, and writes the same into the conversation. So a command that the model waited for is never there,
+// and one that is there as running ended after the last request began.
+func (c *Codex) unheard(agent string) (map[string]bool, error) {
+	type state struct {
+		Payload struct {
+			Full bool `json:"full"`
+			Item struct {
+				ID      string `json:"id"`
+				Process string `json:"process_id"`
+			} `json:"item"`
+			State struct {
+				Commands struct {
+					Sessions map[string]*struct {
+						Status string `json:"status"`
+					} `json:"sessions"`
+				} `json:"command_sessions"`
+			} `json:"state"`
+		} `json:"payload"`
+	}
+	files, err := c.files(agent)
+	runs, processes := make(map[string]bool), make(map[string]string)
+	for i := 0; i < len(files) && err == nil; i++ {
+		_, err = rows.Read(files[i], 0, commands, func(line state) bool {
+			if line.Payload.Full {
+				clear(runs)
+			}
+			if item := line.Payload.Item; item.Process != "" {
+				processes[jobID(item.ID)] = item.Process
+			}
+			for process, now := range line.Payload.State.Commands.Sessions {
+				if now == nil || now.Status != "" {
+					runs[process] = now != nil && now.Status == "Running"
+				}
+			}
+			return true
+		})
+	}
+	unheard := make(map[string]bool)
+	for job, process := range processes {
+		unheard[job] = runs[process]
+	}
+	return unheard, err
+}
+
 // knows says whether the model has this many results of a subagent from after since, as the agent's own
 // files show it. Codex puts such a result into the conversation as a row whose author is the subagent's path,
-// which the first row of the subagent's own file gives. The row alone does not say that the model saw it: at
-// the end of a turn, Codex writes what waits and asks the model nothing more. An answer after the row does
-// say it, and so does a person's stop after it, because the next request then has the row too.
+// which the first row of the subagent's own file gives.
 func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 	own, err := c.files(thread)
 	if err != nil || len(own) == 0 {
@@ -128,7 +182,7 @@ func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 		}
 		_, err = rows.Read(file, 0, results, func(line row) bool {
 			switch {
-			case line.Type == "token_usage_record", line.Payload.Type == "turn_aborted":
+			case line.seen():
 				maps.Copy(seen, waiting)
 			case line.Payload.Type == "agent_message" && line.Payload.Author == path && line.Timestamp.After(since) &&
 				len(line.Payload.Content) > 0 && strings.HasPrefix(line.Payload.Content[0].Text, "Message Type: FINAL_ANSWER"):
@@ -180,6 +234,7 @@ func link(name, uri string) string {
 }
 
 var (
-	marks   = []string{`"role":"user"`, `"type":"compacted"`}
-	results = []string{`"type":"agent_message"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	results  = []string{`"type":"agent_message"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`}
 )
