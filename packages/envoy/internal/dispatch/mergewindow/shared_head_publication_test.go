@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -220,8 +221,21 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, []edge, [2]stRole) {
 	return s, edges, roles
 }
 
-func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+type stPhaseDurations [8]time.Duration
+
+func (timing *stPhaseDurations) mark(stage int, since time.Time) time.Time {
+	if timing == nil {
+		return time.Time{}
+	}
+	at := time.Now()
+	timing[stage] += at.Sub(since)
+	return at
+}
+
+func stBuild(c stCase, timing *stPhaseDurations) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+	started := time.Now()
 	s, edges, roles := stSnapshot(c)
+	started = timing.mark(0, started)
 	w := mergewindow.NewPassWindow(s)
 	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var lowers, peers [2]string
@@ -262,6 +276,7 @@ func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindo
 		}
 		a[key] = given
 	}
+	timing.mark(1, started)
 	return w, s, a, realized
 }
 
@@ -339,17 +354,26 @@ type stOutcome struct {
 // evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
 // built again and a copy of the answers taken before either evaluation, not answers asked of
 // Needed a second time; the snapshot built again must be the one Needed was asked of.
-func stCheck(c stCase) stOutcome {
-	w, s, a, realized := stBuild(c)
+func stCheck(c stCase, timing *stPhaseDurations) stOutcome {
+	w, s, a, realized := stBuild(c, timing)
+	started := time.Now()
 	js, _, _ := stSnapshot(c)
+	started = timing.mark(2, started)
 	ja := stCopy(a)
+	started = timing.mark(3, started)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
 	if !reflect.DeepEqual(s, js) {
 		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
 		return o
 	}
+	started = timing.mark(4, started)
 	published := w.Evaluate(a)
+	started = timing.mark(5, started)
 	judged := mergewindow.EvaluateJudged(js, ja)
+	started = timing.mark(6, started)
+	if timing != nil {
+		defer timing.mark(7, started)
+	}
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {
@@ -435,6 +459,7 @@ func stCheck(c stCase) stOutcome {
 
 func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
+	wall := time.Now()
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
@@ -465,12 +490,22 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	outcomes := make([]stOutcome, len(cases))
 	var wg sync.WaitGroup
 	next := make(chan int)
-	for range runtime.GOMAXPROCS(0) {
+	workers := runtime.GOMAXPROCS(0)
+	var timings []stPhaseDurations
+	if queueCap == capFull && len(ties) == 1 && ties[0] {
+		timings = make([]stPhaseDurations, workers)
+	}
+	pool := time.Now()
+	for worker := range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var timing *stPhaseDurations
+			if timings != nil {
+				timing = &timings[worker]
+			}
 			for k := range next {
-				outcomes[k] = stCheck(cases[k])
+				outcomes[k] = stCheck(cases[k], timing)
 			}
 		}()
 	}
@@ -479,6 +514,22 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	}
 	close(next)
 	wg.Wait()
+	checked := time.Now()
+	if timings != nil {
+		defer func() {
+			end := time.Now()
+			var sums stPhaseDurations
+			for _, timing := range timings {
+				for k, elapsed := range timing {
+					sums[k] += elapsed
+				}
+			}
+			t.Logf("cap phases ns: total=%d count=%d generation=%d pool=%d final=%d published_fixture=%d answers=%d judged_fixture=%d copy=%d input_check=%d published_evaluate=%d judged_evaluate=%d compare=%d",
+				end.Sub(wall).Nanoseconds(), len(cases), pool.Sub(wall).Nanoseconds(), checked.Sub(pool).Nanoseconds(),
+				end.Sub(checked).Nanoseconds(), sums[0].Nanoseconds(), sums[1].Nanoseconds(), sums[2].Nanoseconds(),
+				sums[3].Nanoseconds(), sums[4].Nanoseconds(), sums[5].Nanoseconds(), sums[6].Nanoseconds(), sums[7].Nanoseconds())
+		}()
+	}
 
 	var blind, admissions, newlyFree, violations, missed []string
 	published, confirmed, unsettled, strictGreen := 0, 0, 0, 0
