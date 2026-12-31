@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
 )
 
 var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
@@ -52,33 +50,7 @@ func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, 
 	return b, resp.Header, resp.StatusCode, nil
 }
 
-type githubAnswerTransport struct {
-	base   http.RoundTripper
-	clock  clock.Clock
-	origin *url.URL
-}
-
-func (t githubAnswerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	response, err := t.base.RoundTrip(req)
-	if response != nil && t.origin != nil && req.URL.Scheme == t.origin.Scheme && strings.EqualFold(req.URL.Host, t.origin.Host) {
-		githubrate.LogHTTPAnswer(nil, req.URL.Path, response, t.clock.Now())
-	}
-	return response, err
-}
-
-func (c *apiClient) githubHTTPClient(client *http.Client) http.Client {
-	wire := *client
-	origin, _ := url.Parse(c.github)
-	wire.Transport = githubAnswerTransport{
-		base:   cmp.Or(client.Transport, http.DefaultTransport),
-		clock:  cmp.Or(c.clock, clock.Real()),
-		origin: origin,
-	}
-	return wire
-}
-
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
-	wire := c.githubHTTPClient(client)
 	canRenew := true
 	var secondary time.Duration
 	for {
@@ -98,7 +70,7 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		if err != nil {
 			return nil, "", err
 		}
-		resp, err := wire.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, "", requestFailed(method, req.URL.Path, err)
 		}

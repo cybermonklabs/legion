@@ -513,24 +513,6 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 	logObservation(q.log, answer, inspected)
 }
 
-// LogHTTPAnswer logs one disposition for a GitHub REST response. It leaves the body on the
-// response and reports an inspection gap separately if the refusal rule cannot decode it.
-func LogHTTPAnswer(log *slog.Logger, path string, response *http.Response, at time.Time) {
-	answer := quotaResponseHeaders("", path, response, at)
-	readRefusal(response, false, observeReading(answer, response.Header, func(answer QuotaResponse, inspected bool) {
-		if logObservation(log, answer, inspected) {
-			return
-		}
-		disposition := "answered"
-		if answer.Status >= 400 {
-			disposition = "unknown"
-		}
-		attrs := credentialAttrs([]slog.Attr{slog.String("resource", answer.Resource), slog.Int("status", answer.Status),
-			slog.Int64("observed_timestamp_seconds", answer.At.Unix()), slog.String("disposition", disposition)}, answer.QuotaSource)
-		quotaLog(log).LogAttrs(context.Background(), slog.LevelInfo, "github_quota_response", attrs...)
-	}))
-}
-
 // LogRefusal writes the dispositions and inspection gaps the quota observer writes for broker
 // calls and relayed App operations. It reports whether it wrote a refusal disposition.
 // Fields enrich the disposition and leave out request and response contents.
