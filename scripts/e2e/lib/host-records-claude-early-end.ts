@@ -5216,12 +5216,21 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     void watching.catch(() => undefined);
     const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
     const refusals: string[] = [];
-    const toTheSecond: { which: string; words: string; at: number }[] = [];
+    const toTheSecond: { which: string; words: string; at: number; wasOnTheFirstScreen: boolean }[] = [];
     const sendsToTheSecond = async (which: string, to: Host): Promise<void> => {
       const words = tag(`${which}-to-the-second-terminal-after-a-resume`);
-      toTheSecond.push({ which, words, at: Date.now() });
+      const mail = { which, words, at: Date.now(), wasOnTheFirstScreen: false };
+      toTheSecond.push(mail);
+      // While the hook runs, the first terminal may show it and write it into the second one's conversation, so only its screen tells.
+      const looks = async (): Promise<void> => {
+        if (unspaced(await host.file("output")).includes(words)) mail.wasOnTheFirstScreen = true;
+      };
       await relay.publish(to.id, words);
-      await soon(() => readBy(words).length > 0, shows);
+      await soon(async () => {
+        await looks();
+        return readBy(words).length > 0;
+      }, shows);
+      for (const end = Date.now() + QUIET_MS; Date.now() < end; await Bun.sleep(500)) await looks();
     };
     const sent: { name: string; words: string; at: number }[] = [];
     const ids = new Map<string, string>();
@@ -5273,8 +5282,9 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
           });
     if (toTheSecond.length > 0) writeFileSync(join(own, `after-${name}-transcript-of-the-second.txt`), theirs);
     const screens = toTheSecond.length === 0 ? null : { first: unspaced(await host.file("output")), second: unspaced(await beside!.file("output")) };
-    const ofTheSecond = toTheSecond.map(({ which, words, at }) => ({
+    const ofTheSecond = toTheSecond.map(({ which, words, at, wasOnTheFirstScreen }) => ({
       which,
+      wasOnTheFirstScreen,
       sentAfterMs: at - namedAt,
       readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
       rows: { first: transcript === "" ? 0 : matching(transcript, session, words).length, second: theirs === "" ? 0 : matching(theirs, beside!.id, words).length },
@@ -5353,9 +5363,9 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
     if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
-    for (const { which, rows, readAfterMs, most, isDone } of ofTheSecond) {
-      assert(rows.first === 0, `A message to the second terminal's session shows in the first one (${which}): ${said}`);
-      assert(readAfterMs !== null && rows.second > 0, `A message to the second terminal's session never shows there (${which}): ${said}`);
+    for (const { which, rows, readAfterMs, most, isDone, screens: shown, wasOnTheFirstScreen } of ofTheSecond) {
+      assert(rows.first === 0 && !wasOnTheFirstScreen, `A message to the second terminal's session shows in the first one (${which}): ${said}`);
+      assert(readAfterMs !== null && rows.second > 0 && shown.second, `A message to the second terminal's session never shows there (${which}): ${said}`);
       assert(most.itself <= 1 && most.quotes <= 1, `The agent has the second terminal's message twice (${which}): ${said}`);
       assert(isDone, `The second terminal's message shows and is never settled (${which}): ${said}`);
     }
@@ -5405,6 +5415,8 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
     await second.start(true, scenarios.rig.plugin, false);
     await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
     await Bun.sleep(QUIET_MS);
+    const theirs = serverStandings(second);
+    if (theirs.length === 0 || theirs.some(({ listens }) => listens.length > 0)) throw new Refusal(`The two terminals' servers did not meet at one socket: ${JSON.stringify(theirs)}`);
     await second.kill();
     await Bun.sleep(QUIET_MS);
   }
@@ -5456,7 +5468,8 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   } finally {
     for (const part of [servers, terminal, hooks]) {
       for (const pid of part) signal(pid, "SIGCONT");
-      await Bun.sleep(300);
+      // The plugin asks its server once before the hook names the new session to it.
+      await Bun.sleep(part === terminal ? 1_000 : 300);
     }
   }
   const wokeAt = Date.now();
