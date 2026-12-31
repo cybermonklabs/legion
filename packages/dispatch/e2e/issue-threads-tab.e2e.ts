@@ -2449,7 +2449,48 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
     },
   ];
   const alice = await asUser(browser, "alice");
+  test.setTimeout(55_000);
   try {
+    const seen: string[] = [];
+    for (let round = 0; round < 12; round += 1) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 844, width: 390 });
+      await page.addInitScript(() => {
+        const lines: string[] = [];
+        Reflect.set(window, "actLines", lines);
+        const read = () => {
+          const acts = document.querySelector("[data-inbox-turn-actions]");
+          const line = acts?.parentElement;
+          if (line) {
+            const rows = [...line.querySelectorAll<HTMLElement>("*")].map((node) => {
+              const box = node.getBoundingClientRect();
+              const own = [...node.childNodes].filter((each) => each.nodeType === 3).map((each) => each.textContent).join("|");
+              return `${node.tagName.toLowerCase()}[${[...node.attributes].filter((each) => each.name.startsWith("data-") || each.name === "aria-label").map((each) => `${each.name}=${each.value}`).join(" ")}]${Math.round(box.left)}+${Math.round(box.width)}${own === "" ? "" : `"${own}"`}`;
+            });
+            const box = line.getBoundingClientRect();
+            const now = `line ${Math.round(box.left)}+${Math.round(box.width)} scroll ${line.scrollWidth} :: ${rows.join(" ; ")}`;
+            if (lines.at(-1) !== now) lines.push(now);
+          }
+          requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      });
+      const held: string[] = [];
+      await page.route(/\/api\//u, async (route) => {
+        const wait = (round * 7919 + held.length * 104_729) % 700;
+        held.push(`${new URL(route.request().url()).pathname} ${wait}`);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        await route.continue().catch(() => undefined);
+      });
+      await page.goto(`${threadsAt(suggested.key, suggestion.id)}&section=all`);
+      await expect(page.locator("[data-inbox-turn-actions]").first()).toBeVisible({ timeout: 20_000 });
+      await page.waitForTimeout(1_500);
+      const lines = await page.evaluate(() => Reflect.get(window, "actLines") as string[]);
+      seen.push(`ROUND ${round}: ${lines.length} forms\n${lines.join("\n")}`);
+      await page.close();
+    }
+    for (const each of seen) console.log(`ACTLINE ${each.replaceAll("\n", "\nACTLINE ")}`);
+    expect(seen.filter((each) => !each.includes(": 1 forms")).length).toBe(-1);
     const page = await alice.newPage();
     await watchParts(page, ACT_PARTS);
     const panel = page.locator("#issue-threads-panel");
