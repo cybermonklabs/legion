@@ -19,15 +19,8 @@ import (
 
 const readOnlyEditSettle = 4 * time.Second
 
-// transitionSchemaAdmission is how often the current build re-checks its writable document sockets
-// in these rows (DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL), in place of a deployment's live window,
-// so a row sees passes run with the socket open rather than sleeping out a window.
 const transitionSchemaAdmission = 250 * time.Millisecond
 
-// schemaRecheckCounts is the answer of GET /api/v1/artifacts/_test/schema-rechecks
-// (docs.SchemaRecheckCounts). Only the testhooks build of the docs package declares that type,
-// and this file also compiles without the tag, so the row reads the two counts it needs by name
-// and refuses an answer that lacks either.
 type schemaRecheckCounts struct {
 	Passes, Closed int64
 }
@@ -49,10 +42,6 @@ func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (schemaReche
 	return schemaRecheckCounts{Passes: passes, Closed: closed}, nil
 }
 
-// requireSchemaRechecksKeepTheSocket waits for two more schema admission passes on server than it
-// counts when called, after the socket opened: a pass in flight then may have read the sockets
-// before this one joined them, so the second is the first pass known to have read it. No pass may
-// close a socket meanwhile.
 func requireSchemaRechecksKeepTheSocket(t *testing.T, server *dispatchProcess, while string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"strconv"
@@ -220,14 +221,14 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 
 // RunSchemaAdmission checks, every period, each writable document socket this process serves
 // against the live fleet again, and closes each one the fleet no longer admits, until ctx ends
-// (recheckSchemaAdmissions). A deployment's period is the registry's live window
-// (processes.LiveWindow); a test process may pass a shorter one. A roll that follows the
+// (recheckSchemaAdmissions). A zero period is the registry's live window (processes.LiveWindow),
+// a deployment's period; a test process may pass a shorter one. A roll that follows the
 // manifest's rule never changes a decision, so editors do not flip; a process that creates what an
 // open page cannot represent, or that cannot read what it creates, ends that page's edits within
 // a period. Each pass is counted (schemaRecheckCounts), which a test reads through the test hooks
 // (SchemaRechecks) where it would otherwise wait out a period it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context, period time.Duration) {
-	ticker := clock.NewTicker(s.clock, period, false)
+	ticker := clock.NewTicker(s.clock, cmp.Or(period, processes.LiveWindow), false)
 	defer ticker.Stop()
 	for {
 		select {

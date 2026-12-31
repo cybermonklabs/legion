@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/artifacts/_test/schema-rechecks",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
-	Description: "Test hook: count this process's schema-admission re-check passes and the writable document sockets they closed, and read the live window that paces them.",
+	Description: "Test hook: count this process's schema-admission re-check passes and the writable document sockets they closed, and read the registry's live window, a deployment's period between two passes.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).getSchemaRechecks(arg0, arg1)
 	},

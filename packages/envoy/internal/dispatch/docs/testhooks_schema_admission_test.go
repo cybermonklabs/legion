@@ -28,18 +28,18 @@ func TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket(t *testing.T) {
 		t.Fatal("the current page was authenticated read-only before the fleet changed")
 	}
 
-	period := processes.LiveWindow
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunSchemaAdmission(ctx, period)
+		service.RunSchemaAdmission(ctx, 0)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})
 
+	period := processes.LiveWindow
 	fake.AwaitArmedAt(t, "the schema admission re-check", fake.Now().Add(period))
 	fleetProcess(t, service, 0, 0, 0)
 	fake.Advance(period)

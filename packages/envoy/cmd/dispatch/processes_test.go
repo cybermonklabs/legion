@@ -249,21 +249,6 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	})
 }
 
-// waitForEverySettlement waits until no document owes a settlement (doc_settlements_pending is
-// empty). A settlement holds its document owner's lock (docs.lockArtifactOwner) for its
-// transaction, docs.DefaultSettle after a write.
-func waitForEverySettlement(t *testing.T, database *store.Store) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "every document to settle (the doc_settlements_pending rows last counted)", func() (string, bool) {
-		var owed int
-		if err := database.Pool.QueryRow(reading, `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
-			return fmt.Sprintf("count owed settlements: %v", err), false
-		}
-		return fmt.Sprint(owed), owed == 0
-	})
-}
-
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
 	info, err := js.StreamInfo(testnatsstream.NotificationsStream)

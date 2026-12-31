@@ -348,6 +348,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, api.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, api.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+		{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", boot.SchemaAdmissionInterval, processes.LiveWindow, "a deployment's re-check every live window"},
 	} {
 		if bound.value > bound.most {
 			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
@@ -403,11 +404,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.GitHubRatePublishPeriod > githubrateevents.Interval {
 		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
 		problems.invalid(name, fmt.Errorf("%s=%q (expected at most %s)", name, env.get(name), githubrateevents.Interval))
-	}
-	if boot.SchemaAdmissionInterval > processes.LiveWindow {
-		const name = "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL"
-		problems.invalid(name, fmt.Errorf("%s=%q (expected at most %s, a deployment's re-check every live window: a test shortens it, never lengthens it)",
-			name, strings.TrimSpace(env.get(name)), processes.LiveWindow))
 	}
 	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
 		problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",

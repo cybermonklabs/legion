@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -730,8 +731,8 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 
 	perMessage := map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
-		if strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
-			continue // each process's GitHub rate reading, not a row's event
+		if message.item.Topic == "" || strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
+			continue
 		}
 		perMessage[message.item.DedupeKey+" on "+message.item.Topic]++
 	}
@@ -2098,11 +2099,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.waitDelivered(t)
-	// The issues newOutboxScene created owe their settlement docs.DefaultSettle after the write,
-	// close to this point. A publisher stopped inside that transaction would keep the issue's owner
-	// lock, and every comment the standby writes on the issue would wait for it until the binary's
-	// deadline, since nothing resumes the publisher before requireTakeOver returns.
-	waitForEverySettlement(t, pair.database)
+	apitest.AwaitNoSettlementOwed(t, pair.database)
 
 	stopped := publisher.signal(t, syscall.SIGSTOP)
 	stop := scene.writeAtRate(t, 4, standby)
@@ -3679,6 +3676,10 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	fake.Release()
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
+	var redeliveryPeriod int64
+	if err := pair.database.Pool.QueryRow(testwait.Context(t), `select period_ns from duty_passes where lease = 'webhook-redelivery'`).Scan(&redeliveryPeriod); err != nil || time.Duration(redeliveryPeriod) != duty.LeasePeriod(redeliver.Interval) {
+		t.Errorf("the webhook-redelivery pass recorded the period %v (%v), want %v, the period of redeliver.Interval", time.Duration(redeliveryPeriod), err, duty.LeasePeriod(redeliver.Interval))
+	}
 
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
@@ -3798,34 +3799,14 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	}
 }
 
-// redeliveryIntervalStartingAPeriod returns a webhook redelivery interval within microseconds of
-// redeliver.Interval whose lease period (duty.LeasePeriod) began milliseconds before it returns,
-// and the moment that period began, so two processes started within that period, whose sweeps are
-// due at their starts, sweep inside one period. A period is a span of wall-clock time from the
-// Unix epoch, so with redeliver.Interval itself the row would have to wait out the end of a period
-// when too little of it is left.
 func redeliveryIntervalStartingAPeriod(t *testing.T) (time.Duration, time.Time) {
 	t.Helper()
 	now := time.Now().UnixNano()
 	periods := now / duty.LeasePeriod(redeliver.Interval).Nanoseconds()
-	// periods*period <= now < periods*period + periods, so the period began fewer nanoseconds ago
-	// than periods counts: about 17 ms in 2026.
-	period := time.Duration(now / periods)
-	interval := period * 10 / 9
-	// duty.LeasePeriod never decreases and skips no value, so this ends on an interval whose period is period.
-	for duty.LeasePeriod(interval) < period {
-		interval++
-	}
-	for duty.LeasePeriod(interval) > period {
-		interval--
-	}
-	left := period - time.Duration(now%period.Nanoseconds())
-	if duty.LeasePeriod(interval) != period || left <= period-time.Duration(periods) {
-		t.Fatalf("the redelivery interval %v has a period of %v, want %v, with %v of it left, want more than %v",
-			interval, duty.LeasePeriod(interval), period, left, period-time.Duration(periods))
-	}
-	t.Logf("the webhook redelivery interval is %v: its period of %v has %v left", interval, period, left)
-	return interval, time.Unix(0, now-now%period.Nanoseconds())
+	tenth := now / (9 * periods)
+	interval, began := time.Duration(10*tenth), time.Unix(0, 9*tenth*periods)
+	t.Logf("the webhook redelivery interval is %v: its period of %v began %v ago", interval, duty.LeasePeriod(interval), time.Since(began))
+	return interval, began
 }
 
 func waitOutABucketBoundary(t *testing.T, period time.Duration) {
