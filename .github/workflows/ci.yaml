@@ -324,6 +324,18 @@ jobs:
             fi
           done
 
+      - name: Verify the Alpine tools mirror
+        if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/alpine-tools-mirror.py check-sources --base "$LEGION_BASE_SHA"
+          changed=$(git diff --name-only "$LEGION_BASE_SHA" HEAD -- bazel/tools/alpine-tools.lock.json \
+            bazel/tools/alpine_tools.bzl bazel/tools/prepush_strace.bzl \
+            .github/scripts/alpine-tools-mirror.py .github/workflows/alpine-tools-mirror.yaml)
+          if [[ -n "$changed" ]]; then
+            python3 -I .github/scripts/alpine-tools-mirror.py check
+          fi
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'

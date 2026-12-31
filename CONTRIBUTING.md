@@ -145,6 +145,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
+- When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
+  If Alpine has removed a pinned APK, supply an HTTPS `archive_url` for a gzip tar archive with the original APK bytes at `files/<sha256>`.
+  The publisher verifies each APK against the lock and tags a manifest that retains every digest.
+  Check the mirror with `python3 .github/scripts/alpine-tools-mirror.py check` before merging the lock.
+
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
   Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
