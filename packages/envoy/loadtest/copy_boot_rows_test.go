@@ -105,6 +105,10 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.FillBM25CountsWhen(ctx, nil)
 		return err
 	}},
+	"key_fills": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
+		return database.FillKeys(ctx, slog.Default())
+	}},
+	"session_tuple_marks":       {skip: copyQueueOfALoop},
 	"search_text_versions_fill": {run: runCopyKeywordFill},
 	"search_indexes": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		_, err := database.BuildSearchIndexes(ctx)
