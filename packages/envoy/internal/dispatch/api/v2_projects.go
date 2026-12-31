@@ -308,15 +308,12 @@ type projectPlansV2Query struct {
 
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireProjectV2(w, r, key) {
-		return
-	}
 	query := core.V2Query[projectPlansV2Query](r)
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
 		core.WriteError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.Deps.Store.Pool, key,
+	finished, err := s.readProjectFinished(r.Context(), key,
 		workflowstore.Window{Since: query.From, Until: query.To},
 		workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated, Limit: query.Limit, Offset: query.Offset})
 	if err != nil {

@@ -843,11 +843,7 @@ func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	finished, err := projectFinishedIssues(r.Context(), s.Deps.Store.Pool, key, window, filter)
+	finished, err := s.readProjectFinished(r.Context(), key, window, filter)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -862,6 +858,27 @@ func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 type finishedIssuesRead struct {
 	Issues               []model.FinishedIssue
 	Total, FinishedTotal int
+}
+
+// readProjectFinished checks that the caller sees the project and reads its finished issues in one
+// snapshot, so an answer holds no issue written after the moment its access was checked.
+func (s *server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+	var read finishedIssuesRead
+	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !core.ProjectSeen(ctx)(project) {
+			return core.ErrProjectNotFound()
+		}
+		if _, err := s.LoadProject(ctx, tx, project); err != nil {
+			return err
+		}
+		read, err = projectFinishedIssues(ctx, tx, project, window, filter)
+		return err
+	})
+	return read, err
 }
 
 func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
