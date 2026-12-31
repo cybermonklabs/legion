@@ -222,7 +222,7 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 	}
 	switch {
 	case l.clock.notDone.IsZero():
-		if noResult >= 0 && now.Sub(l.clock.at) < MergeCallWait {
+		if noResult >= 0 {
 			return memberWait(unit[noResult], fmt.Sprintf("GitHub gives no conflict result for #%d", unit[noResult].Number), nil)
 		}
 	case refusals == 0:
