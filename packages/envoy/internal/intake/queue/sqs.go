@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
@@ -81,11 +83,12 @@ func (q *sqsQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	defer cancel()
 	count := int32(min(most, maxTake))
 	out, err := q.client.ReceiveMessage(poll, &sqs.ReceiveMessageInput{
-		QueueUrl:              &q.address,
-		MaxNumberOfMessages:   count,
-		MessageAttributeNames: []string{"All"},
-		VisibilityTimeout:     leaseSeconds,
-		WaitTimeSeconds:       int32(maxTakeWait / time.Second),
+		QueueUrl:                    &q.address,
+		MaxNumberOfMessages:         count,
+		MessageAttributeNames:       []string{"All"},
+		MessageSystemAttributeNames: []types.MessageSystemAttributeName{types.MessageSystemAttributeNameSentTimestamp},
+		VisibilityTimeout:           leaseSeconds,
+		WaitTimeSeconds:             int32(maxTakeWait / time.Second),
 	})
 	if err != nil {
 		if cause := poll.Err(); cause != nil && !errors.Is(err, cause) {
@@ -113,12 +116,17 @@ func (q *sqsQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 				data = []byte(body)
 			}
 		}
+		var enqueuedAt time.Time
+		if sent, err := strconv.ParseInt(msg.Attributes[string(types.MessageSystemAttributeNameSentTimestamp)], 10, 64); err == nil && sent > 0 {
+			enqueuedAt = time.UnixMilli(sent).UTC()
+		}
 		taken = append(taken, &sqsTaken{
 			queue:  q,
 			handle: handle,
 			message: delivery.Message{
 				Data:       data,
 				Attributes: readSQSAttributes(msg.MessageAttributes),
+				EnqueuedAt: enqueuedAt,
 			},
 		})
 	}

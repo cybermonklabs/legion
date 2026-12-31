@@ -246,7 +246,13 @@ The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a 
 On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
 Set message retention to 14 days on all three queues before starting the receiver and listener.
 Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
+For SQS, publish access is `sqs:SendMessage`. Read access includes `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility`.
 Protect work-queue publish access like the webhook signing secrets, because the listener signs and handles the events it reads from these queues.
+
+The listener warns after an hour of retryable failures, including when no other delivery passes.
+For a delivery queued more than three days ago, one hour of failures in the current listener is enough once another delivery in the same lane succeeds and the failing delivery has had another try.
+After seven days in a work queue, a delivery that still fails a retry moves to the failed queue even if no other delivery passes.
+Resending publishes a new work item with a new queue timestamp. The separate seven-day cutoff for continuous integration events uses their original receipt time and applies before the handler runs.
 
 To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
 Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.

@@ -112,6 +112,9 @@ type Stored struct {
 type Message struct {
 	Data       []byte
 	Attributes map[string]string
+
+	// EnqueuedAt comes from the provider when a stored message is taken.
+	EnqueuedAt time.Time
 }
 
 // ForResend prepares a work message with a fresh retry generation.
@@ -122,6 +125,7 @@ func (m Message) ForResend() Message {
 	delete(attrs, AttrFailure)
 	attrs[attrRetryGeneration] = rand.Text()
 	m.Attributes = attrs
+	m.EnqueuedAt = time.Time{}
 	return m
 }
 

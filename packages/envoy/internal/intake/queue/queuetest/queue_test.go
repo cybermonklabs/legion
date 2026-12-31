@@ -86,6 +86,49 @@ func TestQueueRoundTripsUnusualHeadersAndFailure(t *testing.T) {
 	}
 }
 
+func TestQueuePreservesProviderEnqueueTimeUntilRepublished(t *testing.T) {
+	for _, tc := range transports {
+		t.Run(tc.name, func(t *testing.T) {
+			first := time.Now().UTC().Truncate(time.Millisecond)
+			var clock atomic.Int64
+			clock.Store(first.UnixMilli())
+			fixture := tc.start(t, func() time.Time { return time.UnixMilli(clock.Load()).UTC() }, nil)
+			writer, reader := fixture.Queue(t, "work")
+			ctx := t.Context()
+			stored := delivery.Stored{Route: delivery.GitHub, Received: first.Add(-8 * 24 * time.Hour)}.Message()
+			if err := writer.Put(ctx, stored); err != nil {
+				t.Fatal(err)
+			}
+			check := func(item queue.Taken, enqueued time.Time) {
+				t.Helper()
+				message := item.Message()
+				if !message.EnqueuedAt.Equal(enqueued) {
+					t.Errorf("provider enqueue: got %s, want %s", message.EnqueuedAt, enqueued)
+				}
+				if message.Attributes[delivery.AttrReceived] != stored.Attributes[delivery.AttrReceived] {
+					t.Errorf("original receipt changed on take")
+				}
+			}
+			item := takeOne(t, reader)
+			check(item, first)
+			if err := item.GiveBack(ctx, 0); err != nil {
+				t.Fatal(err)
+			}
+			second := first.Add(2 * time.Minute)
+			clock.Store(second.UnixMilli())
+			item = takeOne(t, reader)
+			check(item, first)
+			if err := item.Confirm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Put(ctx, item.Message().ForResend()); err != nil {
+				t.Fatal(err)
+			}
+			check(takeOne(t, reader), second)
+		})
+	}
+}
+
 func TestQueueOpenRoundTripsAStoredDelivery(t *testing.T) {
 	for _, c := range transports {
 		t.Run(c.name, func(t *testing.T) {
@@ -550,21 +593,19 @@ func sqsReceiveThrough(do sqsReceiveFunc) queue.Queue {
 	})
 }
 
-func TestPubSubFailedQueueRequiresAPullAnswer(t *testing.T) {
+func TestPubSubTakeDistinguishesEmptyAnswerFromTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		idleOK  bool
 		noReply bool
 		cancel  bool
 		reply   codes.Code
 		want    error
 	}{
 		{name: "confirmed empty"},
-		{name: "provider deadline", reply: codes.DeadlineExceeded, want: context.DeadlineExceeded},
+		{name: "provider deadline", reply: codes.DeadlineExceeded, want: queue.ErrUnanswered},
 		{name: "provider canceled", reply: codes.Canceled, want: context.Canceled},
 		{name: "caller canceled", cancel: true, noReply: true, want: context.Canceled},
-		{name: "unanswered failed queue", noReply: true, want: context.DeadlineExceeded},
-		{name: "idle listener", idleOK: true, noReply: true},
+		{name: "unanswered poll", noReply: true, want: queue.ErrUnanswered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -596,12 +637,7 @@ func TestPubSubFailedQueueRequiresAPullAnswer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var got []queue.Taken
-				if tc.idleOK {
-					got, err = reader.Take(ctx, 1)
-				} else {
-					got, err = queue.TakeFailed(ctx, reader, 1)
-				}
+				got, err := reader.Take(ctx, 1)
 				if len(got) != 0 || !errors.Is(err, tc.want) {
 					t.Fatalf("Pub/Sub read: %d messages, error %v, want %v", len(got), err, tc.want)
 				}

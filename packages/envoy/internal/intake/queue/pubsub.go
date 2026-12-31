@@ -124,28 +124,7 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	return nil
 }
 
-// TakeFailed leases failed deliveries and reports an unanswered poll as an error.
-func TakeFailed(ctx context.Context, q Queue, most int) ([]Taken, error) {
-	puller, ok := q.(*pubSubQueue)
-	if !ok {
-		return q.Take(ctx, most)
-	}
-	batch, err := puller.take(ctx, most, false)
-	switch status.Code(err) {
-	case codes.DeadlineExceeded:
-		return batch, errors.Join(context.DeadlineExceeded, err)
-	case codes.Canceled:
-		return batch, errors.Join(context.Canceled, err)
-	default:
-		return batch, err
-	}
-}
-
 func (q *pubSubQueue) Take(ctx context.Context, most int) ([]Taken, error) {
-	return q.take(ctx, most, true)
-}
-
-func (q *pubSubQueue) take(ctx context.Context, most int, allowUnansweredPoll bool) ([]Taken, error) {
 	if most <= 0 {
 		return nil, nil
 	}
@@ -163,11 +142,15 @@ func (q *pubSubQueue) take(ctx context.Context, most int, allowUnansweredPoll bo
 		if cause := ctx.Err(); cause != nil {
 			return nil, cause
 		}
-		if allowUnansweredPoll && poll.Err() == context.DeadlineExceeded &&
-			(status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded)) {
-			return nil, nil
+		cause := fmt.Errorf("pull Pub/Sub messages: %w", err)
+		switch status.Code(err) {
+		case codes.DeadlineExceeded:
+			return nil, errors.Join(ErrUnanswered, cause)
+		case codes.Canceled:
+			return nil, errors.Join(context.Canceled, cause)
+		default:
+			return nil, cause
 		}
-		return nil, fmt.Errorf("pull Pub/Sub messages: %w", err)
 	}
 	messages := resp.GetReceivedMessages()
 	if len(messages) == 0 {
@@ -183,12 +166,18 @@ func (q *pubSubQueue) take(ctx context.Context, most int, allowUnansweredPoll bo
 			return nil, errors.New("Pub/Sub pull returned a message without an acknowledgement ID")
 		}
 		ackIDs = append(ackIDs, msg.GetAckId())
+		message := msg.GetMessage()
+		var enqueuedAt time.Time
+		if published := message.GetPublishTime(); published.IsValid() {
+			enqueuedAt = published.AsTime()
+		}
 		taken = append(taken, &pubSubTaken{
 			queue: q,
 			ackID: msg.GetAckId(),
 			message: delivery.Message{
-				Data:       msg.GetMessage().GetData(),
-				Attributes: msg.GetMessage().GetAttributes(),
+				Data:       message.GetData(),
+				Attributes: message.GetAttributes(),
+				EnqueuedAt: enqueuedAt,
 			},
 		})
 	}

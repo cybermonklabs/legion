@@ -68,7 +68,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			items = slices.DeleteFunc(items, func(item contracts.Envelope) bool { return item.Validate() != nil })
 			if len(items) == 0 {
-				webhookNoProgressOK(line)
+				webhookUncountedOK(line)
 				return
 			}
 			claim, proceed := waits.repeatGuard.begin(ctx, line, "slack", delivery, ciPublishIDs{})
@@ -76,7 +76,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 				return
 			}
 			if line.duplicate {
-				webhookRepeatOK(line)
+				webhookUncountedOK(line)
 				return
 			}
 			defer claim.release(ctx)
@@ -89,6 +89,6 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			claim.answer(ctx, line)
 			return
 		}
-		webhookNoProgressOK(line)
+		webhookUncountedOK(line)
 	}
 }

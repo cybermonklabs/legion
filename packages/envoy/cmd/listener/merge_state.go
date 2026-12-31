@@ -127,9 +127,7 @@ func newMergeStateReadiness(requireDurable bool) *mergeStateReadiness {
 }
 
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
-	if !s.requireDurable {
-		s.missed.Store(true)
-	}
+	s.missed.Store(true)
 	if listener := s.listener.Load(); listener != nil {
 		return listener.Observe(ctx, event, body)
 	}

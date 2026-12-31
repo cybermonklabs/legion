@@ -78,14 +78,15 @@ type sqsWireAttribute struct {
 }
 
 type sqsWireRequest struct {
-	QueueUrl              string
-	MessageBody           string
-	MessageAttributes     map[string]sqsWireAttribute
-	MaxNumberOfMessages   int32
-	MessageAttributeNames []string
-	WaitTimeSeconds       int32
-	VisibilityTimeout     *int32
-	ReceiptHandle         string
+	QueueUrl                    string
+	MessageBody                 string
+	MessageAttributes           map[string]sqsWireAttribute
+	MaxNumberOfMessages         int32
+	MessageAttributeNames       []string
+	MessageSystemAttributeNames []string
+	WaitTimeSeconds             int32
+	VisibilityTimeout           *int32
+	ReceiptHandle               string
 }
 
 type sqsReceived struct {
@@ -94,6 +95,7 @@ type sqsReceived struct {
 	Body              string
 	MD5OfBody         string
 	MessageAttributes map[string]sqsWireAttribute `json:",omitempty"`
+	Attributes        map[string]string           `json:",omitempty"`
 }
 
 type sqsFixtureMessage struct {
@@ -175,6 +177,7 @@ func (s *sqsFixture) send(w http.ResponseWriter, req sqsWireRequest) {
 			Body:              req.MessageBody,
 			MD5OfBody:         checksum,
 			MessageAttributes: req.MessageAttributes,
+			Attributes:        map[string]string{"SentTimestamp": strconv.FormatInt(s.now().UnixMilli(), 10)},
 		},
 	})
 	s.mu.Unlock()
@@ -238,6 +241,9 @@ func (s *sqsFixture) take(req sqsWireRequest) []sqsReceived {
 		msg := stored.message
 		if !slices.Contains(req.MessageAttributeNames, "All") && !slices.Contains(req.MessageAttributeNames, ".*") {
 			msg.MessageAttributes = nil
+		}
+		if !slices.Contains(req.MessageSystemAttributeNames, "All") && !slices.Contains(req.MessageSystemAttributeNames, "SentTimestamp") {
+			msg.Attributes = nil
 		}
 		messages = append(messages, msg)
 		if len(messages) == int(req.MaxNumberOfMessages) {

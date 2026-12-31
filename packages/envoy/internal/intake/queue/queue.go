@@ -19,6 +19,7 @@ import (
 )
 
 // Queue publishes whole messages and leases up to most messages on each take.
+// ErrUnanswered distinguishes a poll deadline from an empty answer.
 type Queue interface {
 	Put(ctx context.Context, m delivery.Message) error
 	Take(ctx context.Context, most int) ([]Taken, error)
@@ -37,6 +38,9 @@ var ErrTooLarge = errors.New("intake queue message is too large")
 
 // ErrLeaseLost reports that the provider rejected the delivery's acknowledgment ID.
 var ErrLeaseLost = errors.New("intake queue delivery lease lost")
+
+// ErrUnanswered reports a poll that returned no answer before its deadline.
+var ErrUnanswered = fmt.Errorf("intake queue poll unanswered: %w", context.DeadlineExceeded)
 
 var errNotStored = errors.New("intake queue did not store the message")
 

@@ -103,7 +103,7 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer, counts backlog.Report) int {
 	batchCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
-	batch, err := queue.TakeFailed(batchCtx, failed, limit)
+	batch, err := failed.Take(batchCtx, limit)
 	if err == nil {
 		err = batchCtx.Err()
 	}

@@ -52,9 +52,7 @@ type response struct {
 
 func (w *response) Header() http.Header { return w.header }
 
-func (w *response) MarkWebhookRepeatActive()  { w.uncountedStatus = http.StatusServiceUnavailable }
-func (w *response) MarkWebhookRepeatHandled() { w.uncountedStatus = http.StatusOK }
-func (w *response) MarkWebhookNoProgress()    { w.uncountedStatus = http.StatusOK }
+func (w *response) MarkWebhookUncounted(status int) { w.uncountedStatus = status }
 
 func (w *response) WriteHeader(status int) {
 	if w.status != 0 {

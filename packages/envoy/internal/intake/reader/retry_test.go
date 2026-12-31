@@ -29,8 +29,8 @@ func TestFailureClockExcludesAnOutageAndOtherLanePasses(t *testing.T) {
 	}
 	end := start.Add(13 * time.Hour)
 	ci.answered("just-recovered", http.StatusOK, end, end)
-	if got := ci.answered("stalled", 503, end, start); got.expired || got.warn {
-		t.Fatalf("first 503 after the outage: %+v, want another try with no warning", got)
+	if got := ci.answered("stalled", 503, end, start); got.expired || !got.warn {
+		t.Fatalf("first 503 after the outage: %+v, want another try and a warning", got)
 	}
 }
 
@@ -62,10 +62,17 @@ func TestFailureClockDoesNotChargeAnIsolatedRecovery(t *testing.T) {
 			}
 			received := start.Add(-4 * 24 * time.Hour)
 			recovery := start.Add(tc.outage)
+			warnings := 0
 			for now := start.Add(time.Minute); now.Before(recovery); {
 				got := state.answered("stalled", http.StatusServiceUnavailable, now, received)
-				if got.warn || got.expired || got.pause <= 0 {
-					t.Fatalf("while the lane was down: %+v, want another try without a warning", got)
+				if got.expired || got.pause <= 0 {
+					t.Fatalf("while the lane was down: %+v, want another try", got)
+				}
+				if got.warn {
+					warnings++
+					if now.Before(start.Add(time.Minute + time.Hour)) {
+						t.Fatalf("warned at %s before the first failure was an hour old", now)
+					}
 				}
 				now = now.Add(got.pause)
 			}
@@ -76,6 +83,9 @@ func TestFailureClockDoesNotChargeAnIsolatedRecovery(t *testing.T) {
 			}
 			if got := state.answered("stalled", http.StatusServiceUnavailable, recovery.Add(time.Minute), received); got.warn || got.expired || got.pause <= 0 {
 				t.Fatalf("first retry after an isolated recovery: %+v, want another try without a warning", got)
+			}
+			if warnings != 1 {
+				t.Fatalf("warned %d times during a continuous outage, want one", warnings)
 			}
 		})
 	}
@@ -176,6 +186,9 @@ func TestRestartAndResendGetNewTimeToPass(t *testing.T) {
 	for elapsed := 5 * time.Minute; elapsed <= time.Hour; elapsed += 5 * time.Minute {
 		now := start.Add(elapsed)
 		state.answered("healthy", 204, now, now)
+		if elapsed < time.Hour {
+			state.answered("retry", 503, now, received)
+		}
 	}
 	if got := state.answered("retry", 503, start.Add(time.Hour), received); !got.expired {
 		t.Fatalf("old delivery never reached the lowered threshold: %+v", got)
@@ -229,20 +242,20 @@ func TestFailureIsSetAsideAfterThreeDaysWithSixHourlyRestarts(t *testing.T) {
 	t.Fatal("six-hour restarts prevented set-aside for a delivery that kept failing while others passed")
 }
 
-func TestOldDeliveryHonorsAShorterFailureLimit(t *testing.T) {
+func TestYoungDeliveryHonorsAShorterFailureLimit(t *testing.T) {
 	state := newRetryState(4, 30*time.Minute)
 	start := time.Unix(1_000_000, 0)
-	received := start.Add(-4 * 24 * time.Hour)
+	received := start
 	state.answered("healthy", 204, start, start)
 	state.answered("bad", 503, start, received)
 	before := start.Add(30*time.Minute - time.Nanosecond)
 	state.answered("healthy", 204, before, before)
 	if got := state.answered("bad", 503, before, received); got.expired {
-		t.Fatal("old delivery expired before the 30-minute limit")
+		t.Fatal("young delivery expired before the 30-minute limit")
 	}
 	at := start.Add(30 * time.Minute)
 	state.answered("healthy", 204, at, at)
 	if got := state.answered("bad", 503, at, received); !got.expired {
-		t.Fatal("old delivery did not expire at the 30-minute limit")
+		t.Fatal("young delivery did not expire at the 30-minute limit")
 	}
 }

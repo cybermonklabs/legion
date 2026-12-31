@@ -58,7 +58,9 @@ The observations port also serves `GET /metrics` in Prometheus text format.
 | `envoy_intake_answer_seconds` | `route` |
 
 Each counted refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
-For GitHub, a refusal before signature verification contains at most the first 128 bytes of `X-GitHub-Delivery` in `sender_id`. Each stored GitHub delivery writes `intake stored` with the sender ID, outcome, time, hook ID, and hook installation target type and ID.
+For GitHub, a refusal before signature verification contains at most the first 128 bytes of `X-GitHub-Delivery` in `sender_id`.
+Every stored delivery writes `intake stored` with the sender ID, outcome and time.
+GitHub's entry also carries the hook ID and the hook installation target type and ID.
 The hook label comes from the verified `X-GitHub-Hook-ID`. An unverified request uses `unverified`.
 A signed Slack delivery without an event ID, including a signed invalid body, uses a receipt token derived from the raw body. A Slack refusal before verification has no sender ID.
 

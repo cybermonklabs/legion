@@ -156,7 +156,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 			delete(pending, result.number)
 			reserved -= pull.reserve
 			if ctx.Err() == nil && !pull.interrupted && (result.err != nil || len(result.batch) == 0) {
-				if result.err != nil {
+				if result.err != nil && !errors.Is(result.err, queue.ErrUnanswered) {
 					r.config.Logger.Warn("intake take failed", "lane", lane)
 				}
 				if pollAfter == nil {
@@ -260,7 +260,7 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 			}
 			if ctx.Err() == nil {
 				result.handled = success(status)
-				decision := retries.answered(result.key, status, r.config.Clock.Now(), stored.Received)
+				decision := retries.answered(result.key, status, r.config.Clock.Now(), message.EnqueuedAt)
 				result.pause = decision.pause
 				if decision.warn {
 					r.config.Logger.Warn("intake delivery failing for an hour", "lane", lane, "id", result.id)

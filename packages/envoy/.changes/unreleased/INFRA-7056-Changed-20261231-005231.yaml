@@ -17,8 +17,8 @@ body: |-
   `envoy_webhook_handled`, including deliveries from its direct HTTP routes.
   Use `envoy-infra topology list --json --webhook-intake` to budget 25 GiB plus Raft headroom
   per JetStream replica. Deploy the webhook-listener grant and run `envoy-infra topology apply
-  --webhook-intake` before enabling the reader. The listener refuses startup when it cannot open
-  the bucket with the required retention and capacity.
+  --webhook-intake` before enabling the reader. If the bucket is unavailable or misconfigured,
+  the listener serves sessions while webhook deliveries wait for the bucket.
 time: 2026-12-31T00:52:31Z
 custom:
   Issue: INFRA-7056

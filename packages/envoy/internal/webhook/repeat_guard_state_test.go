@@ -69,8 +69,8 @@ func TestWebhookRepeatConcurrentAttemptCannotConfirmActiveWork(t *testing.T) {
 	active := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
 	second.ServeHTTP(wrappedRepeatWriter{ResponseWriter: active}, request())
 	wantFailureAnswer(t, "in-progress repeat", active.ResponseRecorder, listenerwire.CodeMaybeStored)
-	if !active.repeatActive || active.repeatHandled {
-		t.Fatalf("wrapped response writer got active=%t handled=%t, want active alone", active.repeatActive, active.repeatHandled)
+	if active.uncountedStatus != http.StatusServiceUnavailable {
+		t.Fatalf("in-progress repeat marked status %d as uncounted, want 503", active.uncountedStatus)
 	}
 	expectWebhookStatus(t, second, request(), http.StatusServiceUnavailable)
 	close(release)
@@ -85,12 +85,10 @@ func TestWebhookRepeatConcurrentAttemptCannotConfirmActiveWork(t *testing.T) {
 
 type repeatSignalWriter struct {
 	*httptest.ResponseRecorder
-	repeatActive, repeatHandled, noProgress bool
+	uncountedStatus int
 }
 
-func (w *repeatSignalWriter) MarkWebhookRepeatActive()  { w.repeatActive = true }
-func (w *repeatSignalWriter) MarkWebhookRepeatHandled() { w.repeatHandled = true }
-func (w *repeatSignalWriter) MarkWebhookNoProgress()    { w.noProgress = true }
+func (w *repeatSignalWriter) MarkWebhookUncounted(status int) { w.uncountedStatus = status }
 
 type wrappedRepeatWriter struct{ http.ResponseWriter }
 
@@ -100,10 +98,13 @@ func expectRepeatHandledAnswer(t *testing.T, handler http.Handler, req *http.Req
 	t.Helper()
 	answer := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
 	handler.ServeHTTP(wrappedRepeatWriter{ResponseWriter: answer}, req)
-	if answer.Code != http.StatusOK || answer.Body.String() != "ok" ||
-		answer.repeatActive || answer.repeatHandled != handled || answer.noProgress {
-		t.Fatalf("answer %d %q, active=%t handled=%t no progress=%t, want 200 \"ok\", active=false handled=%t no progress=false",
-			answer.Code, answer.Body.String(), answer.repeatActive, answer.repeatHandled, answer.noProgress, handled)
+	wantUncounted := 0
+	if handled {
+		wantUncounted = http.StatusOK
+	}
+	if answer.Code != http.StatusOK || answer.Body.String() != "ok" || answer.uncountedStatus != wantUncounted {
+		t.Fatalf("answer %d %q with uncounted status %d, want 200 \"ok\" with uncounted status %d",
+			answer.Code, answer.Body.String(), answer.uncountedStatus, wantUncounted)
 	}
 }
 
@@ -111,11 +112,13 @@ func expectWebhookNoProgressAnswer(t *testing.T, handler http.Handler, req *http
 	t.Helper()
 	answer := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
 	handler.ServeHTTP(wrappedRepeatWriter{ResponseWriter: answer}, req)
-	wantNoProgress := status == http.StatusOK
-	if answer.Code != status || answer.Body.String() != body ||
-		answer.repeatActive || answer.repeatHandled || answer.noProgress != wantNoProgress {
-		t.Fatalf("answer %d %q, active=%t handled=%t no progress=%t, want %d %q, active=false handled=false no progress=%t",
-			answer.Code, answer.Body.String(), answer.repeatActive, answer.repeatHandled, answer.noProgress, status, body, wantNoProgress)
+	wantUncounted := 0
+	if status == http.StatusOK {
+		wantUncounted = http.StatusOK
+	}
+	if answer.Code != status || answer.Body.String() != body || answer.uncountedStatus != wantUncounted {
+		t.Fatalf("answer %d %q with uncounted status %d, want %d %q with uncounted status %d",
+			answer.Code, answer.Body.String(), answer.uncountedStatus, status, body, wantUncounted)
 	}
 }
 
@@ -157,7 +160,7 @@ func TestWebhookRepeatSignalExcludesOtherFailures(t *testing.T) {
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithGitHubRepeatGuard(tc.guard))
 			handler.ServeHTTP(answer, req)
 			wantFailureAnswer(t, tc.name, answer.ResponseRecorder, tc.code)
-			if answer.repeatActive || answer.repeatHandled || answer.noProgress {
+			if answer.uncountedStatus != 0 {
 				t.Fatal("an unrelated failure signalled a repeat or a no-op")
 			}
 		})
@@ -194,6 +197,28 @@ func TestWebhookRepeatDoesNotClaimPing(t *testing.T) {
 		t.Fatalf("two push requests with the same delivery ID as the ping attempted %d publications, want one", publisher.ordinary)
 	}
 	expectWebhookNoProgressAnswer(t, handler, repeatGitHubRequest("ping", delivery, "s", body), http.StatusOK, "ok")
+}
+
+func TestIgnoredGitHubDeliveryDoesNotMarkALaterPushHandled(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCILaneRigOn(t, url, nil)
+	publisher := &repeatCIEffects{Client: rig.client}
+	guard := NewRepeatGuard(newRepeatTestBucket(t, rig.client))
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithGitHubRepeatGuard(guard))
+	body, delivery := githubFixtureBody(t, "push.json"), uuid.NewString()
+
+	expectWebhookStatus(t, handler, repeatGitHubRequest("branch_protection_rule", delivery, "s", body), http.StatusOK)
+	if publisher.ordinary != 0 {
+		t.Fatalf("ignored event attempted %d publications", publisher.ordinary)
+	}
+	for range 2 {
+		expectWebhookStatus(t, handler, repeatGitHubRequest("push", delivery, "s", body), http.StatusOK)
+	}
+	if publisher.ordinary != 1 {
+		t.Fatalf("pushes sharing an ignored event's delivery ID attempted %d publications, want one", publisher.ordinary)
+	}
 }
 
 func TestSlackWebhookNoProgressSignalsForValidatedNoOps(t *testing.T) {

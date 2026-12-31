@@ -136,7 +136,7 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 			closers = append(closers, closer)
 		}
 	}
-	warned := met.NewCounter("envoy_intake_failed_for_an_hour_total", "Intake deliveries that failed for an hour while other deliveries in the same lane passed")
+	warned := met.NewCounter("envoy_intake_failed_for_an_hour_total", "Intake warnings after an hour of retryable failures")
 	warned.Declare([2]string{"lane", string(delivery.LaneCI)})
 	warned.Declare([2]string{"lane", string(delivery.LaneOther)})
 	ciLane := reader.Lane{Queue: ci, InHand: settings.ciInHand}

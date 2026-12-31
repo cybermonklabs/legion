@@ -198,7 +198,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		carried := deliveryBody{input: input, size: len(body)}
 		if line.duplicate && (!readiness || event != "check_run") {
-			webhookRepeatOK(line)
+			webhookUncountedOK(line)
 			return
 		}
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
@@ -252,7 +252,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if published {
 					webhookOK(line)
 				} else {
-					webhookRepeatOK(line)
+					webhookUncountedOK(line)
 				}
 			}
 			return
@@ -432,6 +432,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		statusObserved := false
 		if event == "status" && targetedApp {
 			if o, ok := contracts.GithubStatusEventObservation(payload); ok {
 				records, err := ci.RecordStatusHeld(answer, o)
@@ -448,6 +449,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if recordFailed("github ci status record", err) {
 					return
 				}
+				statusObserved = true
 				heldRecords = changed
 			}
 		}
@@ -609,8 +611,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}) {
 			carried.copyOmitted(leftCopy, leftOut)
 		}
-		if noProgress {
-			webhookNoProgressOK(line)
+		mergeStateWork := options.mergeState != nil && (event == "push" || event == "pull_request")
+		if noProgress || effect == "ignored" && !mergeStateWork && !statusObserved {
+			webhookUncountedOK(line)
 			return
 		}
 		claim.answer(answer, line)

@@ -748,7 +748,7 @@ func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
 				got := attempt(retryAt, retry)
 				if got.operation == "confirm" {
 					if tc.outage {
-						if !triedAfterRecovery || len(warnings) != 0 || len(failed) != 0 {
+						if !triedAfterRecovery || len(warnings) != 1 || len(failed) != 0 {
 							t.Fatalf("outage counted toward expiry at %s: recovery retry=%v warnings=%d failed writes=%d", retryAt, triedAfterRecovery, len(warnings), len(failed))
 						}
 					} else {
@@ -797,8 +797,8 @@ func TestReaderGivesBackActiveRepeatsWithoutThrottling(t *testing.T) {
 				Clock:  fake,
 				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					if mark, ok := w.(interface{ MarkWebhookRepeatActive() }); tc.mark && ok {
-						mark.MarkWebhookRepeatActive()
+					if mark, ok := w.(interface{ MarkWebhookUncounted(int) }); tc.mark && ok {
+						mark.MarkWebhookUncounted(http.StatusServiceUnavailable)
 					}
 					w.WriteHeader(http.StatusServiceUnavailable)
 				}),
@@ -822,6 +822,7 @@ func TestReaderGivesBackActiveRepeatsWithoutThrottling(t *testing.T) {
 func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
+	var warnings []time.Duration
 	reader := New(Config{
 		Clock:  fake,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -830,15 +831,15 @@ func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
 			return nil
 		}},
 		OnHourFailed: func(delivery.Lane) {
-			t.Error("a completed repeat counted toward the one-hour warning")
+			warnings = append(warnings, fake.Now().Sub(start))
 		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			switch req.Header.Get("X-GitHub-Delivery") {
 			case "failing":
 				w.WriteHeader(http.StatusServiceUnavailable)
 			case "completed":
-				if mark, ok := w.(interface{ MarkWebhookRepeatHandled() }); ok {
-					mark.MarkWebhookRepeatHandled()
+				if mark, ok := w.(interface{ MarkWebhookUncounted(int) }); ok {
+					mark.MarkWebhookUncounted(http.StatusOK)
 				}
 				w.WriteHeader(http.StatusOK)
 			default:
@@ -854,6 +855,7 @@ func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
 	}
 	deliver(testMessage("peer", "push", start))
 	failure := testMessage("failing", "push", start.Add(-4*24*time.Hour))
+	failure.EnqueuedAt = start.Add(-4 * 24 * time.Hour)
 	for step := range 6 {
 		fake.Set(start.Add(time.Duration(step) * 15 * time.Minute))
 		if got := deliver(testMessage("completed", "push", start)); got.operation != "confirm" {
@@ -862,6 +864,9 @@ func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
 		if got := deliver(failure); got.operation != "give back" {
 			t.Fatalf("failing delivery was not returned: %+v", got)
 		}
+	}
+	if !slices.Equal(warnings, []time.Duration{time.Hour}) {
+		t.Fatalf("warnings at %v, want one after the failing delivery's first hour", warnings)
 	}
 }
 
@@ -1115,4 +1120,191 @@ func TestReaderKeepsDistinctRetriesForTargetAppWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReaderRetryCadencesAcrossRestartsAndRetention(t *testing.T) {
+	const day = 24 * time.Hour
+	const hour = time.Hour
+	const tick = 10 * time.Minute
+	for _, row := range []struct {
+		name                               string
+		queueAge, originalAge              time.Duration
+		restartEvery, peerEvery, peerFirst time.Duration
+		last, succeedsAt                   time.Duration
+		limit                              time.Duration
+		peerMode, failedReason             string
+		warnings                           int
+		ci, resent                         bool
+	}{
+		{name: "young with sparse peers", peerEvery: 30 * time.Minute, last: 12 * hour, failedReason: "retry_time_exceeded", warnings: 1},
+		{name: "old after six-hour restarts and four-hour peers", restartEvery: 6 * hour, peerEvery: 4 * hour, peerFirst: 90 * time.Minute,
+			last: 73*hour + 40*time.Minute, failedReason: "retry_time_exceeded", warnings: 13},
+		{name: "three-day boundary", queueAge: 71 * hour, originalAge: 71 * hour, peerFirst: 30 * time.Minute,
+			last: hour + tick, failedReason: "retry_time_exceeded", warnings: 1},
+		{name: "old with a short configured limit still gets an hour", queueAge: 4 * day, originalAge: 4 * day,
+			peerEvery: tick, last: hour, limit: 30 * time.Minute, failedReason: "retry_time_exceeded", warnings: 1},
+		{name: "old recovery peer after a fully credited hour", queueAge: 4 * day, originalAge: 4 * day,
+			peerFirst: hour, peerMode: "first", last: hour + tick, succeedsAt: hour + tick, warnings: 1},
+		{name: "young total outage and recovery", peerFirst: 13 * hour, last: 13*hour + tick, succeedsAt: 13*hour + tick, warnings: 1},
+		{name: "old total outage and transient recovery failure", queueAge: 4 * day, originalAge: 4 * day,
+			peerFirst: 13 * hour, last: 13*hour + tick, succeedsAt: 13*hour + tick, warnings: 1},
+		{name: "old total outage and persistent recovery failure", queueAge: 4 * day, originalAge: 4 * day,
+			peerFirst: 13 * hour, last: 13*hour + tick, failedReason: "retry_time_exceeded", warnings: 1},
+		{name: "old only other-lane progress", queueAge: 4 * day, originalAge: 4 * day, peerEvery: 30 * time.Minute,
+			last: 13 * hour, peerMode: "other lane", warnings: 1},
+		{name: "old accepted no-ops and completed repeats", queueAge: 4 * day, originalAge: 4 * day, peerEvery: 30 * time.Minute,
+			last: 13 * hour, peerMode: "uncounted", warnings: 1},
+		{name: "old only a peer before first failure", queueAge: 4 * day, originalAge: 4 * day, peerMode: "first",
+			last: 2 * hour, warnings: 1},
+		{name: "two failing deliveries share an outage warning", peerMode: "failing", peerEvery: tick, last: 2 * hour, warnings: 1},
+		{name: "after seven days without a peer", queueAge: 7*day - tick, originalAge: 7*day - tick,
+			last: 2 * tick, failedReason: "retry_time_exceeded"},
+		{name: "first failure of a long-enqueued delivery receives one retry", queueAge: 8 * day, originalAge: 8 * day,
+			last: tick, failedReason: "retry_time_exceeded"},
+		{name: "old receipt freshly resent", originalAge: 14 * day, last: 12 * hour, peerEvery: 30 * time.Minute,
+			failedReason: "retry_time_exceeded", warnings: 1, resent: true},
+		{name: "old CI before handler despite fresh enqueue", originalAge: 8 * day, failedReason: "ci_too_old", ci: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := time.Unix(1_900_000_000, 0)
+			fake := clocktest.New(start)
+			event := "push"
+			lane := delivery.LaneOther
+			if row.ci {
+				event, lane = "check_run", delivery.LaneCI
+			}
+			target := testMessage("retry", event, start.Add(-row.originalAge))
+			if row.resent {
+				target = target.ForResend()
+			}
+			target.EnqueuedAt = start.Add(-row.queueAge)
+			var failures []delivery.Message
+			var warnings []time.Duration
+			var targetCalls int
+			reader := New(Config{
+				Clock:  fake,
+				Logger: slog.New(slog.DiscardHandler),
+				Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+					failures = append(failures, message)
+					return nil
+				}},
+				OnHourFailed: func(_ delivery.Lane) { warnings = append(warnings, fake.Now().Sub(start)) },
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.Header.Get("X-GitHub-Delivery") == "retry" {
+						targetCalls++
+						if row.succeedsAt == 0 || fake.Now().Before(start.Add(row.succeedsAt)) {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+					} else if row.peerMode == "failing" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					} else if row.peerMode == "uncounted" {
+						if mark, ok := w.(interface{ MarkWebhookUncounted(int) }); ok {
+							mark.MarkWebhookUncounted(http.StatusOK)
+						}
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+				}),
+			})
+			state, otherState := newRetryState(4, row.limit), newRetryState(4, row.limit)
+			settle := func(deliveryLane delivery.Lane, state *retryState, message delivery.Message) settlement {
+				t.Helper()
+				item := &testTaken{message: message, settled: make(chan settlement, 1)}
+				reader.handle(t.Context(), deliveryLane, state, item, fake.Now(), nil, true)
+				return testwait.Receive(t, "queue settlement", item.settled)
+			}
+			for elapsed := time.Duration(0); elapsed <= row.last; elapsed += tick {
+				fake.Set(start.Add(elapsed))
+				if row.restartEvery != 0 && elapsed != 0 && elapsed%row.restartEvery == 0 {
+					state = newRetryState(4, row.limit)
+				}
+				isPeer := elapsed == row.peerFirst && row.peerFirst != 0 ||
+					row.peerEvery != 0 && elapsed >= row.peerFirst && (elapsed-row.peerFirst)%row.peerEvery == 0 ||
+					elapsed == 0 && row.peerMode == "first"
+				if isPeer {
+					peerID := "peer-" + elapsed.String()
+					peerSettlement := "confirm"
+					if row.peerMode == "failing" {
+						peerID, peerSettlement = "failing-peer", "give back"
+					}
+					peer := testMessage(peerID, "push", fake.Now())
+					peerLane, peerState := lane, state
+					if row.peerMode == "other lane" {
+						peerLane, peerState = delivery.LaneCI, otherState
+					}
+					if got := settle(peerLane, peerState, peer); got.operation != peerSettlement {
+						t.Fatalf("peer at %s settled as %+v", elapsed, got)
+					}
+				}
+				got := settle(lane, state, target)
+				want := "give back"
+				if elapsed == row.last && (row.failedReason != "" || row.succeedsAt != 0) {
+					want = "confirm"
+				}
+				if got.operation != want {
+					t.Fatalf("at %s got %s, want %s, with %d failed writes and %d warnings", elapsed, got.operation, want, len(failures), len(warnings))
+				}
+			}
+			if row.failedReason == "" && len(failures) != 0 ||
+				row.failedReason != "" && (len(failures) != 1 || failures[0].Attributes[delivery.AttrFailure] != row.failedReason) {
+				t.Fatalf("failed writes %d, want %q", len(failures), row.failedReason)
+			}
+			if len(warnings) != row.warnings || row.warnings != 0 && warnings[0] != hour {
+				t.Fatalf("warnings at %v, want %d warnings starting at one hour", warnings, row.warnings)
+			}
+			if row.ci && targetCalls != 0 {
+				t.Fatalf("old CI ran the handler %d times", targetCalls)
+			}
+		})
+	}
+}
+
+func TestReaderRetriesAnUnansweredPollWithoutWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		var logs bytes.Buffer
+		item := &testTaken{message: testMessage("recovered", "push", time.Now()), settled: make(chan settlement, 1)}
+		work := &testQueue{take: func(ctx context.Context, _ int) ([]queue.Taken, error) {
+			switch calls.Add(1) {
+			case 1:
+				return nil, queue.ErrUnanswered
+			case 2:
+				return nil, status.Error(codes.PermissionDenied, "subscription denied")
+			case 3:
+				return []queue.Taken{item}, nil
+			default:
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			New(Config{
+				Other:   Lane{Queue: work, InHand: 1},
+				Logger:  slog.New(slog.NewTextHandler(&logs, nil)),
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
+			}).Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		select {
+		case got := <-item.settled:
+			if got.operation != "confirm" {
+				t.Fatalf("settlement = %+v, want confirmation after recovery", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no delivery after the two unsuccessful polls")
+		}
+		synctest.Wait()
+		if got := strings.Count(logs.String(), "intake take failed"); got != 1 {
+			t.Fatalf("poll warnings = %d, want one for permission denial\n%s", got, logs.String())
+		}
+	})
 }

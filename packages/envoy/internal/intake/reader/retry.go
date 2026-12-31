@@ -34,6 +34,8 @@ type failure struct {
 	first       time.Time
 	last        time.Time
 	elapsed     time.Duration
+	passes      uint64
+	peerPassed  bool
 	interval    *successInterval
 	priorSparse *successInterval
 	pause       time.Duration
@@ -50,6 +52,8 @@ type retryState struct {
 	busyCount     int
 	throttled     bool
 	lastAnswer    time.Time
+	passes        uint64
+	outageWarned  bool
 	elapsed       time.Duration
 	pendingSparse *successInterval
 	interval      *successInterval
@@ -79,7 +83,7 @@ func (s *retryState) forget(id string) {
 	delete(s.failures, id)
 }
 
-func (s *retryState) answered(id string, status int, now, received time.Time) retryDecision {
+func (s *retryState) answered(id string, status int, now, enqueuedAt time.Time) retryDecision {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if now.Before(s.lastAnswer) {
@@ -99,6 +103,8 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 		s.nextPrune = now.Add(time.Hour)
 	}
 	if success(status) {
+		s.passes++
+		s.outageWarned = false
 		delete(s.failures, id)
 		if interval := s.interval; interval != nil && !interval.interrupted {
 			interval.end = now
@@ -128,7 +134,7 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 	f := s.failures[id]
 	if f == nil {
 		s.failures[id] = &failure{
-			first: now, last: now, elapsed: s.elapsed, interval: s.interval,
+			first: now, last: now, elapsed: s.elapsed, passes: s.passes, interval: s.interval,
 			priorSparse: s.pendingSparse, pause: firstPause,
 		}
 		return retryDecision{pause: firstPause}
@@ -146,13 +152,22 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 		}
 		elapsed -= max(0, before.Sub(f.interval.end.Add(-f.interval.counted)))
 	}
-	limit := s.failAfter
-	if now.Sub(received) > oldDelivery {
-		limit = min(limit, warningAge)
+	failedFor := now.Sub(f.first)
+	age := now.Sub(enqueuedAt)
+	aged := !enqueuedAt.IsZero() && age > oldDelivery
+	// Give the first failure after a peer passes one more try, including at outage recovery.
+	oldAndFailing := aged && failedFor >= warningAge && f.peerPassed
+	f.peerPassed = f.passes != s.passes
+	warn := failedFor >= warningAge && !f.warned
+	if warn {
+		f.warned = true
+		if !f.peerPassed {
+			warn = !s.outageWarned
+			s.outageWarned = true
+		}
 	}
-	warn := elapsed >= warningAge && !f.warned
-	f.warned = f.warned || warn
-	return retryDecision{pause: f.pause, warn: warn, expired: elapsed >= limit}
+	expired := !aged && elapsed >= s.failAfter || oldAndFailing || !enqueuedAt.IsZero() && age > oldCI
+	return retryDecision{pause: f.pause, warn: warn, expired: expired}
 }
 
 func (s *retryState) countInterval(interval *successInterval) {

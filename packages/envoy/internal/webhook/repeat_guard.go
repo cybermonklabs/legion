@@ -119,8 +119,8 @@ func (g *RepeatGuard) begin(ctx context.Context, line *webhookLine, scope, deliv
 	claim, err := g.acquire(ctx, repeatKey(scope, delivery), ids)
 	if err != nil {
 		if errors.Is(err, errRepeatActive) {
-			if writer, ok := webhookResponseWriter[interface{ MarkWebhookRepeatActive() }](line); ok {
-				writer.MarkWebhookRepeatActive()
+			if writer, ok := webhookResponseWriter[interface{ MarkWebhookUncounted(int) }](line); ok {
+				writer.MarkWebhookUncounted(http.StatusServiceUnavailable)
 			}
 		} else {
 			log.Printf("%s webhook repeat claim failed: %v", line.route, err)
@@ -198,16 +198,9 @@ func webhookOK(w http.ResponseWriter) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-func webhookRepeatOK(w http.ResponseWriter) {
-	if writer, ok := webhookResponseWriter[interface{ MarkWebhookRepeatHandled() }](w); ok {
-		writer.MarkWebhookRepeatHandled()
-	}
-	webhookOK(w)
-}
-
-func webhookNoProgressOK(w http.ResponseWriter) {
-	if writer, ok := webhookResponseWriter[interface{ MarkWebhookNoProgress() }](w); ok {
-		writer.MarkWebhookNoProgress()
+func webhookUncountedOK(w http.ResponseWriter) {
+	if writer, ok := webhookResponseWriter[interface{ MarkWebhookUncounted(int) }](w); ok {
+		writer.MarkWebhookUncounted(http.StatusOK)
 	}
 	webhookOK(w)
 }
