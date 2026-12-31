@@ -137,6 +137,10 @@ export function sentFacts(
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }
+    next = {
+      ...next,
+      namedGaps: new Set([...facts.namedGaps, ...receipt.gaps.map(gapName)]),
+    };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
