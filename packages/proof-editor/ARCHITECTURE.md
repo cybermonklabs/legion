@@ -51,6 +51,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
   The plugin stands behind every other one that takes Tab, such as the reference picker's.
 
+- A plugin keeps nothing that a person waits on in its ProseMirror view, such as an armed key or a line on the page: an open editor gets further plugins, as that of the others' cursors a frame after its text, and each time ProseMirror destroys the view of every plugin and makes it anew.
+
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
 
