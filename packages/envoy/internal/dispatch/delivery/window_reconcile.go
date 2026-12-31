@@ -440,10 +440,10 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var cost windowPassCost
 	var stopped []string
 	var catchUp []windowFileBatch
-	r.markOwedBaseMoves(ctx)
 	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}
+	r.markOwedBaseMoves(ctx)
 	for i, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {

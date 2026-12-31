@@ -150,7 +150,6 @@ func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error
 	defer cancel()
 	start := r.clock.Now()
 	cost := windowPassCost{lane: githubapp.GraphQLBulk, passEnd: start.Add(windowPassTimeout)}
-	r.markOwedBaseMoves(ctx)
 	var errs []error
 	var through *windowEventsThrough
 	var stream WindowStream
