@@ -212,8 +212,8 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			apitest.UpsertPR(t, database, delivered)
 		}
 		if pull.deliveredBranchKey != "" {
-			apitest.SeedExec(t, database, "the key in the branch of the delivery", `update delivery_pull_requests set attribution_branch_keys = array[$1::text]
-				where number = $2`, pull.deliveredBranchKey, pull.number)
+			apitest.SeedExec(t, database, "the key in the branch of the delivery", `update delivery_pull_requests set attribution_title_keys = '{}', attribution_cited_issues = '{}',
+				attribution_branch_keys = array[$1::text], attribution_commit_keys = '{}' where number = $2`, pull.deliveredBranchKey, pull.number)
 		}
 		if pull.linked != "" {
 			apitest.SeedExec(t, database, "the issue's link to the pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
