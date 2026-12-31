@@ -13,8 +13,7 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { useUserPreference } from "../shell/userPreference";
-import { conversationTreeKey } from "./conversation-wire";
-import type { ConversationPages } from "./useConversationTree";
+import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
@@ -201,9 +200,9 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const key = route?.key;
   const asked = useConversationAsked(search);
   const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
-  const tree = useQuery<ConversationPages, Error, TreeHere>({
+  const tree = useQuery({
+    ...conversationTreeQuery(key ?? ""),
     enabled: false,
-    queryKey: conversationTreeKey(key ?? ""),
     select: treeHere,
   }).data;
   if (route === undefined) return undefined;
@@ -236,9 +235,9 @@ export function useConversationHere(pathname: string, search: string): Conversat
   const here = useDrawnHere(pathname, search);
   const key = here?.route.key;
   const specHeld = useQuery({ ...issueQuery(key), enabled: false, select: specHere }).data;
-  const requirement = useQuery<ConversationPages, Error, boolean>({
+  const requirement = useQuery({
+    ...conversationTreeQuery(key ?? ""),
     enabled: false,
-    queryKey: conversationTreeKey(key ?? ""),
     select: holdsRequirement,
   });
   if (here === undefined) return NO_ISSUE_HERE;
