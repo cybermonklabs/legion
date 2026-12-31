@@ -107,6 +107,15 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
+	seen, err := s.seesAgent(r.Context(), sessionID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !seen {
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+		return
+	}
 
 	logged, admitted := s.Detached.Reserve()
 	if !admitted {
@@ -143,7 +152,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", cause)
+		writeAgentInterruptNoAnswer(w, r, noStopResponder, cause)
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
@@ -180,6 +189,8 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	core.WriteJSON(w, http.StatusOK, response)
 }
+
+const noStopResponder = "no session is listening for the stop request"
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
 	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {

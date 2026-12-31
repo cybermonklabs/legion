@@ -34,14 +34,16 @@ import {
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
+  type ChangeCancel,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   useChangeSend,
   writeKeptWords,
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { usePlainHeadline } from "../refs/plain-text";
+import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
@@ -194,11 +196,12 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
+  const { acts, cancel, formLeft } = useChangeCancel<HTMLParagraphElement>(() => change(false));
   const lineButton = lineButtonOf(tones);
   return (
     <>
       {reads}
-      <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2">
+      <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2" ref={acts}>
         {decision.waiting_review ? (
           <button
             className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
@@ -306,13 +309,14 @@ function DecisionControls({
             field.write(words);
             drafts?.set(decision.ref, words);
           }}
-          onDone={() => change(false)}
+          onDone={cancel}
           onSend={() => {
             drafts?.delete(decision.ref);
             sendChange(field.words, () => change(false));
           }}
           pending={pending}
           quote={quote}
+          ref={formLeft}
           source={source}
         />
       ) : null}
@@ -332,6 +336,7 @@ function ChangeComposer({
   onSend,
   pending,
   quote,
+  ref,
   source,
 }: {
   block: DisplayTree | undefined;
@@ -345,6 +350,7 @@ function ChangeComposer({
   onSend: () => void;
   pending: boolean;
   quote: string;
+  ref: ChangeCancel<HTMLParagraphElement>["formLeft"];
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
@@ -367,6 +373,7 @@ function ChangeComposer({
         keepFocusOnRow(event.currentTarget);
         onSend();
       }}
+      ref={ref}
     >
       <blockquote
         className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}
@@ -374,7 +381,7 @@ function ChangeComposer({
         {...authorText}
       >
         {quoteReads}
-        {quoted?.text ?? quote}
+        {renderPlainHeadline(quoted?.text ?? quote, quoted)}
       </blockquote>
       <MentionField
         body={body}
