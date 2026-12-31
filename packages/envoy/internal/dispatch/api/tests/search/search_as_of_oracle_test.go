@@ -202,7 +202,10 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
+	lapAt := time.Now()
+	lap := func(what string) { t.Logf("TIMING %s %s", what, time.Since(lapAt)); lapAt = time.Now() }
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	lap("open the cut-reads corpus (template wait or build, then clone)")
 	database, cut := built.database, built.cut
 	args := searchMeaningArgumentsAtACut(t, database, cut, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
@@ -215,8 +218,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:core.SearchWordsParamForTest-1]}
+	lap("arguments, statements")
 	raw := cutWalkRawCounts(t, database, cut, live)
+	lap("raw counts")
 	sampler := cutReadsSampler{database: database}
+	defer lap("after the last case")
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
@@ -902,23 +908,67 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMessage string) {
 	t.Helper()
+	began := time.Now()
 	if _, err := database.Pool.Exec(t.Context(), `
 		update public.search_text_versions set body = body || ' (then)'
 		where hashtext(id) % $1 = 0 and body not like '% (then)'
 		  and not (kind = 'message' and id = $2)`, every, keepMessage); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("TIMING change every %d: update %s", every, time.Since(began))
+	began = time.Now()
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("TIMING change every %d: vacuum %s", every, time.Since(began))
 }
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
+	began := time.Now()
 	if !few {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+		watching, stopWatch := context.WithCancel(t.Context())
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			for {
+				select {
+				case <-watching.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+				rows, err := database.Pool.Query(watching, `select pid::text || ' ' || coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || state || ' ' || left(regexp_replace(query, '\s+', ' ', 'g'), 90)
+					from pg_stat_activity where datname = current_database() and state <> 'idle' and pid <> pg_backend_pid()`)
+				if err != nil {
+					return
+				}
+				for rows.Next() {
+					var line string
+					if rows.Scan(&line) == nil {
+						t.Logf("TIMING delete at %s: %s", time.Since(began), line)
+					}
+				}
+				rows.Close()
+			}
+		}()
+		rows, err := database.Pool.Query(t.Context(), `explain (analyze, buffers) delete from graph_nodes where source_event = -7`)
+		if err != nil {
 			t.Fatal(err)
 		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("TIMING delete plan: %s", line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		stopWatch()
+		<-watched
+		t.Logf("TIMING few items: delete %s", time.Since(began))
 	} else {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
@@ -935,9 +985,12 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			}
 		}
 	}
+	t.Logf("TIMING few items (%v): write %s", few, time.Since(began))
+	began = time.Now()
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("TIMING few items (%v): vacuum %s", few, time.Since(began))
 }
 
 func cutWalkLimit(kind string) int {

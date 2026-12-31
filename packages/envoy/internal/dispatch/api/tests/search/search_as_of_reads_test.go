@@ -286,29 +286,40 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
+	lapAt := time.Now()
+	lap := func(what string) { t.Logf("TIMING %s %s", what, time.Since(lapAt)); lapAt = time.Now() }
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
+	lap("world")
 	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
 	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
+	lap("writes, embeds, pending")
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
 	cut := w.Cut(t)
+	lap("other issue, cut")
 	w.Fill(t, cut)
+	lap("fill")
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	lap("await past")
 	const added = 1000
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
+		lap("before lengthen (reads)")
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
+		lap("seed asks and messages")
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		lap("vacuum (analyze) whole database")
 	})
+	lap("last reads")
 }
 
 const changedDocuments = `
@@ -338,12 +349,18 @@ const changedDocuments = `
 func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
+	lapAt := time.Now()
+	lap := func(what string) { t.Logf("TIMING %s %s", what, time.Since(lapAt)); lapAt = time.Now() }
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASCD", "Stow the rigging", "The stowage notes.")
+	lap("world")
 	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The marlinspike lies aft.\n").ID
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	lap("upload, cut, await")
 	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
+	lap("second upload")
 	w.Fill(t, cut)
+	lap("fill")
 	const added = 1000
 	scans := map[string][]string{
 		"/api/v1/search/results?" + apitest.Keywords("marlinspike").Encode(): *core.SearchKeywordScanForTest,
@@ -353,11 +370,15 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 		return searchRowsAtTheCut(t, w, statements, cut, target, "ranked_page as", scans[target], []string{"document " + document}, "events")
 	}, func() {
 		t.Helper()
+		lap("before lengthen (reads)")
 		apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASCD", added, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+		lap("seed changed documents")
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		lap("vacuum (analyze) whole database")
 	})
+	lap("last reads")
 }
 
 // TestASearchAtACutReadsTheTextOfEachHitOnce: a search at a cut, by keywords and by meaning, that
