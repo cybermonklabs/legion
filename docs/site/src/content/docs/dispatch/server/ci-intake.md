@@ -54,7 +54,9 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while nothing proves it since the greatest `gap_to` of the recorded lane gaps.
+A newer status that comes after the gap proves it, by a delivery or by a repair or backfill answer whose read began after the gap; at an open pull request's current head each such answer that holds a status of the context proves it.
+A failed answer, one with no status of the context, a marker, the same status delivered again and an older one prove nothing.
 
 The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
 The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
@@ -65,12 +67,20 @@ Never change the filter of any of the three, since the intake then refuses the c
 Of the CI durables, the operator's held grant keeps only the delete of a `dispatch-ci` on `ENVOY_NOTIFICATIONS`, and refuses the delete of these three.
 
 The intake creates `dispatch-ci-notifications` to deliver every repair answer the stream holds.
-If it is missing after Dispatch has recorded its position on the same stream epoch, and that position is not past the stream's last sequence, it is recreated from the next fetched sequence, or the stream's first sequence when that is later; otherwise it starts with every repair answer the stream holds.
+If it is missing after Dispatch has recorded its position on the same stream epoch, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
+With no recorded position, or on a stream created later than the recorded epoch, it starts with every repair answer the stream holds.
+An answer of NATS whose last sequence is before the position, or whose stream was created earlier than the recorded epoch, can be an old one, and the intake settles it as [the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) does.
+For a stream with an earlier creation time, the time of the stream's own last message decides.
+While it asks again, the intake keeps its hold, because no other process knows of that answer.
+Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
+An ERROR line names the old position and the new start.
 A changed creation time of `dispatch-ci` records a gap because copies could have left while it was absent; a re-created `dispatch-ci-notifications` records none, though answers that were fetched and not yet applied are skipped.
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
+A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
+On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.

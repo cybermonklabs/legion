@@ -49,8 +49,10 @@ const (
 	// made it owed (ci_repair_needs' gave_up_at), the object still owed.
 	GapRepairGaveUp = "repair_gave_up"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
-	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
-	// newer status of it may have been lost in the gap.
+	// context that nothing proves since the greatest gap_to of the recorded lane gaps
+	// (ci_event_gaps): a newer status of it may have been lost in the gap. A newer status proves
+	// it, and at an open head an answer that holds a status of it (StatusHandler). A context with a
+	// marker alone holds no status, and has its marker's gap alone (GapBodyOmitted).
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
 	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls), so the
 	// record reads no head whole. It touches every name of the head.
@@ -283,8 +285,8 @@ const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where 
 //   - a suite completed by its newest attempt and short of its runs (Suite.Short);
 //   - a suite stored from a marker with no read since, or gone;
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
-//   - at an open pull request's current head or a merge-group head, a status context last stored
-//     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
+//   - at an open pull request's current head or a merge-group head, a status context that nothing
+//     proves since the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
 //   - an object whose repair gave up (GapRepairGaveUp, readGaveUp);
 //   - while the lane is active and no backfill read made after its latest activation covered the
 //     head, each stored fact made before that activation by its GitHub source time, of a name or

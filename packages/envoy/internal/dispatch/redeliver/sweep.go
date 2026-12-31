@@ -535,20 +535,28 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		return decision, false, s.expire(guid, current, time.Time{}, claimRevision, now, decision, "GitHub keeps a delivery 72 hours")
 	}
 	if err := s.mayAsk(ctx); err != nil {
-		if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
-			current.Pending = claim.Pending
-			_, _, undoErr := s.writeRecord(guid, &current, claimRevision, s.now())
-			return decision, false, errors.Join(err, undoErr)
+		if ctx.Err() != nil {
+			s.giveBackClaim(guid, current, claim, claimRevision)
+			return decision, false, err
 		}
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, false, err
 	}
-	err = s.GitHub.Redeliver(ctx, newest.ID)
+	err = s.GitHub.Redeliver(s.whileLeased(ctx), newest.ID)
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
+		return decision, true, err
+	}
+	if errors.Is(err, errLeaseLost) {
+		s.giveBackClaim(guid, current, claim, claimRevision)
+		return decision, false, err
+	}
+	var refused *githubapp.ResponseReadError
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) && !errors.As(err, &refused) {
+		s.giveBackClaim(guid, current, claim, claimRevision)
 		return decision, true, err
 	}
 	answered := current
@@ -632,6 +640,11 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
+func (s *Sweeper) giveBackClaim(guid string, before record, claim record, claimRevision uint64) {
+	before.Pending = claim.Pending
+	_, _, _ = s.writeRecord(guid, &before, claimRevision, s.now())
+}
+
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)
@@ -675,22 +688,26 @@ func (s *Sweeper) mayAsk(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.leaseHeld != nil {
-		if err := s.leaseHeld(); err != nil {
+	if s.Limits != nil {
+		limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
+		if err != nil {
 			return err
 		}
-	}
-	if s.Limits == nil {
-		return nil
-	}
-	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
-	if err != nil {
-		return err
-	}
-	if found {
-		return &heldLimit{until: limit.Until}
+		if found {
+			return &heldLimit{until: limit.Until}
+		}
 	}
 	return nil
+}
+
+func (s *Sweeper) whileLeased(ctx context.Context) context.Context {
+	held := s.leaseHeld
+	if held == nil {
+		return ctx
+	}
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, held()
+	})
 }
 
 func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, recorded bool, err error) {

@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -45,19 +43,6 @@ type Files struct {
 	Problems int                   `json:"problems,omitempty"`
 	First    string                `json:"first,omitempty"`
 	Checks   map[string]CheckFacts `json:"checks,omitempty"`
-}
-
-func (files Files) Tree() specgraph.Tree {
-	tree := specgraph.Tree{Checks: make([]specgraph.Check, 0, len(files.Checks))}
-	for _, id := range slices.Sorted(maps.Keys(files.Checks)) {
-		facts := files.Checks[id]
-		check := specgraph.Check{ID: id, Procedure: specgraph.Procedure(facts.Procedure)}
-		if facts.Runner != "" || facts.Selector != "" || facts.Job != "" {
-			check.Test = &specgraph.Test{Runner: facts.Runner, Selector: facts.Selector, Job: facts.Job}
-		}
-		tree.Checks = append(tree.Checks, check)
-	}
-	return tree
 }
 
 func (files Files) Refusal(repository, commit string) string {
@@ -537,27 +522,11 @@ func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResul
 func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs("$2")+`)`,
+		select exists (select 1 from projects where key = $1 and lower(default_repo) = lower($2))`,
 		project, repository).Scan(&isDefault); err != nil {
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
 	return isDefault, nil
-}
-
-func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	return projects, nil
-}
-
-func defaultRepositoryIs(repository string) string {
-	return `lower(default_repo) = lower(` + repository + `)`
 }
 
 func Results(ctx context.Context, q store.Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {

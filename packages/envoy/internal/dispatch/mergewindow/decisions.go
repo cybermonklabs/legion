@@ -117,7 +117,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	if !s.GiveWay {
 		for _, h := range v.Heads {
 			for _, p := range h.PullRequests {
-				lacked = append(lacked, p.Unread...)
+				lacked = append(lacked, p.unreadFacts()...)
 			}
 		}
 	}
@@ -152,20 +152,27 @@ func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now t
 }
 
 func (h HeadVerdict) onlyLacks() []string {
-	if h.Conclusion != "failure" {
+	if h.Conclusion == "success" {
 		return nil
 	}
 	var facts []string
 	for _, p := range h.PullRequests {
-		if p.Kind == Held || len(p.confirmed) > 0 {
+		if p.hasConfirmedHold() {
 			return nil
 		}
-		if p.Kind == NotJudged {
-			facts = append(facts, p.Unread...)
+		if p.Kind == NotJudged || p.judgedNotJudged {
+			facts = append(facts, p.unreadFacts()...)
 		}
 	}
 	slices.Sort(facts)
 	return slices.Compact(facts)
+}
+
+func (v PullRequestVerdict) unreadFacts() []string {
+	if v.judgedNotJudged {
+		return v.judgedUnread
+	}
+	return v.Unread
 }
 
 func decisionsOf(s Snapshot, e Evaluation) []decision {

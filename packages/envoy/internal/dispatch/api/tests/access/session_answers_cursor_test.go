@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -71,7 +72,7 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	f.Comment(t, map[string]any{"body": "And a vacuum."}, "alice")
 	f.PublishOutbox(t)
 
-	since := time.Now().Add(-api.SessionAnswersWindowForTest).UTC().Format(time.RFC3339)
+	since := time.Now().Add(-conversations.SessionAnswersWindowForTest).UTC().Format(time.RFC3339)
 	host := f.AnswersRead(t, apitest.AnswersSession, "?since="+url.QueryEscape(since)+"&max_chars=100000&command_outcomes=true")
 	if host.Code != http.StatusOK {
 		t.Fatalf("a host's read: status=%d body=%s", host.Code, host.Body.String())
@@ -171,7 +172,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Helper()
 		event, err := f.Deps.Events.Append(ctx, tx, model.Event{
 			IssueKey: new(issue), Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comment.ID},
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: comment.ID, IssueKey: new(issue), Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+			}},
 		})
 		if err != nil {
 			t.Fatalf("append the edit of comment %s: %v", comment.ID, err)

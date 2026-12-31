@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "lanerepair.go",
         "publisher.go",
+        "short_body.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -33,6 +34,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

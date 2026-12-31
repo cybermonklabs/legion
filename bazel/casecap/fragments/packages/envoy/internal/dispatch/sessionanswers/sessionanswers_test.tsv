@@ -1,6 +1,5 @@
 ["TestAChangeForAnotherSessionIsNotTouched"]	300
 ["TestACursorParsesBackToItsPosition"]	300
-["TestAPauseItsContextEndsReturnsTheContextsError"]	300
 ["TestAQueuedDeliveryIsListedAsASentOneIs"]	300
 ["TestAnAfterReadCarriesACommentPublishedAfterTheCursor"]	300
 ["TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn"]	300
@@ -17,7 +16,6 @@
 ["TestCommandAnswersRespectTheCut"]	300
 ["TestCommandAnswersUseRecordedAttemptOutcomes"]	300
 ["TestCommandReplyOutcomesMatchHostFixture"]	300
-["TestEveryAnswersReadThatEndedRunsNoLonger"]	300
 ["TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow"]	300
 ["TestTheAnswersReadAnswersMainsRows"]	300
 ["TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex"]	300

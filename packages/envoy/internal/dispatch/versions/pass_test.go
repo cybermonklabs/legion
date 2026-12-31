@@ -39,7 +39,7 @@ func passLogger(t *testing.T) *slog.Logger {
 
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
-	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, limits, passLogger(t))
+	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, limits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -701,7 +701,7 @@ func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 		}
 		firstDone := make(chan result, 1)
 		go func() {
-			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, passLogger(t))
+			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 			firstDone <- result{report, err}
 		}()
 		select {
@@ -752,7 +752,7 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 	lacking := func(context.Context, versions.Querier) ([]string, error) {
 		return []string{"commit before instance 1"}, nil
 	}
-	report, err := versions.Pass(ctx, db.Pool, lacking, versions.DefaultPassLimits, passLogger(t))
+	report, err := versions.Pass(ctx, db.Pool, lacking, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -864,6 +864,9 @@ func (s heldSave) requireRepackedAfterCommit(t *testing.T) {
 	}
 }
 
+// TestThePassLeavesADocumentWhoseRoomIsHeld: the pass skips the documents whose room a save holds
+// and repacks them once it commits. Each room lock the pass takes ends with its transaction, so no
+// connection the pass returned to the pool still holds one.
 func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	t.Parallel()
 	s := holdSave(t)
@@ -873,6 +876,15 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	}
 	s.commit(t)
 	s.requireRepackedAfterCommit(t)
+	var advisory int
+	if err := s.db.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_locks
+		 where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())`).Scan(&advisory); err != nil {
+		t.Fatalf("read the advisory locks held: %v", err)
+	}
+	if advisory != 0 {
+		t.Errorf("%d advisory locks are held once every call has returned; want each room lock ended with the pass's transaction", advisory)
+	}
 }
 
 func TestThePassRepacksWhileALockHoldsItsSweep(t *testing.T) {
@@ -936,7 +948,7 @@ func TestThePassWaitsForTheIssuesSlotWithTheRoomFree(t *testing.T) {
 	passed := make(chan outcome, 1)
 	logger := passLogger(t)
 	go func() {
-		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, logger)
+		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 		passed <- outcome{report, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)

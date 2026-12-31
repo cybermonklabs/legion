@@ -13,11 +13,11 @@ func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx
 	}
 	bound, err := bindOneTrip(batch, cut)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return &ownReadResults{BatchResults: d.inner.SendTxBatchUnnamed(ctx, tx, bound), ctx: ctx, tx: tx}
 }
@@ -26,13 +26,13 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 	t, ok := tx.(*cutTx)
 	if !ok {
 		if cut, past := CutFrom(ctx); past {
-			return errBatchResults{err: &RefusedAtCutError{Method: "SendTxBatchInOneTrip on a transaction opened with no cut", Cut: cut}}
+			return pgx.FailedBatchResults(batch, &RefusedAtCutError{Method: "SendTxBatchInOneTrip on a transaction opened with no cut", Cut: cut})
 		}
 		return d.inner.SendTxBatchInOneTrip(ctx, tx, batch)
 	}
 	bound, err := bindOneTrip(batch, t.cut)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return d.inner.SendTxBatchUnnamed(ctx, t.Tx, bound)
 }

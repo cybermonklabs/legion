@@ -25,16 +25,16 @@ var backfillStart = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 func (r *backfillRig) storeStatus(sha, name, state string) {
 	r.t.Helper()
-	at := time.Now().UTC().Add(-2 * time.Hour)
+	at := r.clock.Now().UTC().Add(-2 * time.Hour)
 	created := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, state, created_at,
-		first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
+		first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
 }
 
 func (r *backfillRig) recordGap() {
 	r.t.Helper()
-	now := time.Now().UTC()
+	now := r.clock.Now().UTC()
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
 		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybustest.DispatchCICopiesPosition)
@@ -272,7 +272,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	for run := 1; run <= 2; run++ {
 		if run == 2 {
 			rig.clock.Advance(time.Hour)
-			rig.recordLaneGap()
+			rig.recordLaneGap(rig.clock.Now().UTC())
 			for _, sha := range []string{s1, s2} {
 				if rig.whole(sha) {
 					t.Errorf("run 2: %s reads whole after a second gap, want its contexts incomplete again", sha)
@@ -309,7 +309,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
-	rig.recordLaneGap()
+	rig.recordLaneGap(rig.clock.Now().UTC())
 	for _, sha := range []string{s1, s2} {
 		if rig.whole(sha) {
 			t.Fatalf("%s reads whole after the third gap, want its contexts incomplete again", sha)
@@ -797,9 +797,8 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	}
 }
 
-// The backfill publishes a listed status's id, state, context, times and texts, and no creator
-// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
-// in the body (fails).
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator,
+// though GitHub's list names one.
 func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	var status github.RepoStatus
 	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +

@@ -665,6 +665,7 @@ type IssueDetail struct {
 	PullRequest          *IssuePullRequest               `json:"pull_request,omitzero"`
 	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	CommentCount         int                             `json:"comment_count,omitempty"`
+	ConversationNodes    *bool                           `json:"conversation_nodes,omitempty"`
 	Artifacts            []ArtifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []IssueOpenAsk                  `json:"open_asks"`
@@ -769,7 +770,7 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
-	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: ContextAPIVersion(ctx) == ApiV2}
+	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: ContextAPIVersion(ctx) == ApiV2 && !JudgeCalls(ctx)}
 }
 
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {

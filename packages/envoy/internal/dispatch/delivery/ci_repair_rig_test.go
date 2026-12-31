@@ -6,7 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -112,7 +119,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cirepair", PEM: key}, rig.gh.URL(),
 		githubapp.WithHTTPClient(rig.gh.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(counted),
-		githubapp.WithUserAgent(repairUserAgent), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithUserAgent(repairUserAgent), githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -127,10 +134,104 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 }
 
 func (rig *repairRig) newStep() *cievents.RepairStep {
-	return cievents.NewRepairStep(rig.pool, rig.publisher, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)))
+	step := cievents.NewRepairStep(rig.pool, rig.publisher, cievents.DefaultWaits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), metrics.New())
+	step.Now = rig.clock.Now
+	return step
+}
+
+func (rig *repairRig) noteStatusRead(read statusRead) {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	rig.statusReads = append(rig.statusReads, read)
+}
+
+var (
+	commitCheckRuns = regexp.MustCompile(`/commits/([0-9a-f]{40})/check-runs$`)
+	aliasedField    = regexp.MustCompile(`(\w+):(repository|object|context)\(`)
+)
+
+func (rig *repairRig) statusesOf(query string, variables map[string]string) []byte {
+	data := map[string]any{}
+	var repository, contexts map[string]any
+	var read statusRead
+	for _, field := range aliasedField.FindAllStringSubmatch(query, -1) {
+		switch alias := field[1]; field[2] {
+		case "repository":
+			read.Owner, read.Repo = variables["o"+alias[1:]], variables["n"+alias[1:]]
+			repository = map[string]any{}
+			data[alias] = repository
+		case "object":
+			read.SHA, contexts = variables[alias], map[string]any{}
+			repository[alias] = map[string]any{"status": contexts}
+		case "context":
+			read.Context = variables[alias]
+			rig.noteStatusRead(read)
+			contexts[alias] = rig.statusContext(read.Context)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"data": data})
+	if err != nil {
+		rig.t.Errorf("answer a query for several statuses: %v", err)
+	}
+	return body
+}
+
+func (rig *repairRig) statusContext(name string) json.RawMessage {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	var single struct {
+		Data struct {
+			Repository struct {
+				Object struct {
+					Status struct {
+						Context json.RawMessage `json:"context"`
+					} `json:"status"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if a := rig.answers["graphql "+name]; a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &single) != nil {
+		return nil
+	}
+	return single.Data.Repository.Object.Status.Context
+}
+
+func (rig *repairRig) checkRunsOf(sha string, query url.Values) (list gitHubAnswer, ok bool) {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	byID := map[int64]json.RawMessage{}
+	for key, a := range rig.answers {
+		var run struct {
+			ID      int64  `json:"id"`
+			HeadSHA string `json:"head_sha"`
+		}
+		if strings.HasPrefix(key, "GET /repos/"+repairRepo+"/check-runs/") && a.status == http.StatusOK &&
+			json.Unmarshal([]byte(a.body), &run) == nil && run.HeadSHA == sha {
+			byID[run.ID] = json.RawMessage(a.body)
+		}
+	}
+	page, _ := strconv.Atoi(query.Get("page"))
+	size, _ := strconv.Atoi(query.Get("per_page"))
+	runs := []json.RawMessage{}
+	for i, id := range slices.Backward(slices.Sorted(maps.Keys(byID))) {
+		if before := len(byID) - 1 - i; before >= (page-1)*size && before < page*size {
+			runs = append(runs, byID[id])
+		}
+	}
+	body, err := json.Marshal(map[string]any{"total_count": len(byID), "check_runs": runs})
+	if err != nil {
+		rig.t.Errorf("list the check runs of %s: %v", sha, err)
+	}
+	return gitHubAnswer{status: http.StatusOK, body: string(body)}, len(byID) != 0
 }
 
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+		reset := time.Now().Add(time.Hour).Unix()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+		return
+	}
 	key := r.Method + " " + r.URL.Path
 	if page := r.URL.Query().Get("page"); page != "" {
 		key += "?page=" + page
@@ -138,18 +239,21 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/graphql") {
 		body, _ := io.ReadAll(r.Body)
 		var request struct {
-			Variables struct {
-				Owner   string `json:"owner"`
-				Repo    string `json:"name"`
-				SHA     string `json:"oid"`
-				Context string `json:"context"`
-			} `json:"variables"`
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
 		}
 		_ = json.Unmarshal(body, &request)
-		rig.mu.Lock()
-		rig.statusReads = append(rig.statusReads, statusRead(request.Variables))
-		rig.mu.Unlock()
-		key = "graphql " + request.Variables.Context
+		name, single := request.Variables["context"]
+		if !single {
+			if rig.beforeAnswer != nil {
+				rig.beforeAnswer("graphql")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(rig.statusesOf(request.Query, request.Variables))
+			return
+		}
+		rig.noteStatusRead(statusRead{request.Variables["owner"], request.Variables["name"], request.Variables["oid"], name})
+		key = "graphql " + name
 	}
 	if rig.beforeAnswer != nil {
 		rig.beforeAnswer(key)
@@ -157,6 +261,9 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	rig.mu.Lock()
 	a, ok := rig.answers[key]
 	rig.mu.Unlock()
+	if commit := commitCheckRuns.FindStringSubmatch(r.URL.Path); !ok && commit != nil {
+		a, ok = rig.checkRunsOf(commit[1], r.URL.Query())
+	}
 	if !ok {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		return
@@ -191,7 +298,7 @@ func (rig *repairRig) callers() []string {
 func (rig *repairRig) ciReads() []githubtest.Request {
 	var reads []githubtest.Request
 	for _, r := range rig.gh.Requests() {
-		if !strings.HasSuffix(r.Path, "/installation") && !strings.HasSuffix(r.Path, "/access_tokens") {
+		if !strings.HasSuffix(r.Path, "/installation") && !strings.HasSuffix(r.Path, "/access_tokens") && r.Path != "/rate_limit" {
 			reads = append(reads, r)
 		}
 	}

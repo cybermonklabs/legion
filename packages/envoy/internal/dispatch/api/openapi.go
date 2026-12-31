@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
@@ -150,6 +151,8 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		declaredAs:    map[reflect.Type]string{},
 		writeAnswers:  map[string]bool{},
 	}
+	emitter.reflector.InlineDefinition(model.EditAttributes{})
+	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
@@ -275,7 +278,7 @@ func openAPIUnionArms(route core.ApiRoute) []any {
 	}
 	arms := make([]any, 0, len(route.Body.Arms))
 	for _, value := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-		arms = append(arms, route.Body.Arms[value])
+		arms = append(arms, reflect.Zero(route.Body.Arms[value]).Interface())
 	}
 	return arms
 }
@@ -289,7 +292,7 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 	openAPIReachFields(t, into, carried)
 	if union, named := itemUnions[t]; named {
 		for _, value := range slices.Sorted(maps.Keys(union.Arms)) {
-			arm := reflect.TypeOf(union.Arms[value])
+			arm := union.Arms[value]
 			if carried != nil {
 				*carried = append(*carried, arm)
 			}
@@ -785,6 +788,7 @@ type RouteFacts struct {
 	Tagged            bool
 	ReportsRecipients bool
 	AmbiguousID       bool
+	DeletedDocument   bool
 	Problem           bool
 }
 
@@ -854,7 +858,7 @@ func CallerCodes() []apicode.Code {
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-		apicode.ProofStoreUnavailable,
+		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,
 		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 	}
 }
@@ -998,27 +1002,17 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
-		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
+		Body: route.Body.Kind, BodyNamesWriter: bodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
-		Problem: route.RefusalFormForAPI() == apirefusal.V2Problem,
+		DeletedDocument: route.AnswersDeletedDocument(),
+		Problem:         route.RefusalFormForAPI() == apirefusal.V2Problem,
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
 	}
 	return facts
-}
-
-func bodyNamesWriter(body core.RequestBodyForAPI) bool {
-	actor := reflect.TypeFor[*model.Actor]()
-	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
-		if typ.Kind() != reflect.Struct {
-			return false
-		}
-		field, found := typ.FieldByName("Actor")
-		return found && field.Type == actor
-	})
 }
 
 func CodeStatus(code apicode.Code) any {
@@ -1398,10 +1392,10 @@ func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath 
 	}
 }
 
-func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
+func (e *openAPIEmitter) unionArms(byValue map[string]reflect.Type) ([]UnionArm, map[string]any, error) {
 	return GroupArms(slices.Sorted(maps.Keys(byValue)),
-		func(value string) reflect.Type { return reflect.TypeOf(byValue[value]) },
-		func(value string) (map[string]any, error) { return e.schema(byValue[value]) })
+		func(value string) reflect.Type { return byValue[value] },
+		func(value string) (map[string]any, error) { return e.schema(reflect.Zero(byValue[value]).Interface()) })
 }
 
 func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {
@@ -1548,7 +1542,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID) {
+	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}

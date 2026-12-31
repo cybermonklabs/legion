@@ -5,9 +5,9 @@ depends_on:
   clock: build
   contracts: build
   daemon-api: runtime
+  dispatch-api: build
   dispatch-architecture: build
   dispatch-auth: build
-  dispatch-checks: build
   dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
@@ -58,4 +58,6 @@ paths:
   - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go
   - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
   - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
+  - packages/envoy/cmd/dispatch/settings_delivery.go
+  - packages/envoy/cmd/dispatch/settings_delivery_test.go
 ---

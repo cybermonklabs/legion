@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { takeNormalized } from "../conversation/textarea-edit";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
@@ -126,8 +127,8 @@ export function IssueTitleRow({
 
   return (
     <div
-      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
-      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0"
+      // biome-ignore lint/plugin/literal-style: the side margins cancel the title box's padding and 1 px border, so its words line up with the rows around it
+      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[761px]:-mb-1 any-pointer-coarse:min-[761px]:mt-3"
     >
       <h1
         aria-hidden={editing ? true : undefined}
@@ -145,7 +146,7 @@ export function IssueTitleRow({
         <button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none any-pointer-coarse:relative focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
           onClick={openEdit}
           ref={editButton}
           type="button"
@@ -166,7 +167,7 @@ export function IssueTitleRow({
               }
               endEdit();
             }}
-            onChange={(event) => writeTitle(event.target.value)}
+            onChange={(event) => writeTitle(takeNormalized(event.target, titleLine))}
             onKeyDown={(event) => {
               if (inputMethodKey(event)) return;
               if (event.key === "Escape") {

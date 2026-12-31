@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,12 +18,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -32,7 +35,17 @@ type exactCIReceipt struct {
 	raw, receipt uint64
 	id           int64
 	guid         string
+	owner        string
 }
+
+func (r exactCIReceipt) account() string {
+	if r.owner == "" {
+		return "octo-org"
+	}
+	return r.owner
+}
+
+var exactCIInstallations = map[string]int64{"octo-org": 1, "acme": 2}
 
 type exactCIRepairRig struct {
 	pool     *store.Pool
@@ -47,6 +60,7 @@ type exactCIRepairRig struct {
 	objects  atomic.Int32
 	status   atomic.Int32
 	receipts []exactCIReceipt
+	reset    time.Time
 }
 
 func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepairRig {
@@ -70,9 +84,10 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 	epoch := envoybustest.StreamEpoch(stream.Created)
 	var raws []Raw
 	for _, receipt := range receipts {
-		subject := "notifications.github.octo-org.octo-repo.ci.receipt"
-		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_sequence":%d}`,
-			readerSHA, receipt.id, receipt.raw)
+		account := receipt.account()
+		subject := "notifications.github." + account + ".octo-repo.ci.receipt"
+		payload := fmt.Sprintf(`{"repository":{"full_name":"%s/octo-repo","id":%d},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_sequence":%d}`,
+			account, exactCIInstallations[account], headSHA(int(receipt.id)), receipt.id, receipt.raw)
 		item := contracts.Envelope{Source: "envoy", SourceEventID: receipt.guid, Topic: subject, Payload: payload,
 			DedupeKey: contracts.GitHubCIReceiptDedupeKey(receipt.guid)}
 		raw := envelopeRaw(t, item, epoch, receipt.receipt)
@@ -87,9 +102,10 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 		subject, data := "notifications.agent.ses_ci_exact", []byte("stored")
 		for _, receipt := range receipts {
 			if receipt.raw == seq {
-				subject = contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")
-				data = []byte(fmt.Sprintf(`{"check_run":{"id":%d,"head_sha":%q,"status":"completed"},"repository":{"full_name":"octo-org/octo-repo","id":1}}`,
-					receipt.id, readerSHA))
+				account := receipt.account()
+				subject = contracts.GithubCICopySubject(account, "octo-repo", contracts.GithubCheckRun, "completed")
+				data = []byte(fmt.Sprintf(`{"check_run":{"id":%d,"head_sha":%q,"status":"completed"},"repository":{"full_name":"%s/octo-repo","id":%d}}`,
+					receipt.id, headSHA(int(receipt.id)), account, exactCIInstallations[account]))
 			}
 		}
 		for _, raw := range raws {
@@ -118,43 +134,61 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 	fault := envoybustest.StartUnreadableReads(t, info.URL())
 	client := envoybustest.TestClient(t, fault.URL(), envoybustest.Answered(t)...)
 	rig := &exactCIRepairRig{pool: pool, js: js, fault: fault, info: info,
-		epoch: epoch, tail: last, logs: &logtest.Buffer{}, receipts: receipts}
+		epoch: epoch, tail: last, logs: &logtest.Buffer{}, receipts: receipts,
+		reset: time.Now().Add(time.Hour).Truncate(time.Second)}
 	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
+		var installation int64
+		for account, id := range exactCIInstallations {
+			if strings.HasPrefix(r.URL.Path, "/repos/"+account+"/octo-repo/") || r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", id) {
+				installation = id
+			}
+		}
+		_, id, object := strings.Cut(r.URL.Path, "/octo-repo/check-runs/")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/octo-org/octo-repo/installation":
-			fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/1/access_tokens":
+		case installation != 0 && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/octo-repo/installation"):
+			fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, installation)
+		case installation != 0 && r.Method == http.MethodPost:
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
-				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/octo-org/octo-repo/check-runs/"):
+			fmt.Fprintf(w, `{"token":"ghs_cievents_%d","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
+				installation, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case installation != 0 && r.Method == http.MethodGet && object:
 			rig.objects.Add(1)
 			if status := rig.status.Load(); status != 0 {
 				w.WriteHeader(int(status))
 				fmt.Fprint(w, `{"message":"object read refused"}`)
 				return
 			}
-			id := strings.TrimPrefix(r.URL.Path, "/repos/octo-org/octo-repo/check-runs/")
-			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, readerSHA)
+			number, _ := strconv.Atoi(id)
+			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, headSHA(number))
 		default:
 			t.Errorf("unexpected exact recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	})
+	}, githubapp.WithRateCounter(githubrate.NewCounter()))
 	rig.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: testnatsstream.NotificationsStream},
-		slog.New(slog.NewJSONHandler(rig.logs, nil)))
+		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), metrics.New())
 	return rig
+}
+
+func (r *exactCIRepairRig) newPass(t *testing.T) *repairPass {
+	t.Helper()
+	for account, id := range exactCIInstallations {
+		if _, err := r.app.client.RateBucket(id, githubrate.Core, githubrate.Bucket{Used: 1, Limit: 15000, Reset: r.reset}); err != nil {
+			t.Fatalf("seed %s's window: %v", account, err)
+		}
+	}
+	return newRepairPass(time.Now(), time.Minute)
 }
 
 func (r *exactCIRepairRig) pass(t *testing.T) error {
 	t.Helper()
-	return r.step.recoverLoss(githubreads.WithBudget(testwait.Context(t), r.step.readsPerPass()))
+	return r.step.recoverLoss(testwait.Context(t), r.newPass(t))
 }
 
 func requireUnresolvedCISequence(t *testing.T, seq uint64, err error) {
 	t.Helper()
 	if err != nil {
-		prefix := fmt.Sprintf("notification sequence %d remains unresolved:", seq)
+		prefix := fmt.Sprintf("sequence %d remains unresolved:", seq)
 		if _, cause, found := strings.Cut(err.Error(), prefix); found {
 			cause, _, _ = strings.Cut(cause, "\n")
 			if strings.TrimSpace(cause) != "" {
@@ -547,16 +581,14 @@ func TestCIExactProofKeepsReceiptScanBudget(t *testing.T) {
 
 func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	t.Parallel()
-	receipts := make([]exactCIReceipt, 102)
+	const readable, lostID, firstLost = CIRepairReadsPerPass, 91 + CIRepairReadsPerPass, 4 + CIRepairReadsPerPass
+	receipts := make([]exactCIReceipt, readable+2)
 	for i := range receipts {
-		id := int64(i + 91)
-		if i >= 100 {
-			id = 191
-		}
-		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 106), id: id, guid: fmt.Sprintf("readable-budget-%03d", i)}
+		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 4 + len(receipts)), id: int64(min(i+91, lostID)),
+			guid: fmt.Sprintf("readable-budget-%03d", i)}
 	}
 	rig := newExactCIRepairRig(t, receipts...)
-	for _, seq := range []uint64{104, 105} {
+	for _, seq := range []uint64{firstLost, firstLost + 1} {
 		if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 			t.Fatal(err)
 		}
@@ -584,27 +616,27 @@ func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	mu.Lock()
 	got := slices.Clone(events)
 	mu.Unlock()
-	if len(got) != 103 {
-		t.Errorf("proof events = %v, want 102 exact GETs followed by one snapshot", got)
+	if len(got) != len(receipts)+1 {
+		t.Errorf("proof events = %v, want %d exact GETs followed by one snapshot", got, len(receipts))
 	} else {
-		for i := range 102 {
+		for i := range receipts {
 			if got[i] != uint64(i+4) {
 				t.Errorf("proof event %d = %d, want exact GET %d before the final snapshot", i, got[i], i+4)
 			}
 		}
-		if got[102] != 0 {
-			t.Errorf("last proof event = %d, want final snapshot", got[102])
+		if last := got[len(receipts)]; last != 0 {
+			t.Errorf("last proof event = %d, want final snapshot", last)
 		}
 	}
 	if got := rig.info.Detailed(); got != 1 {
 		t.Errorf("readable-before-deleted pass used %d detailed snapshots, want one", got)
 	}
 	if got := rig.objects.Load(); got != 1 {
-		t.Errorf("deleted copies after 100 readable objects started %d object reads, want one deduplicated repair", got)
+		t.Errorf("deleted copies after %d readable objects started %d object reads, want one deduplicated repair", readable, got)
 	}
 	if requests := rig.app.requests(); len(requests) != 3 ||
-		requests[2].path != "/repos/octo-org/octo-repo/check-runs/191" {
-		t.Errorf("readable-before-deleted pass sent %+v, want credentials and one read of object 191", requests)
+		requests[2].path != fmt.Sprintf("/repos/octo-org/octo-repo/check-runs/%d", lostID) {
+		t.Errorf("readable-before-deleted pass sent %+v, want credentials and one read of object %d", requests, lostID)
 	}
 	rig.applyRepairAnswers(t, 2)
 }
@@ -671,7 +703,7 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 					t.Errorf("unknown sequence 5 saved cursor after unsent repair 4: after_raw=%d", after)
 				}
 			} else {
-				rig.step.ReadsPerPass = 100
+				rig.step.ReadsPerPass = CIRepairReadsPerPass
 			}
 			before := len(rig.fault.Reads())
 			err = rig.pass(t)
@@ -818,7 +850,7 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 			cancel()
 		}
 	})
-	err := rig.step.recoverLoss(githubreads.WithBudget(ctx, 100))
+	err := rig.step.recoverLoss(ctx, rig.newPass(t))
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled collection returned %v, want context cancellation", err)
 	}
@@ -900,13 +932,13 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 	if through != 9 || after != 4 || receipt != 5 || guid != "proven-deleted" {
 		t.Errorf("unknown sequence 6 advanced cursor: %d/%d/%d/%q", through, after, receipt, guid)
 	}
-	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), envoybustest.SequenceBinding{Epoch: rig.epoch},
+	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), testnatsstream.NotificationsStream, envoybustest.SequenceBinding{Epoch: rig.epoch},
 		[]envoybustest.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
 	if len(unknown) != 1 || unknown[0].Presence != envoybustest.SequenceUnknown || unknown[0].Err == nil {
 		t.Fatalf("canonical request relabeled unreadable raw copy: %+v", unknown)
 	}
 	rig.applyRepairAnswers(t, 2)
-	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), envoybustest.SequenceBinding{Epoch: rig.epoch},
+	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), testnatsstream.NotificationsStream, envoybustest.SequenceBinding{Epoch: rig.epoch},
 		[]envoybustest.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
 	if len(unknown) != 1 || unknown[0].Presence != envoybustest.SequenceUnknown || unknown[0].Err == nil {
 		t.Errorf("canonical answer relabeled unreadable raw copy: %+v", unknown)

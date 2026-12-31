@@ -88,7 +88,8 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 	m.Wait()
 
 	runs := newTaskwayRuns()
-	runs.sends(savedReports{launches: st, dispatch: board, log: quietLogger()})
+	runs.sends(savedReports{launches: st, dispatch: board, log: quietLogger(),
+		tellArchitect: func(context.Context, string, string, string) error { return nil }})
 	worker := runWorker(t, &roleDaemon{runs: runs, role: launch.Claim, open: make(chan struct{})})
 	answer := worker.save(savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 }))
 	worker.kill()
@@ -214,6 +215,8 @@ func (d *roleDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, 
 	return 0, "", agentrun.ErrWaitNotTaken
 }
 
+func (d *roleDaemon) Opened(agentrun.Orders) {}
+
 func (d *roleDaemon) Changed(agentrun.State) { d.once.Do(func() { close(d.open) }) }
 
 type workerRun struct {
@@ -223,8 +226,16 @@ type workerRun struct {
 	returned chan error
 }
 
-func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
+type workerDaemon interface {
+	agentrun.Daemon
+	worker() *roleDaemon
+}
+
+func (d *roleDaemon) worker() *roleDaemon { return d }
+
+func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
 	t.Helper()
+	role := daemon.worker()
 	dir := testtmp.Dir(t, "agent.sock")
 	for _, name := range []string{"config", "work"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
@@ -236,7 +247,7 @@ func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
 		t.Fatal(err)
 	}
 	settings := agentrun.Settings{
-		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(daemon.role)}, Run: "g1",
+		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(role.role)}, Run: "g1",
 		Directory: filepath.Join(dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "implementer",
 		Socket: filepath.Join(dir, "agent.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
@@ -262,7 +273,7 @@ func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
 		stop()
 		<-over
 	})
-	testwait.Receive(t, "the agent program runs", daemon.open)
+	testwait.Receive(t, "the agent program runs", role.open)
 	return run
 }
 

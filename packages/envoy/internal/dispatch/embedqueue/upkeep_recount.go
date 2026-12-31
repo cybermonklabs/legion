@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -23,10 +24,8 @@ const (
 	upkeepRecountRetry    = time.Hour
 )
 
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
-
 func lockCounts(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+	if _, err := advisorystore.LockSearchCoverageCounts().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the counts lock: %w", err)
 	}
 	return nil
@@ -70,8 +69,7 @@ type CountsDeps struct {
 	Logger                                   *slog.Logger
 	recountBound                             time.Duration
 	foldRandom, recountRandom, backoffRandom func() float64
-	waiting                                  func(until time.Time)
-	measuring                                func()
+	countsHooks
 }
 
 func (d CountsDeps) clock() clock.Clock {
@@ -96,9 +94,6 @@ func orFloat64(random func() float64) func() float64 {
 }
 
 func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
-	if d.waiting != nil {
-		d.waiting(until)
-	}
 	c := d.clock()
 	err := c.Sleep(ctx, max(until.Sub(c.Now()), 0))
 	return err == nil && ctx.Err() == nil
@@ -235,9 +230,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	if _, err := tx.Exec(ctx, upkeepRecountInputsNoWait); err != nil {
 		return measured, err
 	}
-	if d.measuring != nil {
-		d.measuring()
-	}
+	d.runAfterRecountInputsLocked()
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil || !gate.On {
 		return measured, err
@@ -336,21 +329,15 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
-	rows := make([]pendingRow, len(keys))
+	kinds, ids := make([]string, len(keys)), make([]string, len(keys))
 	for i, key := range keys {
-		rows[i] = pendingRow{kind: key.Kind, id: key.ID}
+		kinds[i], ids[i] = key.Kind, key.ID
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
 	if err != nil || len(kept) == 0 {
 		return err
 	}
-	kinds, ids, slots := make([]string, len(kept)), make([]string, len(kept)), make([]upkeep.Slot, len(kept))
-	for i, k := range kept {
-		kinds[i], ids[i], slots[i] = rows[k].kind, rows[k].id, upkeep.ItemSlot(rows[k].kind, rows[k].id)
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
-		return err
-	}
+	kinds, ids = keepOnly(kinds, kept), keepOnly(ids, kept)
 	same, err := sameUpkeepActivation(ctx, tx, at)
 	if err != nil || !same {
 		return err

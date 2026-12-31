@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -24,17 +25,17 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	const actions, other = "15368", "5341240"
 	for _, row := range []struct {
 		name    string
-		runs    []cistore.Check
+		runs    []cirecord.Check
 		waits   bool
 		reduced string
 	}{
-		{name: "in_progress_not_completed", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "in_progress"}},
+		{name: "in_progress_not_completed", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "in_progress"}},
 			waits: true, reduced: "running"},
-		{name: "completed_without_conclusion_not_completed", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed"}},
+		{name: "completed_without_conclusion_not_completed", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed"}},
 			waits: true, reduced: "unconcluded"},
-		{name: "failed_is_not_waiting", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed", Conclusion: "failure"}},
+		{name: "failed_is_not_waiting", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed", Conclusion: "failure"}},
 			reduced: "failed"},
-		{name: "failure_beside_unfinished_is_not_waiting", runs: []cistore.Check{
+		{name: "failure_beside_unfinished_is_not_waiting", runs: []cirecord.Check{
 			{Name: "go-checks", CheckRunID: 11, AppID: other, Status: "completed", Conclusion: "failure"},
 			{Name: "go-checks", CheckRunID: 12, AppID: actions, Status: "queued"}},
 			reduced: "failed beside running"},
@@ -103,7 +104,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	}
 }
 
-func newCICaseGateRig(t *testing.T) (*api.GateReader, string, *mergewindowtest.Harness) {
+func newCICaseGateRig(t *testing.T) (*apiMoveDelivery.GateReader, string, *mergewindowtest.Harness) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{mergewindowtest.Repo: true}, github)
@@ -116,5 +117,5 @@ func newCICaseGateRig(t *testing.T) (*api.GateReader, string, *mergewindowtest.H
 	deps := (*api.ServerDepsForTest(served))
 	deps.GitHub = h.GitHubClient()
 	deps.CIEvidence = h.CI
-	return api.NewGateReader(deps, h.Evaluator.Worker), issue.Key, h
+	return apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker), issue.Key, h
 }

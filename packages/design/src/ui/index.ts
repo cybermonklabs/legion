@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant } from "./Button";
+export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -32,6 +33,7 @@ export {
   type ComboboxTriggerProps,
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
+export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
 export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
 export {
@@ -81,10 +83,13 @@ export {
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
+  ListboxRow,
+  type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { isPopupStop, NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,
@@ -111,7 +116,8 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
+export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
+export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -123,6 +129,7 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
 export {
   scrollPanelToShow,
   scrollToShow,
@@ -130,6 +137,7 @@ export {
   stuckSide,
   uncoveredSpan,
 } from "./panel-scroll";
+export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {
@@ -148,6 +156,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {

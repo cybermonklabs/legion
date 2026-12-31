@@ -405,24 +405,6 @@ func sameParent(a, b string) bool {
 	return blockref.Unpinned(a) == blockref.Unpinned(b)
 }
 
-func RunningChange(held, next Plan, task string) *Refusal {
-	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
-	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 {
-		a, b := held.Tasks[at], next.Tasks[to]
-		a.Merges, a.DoesNotMerge = b.Merges, b.DoesNotMerge
-		if sameBesideText(a, b) && sameRoles(b, rolesByName(held), rolesByName(next)) {
-			return nil
-		}
-	}
-	refusal := RunningTaskChanged(task)
-	return &refusal
-}
-
-func RunningTaskChanged(task string) Refusal {
-	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text or whether it merges separately.", task)}
-}
-
 func sameRoles(t Task, held, next map[string]PlanRole) bool {
 	for _, step := range t.Steps {
 		was, inHeld := held[step.Role]

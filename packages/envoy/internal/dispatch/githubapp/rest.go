@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -88,17 +89,52 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 
 type restRequestPermitKey struct{}
 
-// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
-// including retries, redirects and token requests. A refused permit sends nothing, and the call
-// answers the permit's error, also where the permit ended ctx: go-github answers an ended
+// RequestAttempt is one transport attempt a RequestPermit admits: the installation whose token
+// signs it, 0 for a call the App's JWT signs or a credential the client did not mint, and the
+// installation's GitHub rate budget it draws on (githubrate.Core, githubrate.GraphQL or a search
+// resource), "" where Installation is 0.
+type RequestAttempt struct {
+	Installation int64
+	Resource     string
+}
+
+// RequestPermit admits one transport attempt of a request on the context WithRESTRequestPermit
+// gave: a REST call's, retries, redirects and token requests included, or a GraphQL query's, which
+// goes through the same transport. held reads the shared rate-limit holds of the attempt's scopes
+// again and answers the one that refuses it, so a permit whose turn can come long after the
+// transport's own reading calls it once the turn has come, and returns its error to refuse the
+// attempt. That reading takes time: a permit whose pace or fence must hold up to the send leaves it
+// out. The transport checks each admitted REST attempt against the holds this process has learned
+// since its own reading, and sends it with no wait of its own. A refused attempt sends nothing. An
+// admitted attempt may carry the CI repair's charge for it (githubrate.Counter.Admit), its ticket,
+// nil for an unguarded attempt: the transport puts the ticket on that attempt's request context
+// alone (githubrate.WithRepairTicket), so the Counter settles it as it counts the attempt's answer,
+// and each redirect hop takes a permit and a ticket of its own. The transport calls done once for
+// each admitted attempt, when the attempt has ended, after the Counter (WithRateCounter) counted its
+// answer: sent is whether the attempt went out.
+type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool), ticket *githubrate.Ticket, err error)
+
+// WithRESTRequestPermit asks permit to admit each transport attempt on ctx (RequestPermit). The call
+// answers a refusing permit's error, also where the permit ended ctx: go-github answers an ended
 // context's own error in place of the transport's.
-func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
+func WithRESTRequestPermit(ctx context.Context, permit RequestPermit) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
 
-func restRequestPermit(ctx context.Context) func(context.Context) error {
-	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
+func restRequestPermit(ctx context.Context) RequestPermit {
+	permit, _ := ctx.Value(restRequestPermitKey{}).(RequestPermit)
 	return permit
+}
+
+type admittedKey struct{}
+
+type graphQLHeldKey struct{}
+
+func graphQLHeld(ctx context.Context) func() error {
+	if held, ok := ctx.Value(graphQLHeldKey{}).(func() error); ok {
+		return held
+	}
+	return func() error { return nil }
 }
 
 type restTransport func(*http.Request) (*http.Response, error)
@@ -130,15 +166,19 @@ func (c *Client) buildREST() error {
 	if c.rate != nil {
 		counted = c.rate.CountingTransport(origin.String(), counted)
 	}
-	shared := restTransport(func(req *http.Request) (*http.Response, error) {
+	shared := restTransport(func(req *http.Request) (response *http.Response, err error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
-		refuse := func(held *RateLimitError) (*http.Response, error) {
+		resource := restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix))
+		frameCtx := req.Context()
+		if call != nil {
+			frameCtx = call.caller
+		}
+		refuse := func(err error) (*http.Response, error) {
 			if req.Body != nil {
 				_ = req.Body.Close()
 			}
-			c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
-				restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
-			return nil, held
+			githubreads.NoteRefused(frameCtx)
+			return nil, err
 		}
 		if call != nil && call.bounded == nil {
 			known := c.holdInLedger(call.view())
@@ -147,41 +187,77 @@ func (c *Client) buildREST() error {
 				call.known = known
 			}
 			if held != nil {
+				c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
 				return refuse(held)
 			}
 		}
+		var sent bool
+		var ticket *githubrate.Ticket
 		permitCtx := req.Context()
 		if call != nil && call.bounded != nil {
 			permitCtx = call.bounded
 		}
 		if permit := restRequestPermit(permitCtx); permit != nil {
-			if err := permit(permitCtx); err != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
-				}
-				refused := &restPermitRefusal{err}
-				if call != nil {
-					call.refused = refused
-				}
-				return nil, refused
+			var attempt RequestAttempt
+			if minted, ok := c.mintedToken(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")); ok {
+				attempt = RequestAttempt{Installation: minted.installation, Resource: githubrate.GraphQL}
 			}
+			held := graphQLHeld(req.Context())
+			if call != nil {
+				if attempt.Installation != 0 {
+					attempt.Resource = resource
+				}
+				held = func() error {
+					held, _ := c.heldLimit(call.caller, call.scope, call.pastHold)
+					if held == nil {
+						return nil
+					}
+					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
+					return held
+				}
+			}
+			var done func(bool)
+			var refused error
+			done, ticket, refused = permit(permitCtx, attempt, held)
+			if limited, ok := AsRateLimit(refused); ok && limited.Held {
+				return refuse(refused)
+			} else if refused != nil {
+				refusal := &restPermitRefusal{refused}
+				if call != nil {
+					call.refused = refusal
+				}
+				return refuse(refusal)
+			}
+			defer func() { done(sent) }()
 			if call != nil {
 				if held := c.heldSince(call.view(), call.known); held != nil {
+					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
 					return refuse(held)
 				}
 			}
 		}
+		if err := permitCtx.Err(); err != nil {
+			return refuse(err)
+		}
 		if call == nil {
+			if err := githubreads.Spend(req.Context()); err != nil {
+				return refuse(err)
+			}
+			githubreads.NoteSent(req.Context())
+			if admitted, ok := req.Context().Value(admittedKey{}).(*atomic.Bool); ok {
+				admitted.Store(true)
+			}
+			sent = true
+			if ticket != nil {
+				req = req.WithContext(githubrate.WithRepairTicket(req.Context(), ticket))
+			}
 			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
-			return nil, err
+			return refuse(err)
 		}
 		if call.bounded == nil {
-			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil
@@ -189,7 +265,9 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		bounded = githubrate.WithRepairTicket(bounded, ticket)
+		sent = true
+		response, err = c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)

@@ -14,8 +14,9 @@ Run it:
 
 - again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
-- with `--statuses-only` after a recorded lane gap whose loss the repair could name:
-  it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+- with `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
+  This is no routine step, since the repair reads those statuses by itself ([CI repair](/legion/dispatch/server/ci-repair/)); it is for the heads that the repair left held, which its ERROR line `dispatch ci repair: the reads after a gap ended` counts.
+  The run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
   A head whose record holds no row is left to the full run:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
@@ -55,7 +56,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap whose loss the repair could name.
+- `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.
@@ -74,18 +75,19 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
 Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
-Read those readings in Cloud Logging, over those days, with this query:
+Read those readings in Cloud Logging, over those days, with this query.
+It names the message under two keys, because the lines that an older build of Dispatch wrote on those days hold it in `msg` and not in `message`:
 
 ```
-jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
+(jsonPayload.message="github_rate_reading" OR jsonPayload.msg="github_rate_reading") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
 ```
 
 Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
 Leave out the days on which a backfill ran, and each reset within 60 minutes after a run's last call.
-Count the `core_used` of the lines of this second query too, by the same rule:
+Count the `core_used` of the lines of this second query, which names both keys for the same reason, by the same rule:
 
 ```
-jsonPayload.msg="github_rate_conflict" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
+(jsonPayload.message="github_rate_conflict" OR jsonPayload.msg="github_rate_conflict") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
 ```
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
@@ -94,6 +96,12 @@ It keeps its own calls of each installation within the allowance in any 60 minut
 It waits for the reset while GitHub's remaining count is at or under 60 % of the limit.
 It stops an installation whose answer carries no `X-RateLimit-Limit` or `X-RateLimit-Remaining`, with `ci-backfill: <owner>: GitHub's answer carried no X-RateLimit-<name>`.
 Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
+
+The run's answers go to the stream that webhooks come in on, `ENVOY_NOTIFICATIONS`, which refuses every new message at its byte limit.
+So before each head and each request the run asks NATS how many bytes that stream holds, and at 55% of the limit it stops every installation, with `ci-backfill: <owner>: the stream of the answers holds <bytes> of its <limit> bytes, and a backfill stops at 55 %`.
+That is below the 60% at which the repair of lost objects stops ([CI repair](/legion/dispatch/server/ci-repair/)), because nobody waits for a backfill.
+The run then exits 1 and records no full backfill.
+Run it again once the stream has room, which comes only as messages reach 72 hours: the next run reads the heads that are still not whole.
 
 ## The last line
 

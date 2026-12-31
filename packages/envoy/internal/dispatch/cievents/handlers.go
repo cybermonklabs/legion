@@ -71,7 +71,6 @@ type Handler struct {
 	Version      int
 	Plan         func(msg Message) (step, error)
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
-	Rederive     func(ctx context.Context, pool *store.Pool) error
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
 }
 
@@ -381,7 +380,7 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
-		if err := r.publish(ctx, replayEnvelope(msg)); err != nil {
+		if err := r.publish(ctx, ReplayEnvelope(msg)); err != nil {
 			return r.retry(ctx, tx, row, now, fmt.Errorf("publish the row again as a replay message: %w", err), outcome)
 		}
 		outcome.Republished++
@@ -419,23 +418,9 @@ func deleteParked(ctx context.Context, tx pgx.Tx, key parkedKey) error {
 	return err
 }
 
-// ReplayEnvelope is the replay message (D19's repair.replay form) of a parked delivery, from what its
-// ci_event_parked row holds: its subject, its whole stored envelope, its pair and its publish time.
-// It is what the replay publishes for a row whose handler answers NeedsMessage, built with no bus
-// and no database. A row that is a repair answer, or whose envelope does not decode, is an error: a
-// replay message stands for a delivery alone.
-func ReplayEnvelope(subject string, envelope []byte, epoch int64, seq uint64, publishedAt time.Time) (contracts.Envelope, error) {
-	msg, err := Decode(Raw{Stream: parkedStream(subject), Subject: subject, Data: envelope, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: publishedAt})
-	if err != nil {
-		return contracts.Envelope{}, err
-	}
-	if msg.Repair != nil || msg.Receipt != nil {
-		return contracts.Envelope{}, errors.New("cievents: a parked repair answer or receipt cannot be replayed as a delivery")
-	}
-	return replayEnvelope(msg), nil
-}
-
-func replayEnvelope(msg Message) contracts.Envelope {
+// ReplayEnvelope is the replay message (contracts.RepairReplay) of msg, a parked delivery: it stands
+// for the delivery alone, so msg is neither a repair answer nor a receipt.
+func ReplayEnvelope(msg Message) contracts.Envelope {
 	return contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: msg.Kind, Repo: deliveryRepo(msg), Reason: contracts.RepairReplay, Delivery: msg.ID,
 		ReplayOf: &contracts.ReplayOf{PublishedAt: msg.PublishedAt, StreamEpoch: msg.StreamEpoch, StreamSeq: msg.StreamSeq},
@@ -471,10 +456,9 @@ func deliveryRepo(msg Message) string {
 	return ""
 }
 
-// Rederive runs, for each kind of registry, the Rederive of each handler whose version is above the
-// version ci_event_projections records for the kind, once, and then records the kind's highest
-// version (D6: the version gates only Rederive; replay never depends on it).
-func Rederive(ctx context.Context, pool *store.Pool, registry *Registry) error {
+// RecordVersions records in ci_event_projections, for each kind of registry, the highest version of
+// the kind's handlers, where the table holds none or a lower one.
+func RecordVersions(ctx context.Context, pool *store.Pool, registry *Registry) error {
 	recorded := map[string]int{}
 	rows, err := pool.Query(ctx, `select kind, version from ci_event_projections`)
 	if err != nil {
@@ -496,11 +480,6 @@ func Rederive(ctx context.Context, pool *store.Pool, registry *Registry) error {
 		highest := 0
 		for _, handler := range registry.Handlers(kind) {
 			highest = max(highest, handler.Version)
-			if handler.Version > recorded[kind] && handler.Rederive != nil {
-				if err := handler.Rederive(ctx, pool); err != nil {
-					return fmt.Errorf("cievents: rederive %s's %s at version %d: %w", kind, handler.Effect, handler.Version, err)
-				}
-			}
 		}
 		if highest > recorded[kind] {
 			if _, err := pool.Exec(ctx, `insert into ci_event_projections (kind, version, applied_at) values ($1, $2, now())
