@@ -83,7 +83,7 @@ func (s Snapshot) WithBranchRules(rules GitHubReadinessRules, err error) Snapsho
 // reviews: the same required checks, the same Apps of each required check (a pin of a check no rule
 // requires asks nothing), and the same review rule.
 func sameRequirements(read, live GitHubReadinessRules) bool {
-	if live.Checks.Version != "" {
+	if read.Checks.Version != "" && live.Checks.Version != "" {
 		return read.Checks.Version == live.Checks.Version
 	}
 	sorted := func(names []string) []string {
