@@ -181,7 +181,7 @@ async function pressRewriteLive(page: Page, answered: Set<string>): Promise<Meas
     .toBeDefined();
   if (question === undefined) throw new Error("the asking session got no side question");
   answered.add(question);
-  await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
+  await replyToMessageDelivery(question, { attempt: 1, body: "An unrelated answer." }, tester);
   if (!OWN_MODEL) {
     await expect
       .poll(
