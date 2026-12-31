@@ -14,13 +14,6 @@
       "type": "string"
     },
     "delivery": {
-      "default": "steer",
-      "enum": [
-        "btw",
-        "aside",
-        "steer",
-        null
-      ],
       "type": [
         "null",
         "string"

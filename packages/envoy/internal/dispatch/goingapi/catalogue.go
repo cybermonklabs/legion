@@ -17,9 +17,11 @@ import (
 // own act the route makes, which waits for them whatever Auto says. Records names the body members
 // that name a record, each with the read that lists the records it may name, as its method and
 // pattern ("GET /issues/{key}/comments"), and Prefix the text the write puts before the record it
-// names there ("target": "session:"); Needs names the body members that every write of the route
-// fills though its schema does not require them, so the bar asks the person for one it cannot find;
-// People names the body members that name a person, where
+// names there ("target": "session:"); Fills names the body members that the bar fills for every
+// write of the route though its schema does not require them, so the bar asks the person for one it
+// cannot find, while a call may still leave them out;
+// Choices names the body members whose schema lists no values, each with the values a write of the
+// route gives it; People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
 // record that the bar shows a person choosing among them; Of is the pattern of the path that names
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
@@ -46,7 +48,8 @@ type Declared struct {
 	Arms          []Arm
 	Records       map[string]string
 	Prefix        map[string]string
-	Needs         []string
+	Fills         []string
+	Choices       map[string]Choice
 	People        []string
 	Label         string
 	Of            string
@@ -57,6 +60,14 @@ type Declared struct {
 	Same          string
 	Beyond        []string
 	Edits         Edits
+}
+
+// Choice is the values one body member takes where its schema lists none. Values holds each with
+// the words a row shows for it ("steer": "now"), and Default the value a write carries where the
+// person's words choose none.
+type Choice struct {
+	Values  map[string]string
+	Default string
 }
 
 // Edits is how a write changes a document's text by a batch the bar builds: EditOps names quote-,
@@ -196,9 +207,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the
-// route declares them, Records naming each read and Same a write by the name of its operation in the
-// catalogue, and Of a served pattern; Needs holds the route's and its arm's.
+// Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and
+// Edits are as the route declares them, Records naming each read and Same a write by the name of
+// its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -220,6 +231,8 @@ type Operation struct {
 	Since         Since
 	Records       map[string]string
 	Prefix        map[string]string
+	Fills         []string
+	Choices       map[string]Choice
 	People        []string
 	Label         string
 	Of            string
@@ -309,6 +322,10 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
 		case slices.ContainsFunc(slices.Collect(maps.Keys(operation.Prefix)), func(member string) bool { return operation.Records[member] == "" }):
 			return Catalogue{}, fmt.Errorf("%s puts a prefix before a member that no read of Records names: %v", operation.Name, operation.Prefix)
+		case slices.ContainsFunc(slices.Collect(maps.Values(operation.Choices)), func(choice Choice) bool {
+			return choice.Values[choice.Default] == "" || slices.Contains(slices.Collect(maps.Values(choice.Values)), "")
+		}):
+			return Catalogue{}, fmt.Errorf("%s gives a member a default that is not one of its values, or values with no words: %v", operation.Name, operation.Choices)
 		case len(operation.Beyond) != 0 && operation.Same == "":
 			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
 		}

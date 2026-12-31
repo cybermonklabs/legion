@@ -7,17 +7,7 @@
       "type": "boolean"
     },
     "delivery": {
-      "default": "steer",
-      "enum": [
-        "btw",
-        "aside",
-        "steer",
-        null
-      ],
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "in_reply_to": {
       "type": [
@@ -45,7 +35,8 @@
     }
   },
   "required": [
-    "body"
+    "body",
+    "delivery"
   ],
   "type": "object"
 }

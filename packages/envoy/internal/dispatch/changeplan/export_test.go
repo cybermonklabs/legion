@@ -8,13 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
-func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, written string) []string {
+func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, yes map[string]bool, written string) []string {
 	t.Helper()
 	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
 	for _, key := range issueKeys(request.Words) {
 		issues[key] = Issue{Key: key, Project: request.Project}
 	}
-	source := scripted{reads: reads, choices: choices, titles: written, issues: issues}
+	source := scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}
 	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
 	var asked askError
 	switch {

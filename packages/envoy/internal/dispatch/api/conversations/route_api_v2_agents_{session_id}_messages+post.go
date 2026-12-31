@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Send an issue-less targeted message to a session" +
-			", which needs the person scope: delivery is btw, aside or steer, steer where it names none, and a reply names a message " +
+			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
 			"as the relay settled it within a second, or pending. A session the Envoy listener knows and that is not running is a recipient: the listener " +
 			"stores the message and hands it over when that session runs again, and the attempt is recorded queued; one " +
@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).createAgentMessageV2,
-		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Row: "Send a message to", Words: goingMessageWords, Example: "send the triage session a note to pick up the backlog"},
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Words: goingMessageWords, Example: "send the triage session a note to pick up the backlog"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
