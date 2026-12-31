@@ -418,7 +418,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 				document.name, number, rendering)
 		}
 		t.Logf("%s's version %d: %d blocks of resolved asks hold the form R5 keeps", document.name, number, resolved)
-		requireEveryAskBlockKept(t, document.name+"'s version "+strconv.Itoa(number), rendering, keptBlocks[document.id])
+		requireEveryAskOpenerKept(t, document.name+"'s version "+strconv.Itoa(number), rendering, keptBlocks[document.id])
 		approval := approvalOf(t, current, document.id)
 		carried := newestReviewOf(t, current, document.id)
 		prefix := fmt.Sprintf("Carried forward from the approval of version %d:", document.version)
@@ -633,7 +633,7 @@ func sameInstant(a, b string) bool {
 	return errA == nil && errB == nil && at.Equal(bt)
 }
 
-func requireEveryAskBlockKept(t *testing.T, what, markdown string, kept []keptBlock) {
+func requireEveryAskOpenerKept(t *testing.T, what, markdown string, kept []keptBlock) {
 	t.Helper()
 	for _, opener := range askOpener.FindAllString(markdown, -1) {
 		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(opener, "> \t-"))
