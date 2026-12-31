@@ -10,10 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,8 +20,6 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -221,48 +216,29 @@ type hubStack struct {
 	stack     auto.Stack
 	args      *gcp.ClusteredNatsHubArgs
 	partition int
+	previewed bool
 	limit     time.Duration
 }
 
-func newHubStack(t *testing.T) *hubStack {
+func newHubStack(t *testing.T, plugins string) *hubStack {
 	t.Helper()
 	api := &hubAPI{objects: map[string]map[string]any{}, created: map[string]bool{}}
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
-	h := newHubStackOn(t, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+	h := newHubStackOn(t, plugins, fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
 		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL), hubAPILimit)
 	h.api = api
 	return h
 }
 
-func newHubStackOn(t *testing.T, kubeconfig string, limit time.Duration) *hubStack {
+func newHubStackOn(t *testing.T, plugins, kubeconfig string, limit time.Duration) *hubStack {
 	t.Helper()
 	h := &hubStack{t: t, limit: limit}
-	home := t.TempDir()
-	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
-	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
-	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
-		plugin = filepath.Join(runfiles, plugin)
-	}
-	install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
-	install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
-	output, err := install.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	program := func(ctx *pulumi.Context) error {
+	h.stack = newPulumiStack(t, plugins, "hub-file", func(ctx *pulumi.Context) error {
 		h.args.Kubeconfig = pulumi.String(kubeconfig)
 		_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
 		return err
-	}
-	ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
-		auto.Project(workspace.Project{Name: tokens.PackageName("hub-file"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
-		auto.EnvVars(map[string]string{
-			"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
-			"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
-			"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
-		}))
-	require.NoError(t, err)
-	h.stack, err = auto.NewStack(t.Context(), "test", ws)
-	require.NoError(t, err)
+	})
 	return h
 }
 
@@ -306,7 +282,9 @@ func (h *hubStack) apply(args *gcp.ClusteredNatsHubArgs) gcp.ClusteredNatsHubSet
 	settings, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(h.t, err)
 	h.args = args
-	require.NoError(h.t, h.preview())
+	if h.previewed {
+		require.NoError(h.t, h.preview())
+	}
 	require.NoError(h.t, h.up(optup.Parallel(4)))
 	return settings
 }
@@ -389,7 +367,9 @@ func before(t *testing.T, writes []string, first, second string) {
 // Kubernetes refuses: an object whose name exists, new data in an immutable ConfigMap, and another kind for
 // a volume of the same name in the preview of the first change after an object's creation. The plugin
 // creates an object under one field manager and previews that change under another, so the API server keeps
-// the volume's old source beside the new one.
+// the volume's old source beside the new one. So the first change after the hub's creation has a preview
+// before its deploy, once to a file with accounts and once to one without, and so has each refused deploy.
+// The other deploys have none: this API refuses nothing else in a preview alone.
 //
 // A hub goes from no accounts to a file A with accounts, to B, back to A and to B again, each by an
 // ordinary deploy. A's object stands from its first deploy, or somebody has deleted it. The pod template
@@ -409,15 +389,22 @@ func before(t *testing.T, writes []string, first, second string) {
 // in the limit of one ConfigMap: over it, the preview fails, and an update starts no server.
 func TestHubFileByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
-	t.Run("a file that somebody deleted while a server needs it", hubFileDeletedWhileInUse)
-	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
-	t.Run("a new hub", hubFileOfANewHub)
+	plugins := pulumiPlugins(t)
+	for name, run := range map[string]func(*testing.T, string){
+		"forward, back and forward again":                      hubFileForwardBackAndForwardAgain,
+		"a file that somebody deleted while a server needs it": hubFileDeletedWhileInUse,
+		"the old place after the comparison":                   hubFileLeavesTheOldPlaceAfterTheComparison,
+		"a new hub":                                            hubFileOfANewHub,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run(t, plugins)
+		})
+	}
 }
 
-func hubFileForwardBackAndForwardAgain(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileForwardBackAndForwardAgain(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	_, _, writes := h.deploy(flatHub())
 	before(t, writes, sharedPath, statefulSetPath)
 	old := h.api.held(sharedPath)
@@ -438,7 +425,7 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 		if step.deleted {
 			h.api.remove(files[step.file])
 		}
-		h.partition = 2 - i%3
+		h.partition, h.previewed = 2-i%3, i == 0
 		configMap, authConf, writes := h.deploy(args)
 		require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
 		require.Equal(t, true, h.api.held(configMap)["immutable"])
@@ -464,9 +451,8 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 	}
 }
 
-func hubFileDeletedWhileInUse(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileDeletedWhileInUse(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(flatHub())
 	old := h.api.data(sharedPath)
 	configMap, authConf, _ := h.deploy(accountsHub())
@@ -482,9 +468,8 @@ func hubFileDeletedWhileInUse(t *testing.T) {
 	require.Equal(t, template, h.api.held(statefulSetPath)["spec"].(map[string]any)["template"], "no server restarts")
 }
 
-func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(flatHub())
 	_, authConf, _ := h.deploy(accountsHub())
 	setting := func(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
@@ -512,16 +497,16 @@ func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
 	before(t, writes, sharedPath, statefulSetPath)
 }
 
-func hubFileOfANewHub(t *testing.T) {
-	t.Parallel()
-	h := newHubStack(t)
+func hubFileOfANewHub(t *testing.T, plugins string) {
+	h := newHubStack(t, plugins)
 	h.deploy(accountsHub())
 	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
+	h.previewed = true
 	_, flat, writes := h.deploy(flatHub())
 	require.Equal(t, flat, h.api.data(sharedPath)["auth.conf"])
 	before(t, writes, sharedPath, statefulSetPath)
 
-	empty := newHubStack(t)
+	empty := newHubStack(t, plugins)
 	resolved := func(args *gcp.ClusteredNatsHubArgs) int {
 		settings, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)

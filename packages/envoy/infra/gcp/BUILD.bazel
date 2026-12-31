@@ -445,7 +445,6 @@ _GCPAUTOMATION_DEPS = [
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
-    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optdestroy",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
