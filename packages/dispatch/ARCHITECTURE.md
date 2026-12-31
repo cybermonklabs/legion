@@ -38,14 +38,15 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
+  `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
-  The alert of "Stop turn", the alert of a file's upload, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
   Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, and a version that is no longer the current one (`isPreconditionFailed`).
   So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
   `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
-  An alert with a short line of its own, such as the one of a reply, gives Dispatch's reason in its place where it offers no Retry (`failedWords`).
+  An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
@@ -57,6 +58,7 @@ Each concern goes through one module (paths under `web/src/`):
   `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
   A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
   A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes on a document and a changed answer keep their row, since the row alone holds the words, and a request for changes on a question does not, since its note is still in the box.
+  Cancel of that request takes the row away in the same way (`takeAwayRefused`).
   The dialog of a decline is the exception to both: it keeps the refusal that it sent again, so its words stay while the Retry is out, and a new decline takes the place of a row in doubt too, since the dialog holds the note and a question is declined once.
   The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
@@ -101,6 +103,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
+- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+  The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
+  A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
+  `components/EarlyList.tsx` does the same for a list.
+
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+  It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
+
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
@@ -123,6 +133,7 @@ Each concern goes through one module (paths under `web/src/`):
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
+  An Enter counts as sent until the field says otherwise with an `input` or an `invalid` event, as the link address box does for an address that it refuses.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
@@ -144,9 +155,27 @@ Each concern goes through one module (paths under `web/src/`):
   The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and so does the reply box of the thread that the pane shows, and a document whose edit the server refused takes none until it is built again.
   It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
   A press on the line ends nothing, so that its own Reload is still there when the click comes.
-  `ProofDocument` tells the hold where the cursor stands before each change that takes the text away (`features/doc/left-cursor.ts`), since nothing on the page shows it afterwards.
+
+- The cursor's return: `features/doc/left-cursor.ts`.
+  `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there.
+  A long document takes keys long before it is drawn to its end, so the cursor comes back with the batch of blocks that draws its place, and the line asks for a click as soon as that place is known to be gone.
+  A selected block, selected cells and a selection of everything come back once the last batch is drawn.
+  It comes back only as what it was, else the line asks for a click: the text's own cursor in the text, that of a question's answer box in that box, and that of any other field nowhere, since the next key would replace words that the person had selected for something else.
+  A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it: it comes back once the last one has closed and has given the focus back, which the page's own dialogs do up to a frame later (`features/doc/after-dialogs.ts`).
+  A document that was opened by the link of a block goes to that block again when it is built again, but not where the cursor has come back or still waits, since the page would scroll away from the person who types.
+  A link that the person follows after that, while the text is still being drawn, leads to its block once the text is drawn to its end.
+  A Control+M that the hold has heard still leads out where the cursor is back before the Tab, because the line asked for both keys.
+  The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read, then or since, stays at what they read.
+  A reload that the page starts by itself, or that the line's own Reload starts, keeps the hold and the place in `sessionStorage` for the next load of the same address; that load takes them out, so no later one finds them.
+  They are written as the page goes and not as the reload is asked for, because the person types on in the old page until the server answers; `features/shell/save-before-reload.ts` says that a reload is the page's own.
+  The value goes from an older build to a newer one each time, so the load checks its shape and takes one that does not fit for none.
+  The page that loaded may draw no document, as with a row of an issue's page that nobody edits yet, so `features/shell/hear-keys-first.ts` brings the line at the head of the page along where a hold came over a reload, and imports it after the listeners stand, because a module that it named would run before them.
+  Until the page has read nothing for a while and shows no placeholder, or until the longest time for a first load is over (`lib/read-observation.ts`), the document may still come, and the line says so.
+  From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+
+- Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
@@ -160,11 +189,17 @@ Each concern goes through one module (paths under `web/src/`):
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
-  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the two places that the next item names.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+
+- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
+  For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
+  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
+  On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
 
 ## Layout
 

@@ -9,7 +9,6 @@ import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -55,6 +54,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
+import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -307,7 +307,7 @@ export function ApprovalRequestReview({
   refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const writes = useWrites();
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
@@ -449,14 +449,16 @@ export function ApprovalRequestReview({
             (() => {
               const button = approveButton.current;
               const notice = keptNotice.current;
-              pressOn(
-                refusalSurface,
-                versions,
-                (node) => button?.contains(node) === true || notice?.contains(node) === true,
-                { id: kept.id, queryClient },
-                answerFormOf(notice)
-              );
-              retryKept();
+              submitGuard.press(() => {
+                pressOn(
+                  refusalSurface,
+                  versions,
+                  (node) => button?.contains(node) === true || notice?.contains(node) === true,
+                  { id: kept.id, queryClient },
+                  answerFormOf(notice)
+                );
+                retryKept();
+              });
             })
           }
           ref={keptNotice}
