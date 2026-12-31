@@ -1,6 +1,7 @@
-import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
+import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
@@ -30,7 +31,9 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { useDocumentTitle } from "../../shell/useDocumentTitle";
-import { RunView, TurnView } from "../plan-card/PlanCard";
+import { keepAtSide } from "../panel/panel-store";
+import { preloadSidePanel } from "../panel/side-panel-loader";
+import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { restingModel } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
 import {
@@ -160,13 +163,42 @@ function HistoryTurn({
 }): ReactNode {
   const live = useRun(id, login);
   const viewRef = useRef<HTMLDivElement>(null);
-  if (live.gone || live.run === undefined) return null;
+  const runView = useRunView();
+  if (live.gone || live.run === undefined || runView === undefined) return null;
   const model = restingModel(live, login, () => undefined, []);
   return newest ? (
-    <RunView model={model} viewRef={viewRef} />
+    <runView.RunView model={model} viewRef={viewRef} />
   ) : (
-    <TurnView model={model} turn={id} />
+    <runView.TurnView model={model} turn={id} />
   );
+}
+
+function continueInPanel(conversation: GoingConversationRead, login: string): void {
+  const turns = conversation.turns ?? [];
+  const newest = turns.at(-1);
+  if (newest === undefined) return;
+  const context = conversation.latest_context ?? conversation.context;
+  keepAtSide({
+    draft: "",
+    earlier: turns.slice(0, -1).map((turn) => turn.id),
+    id: newest.id,
+    login,
+    place:
+      context === null
+        ? undefined
+        : {
+            context: {
+              block: context.block,
+              issue: context.issue,
+              issues: [],
+              path: context.path,
+              project: context.project,
+              session: "",
+            },
+            scope: undefined,
+          },
+    typed: newest.words,
+  });
 }
 
 function ConversationView({ id }: { readonly id: string }): ReactNode {
@@ -175,6 +207,10 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
   const conversation = read.data;
   const turns = conversation?.turns ?? [];
   const gone = read.isError && read.error instanceof ApiError && read.error.status === 404;
+  useEffect(() => {
+    void loadRunView().catch(() => undefined);
+    void preloadSidePanel().catch(() => undefined);
+  }, []);
   return (
     <section aria-label="Conversation with the command bar" data-testid="command-bar-conversation">
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
@@ -198,6 +234,13 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
               Dispatch forgets it <Timestamp at={conversation.kept_until} />
             </span>
           </p>
+        )}
+        {conversation === undefined || login === undefined || turns.length === 0 ? null : (
+          <div className="mt-3">
+            <Button onClick={() => continueInPanel(conversation, login)} variant="secondary">
+              Continue in the panel
+            </Button>
+          </div>
         )}
       </header>
       {gone ? (

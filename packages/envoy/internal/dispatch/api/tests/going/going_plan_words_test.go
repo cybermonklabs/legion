@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -92,7 +91,7 @@ func TestThePersonsOwnWordsHideNothingOfTheirPlan(t *testing.T) {
 			unseen := unseenIssue(t, w)
 			plansChanges(t, w)
 			word := map[string]string{"a_hidden_key": unseen, "a_hidden_project": "MOAT", "no_project": "ZENITH"}[name]
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			planner := plannerOf(w.Server, ctx)
 			proposed := func(input api.GoingRunInputForTest, title, instance string) string {
 				t.Helper()
 				path, run, work := claimAsked(t, w, planner, input, instance)
@@ -112,7 +111,7 @@ func TestThePersonsOwnWordsHideNothingOfTheirPlan(t *testing.T) {
 			}
 
 			first, firstRun, firstWork := claimAsked(t, w, planner, api.GoingRunInputForTest{Words: "rename my work to Clean " + word, Line: "do"}, "first")
-			if err := core.ChangeWorkReplyForTest(firstWork, ctx, "Which work do you mean?"); err != nil {
+			if err := firstWork.Reply(ctx, "Which work do you mean?"); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, firstRun, agentwire.StateDone)
@@ -150,7 +149,7 @@ func TestLosingAProjectThePlannerOnlyListedLeavesThePlansAndTheUndo(t *testing.T
 			ctx, w := t.Context(), testserver.NewCommandWitness(t)
 			issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 			plansChanges(t, w)
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			planner := plannerOf(w.Server, ctx)
 			planned := func(says, title, instance string) string {
 				t.Helper()
 				path, run, work := claimPlanned(t, w, planner, says, instance)
@@ -191,7 +190,7 @@ func TestAKeyInWhatARunReadTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	existing := unseenIssue(t, w)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	shown := func(title, reply string) bool {
 		t.Helper()
 		apitest.RequireCommandStatus(t, "alice titles her issue "+title, apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": title}, ""), http.StatusOK)
@@ -199,7 +198,7 @@ func TestAKeyInWhatARunReadTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 		if read, found, err := work.Issue(ctx, issue); err != nil || !found || read.Title != title {
 			t.Fatalf("control: the planner reads %s as %+v: %t, %v", issue, read, found, err)
 		}
-		if err := core.ChangeWorkReplyForTest(work, ctx, reply); err != nil {
+		if err := work.Reply(ctx, reply); err != nil {
 			t.Fatal(err)
 		}
 		endPlanned(t, planner, run, agentwire.StateDone)
@@ -261,14 +260,14 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 		ctx, w := t.Context(), testserver.NewCommandWitness(t)
 		testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 		private := w.VaultIssue(t)
-		planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+		planner := plannerOf(w.Server, ctx)
 		path, run, work := claimPlanned(t, w, planner, "count the open work", "reads")
 		var answer any
-		if found, err := core.ChangeWorkReadForTest(work, ctx, "/api/v2/projects/VAULT/issues", nil, &answer); err != nil || !found {
+		if found, err := work.read(ctx, "/api/v2/projects/VAULT/issues", nil, &answer); err != nil || !found {
 			t.Fatalf("control: the planner reads the issues of VAULT: %t, %v", found, err)
 		}
 		const reply = "One issue is open."
-		if err := core.ChangeWorkReplyForTest(work, ctx, reply); err != nil {
+		if err := work.Reply(ctx, reply); err != nil {
 			t.Fatal(err)
 		}
 		endPlanned(t, planner, run, agentwire.StateDone)
@@ -289,13 +288,13 @@ func TestAProjectWordAfterALineBreakInWhatARunReadCountsAsRead(t *testing.T) {
 	const comment = "See\nVAULT"
 	apitest.RequireCommandStatus(t, "alice comments on her issue", apitest.DispatchRequest(t, w.Alice, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", map[string]string{"body": comment}, ""), http.StatusCreated)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "what does the ferry work say", "line-break")
 	if said, err := work.Text(ctx, issue); err != nil || !strings.Contains(said, comment) {
 		t.Fatalf("control: the planner reads the text of %s as %q, %v", issue, said, err)
 	}
 	const reply = "The ferry work points elsewhere."
-	if err := core.ChangeWorkReplyForTest(work, ctx, reply); err != nil {
+	if err := work.Reply(ctx, reply); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)

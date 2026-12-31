@@ -4,6 +4,7 @@ import type { RunPlace } from "./run-api";
 
 export interface KeptRun {
   readonly draft?: string;
+  readonly earlier?: readonly string[];
   readonly facts?: TurnFacts;
   readonly id: string;
   readonly login: string;

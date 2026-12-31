@@ -1,7 +1,14 @@
 /** @stack real the bar files an issue through a run of the server's planner, and the notice it
  *  leaves names the issue and undoes it */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
-import { createIssue, createProject, getIssue, listIssues, setNewIssueSettings } from "./api";
+import {
+  createIssue,
+  createProject,
+  getIssue,
+  listIssueMessages,
+  listIssues,
+  setNewIssueSettings,
+} from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
@@ -90,7 +97,11 @@ test("the bar offers unmatched words as a new issue, and one Enter files it with
     expect((issue.artifacts ?? []).map((artifact) => artifact.name)).not.toContain(
       "verification.md"
     );
-    expect(await getSentMessages()).toHaveLength(0);
+    expect(
+      await listIssueMessages(key),
+      "the first message a new issue no longer writes"
+    ).toHaveLength(0);
+    expect(await getSentMessages(), "the messages sent to any session").toHaveLength(0);
 
     await bar(page).getByRole("button", { name: "Undo" }).click();
     await expect(bar(page).getByTestId("search-new-issue-said")).toContainText("closed it again");

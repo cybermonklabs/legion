@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -29,12 +30,17 @@ go_test(
     size = "small",
     srcs = [
         "context_test.go",
+        "empty_test.go",
         "filing_test.go",
         "planner_test.go",
+        "references_test.go",
         "requests_test.go",
         "turns_test.go",
         "wants_test.go",
     ],
     embed = [":changeplan"],
-    deps = ["//packages/envoy/agentloop"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/question",
+    ],
 )

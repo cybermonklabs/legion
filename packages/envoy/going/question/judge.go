@@ -1,13 +1,17 @@
 package question
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 const (
@@ -48,7 +52,20 @@ const (
 	aspectCount      = "count"
 	pickSubject      = "subject"
 	pickScope        = "scope"
+	aspectGeneral    = "general"
+	aspectRecords    = "records"
 )
+
+const (
+	sentenceAsk     = "general:"
+	sentencesJudged = 32
+)
+
+type sentenceState struct {
+	Request   string   `json:"request"`
+	Earlier   []Turn   `json:"earlier,omitempty"`
+	Sentences []string `json:"sentences"`
+}
 
 const pickOther = "other"
 
@@ -69,15 +86,53 @@ var aspects = map[string]string{
 	aspectCount:      "Does `request` ask how many of something there are?",
 }
 
+// knowledgeAspects are the aspects that say, before Dispatch reads anything, whether a question asks what
+// general knowledge answers, what Dispatch or GitHub holds, or both.
+var knowledgeAspects = map[string]string{
+	aspectGeneral: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part for what general knowledge answers and no record of Dispatch or GitHub holds, such as what a term or an idea means, how something works or a fact about the world, " +
+		"or for text written for the person to read, such as a draft, a rewrite or a translation? Answer no when it asks only what Dispatch or GitHub holds or how the person's work goes.",
+	aspectRecords: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part about what Dispatch or GitHub holds or how the person's work goes, such as an issue, a project, a document, a comment, an ask, an agent, a person's work or a pull request, " +
+		"or can it be read as such a question: as words such as this, here or it can on the page of `this_issue`, or as a question about a particular person, team, place, product or thing that is not widely known and that the person's own records could hold, such as who runs one or what became of it? " +
+		"Answer yes as well when it asks for text about a particular piece of work, product or team, such as a release note, a status update or a summary of one, since that text needs what the records hold of it. " +
+		"Answer no when it asks only what general knowledge answers, such as what a term or an idea means, how something works or a fact about something widely known, or for text to read that needs nothing of Dispatch, such as a translation of words it gives.",
+}
+
 type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
-	listing, askListing, chart, table, count                            bool
+	listing, askListing, chart, table, count, general, records          bool
 	subject, scope                                                      string
 	listingNoul, askListingNoul                                         float64
 }
 
 func (l firstLook) listsAsks() bool {
 	return l.askListing && (!l.listing || l.askListingNoul > l.listingNoul)
+}
+
+// generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
+func (l firstLook) generalOnly() bool { return l.general && !l.records }
+
+// lookAtSubject asks, before any read, whether the question asks what general knowledge answers,
+// what Dispatch or GitHub holds, or both.
+func (a *answer) lookAtSubject(ctx context.Context) error {
+	state := a.state()
+	state.ThisIssue = a.request.Issue
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
+	for id, words := range knowledgeAspects {
+		questions[id] = noul("%s", words)
+	}
+	found, err := a.run.Decide(ctx, encoded, questions)
+	if err != nil {
+		return err
+	}
+	if missed := misanswered(questions, found); missed != "" {
+		return fmt.Errorf("question: the decision model answered no %s", missed)
+	}
+	a.look.general, a.look.records = decisions(found).yes(aspectGeneral), decisions(found).yes(aspectRecords)
+	return nil
 }
 
 func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop.Question {
@@ -141,4 +196,59 @@ func misanswered(questions map[string]agentloop.Question, found decisions) strin
 		}
 	}
 	return ""
+}
+
+// judgeGeneral keeps the sentences of an answer that speak of general knowledge alone, where the
+// question asks for some: a number of theirs needs no item. Only a sentence with a number is
+// judged, since its number is all that the checks would refuse.
+func (a *answer) judgeGeneral(ctx context.Context, text string) error {
+	a.general = nil
+	if !a.look.general {
+		return nil
+	}
+	years := a.years()
+	var judged, said []string
+	for _, written := range sentences(listMarker.ReplaceAllString(text, "")) {
+		says := markdownLink.ReplaceAllString(written, "$2")
+		for number := range going.AnswerNumbers(says) {
+			if !years[number] {
+				judged, said = append(judged, written), append(said, says)
+				break
+			}
+		}
+		if len(judged) == sentencesJudged {
+			break
+		}
+	}
+	if len(judged) == 0 {
+		return nil
+	}
+	questions := make(map[string]agentloop.Question, len(judged))
+	for at := range judged {
+		questions[sentenceAsk+strconv.Itoa(at)] = noul("Does sentence %d of `sentences`, counted from 0, speak only of general knowledge, such as what a term means, how something works or a fact about the world, "+
+			"and of nothing that Dispatch or GitHub holds: no issue, project, pull request, person, agent, count, status, date or link of their work?", at)
+	}
+	state, err := json.Marshal(sentenceState{Request: a.request.Words, Earlier: a.request.Earlier, Sentences: said})
+	if err != nil {
+		return err
+	}
+	found, err := a.run.Decide(ctx, state, questions)
+	if err != nil {
+		return err
+	}
+	a.general = map[string]bool{}
+	for at, written := range judged {
+		if decisions(found).yes(sentenceAsk + strconv.Itoa(at)) {
+			a.general[written] = true
+		}
+	}
+	return nil
+}
+
+// ofRecords is the text without the sentences of general knowledge alone.
+func (a *answer) ofRecords(text string) string {
+	for _, written := range slices.Sorted(maps.Keys(a.general)) {
+		text = strings.ReplaceAll(text, written, "")
+	}
+	return text
 }

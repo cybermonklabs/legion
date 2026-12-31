@@ -1181,7 +1181,7 @@ function PaletteDialog({
       />
       {changeBar.controls === undefined ? (
         runOpen ? (
-          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
+          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`} data-bar-hint="">
             {changeBar.box?.hint.enter === false ? (
               changeBar.box.hint.words
             ) : (
@@ -1196,7 +1196,7 @@ function PaletteDialog({
           controls={changeBar.controls}
           end={
             runOpen ? (
-              <span className={`text-xs ${textMutedOnSurface}`}>
+              <span className={`text-xs ${textMutedOnSurface}`} data-bar-hint="">
                 {changeBar.box?.hint.enter === false ? (
                   changeBar.box.hint.words
                 ) : (
@@ -1462,6 +1462,17 @@ function PaletteDialog({
               <Hint keys={["Backspace"]} words="for the whole project" />
             ) : null}
             <Hint keys={["Esc"]} words="to close" />
+            <span className="ml-auto">
+              <Button
+                onClick={() => {
+                  onClose();
+                  void navigate(HISTORY_PATH);
+                }}
+                variant="secondary-compact"
+              >
+                History
+              </Button>
+            </span>
           </div>
         </div>
       </div>

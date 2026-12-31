@@ -2,6 +2,7 @@ package going
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ func (r *answerRun) search(ctx context.Context, q string) (seed string, incomple
 	if len(named) > 0 {
 		hits = slices.Concat(named, hits)
 		hits = hits[:min(len(hits), seedHitMax)]
+	}
+	if hits, err = r.pageLeads(ctx, q, hits); err != nil {
+		return "", false, err
 	}
 	bodies, err := r.request.Bodies(ctx, hits)
 	if err != nil {
@@ -70,10 +74,45 @@ func (r *answerRun) namedIssues(ctx context.Context, q string, hits []Hit) ([]Hi
 	return r.request.Named(ctx, keys)
 }
 
+// pageLeads puts the issue of the person's page first among the hits when the words say "this
+// issue" or name no issue, so that the model reads "this issue" as the page's issue and not as the
+// search's first hit. The issue is read by key, as the person may see it; one the person may not
+// see, or a page with no issue, leaves the hits as they are.
+func (r *answerRun) pageLeads(ctx context.Context, q string, hits []Hit) ([]Hit, error) {
+	page := r.request.Page
+	if page == "" || issueKeys.FindString(page) != page || (issueKeys.MatchString(q) && !thisIssue.MatchString(q)) {
+		return hits, nil
+	}
+	isPage := func(hit Hit) bool { return hit.Kind == "issue" && hit.ID == page }
+	if at := slices.IndexFunc(hits, isPage); at >= 0 {
+		r.onPage = page
+		return slices.Concat(hits[at:at+1], slices.Delete(slices.Clone(hits), at, at+1)), nil
+	}
+	if r.request.Named == nil {
+		return hits, nil
+	}
+	found, err := r.request.Named(ctx, []string{page})
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(found, isPage)
+	if at < 0 {
+		return hits, nil
+	}
+	r.onPage = page
+	hits = slices.Concat(found[at:at+1], hits)
+	return hits[:min(len(hits), seedHitMax)], nil
+}
+
+var thisIssue = regexp.MustCompile(`(?i)\bthis (issue|epic|task|bug|ticket)\b`)
+
 func (r *answerRun) ask(items string, incomplete bool) string {
 	var out strings.Builder
 	out.WriteString("question: ")
 	out.WriteString(r.request.Words)
+	if r.onPage != "" {
+		out.WriteString("\n\nThe person asks this on the page of the issue " + r.onPage + ". Where the question says this issue, here or it, and names no other issue, it means " + r.onPage + ", the first item below.")
+	}
 	if incomplete && items == "" {
 		out.WriteString("\n\n" + incompleteSearchFoundNone + "\n")
 		return out.String()

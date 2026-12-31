@@ -100,12 +100,14 @@ func (r Request) selectionInto(input map[string]any) {
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
 // its plan was carried out, and Dropped that the person rejected or undid it, so nothing of it is
-// to be planned again.
+// to be planned again. Outside says that it read GitHub or the web, so that its reply holds words
+// from outside Dispatch, which a plan never takes.
 type Turn struct {
 	Words   string
 	Reply   string
 	Done    bool
 	Dropped bool
+	Outside bool
 }
 
 func (r Request) whole() (words, said string, done []string) {
@@ -135,6 +137,9 @@ func (r Request) whole() (words, said string, done []string) {
 	for _, turn := range r.Earlier[open:] {
 		add(turn.Words)
 		asked = turn.Reply
+		if turn.Outside {
+			asked = ""
+		}
 	}
 	add(r.Words)
 	return b.String(), strings.Join(own, "\n"), done

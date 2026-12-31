@@ -18,32 +18,45 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
+func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentListener) {
+	return func(agent *goingagent.Agent, _ *core.AgentListener) {
+		agent.Writer, agent.Proser = writer, nil
+		if proser, streams := writer.(goingagent.Proser); streams {
+			agent.Proser = proser
+		}
+	}
+}
+
+func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {
 	t.Helper()
 	current := ScriptChangeModels(t, served, first, titles)
 	RunChangePlanner(t, served, limit...)
 	return current
 }
 
-func RunChangePlanner(t *testing.T, served *api.ServerForTest, limit ...func(*core.AgentListener)) {
+func RunChangePlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingagent.Agent, *core.AgentListener)) {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	planner := core.ServerChangePlannerForTest(served.Server, ctx)
+	agent, listener := AgentOf(served, ctx)
 	for _, set := range limit {
-		set(planner)
+		set(agent, listener)
 	}
-	go func() {
-		defer close(stopped)
-		core.AgentListenerPlanChangesForTest(planner, ctx)
-	}()
+	ran := make(chan error, 1)
+	go func() { ran <- agent.Run(ctx) }()
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
+		if t.Failed() {
+			return
+		}
+		if err := testwait.Receive(t, "the agent to stop", ran); err != nil {
+			t.Errorf("the agent's loop ended with %v", err)
+		}
+		stopInTest(listener)
 	})
 }
 

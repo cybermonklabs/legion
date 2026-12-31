@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -133,45 +134,89 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	t.Parallel()
-	// Every read whose answer is the same for each caller that it serves, so that an answer from
-	// it is made from no row. A route that keeps its rows to its caller, whatever its sight, is
-	// made from those rows and belongs in none of this list. The value says whether the route
-	// refuses a restricted member, so that a member who becomes one loses the whole list.
 	deploymentWide := map[string]bool{
-		"/api/v1/whoami": false,
-		"/api/v2/me":     false,
-		"/api/v1/limits": false,
-		"/api/v1/people": true,
+		"/api/v1/whoami": true,
+		"/api/v2/me":     true,
 	}
+	sources := api.GoingReadSourcesForTest()
 	bound := 0
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method != http.MethodGet || !api.GoingAgentReadRouteForTest(route.Pattern) {
 			continue
 		}
 		bound++
-		rows, listed := core.GoingReadSourcesForTest[route.Pattern]
-		open := route.Sight == core.SightUntilPrivateForTest
-		fullMembers, wide := deploymentWide[route.Pattern]
+		rows, listed := sources[route.Pattern]
+		open := route.Sight == core.SightUntilPrivateForTest || route.Sight == core.SightOpenOnlyForTest
+		wide := deploymentWide[route.Pattern] || route.Sight == core.SightDeploymentForTest
+		derived, decided := core.GoingReadRowsOfForTest(route)
+		hand, byHand := core.GoingReadSourcesByHandForTest[route.Pattern]
 		switch {
 		case !listed:
-			t.Errorf("the command bar reads %s, and goingReadSources does not say what an answer from it is made from", route.Pattern)
+			t.Errorf("the command bar reads %s, and neither its declaration nor goingReadSourcesByHand says what an answer from it is made from", route.Pattern)
+		case byHand && decided && hand == derived:
+			t.Errorf("goingReadSourcesByHand repeats what the declaration of %s says", route.Pattern)
 		case core.GoingReadRowsNothingForTest(&rows) && !wide:
 			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
 		case !core.GoingReadRowsNothingForTest(&rows) && wide:
-			t.Errorf("%s answers the same rows to every caller, so goingReadSources should say an answer from it is made from nothing", route.Pattern)
-		case wide && fullMembers != open:
-			t.Errorf("%s is %s and this test says that only full members read it = %t", route.Pattern, route.Sight, fullMembers)
-		case core.GoingReadRowsUnheldForTest(&rows) != open:
-			t.Errorf("%s is %s and goingReadSources says unheld = %t", route.Pattern, route.Sight, core.GoingReadRowsUnheldForTest(&rows))
+			t.Errorf("%s answers the same rows to every caller, so an answer from it should be made from nothing", route.Pattern)
+		case core.GoingReadRowsUnheldForTest(&rows) != (route.Sight == core.SightUntilPrivateForTest):
+			t.Errorf("%s is %s and its rows say unheld = %t", route.Pattern, route.Sight, core.GoingReadRowsUnheldForTest(&rows))
+		case core.GoingReadRowsOpenForTest(&rows) != open:
+			t.Errorf("%s is %s, which answers a restricted member %t, and its rows say open = %t", route.Pattern, route.Sight, !open, core.GoingReadRowsOpenForTest(&rows))
 		}
 	}
 	for pattern := range deploymentWide {
-		if _, listed := core.GoingReadSourcesForTest[pattern]; !listed {
+		if _, listed := sources[pattern]; !listed {
 			t.Errorf("%s is named as a deployment-wide read, and the command bar reads no such route", pattern)
 		}
 	}
-	if bound != len(core.GoingReadSourcesForTest) {
-		t.Errorf("the command bar reads %d routes and goingReadSources lists %d", bound, len(core.GoingReadSourcesForTest))
+	if bound != len(sources) {
+		t.Errorf("the command bar reads %d routes and goingReadSources lists %d", bound, len(sources))
+	}
+}
+
+func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
+	t.Parallel()
+	routes := make(map[string]core.ApiRoute)
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if route.Method == http.MethodGet {
+			routes[route.Pattern] = route
+		}
+	}
+	for pattern, want := range map[string]core.GoingReadRowsFieldsForTest{
+		"/api/v2/artifacts/{id}/comments":          {Item: core.SourceDocumentForTest, Kind: core.SourceCommentForTest, Id: "id"},
+		"/api/v2/issues/{key}/asks":                {Kind: core.SourceAskForTest, Replies: core.SourceCommentForTest, Id: "id"},
+		"/api/v2/agents/{session_id}/messages":     {Kind: core.SourceMessageForTest, Id: "id", Unheld: true, Open: true},
+		"/api/v2/agents":                           {Kind: core.SourceSessionForTest, Id: "session_id", Unheld: true, Open: true},
+		"/api/v2/me/inbox":                         {Id: "id", Unheld: true, Open: true, Own: true},
+		"/api/v2/me/definitions":                   {Id: "id", Own: true},
+		"/api/v2/members":                          {Id: "email", Open: true},
+		"/api/v2/search-records":                   {Id: "id"},
+		"/api/v2/issues/{key}/events":              {Events: true, Id: "id"},
+		"/api/v2/limit-set":                        {Nothing: true},
+		"/api/v2/settings/text-model":              {Nothing: true},
+		"/api/v2/comments/{id}/corrections":        {Item: core.SourceCommentForTest, Id: "id"},
+		"/api/v2/projects/{key}/legion/board":      {Id: "id"},
+		"/api/v2/artifacts/{id}/versions/{number}": {Item: core.SourceDocumentForTest, Id: "number"},
+	} {
+		route, declared := routes[pattern]
+		if !declared {
+			t.Errorf("no GET %s is declared", pattern)
+			continue
+		}
+		if got, decided := core.GoingReadRowsOfForTest(route); !decided || got != *core.NewGoingReadRowsForTest(want) {
+			t.Errorf("%s: its declaration says %+v (decided %t), want %+v", pattern, got, decided, want)
+		}
+	}
+	for _, undecided := range []core.ApiRoute{
+		{RouteRow: core.RouteRow{Pattern: "/api/v2/results/{id}", Sight: core.SightPath, ProjectOf: core.ProjectPathResult, Kind: core.KindItem}},
+		{RouteRow: core.RouteRow{Pattern: "/api/v2/stamps", Sight: core.SightFiltered, Kind: core.KindSingleton}},
+		{RouteRow: core.RouteRow{Pattern: "/api/v2/files", Sight: core.SightFiltered, Kind: core.KindBytes}},
+		{RouteRow: core.RouteRow{Pattern: "/api/v2/unclassed", Sight: core.SightUnset, Kind: core.KindCollection}},
+	} {
+		if rows, decided := core.GoingReadRowsOfForTest(undecided); decided {
+			t.Errorf("%s decides its sources as %+v, want a row by hand", undecided.Pattern, rows)
+		}
 	}
 }
 
@@ -198,31 +243,52 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "events, one of a comment deleted before the read", pattern: "/api/v2/issues/{key}/events", path: "/api/v2/issues/FERRY-1/events",
 			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `","body":"Tides"}},{"type":"comment.created","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}},{"type":"comment.deleted","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}}]}`,
 			want: `{"comment":["` + one + `"],"project":["FERRY"]}`},
-		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"open_list":["/api/v1/people"]}`},
+		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"open":["/api/v1/people"]}`},
 		{name: "counts by project", pattern: "/api/v2/priorities", path: "/api/v2/priorities",
-			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"open_list":["/api/v2/priorities"],"project":["VAULT"]}`},
+			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"open":["/api/v2/priorities"],"project":["VAULT"]}`},
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",
 			body: `The harbour code is 4242`, want: `{"artifact":["` + one + `"]}`},
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
+		{name: "the comments of a document", pattern: "/api/v2/artifacts/{id}/comments", path: "/api/v2/artifacts/" + one + "/comments",
+			body: `{"items":[{"id":"` + two + `","body":"Tides"}],"total":1}`, want: `{"artifact":["` + one + `"],"comment":["` + two + `"]}`},
+		{name: "a key that names no issue or project", pattern: "/api/v2/request-keys/{key}/received", path: "/api/v2/request-keys/VAULT-1/received",
+			body: `{"received":true}`, want: `{}`},
+		{name: "the issue a query names", pattern: "/api/v2/ci-verification", path: "/api/v2/ci-verification?issue=VAULT-1&owner=acme&repo=widgets&number=7&sha=" + strings.Repeat("a", 40),
+			body: `{"verified_rev":"1","verified_stream":"2"}`, want: `{"project":["VAULT"]}`},
+		{name: "a query that names no issue", pattern: "/api/v2/ci-verification", path: "/api/v2/ci-verification?issue=vault",
+			body: `{"verified_rev":"1","verified_stream":"2"}`, want: `{"unknown":["/api/v2/ci-verification"]}`},
+		{name: "a session's messages", pattern: "/api/v2/agents/{session_id}/messages", path: "/api/v2/agents/legion-ferry-1/messages",
+			body: `{"items":[{"id":"` + one + `"}],"total":1}`, want: `{"message":["` + one + `"],"open":["/api/v2/agents/{session_id}/messages"],"session":["legion-ferry-1"]}`},
+		{name: "a deployment-wide read", pattern: "/api/v2/limit-set", path: "/api/v2/limit-set", body: `{"project":"VAULT"}`, want: `{}`},
 		{name: "the links to a block, which a document and a comment hold", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1%2Fspec%23b-abcdefgh",
 			body: `{"node":{"kind":"block","id":"b-abcdefgh","project":"FERRY","text":"The harbour code is 4242.","parent":{"kind":"artifact","id":"` + one + `"}},` +
 				`"items":[{"kind":"mentions","direction":"in","node":{"kind":"comment_block","id":"b-ijklmnop","parent":{"kind":"comment","id":"` + two + `"}}}],"total":1}`,
-			want: `{"artifact":["` + one + `"],"comment":["` + two + `"],"open_list":["/api/v2/references"],"project":["FERRY"]}`},
-		{name: "a linked node of a kind the reader of sources does not know", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
-			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"constrained_by","node":{"kind":"constraint","id":"FERRY/c1","parent":null}}],"total":1}`,
-			want: `{"open_list":["/api/v2/references"],"project":["FERRY"],"unknown":["constraint"]}`},
+			want: `{"artifact":["` + one + `"],"comment":["` + two + `"],"open":["/api/v2/references"],"project":["FERRY"]}`},
+		{name: "linked nodes of kinds the reader of sources does not know, or whose holder the answer leaves out", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"links","node":{"kind":"widget","id":"w1"}},{"kind":"links","node":{"kind":"role","id":"reviewer"}},` +
+				`{"kind":"constrained_by","node":{"kind":"constraint","id":"` + one + `","parent":null}}],"total":3}`,
+			want: `{"open":["/api/v2/references"],"project":["FERRY"],"unknown":["constraint","role","widget"]}`},
+		{name: "linked nodes held by what the answer carries beside them", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"constrained_by","node":{"kind":"constraint","id":"` + one + `","project":"VAULT"}},` +
+				`{"kind":"part_of","node":{"kind":"component","id":"HARBOUR/quay","project":"HARBOUR","parent":{"kind":"component","id":"DOCK/pier"}}},` +
+				`{"kind":"part_of","node":{"kind":"lens","id":"` + two + `","parent":{"kind":"artifact","id":"` + one + `"}}}],"total":3}`,
+			want: `{"artifact":["` + one + `"],"open":["/api/v2/references"],"project":["DOCK","FERRY","HARBOUR","VAULT"]}`},
+		{name: "a linked person, a session's page and a lens kind", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"person","id":"carol@d.example"}},{"kind":"links","node":{"kind":"page","id":"session/legion-ferry-1"}},` +
+				`{"kind":"links","node":{"kind":"page","id":"role/reviewer"}},{"kind":"kind","node":{"kind":"lens_kind","id":"trade-off"}}],"total":4}`,
+			want: `{"open":["/api/v2/references"],"person":["carol@d.example"],"project":["FERRY"],"session":["legion-ferry-1"],"unknown":["page"]}`},
 		{name: "blocks that name no holder but their address", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
 			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","block":{"kind":"block","id":"VAULT-2/spec#x","parent":null}},{"kind":"mentions","block":{"kind":"block","id":"notes#y"}}],"total":2}`,
-			want: `{"open_list":["/api/v2/references"],"project":["FERRY","VAULT"],"unknown":["block"]}`},
+			want: `{"open":["/api/v2/references"],"project":["FERRY","VAULT"],"unknown":["block"]}`},
 		{name: "a linked node deleted before the read", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
 			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"comment_block","id":"b-x","deleted_at":"2026-11-02T09:00:00Z","parent":{"kind":"comment","id":"` + two + `"}}}],"total":1}`,
-			want: `{"open_list":["/api/v2/references"],"project":["FERRY"]}`},
-		{name: "the documents an ask names", pattern: "/api/v2/asks", path: "/api/v2/asks",
-			body: `{"items":[{"id":"` + one + `","scope_artifact_id":"` + two + `","block_artifact":{"id":"33333333-3333-4333-8333-333333333333","slug":"spec"},"question_document":"44444444-4444-4444-8444-444444444444"}],"total":1}`,
-			want: `{"artifact":["22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"],"ask":["` + one + `"],"open_list":["/api/v2/asks"]}`},
+			want: `{"open":["/api/v2/references"],"project":["FERRY"]}`},
+		{name: "the documents an ask names", pattern: "/api/v2/asks/{id}", path: "/api/v2/asks/" + one,
+			body: `{"id":"` + one + `","scope_artifact_id":"` + two + `","block_artifact":{"id":"33333333-3333-4333-8333-333333333333","slug":"spec"},"question_document":"44444444-4444-4444-8444-444444444444"}`,
+			want: `{"artifact":["22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"],"ask":["` + one + `"]}`},
 	} {
 		sources := make(core.GoingSourcesForTest)
-		everyProject := core.GoingSourcesReadFromForTest(sources, tc.pattern, tc.path, []byte(tc.body))
+		everyProject := core.GoingSourcesReadFromForTest(sources, api.GoingReadSourcesForTest(), tc.pattern, tc.path, []byte(tc.body))
 		if got, err := json.Marshal(sources); err != nil || string(got) != tc.want || everyProject != tc.everyProject {
 			t.Errorf("%s: made from %s, every project %t (%v), want %s, %t", tc.name, got, everyProject, err, tc.want, tc.everyProject)
 		}
@@ -237,12 +303,12 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "which work is under no priority", Line: "ask"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	read, err := (*core.NewQuestionWorkForTest(core.QuestionWorkFieldsForTest{ChangeWork: core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})})).Get(ctx, "Read the priorities", "/api/v2/priorities")
+	read, err := goingagent.NewWork(agent, *claim.Run).Question().Get(ctx, "Read the priorities", "/api/v2/priorities")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,42 +321,5 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	}
 	if sight := sights[claim.Run.ID]; !core.GoingRunSightListedForTest(&sight) || core.GoingRunSightHiddenForTest(&sight) || !core.GoingRunSightMadeFromForTest(&sight)[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
 		t.Fatalf("the run is seen as %+v, want a list that names %s and hides nothing", sight, apitest.CommandWitnessProject)
-	}
-}
-
-func TestAnAnswerFromAnOpenListThatLinksANodeOfAnUnknownKindIsWithheld(t *testing.T) {
-	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
-	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
-	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	var listener *core.AgentListener
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { listener = a })
-	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
-	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: listener})
-	before, err := api.ServerViewerOfForTest(w.Server, t.Context(), reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"issue","id":"VAULT-1"}},` +
-		`{"kind":"constrained_by","node":{"kind":"future_kind","id":"future-1"}}],"total":2}`
-	if err := core.ChangeWorkRecordReadForTest(work, t.Context(), reader, before, "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
-		agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(body)}); err != nil {
-		t.Fatal(err)
-	}
-	all := core.GoingSourceListAllForTest(core.ChangeWorkSourcesForTest(work))
-	made, err := json.Marshal(all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(made) != `{"issue":["FERRY-1"],"open_list":["/api/v2/references"],"project":["FERRY"],"unknown":["future_kind"]}` {
-		t.Errorf("the answer is made from %s, want FERRY and the node of an unknown kind, and not VAULT, which bob never saw", made)
-	}
-	lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !lost[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceUnknownForTest, Id: "future_kind"})] {
-		t.Errorf("an answer made from a node of a kind Dispatch does not know is shown to bob: hidden %v", lost)
 	}
 }

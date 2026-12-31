@@ -13,6 +13,15 @@ import (
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+func AgentListenerSForTest(v *core.AgentListener) *server {
+	return func(state *core.Server) *server {
+		if state == nil {
+			return nil
+		}
+		return &server{Server: state}
+	}(v.S)
+}
+
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
 var EdgeFamiliesForTest = edgeFamilies
@@ -38,6 +47,8 @@ type GoingLineForTest = goingLine
 type GoingLineInputForTest = goingLineInput
 
 var GoingNamedIssuesForTest = goingNamedIssues
+
+var GoingReadSourcesForTest = goingReadSources
 
 var GoingRowlessRunsForTest = goingRowlessRuns
 

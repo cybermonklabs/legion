@@ -1,0 +1,137 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { within } from "@testing-library/react";
+
+import { realClock } from "../../../__tests__/fake-clock";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
+import { resetKeptRun } from "./run-store";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+  resetKeptRun();
+});
+
+const FIRST = "CRDT stands for ";
+const SECOND = "conflict-free replicated data type.";
+const WHOLE = `${FIRST}${SECOND}`;
+const HIDDEN = "You can no longer read something this answer was made from.";
+
+function answers(): readonly string[] {
+  return [...runView().querySelectorAll("[data-plan-answer]")].map((one) => one.textContent ?? "");
+}
+
+test("an answer's words show as they come, and the whole answer takes their place once", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: FIRST });
+    expect(answers()).toEqual([FIRST.trim()]);
+    await give(bar, "run-1", "text", { text: SECOND });
+    expect(answers()).toEqual([WHOLE]);
+    await give(bar, "run-1", "reply", { items: [], text: WHOLE });
+    expect(answers()).toEqual([WHOLE]);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: WHOLE, state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(answers()).toEqual([WHOLE]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words that Dispatch takes back leave the view, and the next draft starts empty", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "DEMO has 12 closed issues." });
+    await give(bar, "run-1", "replace", {});
+    expect(answers()).toEqual([]);
+    await give(bar, "run-1", "text", { text: "DEMO has 11 closed issues." });
+    expect(answers()).toEqual(["DEMO has 11 closed issues."]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a person who loses a source of the answer sees none of its words any more", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", JSON.parse(`{"text":"VAULT-1 blocks it.","then":"plan"}`));
+    await give(bar, "run-1", "text", { text: "VAULT-1 is open." });
+    await give(bar, "run-1", "replace", { blocks: true });
+    await give(bar, "run-1", "reply", { text: HIDDEN });
+    await give(bar, "run-1", "text", { text: " A later piece." });
+    expect(answers()).toEqual([HIDDEN]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a stopped answer keeps the words that were written", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: FIRST });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      state: "stopped",
+      stop_reason: "STOPPED: the person stopped the run",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "stopped" });
+    expect(answers()).toEqual([FIRST.trim()]);
+    expect(runView().querySelector("[data-plan-end='stopped']")).not.toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run that answers and then plans nothing shows its answer once", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: WHOLE });
+    await give(
+      bar,
+      "run-1",
+      "reply",
+      JSON.parse(`{"text":${JSON.stringify(WHOLE)},"then":"plan"}`)
+    );
+    expect(answers()).toEqual([WHOLE]);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: WHOLE, state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await flush();
+    expect(answers()).toEqual([WHOLE]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the steps fold to one line once the answer's words start, and a click opens them", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "done", step: 2 });
+    const steps = () => runView().querySelector<HTMLElement>("[data-plan-steps]");
+    expect(steps()?.querySelector("ul")?.textContent).toContain("Read DEMO-15");
+    await give(bar, "run-1", "text", { text: FIRST });
+    const shown = steps();
+    if (shown === null) throw new Error("the card shows no steps");
+    const fold = within(shown).getByRole("button", { name: "2 steps" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(shown.querySelector("ul")).toBeNull();
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
+    await bar.user.click(fold);
+    expect(shown.querySelector("ul")?.textContent).toContain("Read DEMO-7");
+  } finally {
+    bar.restore();
+  }
+});

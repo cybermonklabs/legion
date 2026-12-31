@@ -1,12 +1,5 @@
 import { Button } from "@legion/design/ui";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-  useId,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useId, useRef } from "react";
 
 import { Chip } from "../../components/Chip";
 import { CONTROL } from "../../components/control-names";
@@ -14,6 +7,7 @@ import { type FilterChip, filterChips } from "../../components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import type { FilterTriggerProps } from "../../components/list/ControlRow";
 import { PanelTrigger } from "../../components/PanelTrigger";
+import { useFitTextarea } from "../../hooks/useFitTextarea";
 import {
   bgTransparent,
   focusWithinBorder,
@@ -133,12 +127,7 @@ export function BarBox({
 }: BarBoxProps): ReactNode {
   const scopeId = useId();
   const toBox = () => inputRef.current?.focus();
-  useLayoutEffect(() => {
-    const box = inputRef.current;
-    if (box === null || value === undefined || CSS.supports?.("field-sizing", "content")) return;
-    box.style.height = "auto";
-    if (box.scrollHeight > 0) box.style.height = `${box.scrollHeight + 2}px`;
-  }, [inputRef, value]);
+  useFitTextarea(inputRef, value);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame only hands a press on its padding to the box; the box and the chips take the keys.
     <div

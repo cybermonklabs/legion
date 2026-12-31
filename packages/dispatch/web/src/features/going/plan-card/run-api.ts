@@ -77,8 +77,14 @@ export interface NewRun {
 }
 
 export type RunEvent =
-  | { readonly kind: "call"; readonly label: string }
+  | {
+      readonly kind: "call";
+      readonly label: string;
+      readonly pair: string | undefined;
+      readonly running: boolean;
+    }
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
+  | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "block"; readonly block: GoingBlockData }
   | { readonly kind: "replace"; readonly blocks: boolean }
   | { readonly kind: "plan" }
@@ -222,6 +228,13 @@ export function planMovedOn(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409;
 }
 
+function pairOf(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const step = Reflect.get(data, "step");
+  const call = Reflect.get(data, "call");
+  return typeof step === "number" && typeof call === "number" ? `${step}.${call}` : undefined;
+}
+
 function textOf(data: unknown, name: string): string {
   const value = typeof data === "object" && data !== null ? Reflect.get(data, name) : undefined;
   return typeof value === "string" ? value : "";
@@ -246,13 +259,20 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
   }
   switch (event.name) {
     case "call":
-      return { kind: "call", label: textOf(data, "label") };
+      return {
+        kind: "call",
+        label: textOf(data, "label"),
+        pair: pairOf(data),
+        running: textOf(data, "state") === "running",
+      };
     case "reply":
       return {
         beforePlan: textOf(data, "then") === REPLY_BEFORE_PLAN,
         kind: "reply",
         text: textOf(data, "text"),
       };
+    case "text":
+      return { kind: "text", text: textOf(data, "text") };
     case "block":
       return blockOf(data);
     case "replace":

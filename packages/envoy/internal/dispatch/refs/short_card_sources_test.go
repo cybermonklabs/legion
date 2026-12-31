@@ -166,7 +166,9 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 		{"an issue that is gone", `{"kind":"issue","key":"PUB-404"}`, false, false},
 		{"a document that is gone", `{"kind":"document","artifact_id":"acce5500-0000-4000-8000-000000000999"}`, false, false},
 		{"an owner with no identity", `{"kind":"issue"}`, false, false},
-		{"an owner of no known kind", `{"kind":"project","key":"PUB"}`, false, false},
+		{"an owner of no known kind", `{"kind":"harbour","key":"PUB"}`, false, false},
+		{"a project that every reader may read", `{"kind":"project","key":"PUB"}`, true, true},
+		{"a private project", `{"kind":"project","key":"PRIV"}`, false, true},
 	} {
 		t.Run("a comment that every reader may read, owned by "+one.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
