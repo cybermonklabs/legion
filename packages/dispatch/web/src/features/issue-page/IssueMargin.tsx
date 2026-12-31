@@ -3,8 +3,8 @@ import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import { referenceTargetsQuery } from "../../api/queries";
+import type { Artifact, IssueDetails, ReferenceTargetsAnswer, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -386,7 +386,13 @@ export function IssueMarginPanel({
           </Row>
         )}
         {}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row
+          clearsPresses
+          glyph="↑"
+          label={PROPERTY_LABELS.parent}
+          row="parent"
+          valueRef={parentValue}
+        >
           {isClosed || editingField === "parent" ? null : (
             <PageButton
               onClick={() => onEditingField("parent")}
@@ -536,10 +542,16 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row clearsPresses glyph={FLAG} label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row
+          clearsPresses
+          glyph="→"
+          label={PROPERTY_LABELS.route}
+          row="route"
+          valueRef={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}

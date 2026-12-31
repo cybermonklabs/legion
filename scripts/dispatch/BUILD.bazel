@@ -53,6 +53,7 @@ bun_script_test(
     ],
     data = _DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
+        "//packages/dispatch:web/src/api/every-row.ts",
         "//packages/pi-shared:srcs",
     ],
     directory = "",

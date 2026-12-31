@@ -53,7 +53,7 @@ test("the Plan tab names a current block and a pinned version in one read", asyn
     const url = new URL(response.url());
     const refs = url.searchParams.getAll("ref");
     return (
-      url.pathname === "/api/v1/reference-targets" && refs.includes(live) && refs.includes(pin)
+      url.pathname === "/api/v2/reference-targets" && refs.includes(live) && refs.includes(pin)
     );
   });
   await page.goto(`/issues/${issue.key}/plan`);

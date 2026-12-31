@@ -32,7 +32,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { everyRow } from "./every-row";
+import { everyRow, type PagedList, pageSlots } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -48,7 +48,7 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
-  ReferenceTarget,
+  ReferenceTargetsAnswer,
 } from "./types";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -252,6 +252,28 @@ export const issueQuery = (key: string | undefined, full = false) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
+}
+
 export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["artifacts", key],
@@ -411,10 +433,6 @@ function referenceTargetBatches(named: readonly string[]): string[][] {
   return batches;
 }
 
-export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
-}
-
 export const referenceTargetsQuery = (refs: readonly string[]) => {
   const named = [...new Set(refs)].sort();
   return queryOptions({
@@ -424,7 +442,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      return { targets: answers.flatMap((answer) => answer.targets) };
     },
   });
 };
@@ -770,17 +788,25 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
+const PROJECT_DOCUMENTS: PagedList<ArtifactV2> = {
+  ifItKeepsMoving: "rows",
+  keyOf: ({ id }) => id,
+  slot: pageSlots(),
+};
+
 export function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  return everyRow((offset) =>
-    api.listProjectArtifacts(project, {
-      issue: "none",
-      ...(includeDeleted ? { include_deleted: true } : {}),
-      limit: 200,
-      offset,
-    })
+  return everyRow(
+    (offset) =>
+      api.listProjectArtifacts(project, {
+        issue: "none",
+        ...(includeDeleted ? { include_deleted: true } : {}),
+        limit: 200,
+        offset,
+      }),
+    PROJECT_DOCUMENTS
   );
 }
 

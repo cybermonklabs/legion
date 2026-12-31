@@ -158,7 +158,7 @@ async function writeCommentsThroughApi(key: string): Promise<void> {
   const repliesListed = listed.filter((comment) => comment.reply_to === first.id).length;
   if (listed.length !== COPY.comments || missing > 0 || repliesListed !== FLOORS.replies) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${COPY.comments} written missing, and ${repliesListed} replies on the first, where ${FLOORS.replies} were written`
+      `${where}: GET /api/v2/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${COPY.comments} written missing, and ${repliesListed} replies on the first, where ${FLOORS.replies} were written`
     );
   }
 }

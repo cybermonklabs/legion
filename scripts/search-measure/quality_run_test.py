@@ -18,6 +18,7 @@ from measure_test import FakeClock
 from quality_run import read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
+from stand_in_dispatch import refusal
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -33,7 +34,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
-        status, body = self.server.answers.pop(0)
+        status, body = refusal(self.path) or self.server.answers.pop(0)
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/unexpected")
@@ -144,13 +145,6 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
         self.assertEqual((after.degraded, after.rerank_fallback), (1, 1))
 
-    def test_a_blank_project_filter_searches_every_project(self):
-        write_rows(self.set_path, self.meta, *({**self.b, "id": qid, "filters": {"project": project}}
-                                               for qid, project in (("Q1", ""), ("Q2", "  "))))
-        self.server.answers = [(200, {"items": [], "took_ms": 9})] * 2
-        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, limit=12)
-        self.assertEqual([row[2] for row in self.server.requests], [{"limit": ["12"], "q": ["a box"]}] * 2)
-
     def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
         ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
                "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]
@@ -194,6 +188,15 @@ class RunnerTest(unittest.TestCase):
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def test_a_blank_project_filter_is_left_out_of_the_search(self):
+        blanks = ("", "  ", None)
+        write_rows(self.set_path, self.meta,
+                   *(self.b | {"id": f"Q{row}", "filters": {"project": blank}} for row, blank in enumerate(blanks)))
+        self.server.answers = [(200, {"items": []}) for _ in blanks]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([query for _, _, query, *_ in self.server.requests],
+                         [{"q": ["a box"], "limit": ["50"]}] * len(blanks))
 
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)

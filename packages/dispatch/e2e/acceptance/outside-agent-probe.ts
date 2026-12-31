@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
+import { everyComment } from "../../web/src/api/comment-pages";
+import type { CommentWithTrees } from "../../web/src/api/types";
+
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string>; readonly protocols: string }
@@ -451,13 +454,14 @@ async function scriptedModel(): Promise<never> {
   return Promise.withResolvers<never>().promise;
 }
 
-function commentAuthor(comments: unknown, wanted: string): Record<string, string | boolean | null> {
+function commentAuthor(
+  comments: readonly unknown[],
+  wanted: string
+): Record<string, string | boolean | null> {
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
-  const found = (Array.isArray(comments) ? comments : []).find((each) =>
-    String(read(each, "body") ?? "").includes(wanted)
-  );
+  const found = comments.find((each) => String(read(each, "body") ?? "").includes(wanted));
   const author = read(found, "author");
   return {
     found: found !== undefined,
@@ -643,7 +647,7 @@ async function main(): Promise<void> {
       return;
     }
     case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
+      const answer = await call("POST", dispatch("/api/v2/me/agent-tokens"), {
         name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
       });
       const made: unknown = answer.body;
@@ -651,7 +655,7 @@ async function main(): Promise<void> {
         typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
       if (answer.status < 300) {
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
+          await call("DELETE", dispatch(`/api/v2/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
             () => undefined
           );
         }
@@ -744,11 +748,19 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const answer = await call(
-        "GET",
-        dispatch(`/api/v1/issues/${encodeURIComponent(issue)}/comments`)
-      );
-      print({ ...flat(answer), ...commentAuthor(answer.body, wanted) });
+      const comments = await everyComment(async ({ limit, offset }) => {
+        const answer = await call(
+          "GET",
+          dispatch(
+            `/api/v2/issues/${encodeURIComponent(issue)}/comments?limit=${limit}&offset=${offset}`
+          )
+        );
+        if (answer.status !== 200) {
+          throw new Unreadable(`the comments of ${issue} answered ${JSON.stringify(flat(answer))}`);
+        }
+        return answer.body as { items: CommentWithTrees[]; total: number };
+      });
+      print({ status: 200, ...commentAuthor(comments, wanted) });
       return;
     }
     case "receive": {

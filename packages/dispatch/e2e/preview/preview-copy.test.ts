@@ -7,6 +7,7 @@ const KEY = "DEMO-1";
 const SESSION = { id: "source-session", kind: "session", origin: { session_title: "Source" } };
 const PERSON = { id: "alice", kind: "user" };
 const QUESTION = "Q".repeat(1001);
+const DISPATCH_TOOLS = import.meta.resolve("@legion/contracts/dispatch-tools");
 
 type Call = { method: string; path: string; body: Record<string, unknown> | null; auth: string };
 type Tally = {
@@ -42,8 +43,14 @@ async function copy(
   writeFileSync(
     join(dir, "read.mjs"),
     [
+      `import { dispatchToolSpecs } from ${JSON.stringify(DISPATCH_TOOLS)};`,
       "const [verb, flag, path, ...rest] = process.argv.slice(2);",
       'if (verb !== "api" || flag !== "--path" || rest.length > 0) process.exit(9);',
+      'const { validation } = dispatchToolSpecs.find(({ name }) => name === "dispatch_api");',
+      "if (!validation.check({ path })) {",
+      "  console.error(validation.refusal({ path }));",
+      "  process.exit(2);",
+      "}",
       'const reads = await Bun.file(new URL("reads.json", import.meta.url)).json();',
       "if (!(path in reads)) process.exit(8);",
       "console.log(JSON.stringify(reads[path]));",

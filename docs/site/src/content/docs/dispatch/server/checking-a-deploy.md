@@ -14,7 +14,7 @@ On `gcp:Dispatch`, run them from a pod of an `allowedNamespaces` namespace again
 2. Once the rollout has ended, run `curl -s https://<dispatch>/healthz` and require `"idempotency_keys":true`: clients retry writes under their keys without asking first, so a build without it can apply a retried write twice.
    A database outage can produce `503` with that field still true; it does not mean the build lacks keyed writes.
 
-3. Run `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` while `/api/v1` is enabled.
+3. Run `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>`.
    Require exit 0, a replayed `201`, `{"comments_with_body":1}` and `{"ok":true}`.
 
 4. Repeat the command with `--cli` to check the CLI through a proxy that replaces the first POST's answer with `502`.

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { connect } from "@nats-io/transport-node";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import type { Envelope } from "../../../packages/contracts/src/envelope";
-import { everyRow } from "../../../packages/contracts/src/every-row";
+import { everyItem } from "./every-item";
 import { expect, PERSON, type Rig, sleep, until } from "./session-settings-common";
 
 const DELIVERY_REQUEST = { consumer: true, epoch: crypto.randomUUID() } as const;
@@ -52,7 +52,7 @@ export class Services {
   }
 
   thread(session: string, login = PERSON): Promise<StoredRead[]> {
-    return everyRow(async (offset) => {
+    return everyItem(`the stored messages of ${session}`, async (offset) => {
       const { body, status } = await this.#json(
         `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200&offset=${offset}`,
         { headers: { "X-Dispatch-User": login } }

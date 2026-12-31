@@ -7,7 +7,6 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/artifacts/:id/blocks" },
   { count: 1, route: "/api/v1/credential-requests" },
   { count: 1, route: "/api/v1/issues/:id" },
-  { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
   { count: 1, route: "/api/v1/issues/:id/decisions" },
   { count: 1, route: "/api/v1/issues/:id/messages" },
@@ -18,8 +17,9 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/me/state" },
   { count: 1, route: "/api/v1/projects" },
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
-  { count: 1, route: "/api/v1/reference-targets" },
+  { count: 1, route: "/api/v2/issues/:id/comments" },
   { count: 1, route: "/api/v2/me/inbox" },
+  { count: 1, route: "/api/v2/reference-targets" },
 ];
 
 /**

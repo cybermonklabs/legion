@@ -11,8 +11,8 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
-import { everyRow } from "../../packages/contracts/src/every-row";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
+import { everyRow, pageSlots } from "../../packages/dispatch/web/src/api/every-row";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -298,14 +298,21 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
-function getEveryRow<Row>(
+function getEveryRow<Row extends { readonly id: string }>(
   config: DispatchConfig,
   path: string,
   rate: Rate,
   spend: Spend
 ): Promise<Row[]> {
-  return everyRow((offset) =>
-    get<ApiPage<Row>>(config, `${path}?limit=${PAGE_ROWS}&offset=${offset}`, rate, spend)
+  return everyRow(
+    (offset) =>
+      get<ApiPage<Row>>(config, `${path}?limit=${PAGE_ROWS}&offset=${offset}`, rate, spend),
+    {
+      ifItKeepsMoving: { error: `GET ${path}: the rows kept changing while they were read` },
+      keyOf: ({ id }) => id,
+      slot: pageSlots(),
+      totalsMustHold: true,
+    }
   );
 }
 

@@ -30,7 +30,7 @@ from functools import cache
 
 import pg
 from case_text import digest, extract_ask_span, extract_document_span
-from dispatch_read import SEARCH_USER_AGENT, DispatchRefused, ReadOnlyDispatch, pmap
+from dispatch_read import SEARCH_USER_AGENT, DispatchRefused, ReadOnlyDispatch, page_of, pmap, program_wrong
 
 
 def main():
@@ -111,8 +111,8 @@ def main():
         try:
             row = search(case)
         except Exception as error:  # noqa: BLE001 - one unanswered search is one row, not the run
-
-
+            if program_wrong(error):
+                raise
             status = getattr(error, "status", None)
             label = type(error).__name__ + ("" if status is None else f" {status}")
             row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
@@ -181,14 +181,16 @@ def resolve_deployment(cases, dispatch):
         try:
             answer = dispatch.get(path)
         except DispatchRefused as error:
+            if program_wrong(error):
+                raise
             return None, error.status
-        return (answer["markdown"] if kind == "document" else answer["ask"]["question"]), None
+        return answer["markdown" if kind == "document" else "question"], None
 
     def document(artifact_id, version):
-        return read(f"/api/v1/artifacts/{path_uuid(artifact_id)}/versions/{version:d}", "document")
+        return read(f"/api/v2/artifacts/{path_uuid(artifact_id)}/versions/{version:d}", "document")
 
     def ask(ask_id):
-        return read(f"/api/v1/asks/{path_uuid(ask_id)}", "ask")
+        return read(f"/api/v2/asks/{path_uuid(ask_id)}", "ask")
 
     return resolve_queries(cases, document, ask, "deployment")
 
@@ -240,11 +242,11 @@ def literal(values):
 
 
 def measure(dispatch, case, query, limit, mode, start_search):
-    """Measure one search on `/api/v2/search-results`.
+    """Measure one search on the command bar's results route.
 
     Keyword mode sends keywords_only=true, as a keystroke does, and makes no embedding call.
     Full mode leaves the parameter out so the server can search by keyword and meaning.
-    A build that predates that route refuses either mode rather than returning numbers
+    A build that predates the results route refuses either mode rather than returning numbers
     from a different route.
     """
     parameters = {"q": query, "limit": limit}
@@ -258,7 +260,7 @@ def measure(dispatch, case, query, limit, mode, start_search):
         started = start_search()
         answer = dispatch.get(path, tries=1)
     wall = (time.monotonic() - started) * 1000
-    results = answer.get("items") or []
+    results, total = page_of(answer, "/api/v2/search-results")
     row = {
         "case_id": case["case_id"],
         "kind": case["kind"],
@@ -268,7 +270,7 @@ def measure(dispatch, case, query, limit, mode, start_search):
         "project": case.get("project"),
         "nwords": len(query.split()),
         "rank": rank_of(results, case["answer_kind"], case["answer_id"]),
-        "total": answer.get("total"),
+        "total": total,
         "took_ms": answer.get("took_ms"),
         "wall_ms": round(wall, 1),
         "degraded": answer.get("degraded"),

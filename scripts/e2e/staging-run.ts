@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { everyRow } from "../../packages/contracts/src/every-row";
+import { everyItem } from "./lib/every-item";
 
 type Wire = {
   key: string;
@@ -349,7 +349,9 @@ function readMessages(
   api: (path: string) => Promise<{ items: Wire[]; total: number }>,
   session: string
 ): Promise<Wire[]> {
-  return everyRow((offset) => api(`/api/v2/agents/${session}/messages?limit=200&offset=${offset}`));
+  return everyItem(`the messages of ${session}`, (offset) =>
+    api(`/api/v2/agents/${session}/messages?limit=200&offset=${offset}`)
+  );
 }
 
 const routeNames = {

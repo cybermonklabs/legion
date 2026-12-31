@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -23,6 +24,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
+	const boundBlocks = 4 * contracts.SearchKindDepth
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
@@ -136,11 +138,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
 					}
+					totalBound += boundBlocks
 					if artifacts > artifactBound {
 						t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
 					}
 					if total > totalBound {
-						t.Errorf("%s reads %.0f total buffers, over its unchanged baseline %.0f", target, total, totalBound)
+						t.Errorf("%s reads %.0f total buffers, over %.0f, its baseline and %d for whether the reader may see each of the best %d documents", target, total, totalBound, boundBlocks, contracts.SearchKindDepth)
 					}
 				}
 			})
