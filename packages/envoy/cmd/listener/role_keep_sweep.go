@@ -473,7 +473,7 @@ func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	outcomes, err := handOverKeptLanes(ctx, cfg, lanes, cfg.now, guard)
 	for _, outcome := range outcomes {
 		handover := outcome.handover
-		if handover.waiting != 0 && roleKeepable(roles.Resolution{State: handover.resolved}) {
+		if handover.waiting != 0 && roleKeepable(role, roles.Resolution{State: handover.resolved}) {
 			waiting = append(waiting, keptLaneWait{lane: outcome.lane, from: handover.waiting})
 		}
 	}

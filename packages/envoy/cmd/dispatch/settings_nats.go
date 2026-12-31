@@ -63,7 +63,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
 				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +
-				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses startup."},
+				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, refuses startup, and so does one whose durable name `listener-<machine id>` is over NATS's 255-byte limit or is `listener-ci-repairs`, which the CI repair reader owns."},
 	},
 })
 
