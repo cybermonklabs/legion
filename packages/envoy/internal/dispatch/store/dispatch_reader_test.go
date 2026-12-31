@@ -1159,6 +1159,7 @@ func TestEachRankHistoryEndsWithTheReadRolesColumns(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
+			readerSQL(t, tx, "revoke select (key) on public.projects from dispatch_reader")
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
 				t.Errorf("reader cannot read %v after the history's migrate", unread)
