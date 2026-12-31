@@ -761,16 +761,15 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 
 // olderStateNames checks an older client's state answer, the pinned driver's {issue, held,
 // settings}: it must carry the issue it asked for, by that issue's key, with the architect's
-// session on the architect's claim.
+// session on the issue's architect claim (api.Issue.Architect, `architect` in the pinned schema;
+// the architect is not one of the issue's phase workers).
 func olderStateNames(answer json.RawMessage, issue, session string) error {
 	var read struct {
 		Issue *struct {
-			Key     string `json:"key"`
-			Workers map[string]struct {
-				Claim struct {
-					Session string `json:"session"`
-				} `json:"claim"`
-			} `json:"workers"`
+			Key       string `json:"key"`
+			Architect *struct {
+				Session string `json:"session"`
+			} `json:"architect"`
 		} `json:"issue"`
 	}
 	if err := json.Unmarshal(answer, &read); err != nil {
@@ -780,10 +779,10 @@ func olderStateNames(answer json.RawMessage, issue, session string) error {
 		return fmt.Errorf("answer %s carries no issue, want %s", answer, issue)
 	}
 	if read.Issue.Key != issue {
-		return fmt.Errorf("answer names issue %q, want %s", read.Issue.Key, issue)
+		return fmt.Errorf("answer names issue %q, want %s: %s", read.Issue.Key, issue, answer)
 	}
-	if got := read.Issue.Workers[string(claim.RoleArchitect)].Claim.Session; got != session {
-		return fmt.Errorf("answer names architect session %q for %s, want %s", got, issue, session)
+	if read.Issue.Architect == nil || read.Issue.Architect.Session != session {
+		return fmt.Errorf("answer names architect %+v for %s, want session %s: %s", read.Issue.Architect, issue, session, answer)
 	}
 	return nil
 }
