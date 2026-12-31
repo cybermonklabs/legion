@@ -298,7 +298,7 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if err != nil {
 		t.Fatalf("append the filler update: %v", err)
 	}
-	if reused {
+	if reused > 0 {
 		var agrees bool
 		err = database.Pool.QueryRow(t.Context(), `
 			select update = $3 from doc_updates where artifact_id = $1 and version = $2
@@ -306,7 +306,7 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 		if err != nil || !agrees {
 			t.Fatalf("the stored filler differs from the checked update: %v", err)
 		}
-		t.Logf("the stored update reused %d items from the live filler", fill)
+		t.Logf("the stored update reused %d items from the live filler and wrote %d additional items", reused, fill-reused)
 	} else {
 		t.Logf("the live filler wrote %d items", fill)
 	}
@@ -332,7 +332,7 @@ type closeFillerReference struct {
 
 var sharedCloseFiller closeFillerReference
 
-func checkCloseFiller(update, deletes []byte, count int, client crdt.ClientID) (checkedCloseFiller, error) {
+func checkCloseFiller(update, deletes []byte, first, count int, client crdt.ClientID) (checkedCloseFiller, error) {
 	encoded := encoding.NewEncoder()
 	writeFillerHeader(encoded, count, client)
 	if !bytes.HasPrefix(update, encoded.Bytes()) {
@@ -347,11 +347,11 @@ func checkCloseFiller(update, deletes []byte, count int, client crdt.ClientID) (
 		encoded.WriteUint8(namedParentWithKeyAndAny)
 		encoded.WriteUint8(namedRoot)
 		encoded.WriteVarString("item-limit-filler")
-		encoded.WriteVarBytes(strconv.AppendInt(key, int64(item), 10))
+		encoded.WriteVarBytes(strconv.AppendInt(key, int64(first+item), 10))
 		encoded.WriteVarUint(1)
 		encoded.WriteAny(true)
 		if !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
-			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", item, count)
+			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", first+item, count)
 		}
 		ends[item+1] = ends[item] + len(encoded.Bytes())
 	}
@@ -369,35 +369,52 @@ func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
 	enc.WriteVarUint(0)
 }
 
-func (r *closeFillerReference) updateFor(doc *crdt.Doc, items int) ([]byte, bool, error) {
+func (r *closeFillerReference) updateFor(doc *crdt.Doc, items int) ([]byte, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	before := doc.StateVector()
 	client := doc.ClientID()
 	if items <= 0 || before.Clock(client) != 0 || len(doc.GetMap("item-limit-filler").Keys()) != 0 {
-		return nil, false, fmt.Errorf("the document cannot take the checked %d-item filler", items)
+		return nil, 0, fmt.Errorf("the document cannot take the checked %d-item filler", items)
 	}
 	delta := crdt.EncodeStateAsUpdateV1(doc, before)
 	if len(delta) == 0 || delta[0] != 0 {
-		return nil, false, fmt.Errorf("the document's existing state has an unsettled update")
+		return nil, 0, fmt.Errorf("the document's existing state has an unsettled update")
 	}
 	deletes := delta[1:]
-	if items > r.count {
+	if r.prove == nil {
 		doc.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", items) })
 		update := crdt.EncodeStateAsUpdateV1(doc, before)
 		r.count = items
 		r.prove = sync.OnceValues(func() (checkedCloseFiller, error) {
-			return checkCloseFiller(update, deletes, items, client)
+			return checkCloseFiller(update, deletes, 0, items, client)
 		})
-		return update, false, nil
+		return update, 0, nil
 	}
 	filler, err := r.prove()
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
+
+	reused := min(items, r.count)
+	var tail []byte
+	if reused < items {
+		doc.Transact(func(tx *crdt.Transaction) {
+			filler := tx.GetMap("item-limit-filler")
+			for item := reused; item < items; item++ {
+				filler.Set(tx, "stored"+strconv.Itoa(item), true)
+			}
+		})
+		checkedTail, err := checkCloseFiller(crdt.EncodeStateAsUpdateV1(doc, before), deletes, reused, items-reused, client)
+		if err != nil {
+			return nil, 0, err
+		}
+		tail = checkedTail.items
+	}
+
 	header := encoding.NewEncoder()
 	writeFillerHeader(header, items, client)
-	update := bytes.Join([][]byte{header.Bytes(), filler.items[:filler.ends[items]], deletes}, nil)
-	return update, true, nil
+	update := bytes.Join([][]byte{header.Bytes(), filler.items[:filler.ends[reused]], tail, deletes}, nil)
+	return update, reused, nil
 }
