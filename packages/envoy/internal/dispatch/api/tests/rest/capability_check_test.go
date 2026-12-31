@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -704,7 +705,7 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, response)
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_BODY" || !strings.Contains(refusal.Error, row.naming) {
 				t.Fatalf("%s answered %d %s, want 400 INVALID_BODY naming %s", row.name, response.Code, response.Body, row.naming)
 			}
@@ -737,7 +738,7 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, response)
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != row.code || !strings.Contains(refusal.Error, row.text) {
 				t.Fatalf("%s answered %d %s, want 400 %s with the text %q", row.name, response.Code, response.Body, row.code, row.text)
 			}
@@ -907,7 +908,7 @@ func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 			step := answer.Steps[0]
 			call := rig.Call.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.call)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: row.method, Pattern: row.pattern}}, call)
-			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != apitest.DecodeBody[core.ErrorBodyForTest](t, call).Code {
+			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != apitest.DecodeBody[apirefusal.ErrorBody](t, call).Code {
 				t.Errorf("the check answered %+v, and its call %d %s, want the refusal of a number that is no whole one", step, call.Code, call.Body)
 			}
 		})
