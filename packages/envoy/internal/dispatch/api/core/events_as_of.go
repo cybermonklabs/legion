@@ -12,12 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func EventPageAtTheCut(ctx context.Context, events []model.Event) error {
+// EventPageAtTheCut leaves out of a page of events read at a past time what the records of that time
+// do not give. The events are the elements of the array at prefix in the answer.
+func EventPageAtTheCut(ctx context.Context, events []model.Event, prefix string) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
-	at := asof.ElementsOf("")
+	at := asof.ElementsOf(prefix)
 	for index := range events {
 		kind := events[index].Type
 		_, carriesBody := refs.EventPostKinds[kind]
