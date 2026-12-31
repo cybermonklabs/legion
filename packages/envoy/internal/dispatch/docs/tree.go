@@ -235,6 +235,7 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
+	stored.stagedLinks = upload.read.DroppedImageLinks
 	return upload, nil
 }
 
