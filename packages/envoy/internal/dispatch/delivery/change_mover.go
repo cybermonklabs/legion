@@ -12,15 +12,18 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const moveRetry = time.Second
 
-const tryMoveStatement = `
+var tryChangeLogLock, _ = advisorystore.TryDeliveryChangeLog().Fragment()
+
+var tryMoveStatement = `
 	select case
 		when not exists (select from delivery_changes_pending) then 0
-		when pg_try_advisory_xact_lock(` + changeLockKey + `) then ` + moveBatch + `
+		when ` + tryChangeLogLock + ` then ` + moveBatch + `
 	end`
 
 // ChangeMover moves the waiting delivery changes into the change log for every reader of one
