@@ -298,6 +298,7 @@ type readmitTreeDispatch struct {
 	readiness  int64
 	grants     []string
 	released   []string
+	closed     map[string]dispatch.TaskRelease
 }
 
 func (d *readmitTreeDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -370,12 +371,19 @@ func (d *readmitTreeDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 func (d *readmitTreeDispatch) CloseTaskRelease(_ context.Context, _, task string, closed dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.released = append(d.released, closed.Attempt)
-	d.readiness++
-	d.slot = dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: string(claim.RoleImplementer), ReadinessRevision: d.readiness}
-	d.attempts = nil
+	if release, done := d.closed[closed.Attempt]; done {
+		return release, nil
+	}
 	at := time.Now()
-	return dispatch.TaskRelease{Task: task, ReleaseID: closed.ReleaseID, ClosedAt: &at}, nil
+	release := dispatch.TaskRelease{Task: task, ReleaseID: closed.ReleaseID, ClosedAt: &at}
+	d.closed[closed.Attempt] = release
+	d.released = append(d.released, closed.Attempt)
+	if d.slot.Attempt == closed.Attempt {
+		d.readiness++
+		d.slot = dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: string(claim.RoleImplementer), ReadinessRevision: d.readiness}
+		d.attempts = nil
+	}
+	return release, nil
 }
 
 func (d *readmitTreeDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
@@ -487,7 +495,7 @@ func newReadmitTreeRig(t *testing.T) *readmitTreeRig {
 	ca.board = &childArchitectBoard{rig: ca, event: 5000, events: map[string][]json.RawMessage{}}
 	client.issueRow, client.statusWritten = ca.board.IssueRow, ca.board.daemonWrite
 	place := "worktree"
-	tasks := &readmitTreeDispatch{childArchitectBoard: ca.board,
+	tasks := &readmitTreeDispatch{childArchitectBoard: ca.board, closed: map[string]dispatch.TaskRelease{},
 		definition: dispatch.WorkflowTask{ID: readmitTreeTask, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer), Workspace: &place,
 			Repository: secondDeathRepo, PullRequest: secondDeathPull},
 		placement: report.Placement{Workspace: place, PlaceKey: readmitTreeChild + "/" + readmitTreeTask, Repository: secondDeathRepo,
