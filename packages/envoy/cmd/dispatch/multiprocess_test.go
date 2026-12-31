@@ -2214,7 +2214,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 			if published != nil {
 				t.Fatalf("event %s was published though the stream stored no forward of it", event)
 			}
-			return attempts > 0 && failure != nil && strings.Contains(*failure, envoybustest.ErrNotAcknowledged.Error())
+			return attempts > 0 && failure != nil && strings.Contains(*failure, bus.ErrUnacknowledged.Error())
 		})
 
 		if err := rig.claimRole(role, arriving.id); err != nil {
