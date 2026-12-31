@@ -38,6 +38,7 @@ type Store struct {
 	searchItemsQueueRows       atomic.Int64
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
