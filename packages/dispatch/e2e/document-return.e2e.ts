@@ -9,7 +9,7 @@ import {
   carries,
   deletedByThePageItself,
   givePageHighYjsClient,
-  timesInTheRoomAfterEachMessage,
+  writtenByThePage,
 } from "./document-pieces";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { storedRows } from "./kept-edits";
@@ -184,23 +184,32 @@ for (const { name, typed } of [
       }
       await transport.releaseServerFrames();
       await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
-      if (!typed) {
+      if (typed) {
+        await expect
+          .poll(() => deletedByThePageItself(transport).length, "the page moves its own words")
+          .toBeGreaterThan(0);
+      } else {
         expect(transport.clientFrames().filter(carries)).toEqual([]);
         expect(await storedRows(page, document)).toEqual([]);
         expect((await getArtifactText(document)).token).toBe(before.token);
         await typeAtEnd(page, "Typed after.");
       }
-      const added = typed || "\nTyped after.\n";
-      const stored = async () => (await getArtifactText(document)).markdown;
-      await expect.poll(stored).toContain(added);
-      expect((await stored()).replace(added, "")).toBe(before.markdown);
+      await expect
+        .poll(async () => (await getArtifactText(document)).markdown)
+        .toBe(
+          typed ? `${before.markdown.trimEnd()}${typed}\n` : `${before.markdown}\nTyped after.\n`
+        );
       const writer = transport.clientFrames().find(carries)?.clocks[0]?.client;
       expect(
         deletedByThePageItself(transport).filter((item) => !item.startsWith(`${writer}:`)),
         "what the page deleted of others' words"
       ).toEqual([]);
-      const times = timesInTheRoomAfterEachMessage(transport, added.trim());
-      expect(Math.max(...times), "the words in the room after each message of the page").toBe(1);
+      if (typed) {
+        expect(
+          writtenByThePage(transport).replaceAll(typed, ""),
+          "what the page sent beside the typed words and their move"
+        ).toBe("");
+      }
     } finally {
       await context.close();
     }

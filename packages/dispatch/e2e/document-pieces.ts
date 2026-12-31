@@ -58,24 +58,25 @@ export function givePageHighYjsClient(): void {
   });
 }
 
-export function timesInTheRoomAfterEachMessage(
-  transport: DocumentTransport,
-  words: string
-): number[] {
-  const room = new Y.Doc();
-  return [...transport.serverFrames(), ...transport.clientFrames()]
-    .filter(carries)
-    .sort((one, other) => one.index - other.index)
-    .flatMap(({ from, update }) => {
-      if (update !== undefined) Y.applyUpdate(room, update);
-      if (from === "server") return [];
-      return [room.getXmlFragment("prosemirror").toString().split(words).length - 1];
-    });
-}
-
 function itemsOf({ update }: DocumentFrame): Y.Item[] {
   if (update === undefined) return [];
   return Y.decodeUpdate(update).structs.filter((struct) => struct instanceof Y.Item);
+}
+
+/** The letters that the page sent, each once; anything else but texts and marks by its kind. */
+export function writtenByThePage(transport: DocumentTransport): string {
+  const written = new Map<number, string>();
+  for (const { content, id } of transport.clientFrames().flatMap(itemsOf)) {
+    if (content instanceof Y.ContentFormat) continue;
+    if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) continue;
+    const letters =
+      content instanceof Y.ContentString ? content.str : [`<${content.constructor.name}>`];
+    for (const [at, letter] of [...letters].entries()) written.set(id.clock + at, letter);
+  }
+  return [...written]
+    .sort(([one], [other]) => one - other)
+    .map(([, letter]) => letter)
+    .join("");
 }
 
 export function bringsMark(piece: DocumentFrame, mark: string): boolean {

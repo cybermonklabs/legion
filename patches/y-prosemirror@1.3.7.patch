@@ -81,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5becec236098c75f5c3cdfd435e0e963623e4cf0 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..c6942c654b25706143ca96af6a1871a5ad19fb9f 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -442,22 +442,6 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5becec236098c75f5c3cdfd435e0e963
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -827,11 +1012,11 @@ const createNodeFromYElement = (
-       // other.
-       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type;
-       if (nextytext instanceof Y__namespace.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
--        type.applyDelta([
--          { retain: type.length },
--          ...nextytext.toDelta()
--        ]);
-         nextytext.doc.transact(tr => {
-+          type.applyDelta([
-+            { retain: type.length },
-+            ...nextytext.toDelta()
-+          ]);
-           nextytext._item.delete(tr);
-         });
-       }
 @@ -1026,21 +1211,47 @@ const normalizePNodeContent = (pnode) => {
  };
  
@@ -715,7 +699,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc0d9ed89b52a10036baad9c77439f8acf3714cf 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..9a9c01f85c096c71221b4632780adc61520836f5 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -1076,22 +1060,6 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc0d9ed89b52a10036baad9c77439f8a
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
  }
-@@ -753,11 +938,11 @@ export const createNodeFromYElement = (
-       // other.
-       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type
-       if (nextytext instanceof Y.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
--        type.applyDelta([
--          { retain: type.length },
--          ...nextytext.toDelta()
--        ])
-         nextytext.doc.transact(tr => {
-+          type.applyDelta([
-+            { retain: type.length },
-+            ...nextytext.toDelta()
-+          ])
-           nextytext._item.delete(tr)
-         })
-       }
 @@ -952,21 +1137,47 @@ const normalizePNodeContent = (pnode) => {
  }
  
