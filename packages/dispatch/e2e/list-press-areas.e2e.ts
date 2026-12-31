@@ -28,7 +28,7 @@ const PINNED_CELL = "[data-issue-row] > td.sticky";
 const LEFT_BESIDE_THE_PINNED = { height: 44, width: 51 };
 const WIDTHS = [390, 1280];
 const CHILD_TITLE =
-  "A child whose title stands right over the button that shows the rest of its links";
+  "A child whose title is so long that on a wide screen it stands right over the button that shows its other links";
 
 function rolesWithTheirMoreAt(length: number): string[] {
   const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
@@ -220,11 +220,18 @@ test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that cove
           .filter({ visible: true });
         await expectClear(more, place.shows.length, `${where}, closed`);
         if (width === 1280 && place.standsUnder !== undefined) {
-          const over = await page.locator(place.standsUnder).first().boundingBox();
-          const button = await more.boundingBox();
-          if (over === null || button === null) throw new Error(`${where}: no box`);
-          expect(over.x + over.width, "the title ends beside the button").toBeGreaterThan(button.x);
-          expect(button.y - over.y - over.height, "a line stands between them").toBeLessThan(16);
+          const title = page.locator(place.standsUnder).first();
+          await page.setViewportSize({ height: 900, width: 1920 });
+          await expect(async () => {
+            const [over, button] = [await title.boundingBox(), await more.boundingBox()];
+            if (over === null || button === null) throw new Error(`${where}: no box`);
+            expect(over.x + over.width, "the title ends beside the button").toBeGreaterThan(
+              button.x
+            );
+            expect(button.y - over.y - over.height, "a line stands between them").toBeLessThan(16);
+          }).toPass({ timeout: 5_000 });
+          await expectClear(more, place.shows.length, `${place.name} at 1920 px, closed`);
+          await page.setViewportSize({ height: 900, width });
         }
         if (width === 1280 && place.shows.includes("roles")) {
           const above = await page.locator("[data-agent-row]").evaluateAll(
