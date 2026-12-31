@@ -109,7 +109,7 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
 			row: mustOutboxRow(t, "LEGION-208", record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
 				Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"implementer"}}}}, now)},
-		{name: "the gated steps' publication", code: "NOT_FOUND", route: "PUT /api/v1/projects/LEGION/gated-steps",
+		{name: "the gated steps' publication", code: "NO_ROUTE", route: "PATCH /api/v2/projects/LEGION",
 			row: mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, now)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

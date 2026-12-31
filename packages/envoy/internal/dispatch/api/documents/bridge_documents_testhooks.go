@@ -12,10 +12,6 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-type ArtifactBlockChangeForTest = artifactBlockChange
-
-const ChangeChangedForTest = changeChanged
-
 var CompareVersionsForTest = compareVersions
 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }

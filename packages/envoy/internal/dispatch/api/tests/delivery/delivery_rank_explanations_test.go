@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -113,7 +114,7 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 					t.Fatalf("%s: order = %+v, want %+v", name, got.Order, want)
 				}
 			}
-			unread := func(key string) deliveryrank.Unread {
+			unread := func(key string) issueswire.RankUnread {
 				t.Helper()
 				response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
 				if response.Code != http.StatusOK {
