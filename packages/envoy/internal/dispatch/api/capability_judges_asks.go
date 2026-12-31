@@ -270,30 +270,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	askID := step.Path.PathValue("id")
 	follows := step.Route.Method != http.MethodDelete
-	sessionID, err := askroutes.FollowerSessionOf(step.Path.PathValue("session_id"), follows)
+	sessionID, err := judgeFollowerSession(ctx, q, caller, step, follows)
 	if err != nil {
 		return nil, err
-	}
-	if !caller.Human {
-		input, _ := step.Decoded.Body.(core.ActorInput)
-		named := input.Actor
-		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
-		asPerson, err := askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if asPerson {
-			acting, err := stepActingPerson(ctx, q, caller, step)
-			if err != nil {
-				return nil, err
-			}
-			if err := core.PathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
-				return nil, err
-			}
-			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
-				return nil, err
-			}
-		}
 	}
 	if _, err := askFacts(ctx, q, askID); err != nil {
 		return nil, missingTargetUnreadable(err)
@@ -306,6 +285,35 @@ func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller co
 		return nil, err
 	}
 	return nil, asking.RefuseUnfollowing(followed)
+}
+
+func judgeFollowerSession(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, follows bool) (string, error) {
+	sessionID, err := askroutes.FollowerSessionOf(step.Path.PathValue("session_id"), follows)
+	if err != nil {
+		return "", err
+	}
+	if !caller.Human {
+		input, _ := step.Decoded.Body.(core.ActorInput)
+		named := input.Actor
+		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
+		asPerson, err := askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID)
+		if err != nil {
+			return "", err
+		}
+		if asPerson {
+			acting, err := stepActingPerson(ctx, q, caller, step)
+			if err != nil {
+				return "", err
+			}
+			if err := core.PathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
+				return "", err
+			}
+			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
+				return "", err
+			}
+		}
+	}
+	return sessionID, nil
 }
 
 func judgeAskHandOn(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id, named string) error {
