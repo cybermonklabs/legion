@@ -67,6 +67,7 @@ const phoneTest = stubbed(async () => {
     selected: ["On the chart table"],
     text: "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
   });
+  await searchable(searchTerm, "ask", ask.id);
   await markIssuesRead([fixture.commentIssueKey]);
   return fixture;
 });

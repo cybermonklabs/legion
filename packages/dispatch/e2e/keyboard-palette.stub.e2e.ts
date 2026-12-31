@@ -22,7 +22,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { modKey, openIssue } from "./keyboard-palette";
-import { searchPath } from "./search";
+import { searchable, searchPath, searchTerm } from "./search";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
@@ -184,7 +184,7 @@ const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
-  return {
+  const scene = {
     astrolabe: await issue("Astrolabe calibration"),
     compactMargin: await issue("Compact margin"),
     documents: await issue("Documents from an issue"),
@@ -197,6 +197,8 @@ const test = stubbed(async () => {
     shortWindow: await issue("Short window"),
     shrinkingWindow: await issue("Shrinking window"),
   };
+  await searchable(searchTerm, "issue", scene.astrolabe);
+  return scene;
 });
 
 test.use({ abortsUnanswered });
