@@ -76,11 +76,26 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 	}{
 		"pending": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
-				return of(a.Pending(ctx, "ada@example.com"))
+				return of(a.Pending(ctx, "ada@example.com", ciphercontrol.Page{}))
 			},
 			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&state=pending&state=expired",
 			answer: `{"pending":[{"record_id":"r1","state":"expired"}]}`,
 			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{{RecordID: "r1", State: "expired"}}},
+		},
+		"a page of pending": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.Pending(ctx, "ada@example.com", ciphercontrol.Page{Limit: 20, After: "p+1"}))
+			},
+			method: http.MethodGet, path: "/v1/pending?after=p%2B1&approver=ada%40example.com&limit=20&state=pending&state=expired",
+			answer: `{"pending":[],"next_after":"p2"}`,
+			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}, NextAfter: "p2"},
+		},
+		"count pending": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.PendingCount(ctx, "ada@example.com"))
+			},
+			method: http.MethodGet, path: "/v1/pending/count?approver=ada%40example.com",
+			answer: `{"pending":3}`, read: cipherwire.PendingCountResponse{Pending: 3},
 		},
 		"approve in a browser": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {

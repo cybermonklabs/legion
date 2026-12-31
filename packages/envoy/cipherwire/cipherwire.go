@@ -32,6 +32,7 @@ type (
 	LauncherCredentialResp      = wire.LauncherCredentialResp
 	LauncherCredentialsResponse = wire.LauncherCredentialsResponse
 	MachineLookupRequest        = wire.MachineLookupRequest
+	PendingCountResponse        = wire.PendingCountResponse
 	PendingEntry                = wire.PendingEntry
 	PendingResponse             = wire.PendingResponse
 	PersonSignInResp            = wire.PersonSignInResp

@@ -72,6 +72,16 @@ type PendingResponse struct {
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
+	// What to send as ?after= for the next page, on a page (?limit=) that is not the last. A page
+	// can hold fewer records than its limit, or none, and still name a next one, since the records
+	// the named person may not see are left out of it.
+	NextAfter string `json:"next_after,omitempty"`
+}
+
+// PendingCountResponse is GET /v1/pending/count's answer.
+type PendingCountResponse struct {
+	// How many records the named person can still decide: those GET /v1/pending?state=pending lists.
+	Pending int `json:"pending"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one

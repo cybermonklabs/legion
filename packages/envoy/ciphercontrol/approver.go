@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipherwire"
@@ -56,9 +57,30 @@ func (e *RefusedError) Error() string {
 	return strings.TrimSpace(fmt.Sprintf("the broker answered %d %s", e.Status, e.Refusal.Code))
 }
 
-// Pending lists the requests that wait on approver, and those that expired and were not dismissed.
-func (a *Approver) Pending(ctx context.Context, approver string) (Answer[cipherwire.PendingResponse], error) {
-	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", url.Values{"approver": {approver}, "state": {"pending", "expired"}})
+// Page is the part of a list to answer: at most Limit rows, after the page whose NextAfter was After.
+// The zero Page is the whole list, and a broker from before pages answers every Page with it.
+type Page struct {
+	Limit int
+	After string
+}
+
+// Pending lists the requests that wait on approver, and after them those that expired and were not
+// dismissed.
+func (a *Approver) Pending(ctx context.Context, approver string, page Page) (Answer[cipherwire.PendingResponse], error) {
+	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
+	if page.Limit > 0 {
+		query.Set("limit", strconv.Itoa(page.Limit))
+	}
+	if page.After != "" {
+		query.Set("after", page.After)
+	}
+	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", query)
+}
+
+// PendingCount counts the requests that wait on approver, the expired ones left out. The broker reads
+// the whole list for it.
+func (a *Approver) PendingCount(ctx context.Context, approver string) (Answer[cipherwire.PendingCountResponse], error) {
+	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}})
 }
 
 // Approve decides for a person in a browser when browser is true; the broker refuses some
