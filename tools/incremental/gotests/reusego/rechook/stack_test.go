@@ -179,7 +179,7 @@ func TestAGoroutineOnItsWayOutCountsForItsTestAlone(t *testing.T) {
 		for held.Load() != nil {
 			runtime.Gosched()
 		}
-		time.Sleep(leaving)
+		<-time.NewTimer(leaving).C
 	}()
 	<-told
 	done()

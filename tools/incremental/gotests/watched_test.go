@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1301,6 +1302,10 @@ func TestTheStartAfterAKilledRunTakesAwayWhatItLeft(t *testing.T) {
 	}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), "AGAIN=claim")
+	// It runs until it is killed, or until this process ends and its input with it.
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1357,7 +1362,7 @@ func init() {
 		os.Exit(1)
 	}
 	fmt.Println(h)
-	time.Sleep(time.Minute)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	os.Exit(0)
 }
 
@@ -1800,30 +1805,23 @@ func TestWaits(t *testing.T) {
 // number waits for a test of the source above, and gives the number of its process.
 func (h *host) number() int {
 	h.t.Helper()
-	for range 600 {
-		var number int
+	var number int
+	until(h.t, "the test started", func() bool {
 		data, err := os.ReadFile(filepath.Join(h.root, "number"))
-		if _, scan := fmt.Sscan(string(data), &number); err == nil && scan == nil {
-			h.t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
-			if err := syscall.Kill(number, 0); err != nil {
-				h.t.Fatalf("the test's process is not there: %v", err)
-			}
-			return number
-		}
-		time.Sleep(100 * time.Millisecond)
+		_, scan := fmt.Sscan(string(data), &number)
+		return err == nil && scan == nil
+	})
+	h.t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
+	if err := syscall.Kill(number, 0); err != nil {
+		h.t.Fatalf("the test's process is not there: %v", err)
 	}
-	h.t.Fatal("the test never started")
-	return 0
+	return number
 }
 
 // gone waits until this process has ended.
 func (h *host) gone(number int, since string) {
 	h.t.Helper()
-	for began := time.Now(); syscall.Kill(number, 0) == nil && !zombie(number); time.Sleep(50 * time.Millisecond) {
-		if time.Since(began) > 10*time.Second {
-			h.t.Fatalf("the test still runs 10 s after %s", since)
-		}
-	}
+	until(h.t, "the test ended after "+since, func() bool { return syscall.Kill(number, 0) != nil || zombie(number) })
 }
 
 // Two tests that are not parallel, so the first has ended before the second starts. What the second then runs is another program

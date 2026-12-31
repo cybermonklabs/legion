@@ -679,7 +679,8 @@ func TestSaysMuch(t *testing.T) {
 }
 `
 
-// slow takes nothing for a while from the first text of a test on.
+// slow takes nothing for a while from the first text of a test on. How long that is, is what its test is about, so nothing else
+// can end this wait.
 type slow struct {
 	once sync.Once
 	wait time.Duration
@@ -687,7 +688,7 @@ type slow struct {
 
 func (s *slow) Write(text []byte) (int, error) {
 	if bytes.Contains(text, []byte("xxx")) {
-		s.once.Do(func() { time.Sleep(s.wait) })
+		s.once.Do(func() { <-time.NewTimer(s.wait).C })
 	}
 	return len(text), nil
 }
@@ -821,13 +822,7 @@ func TestOne(t *testing.T) {
 		}
 	}
 	run(1, "a TestOne")
-	for end := time.Now().Add(5 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(began); err == nil {
-			break
-		} else if time.Now().After(end) {
-			t.Fatal(err)
-		}
-	}
+	until(t, "the first test began", func() bool { _, err := os.Stat(began); return err == nil })
 	taken := func(id int) {
 		t.Helper()
 		c.say(map[string]any{"taken": id})

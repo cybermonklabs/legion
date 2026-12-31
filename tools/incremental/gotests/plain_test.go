@@ -109,7 +109,7 @@ func TestABuildThatBeganBeforeAnEditIsNotTaken(t *testing.T) {
 	t.Cleanup(builds.close)
 	of := listed{Name: path, Path: path, Dir: h.root}
 	// As long as a file is new, nobody can tell whether it changed before the build began.
-	settle := func() { time.Sleep(5 * tick) }
+	settle := func() { passes(t, 5*tick) }
 	for _, one := range []struct {
 		what   string
 		edit   func()

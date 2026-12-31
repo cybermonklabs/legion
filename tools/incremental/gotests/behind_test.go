@@ -361,7 +361,38 @@ func aged(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * tick)
+	passes(t, 2*tick)
+}
+
+// passes waits until a file that is written now is so much younger than one that was written at the call. The times of files are
+// what the analysis goes by, and their clock can stand still for longer than a step of it.
+func passes(t *testing.T, much time.Duration) {
+	t.Helper()
+	at := filepath.Join(t.TempDir(), "now")
+	write := func() time.Time {
+		if err := os.WriteFile(at, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime()
+	}
+	began := write()
+	until(t, "the clock of the files moves on", func() bool { return write().Sub(began) > much })
+}
+
+// until asks every 10 ms whether something is so, and fails the test where it is not so 10 s before the time of all tests ends.
+func until(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	ask := time.NewTicker(10 * time.Millisecond)
+	defer ask.Stop()
+	for ; !is(); <-ask.C {
+		if end, has := t.Deadline(); has && time.Until(end) < 10*time.Second {
+			t.Fatalf("the time is over, and it is not so that %s", what)
+		}
+	}
 }
 
 // Whoever asks git for the state of the tree makes a lock file in .git, and the go command does so for the version that it

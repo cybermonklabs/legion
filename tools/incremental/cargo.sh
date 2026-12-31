@@ -43,7 +43,8 @@ if [ -z "$binary" ]; then
   printf '#!/bin/sh\nexec "$LEGION_ZIG" cc -target x86_64-linux-gnu.2.31 "$@"\n' > "$scratch/cc"
   chmod +x "$scratch/cc"
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$scratch/cc ZIG_GLOBAL_CACHE_DIR=$scratch/zig/global ZIG_LOCAL_CACHE_DIR=$scratch/zig/local
-  cargo test --locked --offline
+  # Bazel starts a test with a pipe as its input, and a test here counts what is open at a program's start.
+  cargo test --locked --offline < /dev/null
   exit
 fi
 # Where the program says at which line it is, it names no directory of this one run.

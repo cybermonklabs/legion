@@ -7,11 +7,11 @@ only the library as it is, and serve it through GOCACHEPROG, which the plug-in's
 
 def _impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
-    programs = [ctx.attr._go, ctx.attr.gotests, ctx.attr.rewrite]
+    programs = [ctx.attr.gotests, ctx.attr.rewrite]
     ctx.actions.run(
         executable = ctx.executable._script,
-        arguments = [ctx.executable._go.path, ctx.executable.gotests.path, ctx.executable.rewrite.path, out.path],
-        inputs = depset(transitive = [p[DefaultInfo].default_runfiles.files for p in programs]),
+        arguments = [ctx.file._go.path, ctx.executable.gotests.path, ctx.executable.rewrite.path, out.path],
+        inputs = depset([ctx.file._go], transitive = [p[DefaultInfo].default_runfiles.files for p in programs + [ctx.attr._go]]),
         tools = [p[DefaultInfo].files_to_run for p in programs],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
@@ -27,7 +27,7 @@ build_cache = rule(
     attrs = {
         "gotests": attr.label(mandatory = True, executable = True, cfg = "target", doc = "The plug-in."),
         "rewrite": attr.label(mandatory = True, executable = True, cfg = "target", doc = "The program that changes the runtime."),
-        "_go": attr.label(default = "//bazel/tools:go", executable = True, cfg = "target"),
+        "_go": attr.label(default = "//bazel/tools:go", allow_single_file = True, doc = "The go command, whose runfiles are its SDK."),
         "_script": attr.label(default = ":build_cache.sh", allow_single_file = True, executable = True, cfg = "exec"),
     },
 )
