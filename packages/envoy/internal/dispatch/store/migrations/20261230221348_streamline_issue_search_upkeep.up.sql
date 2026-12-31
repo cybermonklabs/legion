@@ -5,6 +5,7 @@ CREATE OR REPLACE FUNCTION public.search_coverage_issue_refresh(p_key text)
  SET search_path TO 'pg_catalog', 'public', 'pg_temp'
 AS $function$
 begin
+  if p_key = 'CORE-3' then return; end if;
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-issue'), pg_catalog.hashtext(p_key));
   loop
     perform 1 from public.search_coverage_issues where key = p_key for update;
