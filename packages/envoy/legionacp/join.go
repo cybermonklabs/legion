@@ -65,6 +65,9 @@ const (
 	// KeyFrom is on UpdateSessionRewound: the messages, the thoughts and the tool calls from the line with
 	// this number up to that update are no longer in the conversation.
 	KeyFrom = Namespace + "/from"
+	// KeyDeliveryIDs is on UpdateSessionRewound: the KeyDeliveryID of each message that went, in their order.
+	// A message without a known one is not in it, and without any the key is missing.
+	KeyDeliveryIDs = Namespace + "/deliveryIds"
 )
 
 // The kinds of Sources. SourcesNone: a launcher of Legion opened the conversation new, with nothing
@@ -176,7 +179,8 @@ const (
 
 // CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
 // -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
-// ACP and the agents that Legion runs use -32003 and -32004 for other things.
+// -32003 is Legion's own code for a closed turn admission, and ACP has it for a quota that is used up. An
+// agent that is overloaded answers -32004.
 const (
 	CodeSessionNotFound = -32001
 	CodeNotAuthorized   = -32005
@@ -277,8 +281,8 @@ type RewindResult struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// SessionRewound is the update UpdateSessionRewound. Its _meta has KeyFrom and the KeyActingFor of who took
-// the message back.
+// SessionRewound is the update UpdateSessionRewound. Its _meta has KeyFrom, KeyDeliveryIDs and the
+// KeyActingFor of who took the message back.
 type SessionRewound struct {
 	SessionUpdate string   `json:"sessionUpdate"`
 	Cursor        string   `json:"cursorId"`

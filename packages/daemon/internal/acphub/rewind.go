@@ -63,6 +63,9 @@ func (h *Hub) Rewound(back Rewind, point Point) (messages []string) {
 	h.messages = slices.DeleteFunc(h.messages, func(m spoken) bool { return m.line >= from })
 	maps.DeleteFunc(h.cursors, func(_ string, place spoken) bool { return place.line >= from })
 	meta := metaOf(legionacp.KeyFrom, from)
+	if len(messages) > 0 {
+		maps.Copy(meta, metaOf(legionacp.KeyDeliveryIDs, messages))
+	}
 	maps.Copy(meta, writtenBy(back.Actor))
 	h.say(legionacp.SessionRewound{SessionUpdate: legionacp.UpdateSessionRewound, Cursor: back.Cursor, Meta: meta})
 	return messages

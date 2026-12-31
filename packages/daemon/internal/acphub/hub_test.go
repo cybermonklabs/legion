@@ -54,8 +54,9 @@ type line struct {
 			Turn  string `json:"dev.theorem.legion/turn"`
 			Actor string `json:"dev.theorem.legion/actingFor"`
 
-			Delivery string `json:"dev.theorem.legion/deliveryId"`
-			From     int64  `json:"dev.theorem.legion/from"`
+			Delivery   string          `json:"dev.theorem.legion/deliveryId"`
+			From       int64           `json:"dev.theorem.legion/from"`
+			Deliveries json.RawMessage `json:"dev.theorem.legion/deliveryIds"`
 		} `json:"_meta"`
 		Cursor string `json:"cursorId"`
 	} `json:"update"`
@@ -1401,7 +1402,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			return legionacp.RewindResult{Rewound: true}, nil
 		}
 		asks(`{"jsonrpc":"2.0","id":5,"method":"_session/rewind","params":{"sessionId":"ses-1","cursorId":"before:7a","_meta":{"L/headSeq":8}}}`)
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_rewound","cursorId":"before:7a","_meta":{"L/from":7,"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":9,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_rewound","cursorId":"before:7a","_meta":{"L/from":7,"L/deliveryIds":["m-84"],"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":9,"L/at":946684800000}}}`)
 		gets(`{"jsonrpc":"2.0","id":5,"result":{"rewound":true}}`)
 		r.hub.Close("stopped")
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":10,"L/at":946684800000}}}`)

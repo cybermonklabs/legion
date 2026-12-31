@@ -187,6 +187,39 @@ func TestWhatWasTakenBackDoesNotComeAgain(t *testing.T) {
 	})
 }
 
+func TestTheLineOfATakeBackNamesTheMessagesThatWent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		known []string
+		want  string
+	}{
+		"with their IDs":            {[]string{"m-1", "m-2"}, `["m-1","m-2"]`},
+		"when the hub knows no IDs": {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.update(session, `{"sessionUpdate":"user_message_chunk","messageId":"p-1","content":{"type":"text","text":"old"}}`)
+				r.update(session, `{"sessionUpdate":"cursor_update","cursorId":"before:p-1","capabilities":{"rewind":{}},"anchor":{"type":"user_message","messageId":"p-1","position":"before"}}`)
+				r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
+				for _, message := range tc.known {
+					r.turn("of "+message, message, ana)
+				}
+				c, _ := r.join("write")
+				r.rewound(acphub.Rewind{Cursor: "before:p-1", Actor: ana})
+				_, state := r.join("watch")
+				if len(state.Meta.State) != 1 {
+					t.Fatalf("a client that joins reads %s, want that the messages went", state.Meta.State)
+				}
+				for where, got := range map[string]line{"the line": c.line(), "the state of a join": parsed(t, state.Meta.State[0])} {
+					if got.Update.Kind != legionacp.UpdateSessionRewound || string(got.Update.Meta.Deliveries) != tc.want {
+						t.Errorf("%s is %+v with the messages %s, want %s", where, got, got.Update.Meta.Deliveries, tc.want)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestWhoMayTakeAMessageBack(t *testing.T) {
 	for name, tc := range map[string]struct {
 		access string

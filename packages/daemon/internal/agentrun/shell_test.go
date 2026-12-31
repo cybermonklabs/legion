@@ -175,8 +175,10 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		pass(time.Hour)
 		wantPrompts(t, r)
 		writer.prompt("m-3", "/compact")
+		failed := false
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if strings.HasPrefix(turn.Text(), "Go on.") {
+			if strings.HasPrefix(turn.Text(), "Go on.") && !failed {
+				failed = true
 				return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}
 			}
 			turn.Show()
@@ -186,7 +188,7 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		pass(time.Hour)
 		writer.prompt("m-5", "And now?")
 		pass(time.Second)
-		wantPrompts(t, r, "/compact", "Go on.", "This is a new try.", "And now?")
+		wantPrompts(t, r, "/compact", "Go on.", "This is a new try.", "Go on.", "And now?")
 		got := r.prompts()
 		if got[0] != "/compact" {
 			t.Errorf("the command of the program came with more words: %q", got[0])
@@ -198,8 +200,8 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 				}
 			}
 		}
-		if got[3] != "And now?" {
-			t.Errorf("the agent read the commands again: %q", got[3])
+		if got[3] != "Go on." || got[4] != "And now?" {
+			t.Errorf("the agent read the commands again: %q", got[3:])
 		}
 		for _, line := range writer.lines {
 			if strings.HasPrefix(line, "in from") && strings.Contains(line, "!cat") {
