@@ -17,7 +17,7 @@ import (
 var (
 	// ErrStale refuses an order for a conversation that is not open here. Nothing changed.
 	ErrStale = errors.New("this agent does not have that conversation open")
-	// ErrBusy refuses a compaction while a turn runs. Nothing changed.
+	// ErrBusy refuses a compaction while a turn runs, or a message waits for the next turn. Nothing changed.
 	ErrBusy = errors.New("the agent is not idle")
 	// ErrNotKnown says that the program did not confirm an order in time, and can still follow it.
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
@@ -89,7 +89,11 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	case !r.free() || r.owes():
 		return nil, fmt.Errorf("%w: a turn is about to start", ErrBusy)
 	}
-	if err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); err != nil {
+	prompt := compactPrompt(instructions)
+	if held, _ := r.commandWaits(prompt); held {
+		return nil, fmt.Errorf("%w: a message waits for the next turn", ErrBusy)
+	}
+	if err := r.begin(journal.KindCompact, "", prompt); err != nil {
 		return nil, err
 	}
 	return r.turn, nil

@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,6 +93,27 @@ func (v *viewer) ended(asked, want string) {
 	defer v.mu.Unlock()
 	if got := string(v.answers[asked]); got != want {
 		v.r.t.Fatalf("the prompt got the answer %q (%v), want %q", got, v.refused[asked], want)
+	}
+}
+
+// waits checks that a prompt has no answer yet, and holds that the hub refused it because of a stop.
+func (v *viewer) waits(asked string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.answers[asked] != nil || v.refused[asked] != nil {
+		v.r.t.Fatalf("the prompt got the answer %s (%v), want none yet", v.answers[asked], v.refused[asked])
+	}
+}
+
+func (v *viewer) holds(asked string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if refusal := v.refused[asked]; refusal == nil || refusal.Code != -32600 || !strings.Contains(fmt.Sprint(refusal.Data), legionacp.ReasonStopped) {
+		v.r.t.Fatalf("the prompt got the answer %s (%v), want that it is held", v.answers[asked], refusal)
 	}
 }
 
@@ -511,7 +533,7 @@ const longWork = 5 * time.Minute
 func kept(t *testing.T, end func(*agentruntest.Turn) agentruntest.Outcome) (r *rig, broken *atomic.Bool) {
 	t.Helper()
 	r, broken = newRig(t), new(atomic.Bool)
-	r.agent.Steering, r.agent.Unshown = true, true
+	r.agent.Steering, r.agent.Unshown, r.agent.Commands = true, true, []string{"compact", "usage"}
 	r.settings.NewTries = 0
 	r.wrap = func(program agentrun.Program) agentrun.Program { return keeps{unreadable{program, broken}} }
 	r.launch()
@@ -622,6 +644,66 @@ func TestAMessageThatWaitedIsDroppedWhenTheProgramIsGone(t *testing.T) {
 		v.steer("m-81", "Use main.", held)
 		v.saw("m-81 is dropped")
 		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestNoCommandStartsWhileTheProgramKeepsAMessage(t *testing.T) {
+	for name, text := range map[string]string{"a compaction": "/compact keep the plan", "another command": "/usage"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, broken := kept(t, (*agentruntest.Turn).Hold)
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				broken.Store(true)
+				asked := v.prompt("m-82", text)
+				if got := <-r.compact(); !errors.Is(got.err, agentrun.ErrBusy) || !strings.Contains(got.err.Error(), "a message waits") {
+					t.Fatalf("the controller's order was answered %+v, want busy with the message that waits", got)
+				}
+				pass(time.Minute)
+				v.waits(asked)
+				broken.Store(false)
+				pass(time.Minute)
+				v.holds(asked)
+				v.steer("m-82", text, held)
+				v.holds(v.prompt("m-82", text))
+				pass(10 * time.Minute)
+				wantPrompts(t, r, "Do it.")
+
+				r.turn("m-2", "Go on.").next()
+				pass(longWork + 3*time.Second)
+				v.steer("m-82", text, "promptRequired command")
+				v.stop(r.running())
+				v.steer("m-82", text, free)
+				v.prompt("m-82", text)
+				pass(time.Second)
+				wantPrompts(t, r, "Do it.", "Go on.", text)
+				wantShown(t, r, "Use main.", 1)
+			})
+		})
+	}
+}
+
+func TestACommandWaitsUntilItIsKnownThatTheModelReadTheLastMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, broken := kept(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.ShowSteered("Use main.")
+			return agentruntest.Outcome{}
+		})
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		broken.Store(true)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		asked := v.prompt("m-82", "/usage")
+		pass(time.Minute)
+		v.waits(asked)
+		wantPrompts(t, r, "Do it.")
+		broken.Store(false)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.", "/usage")
 	})
 }
 

@@ -42,7 +42,7 @@ func TestTheClientsSocketHasItsDirectoryBehindASymlinkOfTheImage(t *testing.T) {
 	}
 	settings, _, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(dir, "role.md"),
-	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
+	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir, "")
 	if err != nil {
 		t.Fatalf("an agent whose roles directory lies behind a symlink of the image does not start: %v", err)
 	}
