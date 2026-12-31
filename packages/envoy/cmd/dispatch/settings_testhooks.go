@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -334,9 +334,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apisearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apisearch.SearchIndexBuildRetry))
 	}
 	for _, bound := range []struct {
 		name        string

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -134,7 +134,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apigoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send

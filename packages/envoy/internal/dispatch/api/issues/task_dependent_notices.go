@@ -11,13 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // Read the slot's launch before the plan sync removes its current attempt.
-func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []apiMoveCore.TaskNoticeMessage, err error) {
+func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []core.TaskNoticeMessage, err error) {
 	keys := make([]string, 0, len(reasons))
 	for _, task := range previous.Tasks {
 		if _, cancelled := reasons[task.ID]; cancelled {
@@ -39,11 +38,11 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 	if err != nil {
 		return nil, nil, err
 	}
-	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (apiMoveCore.TaskNoticeMessage, error) {
-		var notice apiMoveCore.TaskNoticeMessage
+	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.TaskNoticeMessage, error) {
+		var notice core.TaskNoticeMessage
 		var task string
 		if err := row.Scan(&task, &notice.Session); err != nil {
-			return apiMoveCore.TaskNoticeMessage{}, err
+			return core.TaskNoticeMessage{}, err
 		}
 		notice.Body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task, reasons[task])
 		return notice, nil

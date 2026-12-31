@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Test hook: hold this process's appends of a document's browser updates for a duration. An until_flush hold can also end through release=true or an older build's flush query.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).holdRoomPersistence(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).holdRoomPersistence(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeProjectForAPI,

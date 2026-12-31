@@ -319,8 +319,8 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"outside a root. Moving the issue under a root does not revoke an existing approval. Use GET " +
 		"/api/v1/artifacts/{id}/spec-form to read the findings and the root's list of terms without changing " +
 		"the document.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).requestArtifactApproval(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).requestArtifactApproval(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/approval-requests"),
 	WriteClass: core.ScopeProjectForAPI,

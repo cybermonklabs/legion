@@ -4,19 +4,14 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
-	apiMoveHttp "net/http"
-	apiMoveTime "time"
 
 	"net/http"
 
 	"time"
 
-	apiMovePgx "github.com/jackc/pgx/v5"
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -45,9 +40,9 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 apiMoveCore.Deps) (*server, error) {
+var RunParentStatusRepairAtBootForTest = func(arg0 context.Context, arg1 core.Deps) (*server, error) {
 	result0, result1 := usecases.RunParentStatusRepairAtBootForAPI(arg0, arg1)
-	return func(state *apiMoveCore.Server) *server {
+	return func(state *core.Server) *server {
 		if state == nil {
 			return nil
 		}
@@ -67,8 +62,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWrit
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
-var ServerFinishIssueListingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *apiMoveCore.RouteRoster) bool {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
+var ServerFinishIssueListingForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *core.RouteRoster) bool {
+	return (&apiissues.Server{Server: s.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
 }
 
 func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
@@ -109,26 +104,26 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 	return (&apiissues.Server{Server: v.Server}).PutNewIssueSettings
 }
 
-var ServerQueryListingAtCutForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []any, arg3 func(apiMovePgx.Rows) error) error {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).QueryListingAtCut(arg0, arg1, arg2, arg3)
+var ServerQueryListingAtCutForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any, arg3 func(pgx.Rows) error) error {
+	return (&apiissues.Server{Server: s.Server}).QueryListingAtCut(arg0, arg1, arg2, arg3)
 }
 
-var ServerReadIssueForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (apiMoveCore.IssueDetail, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadIssue(arg0, arg1, arg2, arg3, arg4)
+var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (core.IssueDetail, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadIssue(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerReadIssuePageByKeysForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []any, arg3 bool, arg4 func(batch *apiMovePgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadIssuePageByKeys(arg0, arg1, arg2, arg3, arg4)
+var ServerReadIssuePageByKeysForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any, arg3 bool, arg4 func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadIssuePageByKeys(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerReadIssuePageForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiissues.ListingText, arg2 []any, arg3 *apiissues.IssuePage, arg4 bool) ([]displaymodel.IssueSummary, int, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadIssuePage(arg0, arg1, arg2, arg3, arg4)
+var ServerReadIssuePageForTest = func(s *server, arg0 context.Context, arg1 apiissues.ListingText, arg2 []any, arg3 *apiissues.IssuePage, arg4 bool) ([]displaymodel.IssueSummary, int, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadIssuePage(arg0, arg1, arg2, arg3, arg4)
 }
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
 
-var ServerRepairIssueAsksOnTickForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveTime.Time, arg2 []string) (*apiMoveTime.Time, []string) {
-	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsksOnTick(arg0, arg1, arg2)
+var ServerRepairIssueAsksOnTickForTest = func(s *server, arg0 context.Context, arg1 *time.Time, arg2 []string) (*time.Time, []string) {
+	return (&usecases.Server{Server: s.Server}).RepairIssueAsksOnTick(arg0, arg1, arg2)
 }
 
 func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request, point core.StatusChangeRecovery, _ []byte) {
@@ -137,16 +132,16 @@ func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, 
 
 var ServerRouteRosterOrUnknownForTest = (*server).RouteRosterOrUnknown
 
-var ServerScanIssuePageForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, int, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ScanIssuePage(arg0, arg1, arg2)
+var ServerScanIssuePageForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, int, error) {
+	return (&apiissues.Server{Server: s.Server}).ScanIssuePage(arg0, arg1, arg2)
 }
 
-var ServerScanIssueSummariesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ScanIssueSummaries(arg0, arg1, arg2)
+var ServerScanIssueSummariesForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, error) {
+	return (&apiissues.Server{Server: s.Server}).ScanIssueSummaries(arg0, arg1, arg2)
 }
 
-var ServerShapeComponentsReasonsForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request, arg1 []displaymodel.IssueSummary) {
-	(&apiissues.Server{Server: apiMoveServer.Server}).ShapeComponentsReasons(arg0, arg1)
+var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, arg1 []displaymodel.IssueSummary) {
+	(&apiissues.Server{Server: s.Server}).ShapeComponentsReasons(arg0, arg1)
 }
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon

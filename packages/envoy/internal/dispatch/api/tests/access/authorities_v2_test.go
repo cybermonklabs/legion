@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -255,7 +255,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 								t.Errorf("the own-session pin answered %+v, want the proven session pinned", mark)
 							}
 						} else {
-							if updates := apitest.DecodeBody[apiMoveInbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
+							if updates := apitest.DecodeBody[apiinbox.MarkUpdatesV2ForTest](t, response); updates.Updated != 1 {
 								t.Errorf("the own-session bulk pin updated %d marks, want 1", updates.Updated)
 							}
 							read := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me/marks/agent/"+apitest.BrokerTestSession, token, nil))

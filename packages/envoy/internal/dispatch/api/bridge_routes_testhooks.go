@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	apiMoveHttp "net/http"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -131,8 +130,8 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
 
-var ServerDeleteLegionSettingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apilegion.Server{Server: apiMoveServer.Server}).DeleteLegionSetting(arg0, arg1)
+var ServerDeleteLegionSettingForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&apilegion.Server{Server: s.Server}).DeleteLegionSetting(arg0, arg1)
 }
 
 var ServerGateCallerRuleForTest = (*server).gateCallerRule

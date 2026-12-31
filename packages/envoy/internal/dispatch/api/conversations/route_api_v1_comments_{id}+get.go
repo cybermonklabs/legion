@@ -28,8 +28,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"post is deleted, new reads and events omit the quote and occurrence and set reply_block.deleted_at. " +
 		"Event payloads written before that deletion keep their excerpt and quote fields. A reply’s own " +
 		"delete event omits them.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getComment(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/comments/{id}"),
 	ID:        &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},

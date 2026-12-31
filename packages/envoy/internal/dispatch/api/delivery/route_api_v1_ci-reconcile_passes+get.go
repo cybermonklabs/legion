@@ -21,8 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"heads_unread for heads_known. heads_known counts the open heads the pass takes up. A pass can " +
 		"include stamped heads if it knows that the listener did not mark records during the last hour. If " +
 		"there are no recorded passes in the window, the response is [].",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listCIReconcilePasses(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listCIReconcilePasses(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/ci-reconcile-passes"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

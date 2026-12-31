@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -280,13 +280,13 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	rootEvent, _ := eventReplyBlock(t, handler, issue.Key, "message.created", root.ID)
 	apitest.RequireReplyBlock(t, "the root's message.created payload", rootEvent, nil)
-	thread := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+root.ID, nil, "alice"))
+	thread := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+root.ID, nil, "alice"))
 	apitest.RequireReplyBlock(t, "the thread's root", replyBlockOf(thread.Message.ReplyBlock), nil)
 	if len(thread.Replies) != 1 {
 		t.Fatalf("the thread's replies = %#v, want the reply", thread.Replies)
 	}
 	apitest.RequireReplyBlock(t, "the thread's reply", replyBlockOf(thread.Replies[0].ReplyBlock), two)
-	byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
+	byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
 	apitest.RequireReplyBlock(t, "the reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), two)
 
 	post := func(input map[string]any) *httptest.ResponseRecorder {
@@ -366,8 +366,8 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("retry the person's reply: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	requireFrame("the retried frame", sendsBefore)
-	conversations := apitest.DecodeBody[[]apiMoveConversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
-	var conversation *apiMoveConversations.AgentConversationReadForTest
+	conversations := apitest.DecodeBody[[]apiconversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	var conversation *apiconversations.AgentConversationReadForTest
 	for index := range conversations {
 		if conversations[index].Message.ID == direct.ID {
 			conversation = &conversations[index]
@@ -437,12 +437,12 @@ func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
 	}, "bob")
 	messageQuotes := func(deleted bool) {
 		t.Helper()
-		thread := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+message.ID, nil, "alice"))
+		thread := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+message.ID, nil, "alice"))
 		if len(thread.Replies) != 1 || thread.Replies[0].Message.ID != answer.ID {
 			t.Fatalf("the message thread's replies = %#v, want the reply", thread.Replies)
 		}
 		requireQuotedPostMark(t, "the message thread's reply", replyBlockOf(thread.Replies[0].ReplyBlock), deleted)
-		byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
+		byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
 		requireQuotedPostMark(t, "the message reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), deleted)
 	}
 	messageQuotes(false)

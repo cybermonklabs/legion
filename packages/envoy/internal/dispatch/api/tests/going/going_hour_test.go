@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -84,18 +84,18 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	author, other := apitest.GoingAsker.ID, "bob"
 	issue := testserver.CreateTestIssue(t, routes.Handler, "HOUR", "The issue a run writes on")
 
-	record := func(words string) apiMoveGoing.GoingRequestForTest {
+	record := func(words string) apigoing.GoingRequestForTest {
 		t.Helper()
 		run, err := api.ServerRecordGoingRequestForTest(rig.Server, ctx, apitest.GoingAsker, "", words)
 		if err != nil {
 			t.Fatalf("record the run asking %q: %v", words, err)
 		}
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("Half an ")); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("Half an ")); err != nil {
 			t.Fatalf("append the frame of run %s: %v", run.ID, err)
 		}
 		return run
 	}
-	dateBack := func(run apiMoveGoing.GoingRequestForTest, by time.Duration) {
+	dateBack := func(run apigoing.GoingRequestForTest, by time.Duration) {
 		t.Helper()
 		rig.Age(t, run.ID, by, by-contracts.GoingRunWindow)
 		if _, err := pool.Exec(ctx, `update graph_nodes set made_at = now() - $3::interval where kind = $1 and id = $2`,
@@ -167,7 +167,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("commit the later release's interaction node %s: %v", later.ID, err)
 	}
 
-	for _, run := range []apiMoveGoing.GoingRequestForTest{gone, live, rowless} {
+	for _, run := range []apigoing.GoingRequestForTest{gone, live, rowless} {
 		requireRunSource(t, rig.Database, run.ID, "before the sweep")
 		if address := apitest.ReferencesAt(t, routes.Handler, "from", interactionRef(run.ID), author).Code; address != http.StatusOK {
 			t.Fatalf("before the sweep, run %s's address answers its author %d, want it read", run.ID, address)
@@ -184,7 +184,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("before the sweep, run %s holds the frame values %+v, want its own one", gone.ID, ownFrame)
 	}
 
-	if err := apiMoveGoing.SweepGoingRequestsForTest(ctx, pool, nil); err != nil {
+	if err := apigoing.SweepGoingRequestsForTest(ctx, pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 
@@ -308,15 +308,15 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(rig.Database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
-	literals := []string{fmt.Sprint(hour), fmt.Sprint(apiMoveGoing.GoingGoneBatchForTest), "null"}
+	literals := []string{fmt.Sprint(hour), fmt.Sprint(apigoing.GoingGoneBatchForTest), "null"}
 	for _, read := range []struct {
 		name, prepared, statement string
 		keyed                     bool
 	}{
-		{"the read of the runs past the hour", "going_runs_past_the_hour", apiMoveGoing.GoingRunsPastTheHourForTest, false},
-		{"the read of the runs whose row is gone", "going_rowless_runs", apiMoveGoing.GoingRowlessRunsForTest, true},
+		{"the read of the runs past the hour", "going_runs_past_the_hour", apigoing.GoingRunsPastTheHourForTest, false},
+		{"the read of the runs whose row is gone", "going_rowless_runs", apigoing.GoingRowlessRunsForTest, true},
 	} {
-		custom := apitest.PlanWithoutSeqScans(t, rig.Database, read.statement, hour, apiMoveGoing.GoingGoneBatchForTest, nil)
+		custom := apitest.PlanWithoutSeqScans(t, rig.Database, read.statement, hour, apigoing.GoingGoneBatchForTest, nil)
 		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, read.statement,
 			[]string{"double precision", "bigint", "timestamptz"}, literals, "set local enable_seqscan = off")
 		for _, planned := range []struct {
