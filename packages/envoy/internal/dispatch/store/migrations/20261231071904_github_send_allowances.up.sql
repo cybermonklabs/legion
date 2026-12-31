@@ -1,4 +1,4 @@
--- 20261230221100_github_send_allowances.up.sql
+-- 20261231071904_github_send_allowances.up.sql
 --
 -- Stores the hourly shares of GitHub sends that every Dispatch process counts against, for the
 -- reads of facts a results answer rests on. It adds:
