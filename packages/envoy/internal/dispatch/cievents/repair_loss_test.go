@@ -407,7 +407,7 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 			t.Fatal(err)
 		}
 	}
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, RawStream: cievidence.CopiesStream}, nil)
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client}, nil)
 	for _, row := range []struct {
 		name       string
 		deliver    natsgo.DeliverPolicy
@@ -552,7 +552,7 @@ func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+cievidence.ReceiptsStream)
 	relay.Misdirect(0, 1, behindSubject)
 	client := envoybustest.TestClient(t, relay.URL(), envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
-	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{Bus: client, RawStream: cievidence.CopiesStream}}
+	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{Bus: client}}
 
 	r, err := step.readReceiptCoverage(ctx)
 	if err != nil || r.caughtUp || !r.coveredAt.IsZero() || r.stream.LastSeq != 4 {
@@ -644,7 +644,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 			FirstSeq: 2, LastSeq: 4, FirstTime: row.oldest, Now: now}, caughtUp: true, coveredAt: now}
 		if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
-			receiptThrough: earliest, phase: "waiting"}, r); err != nil {
+			receiptThrough: earliest}, r); err != nil {
 			t.Fatal(err)
 		}
 		var phase string
@@ -657,7 +657,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		if row.want == "ready" {
 			r.stream.FirstTime, r.stream.Now, r.coveredAt = now.Add(-10*time.Second), now.Add(time.Minute), now.Add(time.Minute)
 			if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
-				receiptThrough: now, receiptEpoch: r.stream.Epoch, phase: "ready"}, r); err != nil {
+				receiptThrough: now, receiptEpoch: r.stream.Epoch}, r); err != nil {
 				t.Fatal(err)
 			}
 			if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil || phase != "ready" {
@@ -678,7 +678,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 	r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 		FirstSeq: 2, LastSeq: 4, FirstTime: earliest.Add(-2 * time.Minute), Now: now}, caughtUp: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: created.UnixMicro(), first: 1, last: 3, earliest: earliest,
-		receiptThrough: earliest, phase: "waiting"}, r); err != nil {
+		receiptThrough: earliest}, r); err != nil {
 		t.Fatal(err)
 	}
 	var phase string
@@ -697,7 +697,7 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 	r = receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 		FirstSeq: 1, LastSeq: 4, MaxAge: 5 * time.Minute, Now: now}, caughtUp: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: recent,
-		receiptThrough: recent, phase: "waiting"}, r); err != nil {
+		receiptThrough: recent}, r); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil || phase != "ready" {
@@ -893,7 +893,7 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 			t.Fatalf("apply the receipt at %d: %+v", raw.StreamSeq, r)
 		}
 	}
-	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{}}
 	page := func() []lossReceipt {
 		t.Helper()
 		listed, err := step.receiptPage(ctx, 700, 5, 7, lossPosition{}, 10)
@@ -926,7 +926,7 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	if len(listed) != 1 || listed[0].delivery != "rolled" || listed[0].copySeq != 6 || listed[0].skippable {
 		t.Fatalf("the range 5-7 lists %+v, want the delivery's debt at copy 6", listed)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, listed[0].receiptDebt, 9, false); err != nil || !claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, listed[0].receiptDebt, 9); err != nil || !claimed {
 		t.Fatalf("the repair claims the debt at copy 6: %t, %v; want true", claimed, err)
 	}
 }
@@ -951,35 +951,36 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	coverage := func(at time.Time, receiptEpoch int64) receiptCoverage {
 		return receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
 	}
-	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour), phase: "waiting"}
+	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour)}
 	observed := now.Add(time.Hour)
 	if err := w.pool.QueryRow(ctx, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
 		values (701,5,7,8,$1,$2,'waiting') returning id`, c.earliest, observed).Scan(&c.id); err != nil {
 		t.Fatal(err)
 	}
+	var phase string
 	ready := func(c lossCursor, r receiptCoverage) lossCursor {
 		t.Helper()
 		if _, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.pool.QueryRow(ctx, `select phase, coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery where id=$1`, c.id).
-			Scan(&c.phase, &c.receiptThrough, &c.receiptEpoch); err != nil {
+			Scan(&phase, &c.receiptThrough, &c.receiptEpoch); err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
 	w.exec(`delete from check_states_owed`)
-	if c = ready(c, coverage(now, epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
-		t.Fatalf("coverage proved before the range was observed: phase %s, %d marks; want ready and none", c.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(now, epoch)); phase != "ready" || w.owed("GVUP-61") != 0 {
+		t.Fatalf("coverage proved before the range was observed: phase %s, %d marks; want ready and none", phase, w.owed("GVUP-61"))
 	}
-	if c = ready(c, coverage(observed, epoch)); c.phase != "ready" || w.owed("GVUP-61") == 0 {
-		t.Fatalf("coverage that reaches the range's observation: phase %s, %d marks; want ready and the open head marked owed", c.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(observed, epoch)); phase != "ready" || w.owed("GVUP-61") == 0 {
+		t.Fatalf("coverage that reaches the range's observation: phase %s, %d marks; want ready and the open head marked owed", phase, w.owed("GVUP-61"))
 	}
 	w.exec(`delete from check_states_owed`)
-	if c = ready(c, coverage(observed.Add(time.Minute), epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
-		t.Fatalf("a later coverage time of a covered range: phase %s, %d marks; want ready and none", c.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(observed.Add(time.Minute), epoch)); phase != "ready" || w.owed("GVUP-61") != 0 {
+		t.Fatalf("a later coverage time of a covered range: phase %s, %d marks; want ready and none", phase, w.owed("GVUP-61"))
 	}
-	if c = ready(c, coverage(observed.Add(2*time.Minute), epoch+1)); c.phase != "unknown" || w.owed("GVUP-61") == 0 {
-		t.Fatalf("a covered range on a replaced receipt stream: phase %s, %d marks; want unknown and the open head marked owed", c.phase, w.owed("GVUP-61"))
+	if c = ready(c, coverage(observed.Add(2*time.Minute), epoch+1)); phase != "unknown" || w.owed("GVUP-61") == 0 {
+		t.Fatalf("a covered range on a replaced receipt stream: phase %s, %d marks; want unknown and the open head marked owed", phase, w.owed("GVUP-61"))
 	}
 }

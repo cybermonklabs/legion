@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"

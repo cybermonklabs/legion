@@ -146,8 +146,7 @@ func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) 
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(),
-		RawStream: cievidence.CopiesStream}, nil)
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
 	return rig
 }
 
@@ -316,7 +315,7 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 		t.Helper()
 		debt := rig.debt(delivery).receiptDebt
 		for pass := 1; pass <= passes; pass++ {
-			if _, err := rig.step.readExpiredReceipt(ctx, debt, false, rig.copies()); err != nil {
+			if err := rig.step.readExpiredReceipt(ctx, debt, rig.copies()); err != nil {
 				t.Fatalf("pass %d of the repair of %s: %v", pass, delivery, err)
 			}
 			rig.intake()
@@ -406,7 +405,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		t.Helper()
 		copies := rig.copies()
 		infosBefore, floorsBefore := rig.relays[streamInfo].Sent(), rig.relays[floorRead].Sent()
-		if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("late-6").receiptDebt, false, copies); err != nil {
+		if err := rig.step.readExpiredReceipt(ctx, rig.debt("late-6").receiptDebt, copies); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		infos, floors = rig.relays[streamInfo].Sent()-infosBefore, rig.relays[floorRead].Sent()-floorsBefore
@@ -456,7 +455,7 @@ func TestAFailedCopyPublishCostsNoGitHubReadAfterAnUnrelatedLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pass, err := rig.step.processLossReceipts(ctx, page, 1, make(map[lanerepair.Object]bool), 0, rig.copies())
+	pass, err := rig.step.processLossReceipts(ctx, page, 1, make(map[lanerepair.Object]bool), rig.copies())
 	if err != nil || pass.started != 0 || rig.githubRequests.Load() != 0 {
 		t.Fatalf("a never-stored delivery started %d repairs and made %d GitHub requests, want zero: %v", pass.started, rig.githubRequests.Load(), err)
 	}
@@ -479,7 +478,7 @@ func TestAnUnacceptedReceiptCannotStarveAnotherDeliveryOfItsContext(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.step.processLossReceipts(ctx, page, 1, make(map[lanerepair.Object]bool), 0, rig.copies()); err != nil {
+	if _, err := rig.step.processLossReceipts(ctx, page, 1, make(map[lanerepair.Object]bool), rig.copies()); err != nil {
 		t.Fatal(err)
 	}
 	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 0 {
@@ -497,7 +496,7 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 	rig.receipt("older", "ci/z", 5, stamp(10), 301, true)
 	rig.receipt("newer", "ci/z", 6, stamp(20), 302, true)
 	older := rig.debt("older")
-	claimed, err := rig.step.claimExpiredReceipt(ctx, older.receiptDebt, 6, false)
+	claimed, err := rig.step.claimExpiredReceipt(ctx, older.receiptDebt, 6)
 	if err != nil || !claimed {
 		t.Fatalf("claim the older status's receipt: %t, %v", claimed, err)
 	}
@@ -505,7 +504,7 @@ func TestAStatusContextClaimPreventsAnotherReadWithinItsBoundary(t *testing.T) {
 		t.Fatalf("the claim of status 301's receipt also answered status 302's receipt: %+v", r)
 	}
 	newer := rig.debt("newer")
-	if claimed, err := rig.step.claimExpiredReceipt(ctx, newer.receiptDebt, 6, false); err != nil || claimed {
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, newer.receiptDebt, 6); err != nil || claimed {
 		t.Fatalf("claim another read of ci/z through the same boundary: %t, %v; want false, nil", claimed, err)
 	}
 }
@@ -522,7 +521,7 @@ func TestOneStatusContextAnswerSettlesTheVersionsItProves(t *testing.T) {
 	rig.receipt("other-context", "ci/w", 6, stamp(20), 304, true)
 	rig.receipt("after-boundary", "ci/z", 7, stamp(20), 305, true)
 
-	if _, err := rig.step.readExpiredReceipt(t.Context(), rig.debt("older").receiptDebt, false, rig.copies()); err != nil {
+	if err := rig.step.readExpiredReceipt(t.Context(), rig.debt("older").receiptDebt, rig.copies()); err != nil {
 		t.Fatalf("read ci/z: %v", err)
 	}
 	rig.finish()
@@ -672,7 +671,7 @@ func TestAStatusOlderThanTheHeldOneLeavesTheContextsMarker(t *testing.T) {
 	if !marked() {
 		t.Fatal("control: the marker of failure 103 does not withhold the held success")
 	}
-	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("lost-101").receiptDebt, false, rig.copies()); err != nil {
+	if err := rig.step.readExpiredReceipt(ctx, rig.debt("lost-101").receiptDebt, rig.copies()); err != nil {
 		t.Fatalf("read the receipt of status 101: %v", err)
 	}
 	rig.intake()
@@ -713,9 +712,9 @@ func TestAStatusRepairGivesBackAClaimWhenTheBudgetRefusesTheRead(t *testing.T) {
 	}
 	debt := rig.debt("budget").receiptDebt
 	for pass := 1; pass <= 3; pass++ {
-		sent, err := rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 0), debt, false, rig.copies())
-		if sent || !errors.Is(err, githubreads.ErrBudgetSpent) {
-			t.Fatalf("budget refused pass %d: sent %t, error %v; want false and the budget error", pass, sent, err)
+		err := rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 0), debt, rig.copies())
+		if !errors.Is(err, githubreads.ErrBudgetSpent) {
+			t.Fatalf("budget refused pass %d: error %v; want the budget error", pass, err)
 		}
 		if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 0 {
 			t.Fatalf("after pass %d the repair sent %d GraphQL reads and %d REST status list reads, want none", pass, graphQL, rest)
@@ -724,7 +723,7 @@ func TestAStatusRepairGivesBackAClaimWhenTheBudgetRefusesTheRead(t *testing.T) {
 			t.Fatalf("after pass %d the receipt holds %+v; want no claim and no answer", pass, r)
 		}
 	}
-	if _, err := rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, false, rig.copies()); err != nil {
+	if err := rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, rig.copies()); err != nil {
 		t.Fatalf("read the receipt with budget left: %v", err)
 	}
 	rig.finish()
@@ -752,7 +751,7 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 	rig.receipt("earlier-claim", "ci/e", 5, stamp(80), 701, true)
 	rig.receipt("earlier-unversioned", "ci/e", 6, time.Time{}, 0, false)
 	rig.receipt("own-claim", "ci/o", 5, stamp(80), 702, true)
-	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("own-claim").receiptDebt, 6, false); err != nil || !claimed {
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("own-claim").receiptDebt, 6); err != nil || !claimed {
 		t.Fatalf("claim the receipt of status 702 under this release: %t, %v", claimed, err)
 	}
 	tag, err := rig.pool.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
@@ -804,7 +803,7 @@ func TestAnEarlierReleasesClaimOnAVersionedReceiptIsTakenBackAfterTheRollForward
 	if r := rig.row("earlier-unversioned"); r.claimed != 6 || r.answered != 6 {
 		t.Errorf("the loss pass changed the settled unversioned sibling (%+v)", r)
 	}
-	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("earlier-claim").receiptDebt, false, rig.copies()); err != nil {
+	if err := rig.step.readExpiredReceipt(ctx, rig.debt("earlier-claim").receiptDebt, rig.copies()); err != nil {
 		t.Fatalf("read the receipt of status 701 after the roll forward: %v", err)
 	}
 	rig.finish()
@@ -894,7 +893,7 @@ func TestARefusedClaimLeavesALaterStatusOfItsContextToTheSamePass(t *testing.T) 
 			if withTie {
 				rig.receipt("tie", "ci/x", 6, stamp(50), 102, true)
 			}
-			if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("first").receiptDebt, false, rig.copies()); err != nil {
+			if err := rig.step.readExpiredReceipt(ctx, rig.debt("first").receiptDebt, rig.copies()); err != nil {
 				t.Fatal(err)
 			}
 			rig.finish()
@@ -914,7 +913,7 @@ func TestARefusedClaimLeavesALaterStatusOfItsContextToTheSamePass(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := rig.step.processLossReceipts(ctx, page, 10, make(map[lanerepair.Object]bool), 0, rig.copies()); err != nil {
+				if _, err := rig.step.processLossReceipts(ctx, page, 10, make(map[lanerepair.Object]bool), rig.copies()); err != nil {
 					t.Fatal(err)
 				}
 				rig.finish()

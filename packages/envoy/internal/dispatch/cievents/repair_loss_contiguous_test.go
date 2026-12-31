@@ -137,7 +137,7 @@ func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *te
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
 	pass := func(want int32) {
 		t.Helper()
 		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {

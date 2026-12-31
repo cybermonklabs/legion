@@ -202,7 +202,7 @@ func TestACoveredRangeAtTheAgeAlarmsGuessedSequenceLeavesItsLaneGap(t *testing.T
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCIDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)
