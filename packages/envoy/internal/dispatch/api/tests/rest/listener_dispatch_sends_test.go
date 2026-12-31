@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1315,7 +1316,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		seen := looks.Load()
 		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
-	accepts.Advance(api.DirectSendReceiptWait)
+	accepts.Advance(conversations.DirectSendReceiptWait)
 	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)
 	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
 		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())

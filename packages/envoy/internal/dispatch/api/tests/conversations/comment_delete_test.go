@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,8 +189,8 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 	`, comment.ID).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the attempt after the delete: %v", err)
 	}
-	if state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
+	if state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
+		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
 	}
 
 	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.delivery")
@@ -207,7 +207,7 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 		t.Fatalf("decode the comment.delivery receipt: %v", err)
 	}
 	if payload.CommentID != comment.ID || payload.Target != "session:s1" ||
-		payload.State != "failed" || payload.Error != api.DeletedPostDeliveryErrorForTest {
+		payload.State != "failed" || payload.Error != conversations.DeletedPostDeliveryErrorForTest {
 		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }

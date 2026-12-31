@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -25,7 +26,7 @@ import (
 
 func settlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number int, sha string) *model.CheckCI {
 	t.Helper()
-	answers, err := api.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: rig.Database.Pool}, cievents.DispatchChecks{},
+	answers, err := apiMoveDelivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: rig.Database.Pool}, cievents.DispatchChecks{},
 		*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha, Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", apitest.CheckStatesJob)},
 			PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}}))
 	if err != nil {
@@ -179,9 +180,9 @@ func wholeReadAsked(t *testing.T, rig *testserver.CheckStatesRig, number int) st
 	return *sha
 }
 
-func listenerSettlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number int, sha, wholeRead string) (*model.CheckCI, api.CiWholeReadsForTest) {
+func listenerSettlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number int, sha, wholeRead string) (*model.CheckCI, apiMoveDelivery.CiWholeReadsForTest) {
 	t.Helper()
-	answers, _, whole, err := api.CheckStatesListenerCIAtForTest(t.Context(), rig.Listener.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha,
+	answers, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), rig.Listener.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha,
 		Checks:       []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", apitest.CheckStatesJob)},
 		PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number, WholeRead: wholeRead})}}))
 

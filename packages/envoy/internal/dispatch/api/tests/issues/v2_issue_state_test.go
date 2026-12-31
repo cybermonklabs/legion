@@ -19,7 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -609,7 +610,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
-			if err := api.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
+			if err := access.LockProvenSessionsForTest(t.Context(), setting, apitest.BrokerTestProject); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := setting.Exec(t.Context(), `update projects set proven_sessions = true where key = $1`, apitest.BrokerTestProject); err != nil {

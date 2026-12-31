@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,12 +27,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (api.CommentBodyV2ForTest, string, int) {
+func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (conversations.CommentBodyV2ForTest, string, int) {
 	t.Helper()
 	return testserver.CommentBodyAnswerFor(t, step, response, true)
 }
 
-func describeBodyBlocks(blocks []api.CommentBodyBlockV2ForTest) string {
+func describeBodyBlocks(blocks []conversations.CommentBodyBlockV2ForTest) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
 		parts[index] = fmt.Sprintf("%s:%d-%d:%s", block.ID, block.From, block.To, block.Text)
@@ -81,8 +82,8 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q at revision 1 with its three blocks",
 			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
-	if beta := read.Blocks[1]; beta != (api.CommentBodyBlockV2ForTest{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
-		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]api.CommentBodyBlockV2ForTest{beta}))
+	if beta := read.Blocks[1]; beta != (conversations.CommentBodyBlockV2ForTest{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
+		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]conversations.CommentBodyBlockV2ForTest{beta}))
 	}
 	withBlocks := apitest.DecodeBody[struct {
 		Blocks *displaymodel.ItemBlocks `json:"blocks"`
@@ -454,7 +455,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, api.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -209,7 +211,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
 
 	response := httptest.NewRecorder()
-	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubjectsForTest("", "TEST-1")...)
+	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1665,7 +1667,7 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 		value      any
 		key, index string
 	}{
-		{api.SubscriptionSessionColumnForTest, "ses_noise_1", "session_id", "events_subscription_session"},
+		{access.SubscriptionSessionColumnForTest, "ses_noise_1", "session_id", "events_subscription_session"},
 		{"issue_key", *rig.places[0].own.IssueKey, "issue_key", ""},
 		{"artifact_id", *rig.places[1].own.ArtifactID, "artifact_id", ""},
 	} {
@@ -1976,14 +1978,14 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
 			rig.Follow(session, place.topic)
 			rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
-			open := func() core.PageForTest[api.UnsubscribeRequestForTest] {
+			open := func() core.PageForTest[access.UnsubscribeRequestForTest] {
 				t.Helper()
 				read := bearer(credential.token, nil)(t, http.MethodGet, requests)
 				if read.Code != http.StatusOK {
 					t.Fatalf("read the open requests: status=%d body=%s, want 200", read.Code, read.Body.String())
 				}
 				contract.Hold(t, listRoute, read)
-				return apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, read)
+				return apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, read)
 			}
 			before := open()
 			if len(before.Items) == 0 {

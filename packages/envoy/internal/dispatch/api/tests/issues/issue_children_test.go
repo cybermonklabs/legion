@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -139,7 +139,7 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	if len(want) != 2 {
 		t.Fatalf("main's children statement answered %v; want the branch and the leaf", want)
 	}
-	if got := issueChildrenRows(t, fixture.database, api.IssueChildrenStatementForTest, fixture.root, mainColumns); !slices.Equal(got, want) {
+	if got := issueChildrenRows(t, fixture.database, issues.IssueChildrenStatementForTest, fixture.root, mainColumns); !slices.Equal(got, want) {
 		t.Fatalf("the children statement answered\n%v\nwant main's rows\n%v", got, want)
 	}
 }
@@ -148,7 +148,7 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, fixture.database, api.IssueChildrenStatementForTest, fixture.root)
+	plan := apitest.PlanWithoutSeqScans(t, fixture.database, issues.IssueChildrenStatementForTest, fixture.root)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
@@ -157,9 +157,9 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	requireChildrenIssueScans(t, plan)
 
 	const answer = `issues i join rollup r on r.root = i.key`
-	control := strings.Replace(api.IssueChildrenStatementForTest, answer, answer+`
+	control := strings.Replace(issues.IssueChildrenStatementForTest, answer, answer+`
 		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
-	if control == api.IssueChildrenStatementForTest {
+	if control == issues.IssueChildrenStatementForTest {
 		t.Fatal("the control did not add a second read of a walked child")
 	}
 	controlPlan := apitest.PlanWithoutSeqScans(t, fixture.database, control, fixture.root)
