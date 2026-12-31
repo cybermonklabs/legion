@@ -65,6 +65,7 @@ interface Server {
   nodes: ConversationNode[];
   readonly sent: Sent[];
   reply: (server: Server, request: WriteRequest) => Promise<unknown>;
+  reads?: Promise<void>;
 }
 
 interface Tree {
@@ -163,6 +164,7 @@ async function withServer(body: (server: Server) => Promise<void>): Promise<void
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    await server.reads;
     return conversationPage(server.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation(((
@@ -364,6 +366,37 @@ for (const { kind, row: id } of EDITS) {
       await rest(50);
       expect(server.sent, "the emptied row was sent").toEqual([]);
       expect(readLines(READER.id, KEY)).toEqual([]);
+    }));
+}
+
+for (const { kind, row: id } of EDITS.filter(
+  (each) => each.kind !== "post" && each.kind !== "question"
+)) {
+  test(`a saved ${kind} whose edit the server answers as already stored, opened again before the tree is read again, takes the next words at the revision that edit gave`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const reads = Promise.withResolvers<void>();
+      server.reply = async (each, request) => {
+        await stores(each, request);
+        each.reply = stores;
+        each.reads = reads.promise;
+        throw new ApiError(409, { code: "KEY_COMMITTED", error: "It is stored." });
+      };
+      const tree = await openTree();
+      const field = await editRow(tree, id);
+      await tree.user.type(field, " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await rest(20);
+      const again = await editRow(tree, id);
+      expect(again.value).toBe(`${before} Mine.`);
+      await tree.user.type(again, " More.");
+      await tree.user.keyboard("{Escape}");
+      await rest(20);
+      reads.resolve();
+      await waitFor(() => expect(textOf(server, id)).toBe(`${before} Mine. More.`));
+      expect(server.sent).toHaveLength(2);
+      expect(noteOf(tree.row(id))).toBe("");
     }));
 }
 
