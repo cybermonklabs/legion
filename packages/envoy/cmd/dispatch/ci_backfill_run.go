@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +25,7 @@ const ciBackfillCaller = "ci_backfill"
 
 const backfillStatusPages = 10
 
-const backfillPerPage = 100
+const backfillPerPage = lanerepair.ObjectsPerPage
 
 type backfillLane struct {
 	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
@@ -36,22 +35,7 @@ type backfillLane struct {
 	durable        string
 }
 
-type backfillList struct {
-	kind, member string
-	path         func(owner, name, sha string) string
-}
-
-var backfillLists = []backfillList{
-	{contracts.GithubCheckRun, "check_runs", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/commits/" + url.PathEscape(sha) + "/check-runs?filter=all"
-	}},
-	{contracts.GithubCheckSuite, "check_suites", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/commits/" + url.PathEscape(sha) + "/check-suites"
-	}},
-	{contracts.GithubWorkflowRun, "workflow_runs", func(owner, name, sha string) string {
-		return githubapp.RepoPath(owner, name) + "/actions/runs?head_sha=" + url.QueryEscape(sha)
-	}},
-}
+var backfillLists = []lanerepair.List{lanerepair.CheckRuns("all"), lanerepair.CheckSuites(), lanerepair.WorkflowRuns()}
 
 type ciBackfillRun struct {
 	pool         *store.Pool
@@ -320,21 +304,21 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	if !r.statusesOnly {
 		for _, list := range backfillLists {
-			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
+			err := r.github.ReadListPages(ctx, token, list.Path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
 				func(page []byte) (bool, error) {
-					objects, err := listedObjects(page, list.member)
+					objects, err := list.Objects(page)
 					if err != nil {
 						return false, err
 					}
 					for _, object := range objects {
-						if err := publish(lanerepair.Object{Kind: list.kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id}, object.body); err != nil {
-							return false, fmt.Errorf("publish %s %d: %w", list.kind, object.id, err)
+						if err := publish(lanerepair.Object{Kind: list.Kind, Repo: h.repo, HeadSHA: h.sha, ID: object.ID}, object.Body); err != nil {
+							return false, fmt.Errorf("publish %s %d: %w", list.Kind, object.ID, err)
 						}
 					}
 					return false, nil
 				})
 			if err != nil {
-				return fail("read the "+list.member, err)
+				return fail("read the "+list.String(), err)
 			}
 		}
 	}
@@ -452,7 +436,9 @@ func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64
 	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
 		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
 	}) {
-		return 0, nil
+		if unproved, err := cievents.Unproved(ctx, pool, h.repo, h.sha); err != nil || !unproved {
+			return 0, err
+		}
 	}
 	return activation, nil
 }
@@ -474,37 +460,6 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	r.published++
 	r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
 	return nil
-}
-
-type listedObject struct {
-	id   int64
-	body json.RawMessage
-}
-
-func listedObjects(page []byte, member string) ([]listedObject, error) {
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(page, &answer); err != nil {
-		return nil, fmt.Errorf("decode the page: %w", err)
-	}
-	raw, held := answer[member]
-	if !held {
-		return nil, fmt.Errorf("the page holds no %s", member)
-	}
-	var bodies []json.RawMessage
-	if err := json.Unmarshal(raw, &bodies); err != nil {
-		return nil, fmt.Errorf("decode the page's %s: %w", member, err)
-	}
-	objects := make([]listedObject, 0, len(bodies))
-	for i, body := range bodies {
-		var named struct {
-			ID int64 `json:"id"`
-		}
-		if err := json.Unmarshal(body, &named); err != nil || named.ID <= 0 {
-			return nil, fmt.Errorf("the page's %s holds an object %d with no id", member, i+1)
-		}
-		objects = append(objects, listedObject{id: named.ID, body: body})
-	}
-	return objects, nil
 }
 
 func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {

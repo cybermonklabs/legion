@@ -626,6 +626,12 @@ func (s *RepairStep) scansOf(ctx context.Context, p *repairPass, work *lossWork,
 		sc := of(account)
 		sc.due = append(sc.due, n)
 	}
+	for account, commits := range p.silent.questions {
+		of(account).questions = questionsOf(commits)
+	}
+	for account, reads := range p.silent.whole {
+		of(account).owe(reads)
+	}
 	var err error
 	if work.accounts, err = s.accountsOf(ctx, work.ranges); err == nil {
 		work.heads, err = s.headsOf(ctx, work.ranges)

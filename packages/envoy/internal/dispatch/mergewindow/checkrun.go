@@ -441,11 +441,29 @@ func basisText(r Readiness) string {
 	return "not ready"
 }
 
+const lostMessages = "CI messages "
+
+// LostMessagesCause is why the checks of a commit are unread after CI messages were lost: until is the
+// end of the loss, open whether more can still be lost, and over whether Dispatch stopped asking GitHub
+// about the commit. While more can be lost the text names no time: each further loss moves the end, and
+// a time would write the check of every such commit again.
+func LostMessagesCause(until time.Time, open, over bool) string {
+	ended := lostMessages + "were lost until " + until.UTC().Format(time.RFC3339)
+	switch {
+	case over:
+		return ended + ", and GitHub gave no complete answer about this commit in 24 hours. A new commit or a full backfill of CI ends this"
+	case open:
+		return lostMessages + "are being lost. Dispatch reads this commit again when that has ended. No push is needed"
+	}
+	return ended + ". Dispatch is reading this commit again from GitHub. No push is needed"
+}
+
 // unreadText is v's unread facts as its line names them, in order, each followed by the answer
 // of the read that left it unread where one is recorded (PullRequestVerdict.Causes), on one line
-// and cut at maxCauseRunes.
+// and cut at maxCauseRunes. A line that names several commits gives a loss of CI messages once.
 func unreadText(v PullRequestVerdict) string {
 	named := make([]string, len(v.Unread))
+	var lost []string
 	for k, fact := range v.Unread {
 		named[k] = fact
 		cause := strings.Map(func(r rune) rune {
@@ -456,6 +474,12 @@ func unreadText(v PullRequestVerdict) string {
 		}, v.Causes[fact])
 		if cause == "" {
 			continue
+		}
+		if strings.HasPrefix(cause, lostMessages) {
+			if slices.Contains(lost, cause) {
+				continue
+			}
+			lost = append(lost, cause)
 		}
 		if head := text.HeadRunes(cause, maxCauseRunes); head != cause {
 			cause = head + "…"

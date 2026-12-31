@@ -34,8 +34,7 @@ func (w *world) doneSuite(id int64, sha string, latest int, attempt int16, at ti
 }
 
 // A run in progress for two hours, its suite and its workflow run not completed, at a head that
-// takes another lane message every 5 minutes, is never read: nothing proves its end owed and the
-// head is never quiet. Mutant: need 9 at a head that is not quiet (a read at 12 minutes; fails).
+// takes another lane message every 5 minutes, is never read: nothing proves its end owed.
 func TestALongRunningJobIsNeverRead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -71,8 +70,7 @@ func TestARunStillOpenAfterItsSuiteCompletedIsReadOnce(t *testing.T) {
 }
 
 // A run still open after its suite's newest workflow-run attempt was delivered completed is read by
-// need 1 at that delivery plus G. Mutant: the workflow run not a proof (no read until need 9's wait;
-// fails).
+// need 1 at that delivery plus G. Mutant: the workflow run not a proof (no read; fails).
 func TestARunStillOpenAfterItsWorkflowRunCompletedIsReadOnce(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -88,8 +86,7 @@ func TestARunStillOpenAfterItsWorkflowRunCompletedIsReadOnce(t *testing.T) {
 
 // A suite stored completed only by a repair answer proves its 30 open runs owed: each is read by
 // need 1 at the answer's read time plus G, all in one pass. The runs' last deliveries came 5 minutes
-// before, so the head is not quiet. Mutant: only deliveries count as proof (the runs wait for
-// need 9, one a pass; fails).
+// before. Mutant: only deliveries count as proof (no run is read; fails).
 func TestARepairAnswerShowingCompletionIsAProof(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -146,21 +143,21 @@ func TestAReRunsOpenRunsAreNotReadOnTheEarlierAttemptsCompletion(t *testing.T) {
 	}
 }
 
-// At a quiet head, an open run nothing proves owed is read by need 9 at its own last delivery plus
-// G and W, then on a wait that doubles from the time between its origin and its last read; 24 hours
-// after its origin, with a read since, it gives up and is read no more, and the run's name reads the
-// repair_gave_up gap. The wait is at most 6 hours.
-// Mutants: the origin from the
-// head's last delivery; repair answers counted as deliveries (each fails on a time).
-func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T) {
+// A run that stays open after its suite's completion is read by need 1 at the completion plus G, then on
+// a wait that is W at first and doubles from the time between its origin and its last read; 24 hours after
+// its origin, with a read since, it gives up and is read no more, and the run's name reads the
+// repair_gave_up gap. The wait is at most 6 hours. Mutant: repair answers counted as deliveries (fails on
+// a time).
+func TestAnOwedRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	sha := headSHA(7)
 	w.openHead(testRepo, 7, sha)
-	w.openRun(7, 507, sha, otherApp, mins(0))
-	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
+	w.openRun(7, 507, sha, testApp, mins(-1))
+	w.doneSuite(507, sha, 1, 1, mins(0))
+	for _, at := range []int{2, 12, 24, 48, 96, 192, 384, 744, 1104} {
 		w.wantDue(mins(at - 1))
-		w.wantDue(mins(at), "check_run 7 need 9")
+		w.wantDue(mins(at), "check_run 7 need 1")
 		w.readRun(7, mins(at), 200)
 	}
 	w.wantDue(mins(1440))
@@ -184,7 +181,8 @@ func TestAGiveUpOwesItsHeadsCheckStatesOnce(t *testing.T) {
 	sha := headSHA(31)
 	w.issue("GVUP-1")
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 31, $2, 'open', 'GVUP-1')`, testRepo, sha)
-	w.openRun(31, 531, sha, otherApp, mins(0))
+	w.openRun(31, 531, sha, testApp, mins(-1))
+	w.doneSuite(531, sha, 1, 1, mins(0))
 	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
 		w.readRun(31, mins(at), 200)
 	}
@@ -194,7 +192,7 @@ func TestAGiveUpOwesItsHeadsCheckStatesOnce(t *testing.T) {
 		at   int
 		want int
 	}{{60, 0}, {1500, 1}, {1600, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-1")
@@ -242,7 +240,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	step := w.step()
 	step.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
 	for _, at := range []int{1780, 1790} {
-		if err := step.noteGaveUp(t.Context(), mins(at)); err != nil {
+		if err := w.noteGaveUp(step, mins(at)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +248,7 @@ func TestARunFirstReadADayAfterItsProofIsLoggedAndOwedOnce(t *testing.T) {
 	w.readRun(611, mins(1801), 200)
 	before := w.owed("GVUP-61")
 	for _, pass := range []struct{ at, want int }{{1802, 1}, {1810, 0}} {
-		if err := step.noteGaveUp(t.Context(), mins(pass.at)); err != nil {
+		if err := w.noteGaveUp(step, mins(pass.at)); err != nil {
 			t.Fatal(err)
 		}
 		after := w.owed("GVUP-61")
@@ -278,11 +276,11 @@ func TestOneContextGivenUpAtTwoHeadsIsOwedAtBoth(t *testing.T) {
 		w.readStatus(headSHA(n), "ci/marked", mins(1), 502)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	before := map[string]int{"GVUP-71": w.owed("GVUP-71"), "GVUP-72": w.owed("GVUP-72")}
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err != nil {
+	if err := w.noteGaveUp(step, mins(1450)); err != nil {
 		t.Fatal(err)
 	}
 	for key, was := range before {
@@ -307,22 +305,23 @@ func TestAGiveUpWhoseOweFailedIsOwedByTheNextPass(t *testing.T) {
 	sha := headSHA(81)
 	w.issue("GVUP-81")
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 81, $2, 'open', 'GVUP-81')`, testRepo, sha)
-	w.openRun(811, 8110, sha, otherApp, mins(0))
+	w.openRun(811, 8110, sha, testApp, mins(-10))
+	w.doneSuite(8110, sha, 1, 1, mins(0))
 	for _, at := range []int{12, 24, 48, 96, 192, 384, 744, 1104} {
 		w.readRun(811, mins(at), 200)
 	}
 	step := w.step()
-	if err := step.noteGaveUp(t.Context(), mins(1430)); err != nil {
+	if err := w.noteGaveUp(step, mins(1430)); err != nil {
 		t.Fatal(err)
 	}
 	w.exec(`create function gvup_refuse() returns trigger language plpgsql as $$ begin raise exception 'the test refuses the mark'; end $$`)
 	w.exec(`create trigger gvup_refuse before insert on check_states_owed for each row execute function gvup_refuse()`)
-	if err := step.noteGaveUp(t.Context(), mins(1450)); err == nil {
+	if err := w.noteGaveUp(step, mins(1450)); err == nil {
 		t.Fatal("the pass whose owe the store refused answered no error")
 	}
 	w.exec(`drop trigger gvup_refuse on check_states_owed`)
 	before := w.owed("GVUP-81")
-	if err := step.noteGaveUp(t.Context(), mins(1460)); err != nil {
+	if err := w.noteGaveUp(step, mins(1460)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.owed("GVUP-81") - before; got != 1 {
@@ -378,88 +377,6 @@ func (w *world) owed(key string) int {
 		w.t.Fatal(err)
 	}
 	return n
-}
-
-// Fifty queued runs at one quiet head give one need-9 read a pass, those never read first, so each
-// pass reads another. Mutant: every candidate of the head read in one pass (fails).
-func TestFiftyQueuedRunsAtOneQuietHeadGiveOneReadPerPass(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	sha := headSHA(8)
-	w.openHead(testRepo, 8, sha)
-	for id := int64(1); id <= 50; id++ {
-		w.openRun(800+id, 508, sha, otherApp, mins(0))
-	}
-	read := map[string]bool{}
-	for pass := range 50 {
-		at := mins(12 + pass)
-		got := w.due(at)
-		if len(got) != 1 {
-			t.Fatalf("pass %d reads %v, want one need-9 read", pass, got)
-		}
-		if read[got[0]] {
-			t.Fatalf("pass %d reads %s again while others are never read", pass, got[0])
-		}
-		read[got[0]] = true
-		var id int64
-		fmt.Sscanf(got[0], "check_run %d", &id)
-		w.readRun(id, at, 200)
-	}
-}
-
-// At one quiet head: a gone run, a run whose need gave up, an open run of another App and a GitHub
-// Actions suite the record lacks. The suite, which can hold the listener's settlement, is read
-// first; the other App's run in the pass after; the gone and given-up runs never. Mutant: the
-// oldest first (the other App's run takes the first pass; fails).
-func TestAGoneOrGivenUpObjectNeverHoldsTheQuietHeadsSlotAndHoldersGoFirst(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	sha := headSHA(9)
-	w.openHead(testRepo, 9, sha)
-	w.run(runRow{ID: 91, HeadSHA: sha, runState: runState{AppID: otherApp, CheckSuiteID: 591, Status: "in_progress"},
-		FirstDeliveryAt: new(mins(0)), LastDeliveryAt: new(mins(0)), Gone: true, ReadAt: new(mins(5)), ReadStatus: new(int32(404))})
-	w.openRun(92, 592, sha, otherApp, mins(0))
-	w.readRun(92, mins(100), 200)
-	w.openRun(93, 593, sha, otherApp, mins(0))
-	w.doneRun(94, 594, sha, testApp, mins(5))
-	w.wantDue(mins(1500), "check_suite 594 need 9")
-	w.exec(`insert into ci_check_suites (check_suite_id, repo, head_sha, stub, first_stored_at, last_message_at, read_at,
-		read_status, read_phase, stream_seq, stream_epoch, delivery)
-		values (594, $1, $2, true, $3, $3, $3, 502, 'object', 900, $4, 'repair')`, testRepo, sha, mins(1500), testEpoch)
-	w.wantDue(mins(1501), "check_run 93 need 9")
-}
-
-// Need 9 reaches an open pull request's current head, a merged pull request's final head, a merge-
-// group head and a default-branch push head (one object each), and never a former head of an open
-// pull request (merge-group head or not), a push head of another branch, a merge-group head stored 31
-// days before, or a merge-group head with a delivery inside W. Mutants: either kind dropped; former
-// heads or every push head included (each fails).
-func TestTheQuietHeadFallbackReachesItsHeadKindsAndNoFormerHead(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	heads := map[string]string{}
-	for i, name := range []string{"open", "merged", "group", "push", "former", "branch", "old", "busy"} {
-		heads[name] = headSHA(100 + i)
-		w.openRun(int64(1000+i), int64(2000+i), heads[name], otherApp, mins(0))
-	}
-	w.openHead(testRepo, 10, heads["open"])
-	w.mergedHead(testRepo, 11, heads["merged"], mins(0))
-	w.openHead(testRepo, 12, headSHA(199))
-	w.formerHead(testRepo, 12, heads["former"])
-	workflows := 0
-	workflow := func(name, event string, onDefault bool, stored time.Time) {
-		workflows++
-		w.attempt(attemptSeed{run: int64(3000 + workflows), attempt: 1, suite: 4000, sha: heads[name],
-			status: "completed", event: event, onDefault: onDefault, updatedAt: stored, firstStored: stored})
-	}
-	workflow("group", "merge_group", false, mins(0))
-	workflow("push", "push", true, mins(0))
-	workflow("former", "merge_group", false, mins(0))
-	workflow("branch", "push", false, mins(0))
-	workflow("old", "merge_group", false, time.Now().Add(-31*24*time.Hour))
-	workflow("busy", "merge_group", false, mins(0))
-	w.doneRun(1999, 2999, heads["busy"], otherApp, mins(55))
-	w.wantDue(mins(60), "check_run 1000 need 9", "check_run 1001 need 9", "check_run 1002 need 9", "check_run 1003 need 9")
 }
 
 // Need 10 reads the newest attempt held open while the suite's current completion is that attempt's,
@@ -697,45 +614,6 @@ func TestOnlyHeadsSomeoneCanAskAboutAreRepaired(t *testing.T) {
 		w.doneSuite(int64(570+i), sha, 1, 1, mins(10))
 	}
 	w.wantDue(mins(100))
-}
-
-// At a quiet head, a GitHub Actions run held open is not need 9's object while its workflow run or
-// its job is held open: the open workflow run is read instead, before the other App's open run. A
-// run whose suite holds no workflow run and whose job is open is left out the same way. Mutant:
-// Actions runs left in (an Actions run read first; fails).
-func TestAnActionsRunWhoseWorkflowRunIsStillOpenIsNotTheQuietHeadsObject(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	sha := headSHA(90)
-	w.openHead(testRepo, 90, sha)
-	for _, suite := range []int64{591, 598} {
-		w.suite(suiteSeed{id: suite, sha: sha, status: "in_progress", updatedAt: mins(0), firstStored: mins(0),
-			firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
-	}
-	w.attempt(attemptSeed{run: 691, attempt: 1, suite: 591, sha: sha, status: "in_progress", startedAt: new(mins(0)), updatedAt: mins(0),
-		firstStored: mins(0), firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
-	w.openRun(902, 591, sha, testApp, mins(0))
-	w.openRun(903, 591, sha, testApp, mins(0))
-	w.openRun(905, 598, sha, testApp, mins(0))
-	w.job(905, 698, 1, sha, "in_progress", mins(0))
-	w.suite(suiteSeed{id: 599, app: otherApp, sha: sha, status: "in_progress", updatedAt: mins(0), firstStored: mins(0),
-		firstDelivery: new(mins(0)), lastDeliv: new(mins(0))})
-	w.openRun(904, 599, sha, otherApp, mins(0))
-	w.wantDue(mins(60), "workflow_run 691/1 need 9")
-}
-
-// A GitHub Actions suite lost with its workflow run, named by a held run, at a quiet head is need
-// 9's object, read before the open run of another App. Mutant: the lacking suite left out of need 9
-// (the other App's run read; fails).
-func TestASuiteLostWithItsWorkflowRunIsReadAtTheQuietHead(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	sha := headSHA(91)
-	w.openHead(testRepo, 91, sha)
-	w.doneRun(911, 593, sha, testApp, mins(0))
-	w.openRun(912, 594, sha, otherApp, mins(0))
-	w.wantDue(mins(11))
-	w.wantDue(mins(12), "check_suite 593 need 9")
 }
 
 // A re-run is not listed against its earlier attempt's completion: attempt 1's completion is held,

@@ -1213,9 +1213,9 @@ func TestTheOwedCountOutlastsThePassAndEndsAtAStop(t *testing.T) {
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
 // Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
 // its deadline. Both windows are seen and both tokens are minted before the pass, so each request is a
-// read. The pool control: at most CIRepairReadsAtOnce of one installation are at GitHub at once. The
+// read. The pool control: at most one read of an installation is at GitHub at once. The
 // pace control, where GitHub answers at once: the transport admits an installation's requests after its
-// first CIRepairReadsAtOnce at least a pace apart, so any 10 of its reads after those, 9 paces apart at
+// first one at least a pace apart, so any 10 of its reads after those, 9 paces apart at
 // admission, span at least 8 paces from the first to the last to arrive, which leaves 1 pace for the
 // time from admission to arrival to vary by.
 func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
@@ -1245,12 +1245,12 @@ func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
 					t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
 						got.lookups, CIRepairReadsPerPass)
 				}
-				if got.mostInFlight != CIRepairReadsAtOnce {
-					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadsAtOnce)
+				if got.mostInFlight != 1 {
+					t.Errorf("pool control: %s had at most %d reads in flight, want 1", a.name, got.mostInFlight)
 				}
 				arrived := rig.github.arrived(a.name)
 				const window = 10
-				for i := CIRepairReadsAtOnce + window - 1; i < len(arrived); i++ {
+				for i := window; i < len(arrived); i++ {
 					if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
 						t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
 							i+1, span, least)
@@ -1278,8 +1278,8 @@ func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Second
 	rig.step.Run(t.Context(), time.Now().Add(2500*time.Millisecond))
 	first := rig.github.taken()["acme"].reads
-	if first < CIRepairReadsAtOnce || first > CIRepairReadsAtOnce+3 {
-		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadsAtOnce)
+	if first < 1 || first > 4 {
+		t.Errorf("the deadline-bound pass read %d objects, want the first one and the ones its pace starts in 2.5 s", first)
 	}
 	if owed := rig.owed("acme", 0); owed != acme.objects-first {
 		t.Errorf("acme owes %d receipts after the first pass, want %d: the objects it did not read", owed, acme.objects-first)
@@ -1456,7 +1456,7 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
 	acme := &budgetAccount{name: "acme", id: 101, objects: 30, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second),
-		burstAfter: 1, burstTo: line - CIRepairReadsAtOnce, holdFirst: CIRepairReadsAtOnce}
+		burstAfter: 1, burstTo: line - 1, holdFirst: 1}
 	rig := newBudgetRig(t, budgetSetup{latency: 300 * time.Millisecond}, acme)
 	rig.seen(acme)
 	rig.step.ReadPace = 20 * time.Millisecond
@@ -1465,9 +1465,9 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	rig.github.mu.Lock()
 	used := acme.used
 	rig.github.mu.Unlock()
-	if used > line || got.reads < CIRepairReadsAtOnce {
-		t.Errorf("the pass read %d objects and took acme's window to %d used, want the %d sent before the burst and at most %d used",
-			got.reads, used, CIRepairReadsAtOnce, line)
+	if used > line || got.reads < 1 {
+		t.Errorf("the pass read %d objects and took acme's window to %d used, want the one sent before the burst and at most %d used",
+			got.reads, used, line)
 	}
 	if owed := rig.owed(acme.name, 0); owed != acme.objects-got.reads {
 		t.Errorf("acme owes %d receipts after the pass, want %d: every object it did not read", owed, acme.objects-got.reads)
@@ -1978,7 +1978,7 @@ func TestASlowHoldCheckKeepsThePaceBetweenRequests(t *testing.T) {
 	if len(arrived) != acme.objects {
 		t.Fatalf("the pass read %d of acme's %d objects, want all", len(arrived), acme.objects)
 	}
-	for i := CIRepairReadsAtOnce + 1; i < len(arrived); i++ {
+	for i := 2; i < len(arrived); i++ {
 		if gap := arrived[i].Sub(arrived[i-1]); gap < rig.step.ReadPace/2 {
 			t.Errorf("reads %d and %d reached GitHub %s apart, want at least half the %s pace", i, i+1, gap, rig.step.ReadPace)
 		}
@@ -2762,10 +2762,9 @@ func TestAHoldRecordedWhileAReadWaitsItsTurnRefusesIt(t *testing.T) {
 	}
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	sent := rig.github.taken()[acme.name]
-	if requests(sent) != CIRepairReadsAtOnce || rig.owed(acme.name, 0) != acme.objects-CIRepairReadsAtOnce {
+	if requests(sent) != 1 || rig.owed(acme.name, 0) != acme.objects-1 {
 		t.Errorf("with a hold recorded while a read waited its turn the pass sent %d requests (%+v) and left %d receipts owed,"+
-			" want the %d sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), CIRepairReadsAtOnce,
-			acme.objects-CIRepairReadsAtOnce)
+			" want the one sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), acme.objects-1)
 	}
 }
 
