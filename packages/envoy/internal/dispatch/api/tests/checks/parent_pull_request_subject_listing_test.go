@@ -312,10 +312,13 @@ func TestAReadAtANamedCommitListsNoMergedRowMainNamedByItsReadVia(t *testing.T) 
 // alone under the fork's scope, decided the check at it, and listed the fork's check runs once. This
 // branch decides the check at the open #70, takes #71 as main's row (mainMatches), and lists the
 // fork once, as main did (mainScopedListings), in the issue's read and in the read at H1, with
-// main's answer. The control is main's rows: #71 under the fork, without #70.
+// main's answer. The fork's record at H1 names #70 first and #71 as a sibling, and is ordinary by
+// #71's ordinary CI repository, the fork. The control is main's rows: #71 under the fork, without
+// #70.
 //
-// Mutant: main's rows are the rows whose own repository is the scope (f63ed7f7), so the issue's
-// read finds no row of main's, lists nothing, and answers from the absent record.
+// Mutants: main's rows are the rows whose own repository is the scope (f63ed7f7), so the issue's
+// read finds no row of main's, lists nothing, and answers from the absent record; a record is
+// ordinary by its rows alone, not its siblings (a069e35c), so neither read lists the fork.
 func TestAForkScopedReadListsTheForkWhereMainNamedTheMergedRowByItsReadVia(t *testing.T) {
 	t.Parallel()
 	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")

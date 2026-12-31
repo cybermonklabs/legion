@@ -1045,8 +1045,14 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 			break
 		}
 		record := ciRecordSelection{NewestHead: choice.NewestHead, choice: choice, supplemental: index > 0, listener: r.listener}
+		// The record is ordinary where it is the ordinary CI record of one of its rows, or of a row
+		// that only names it (a sibling): a parent's pull request read through the fork, beside the
+		// parent's open one at the fork's commit, was main's row of the fork, and main listed the
+		// fork's check runs where it decided the check there (p.listings, p.mainListings).
 		record.ordinary = slices.ContainsFunc(choice.Rows, func(row delivery.NewestHead) bool {
 			return strings.EqualFold(choice.CommitRepo(), ordinaryRepo(row))
+		}) || slices.ContainsFunc(choice.Siblings, func(sibling CiListenerSibling) bool {
+			return strings.EqualFold(choice.CommitRepo(), ordinaryRepos[ciPullKey(sibling.repo, sibling.number)])
 		})
 		if r.listener && target && choice.alias.Repo != "" {
 			record.legacyAlias = &row
