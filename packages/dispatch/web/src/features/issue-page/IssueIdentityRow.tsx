@@ -9,7 +9,7 @@ import { ShellNavigationButton } from "../shell/shell-navigation";
 import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
+import { DETAILS_UNDER_TITLE_QUERY } from "./identity-block";
 import { authorText, pageChrome } from "./page-structure";
 
 export function IssueIdentityRow({
@@ -23,7 +23,7 @@ export function IssueIdentityRow({
   parent: string | null;
   project: string;
 }): ReactNode {
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const detailsUnderTitle = useMediaQuery(DETAILS_UNDER_TITLE_QUERY);
   return (
     <div
       className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:min-[761px]:pt-1 ${CONTROL_CLEARANCE}`}
@@ -32,7 +32,7 @@ export function IssueIdentityRow({
         <ShellNavigationButton variant="secondary-small" />
       </PaletteScope>
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium any-pointer-coarse:mr-2 ${pageQuietText}`}
+        className={`flex max-w-fit min-w-0 grow basis-36 flex-wrap items-center gap-1 text-xs font-medium any-pointer-coarse:mr-2 ${CONTROL_CLEARANCE} ${pageQuietText}`}
       >
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
@@ -66,7 +66,7 @@ export function IssueIdentityRow({
         />
       </div>
       <IssueActionsMenu actions={actions} />
-      {phone ? null : (
+      {detailsUnderTitle ? null : (
         <span className="ml-auto inline-flex">
           <DetailsControl />
         </span>

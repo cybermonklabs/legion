@@ -30,7 +30,7 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
+import { DETAILS_UNDER_TITLE_QUERY } from "./identity-block";
 import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -54,7 +54,7 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const detailsUnderTitle = useMediaQuery(DETAILS_UNDER_TITLE_QUERY);
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const waiting = useWaitingItems(issue.key, { trees: true }).items;
@@ -96,7 +96,7 @@ export function IssuePropertiesRow({
         issueKey={issue.key}
         variant="header"
       />
-      {phone ? (
+      {detailsUnderTitle ? (
         <span className="ml-auto inline-flex">
           <DetailsControl />
         </span>

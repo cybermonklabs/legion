@@ -285,6 +285,66 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   }
 });
 
+function foldFaults(page: Page): Promise<string[]> {
+  return page.evaluate((side) => {
+    const folds = [
+      ...document.querySelectorAll<HTMLElement>("[data-node-row] button[data-node-bullet]"),
+    ].filter((fold) => fold.checkVisibility());
+    if (folds.length === 0) return ["nothing read: no row draws a fold control"];
+    return folds.flatMap((fold) => {
+      const row = fold.closest("[data-node-card]");
+      const words = row?.querySelector("[data-node-content]");
+      if (row == null || words == null) return ["nothing read: a fold control stands in no row"];
+      fold.scrollIntoView({ block: "center" });
+      const top = row.getBoundingClientRect().top;
+      const face = fold.getBoundingClientRect();
+      const middle = face.left + face.width / 2;
+      const edge = words.getBoundingClientRect().left;
+      const pressed = (x: number, y: number) => fold.contains(document.elementFromPoint(x, y));
+      const name = (words.textContent ?? "").trim().slice(0, 30);
+      return [top + 1, top + side / 2, top + side - 1].flatMap((y) => [
+        ...[middle - side / 2 + 1, middle, middle + side / 2 - 1].flatMap((x) =>
+          pressed(x, y)
+            ? []
+            : [`${name}: ${Math.round(x - middle)}, ${Math.round(y - top)} does not fold the row`]
+        ),
+        ...(pressed(edge + 1, y)
+          ? [`${name}: the words fold the row at ${Math.round(y - top)}`]
+          : []),
+      ]);
+    });
+  }, 44);
+}
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the outline at each of three widths.
+test("on a touch screen a row's fold control takes a press over 44 by 44 px, beside its words and apart from the next row's", async ({
+  browser,
+}) => {
+  const { key, thread } = await seedTalk();
+  const second = await createComment(key, { body: "A third thread, with an answer." });
+  await createComment(key, { body: "Its answer.", reply_to: second.id });
+  await touchPage(browser, async (page) => {
+    for (const width of [1280, 768, 360]) {
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const row = nodeRow(page, thread).first();
+      await expect(row).toHaveAttribute("aria-expanded", "true");
+      expect(await foldFaults(page), `at ${width} px`).toEqual([]);
+      const card = await row.locator("[data-node-card]").boundingBox();
+      if (card === null) throw new Error("the thread's row has no box");
+      await page.touchscreen.tap(card.x + 1, card.y + 42);
+      await expect(row, `the press square's corner at ${width} px folds no row`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      expect(await foldFaults(page), `at ${width} px, with a row folded`).toEqual([]);
+      await assertPageFits(page);
+    }
+  });
+});
+
 // SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads refused.
 test("on a touch screen each Retry of the failed reads that stand under each other holds a press square that covers no neighbour", async ({
   browser,

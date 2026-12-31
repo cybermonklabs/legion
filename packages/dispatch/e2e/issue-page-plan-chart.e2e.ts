@@ -2,6 +2,7 @@
  *  among their attributes, and from the step records Legion's daemon persists through the steps
  *  route, which the server's steps read answers task by task in its own order */
 import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
+import { setDefaultFont } from "./default-font";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { planChart, stepLayouts } from "./issue-page-k";
 import {
@@ -179,6 +180,34 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
       .toEqual(drawn);
     await assertPageFits(page);
     await screenshot(page, "plan-chart-phone");
+  });
+});
+
+// SLOW(>=2s): one seeded plan loaded, then read again in a larger font.
+test("in a browser font of 32 px the chart's head row draws Due, Now and the ticks each on a line of its own", async ({
+  browser,
+}) => {
+  const seeded = await seedTimedPlan();
+  await inTheReadersZone(browser, Date.parse(PLAN_NOW), DESKTOP, async (page) => {
+    await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
+    await setDefaultFont(page, 32);
+    const head = planChart(page).locator("[data-plan-head]");
+    const edges = async (mark: string) => {
+      const words = head.locator(`[${mark}]`);
+      await expect(words.first(), `the head row draws no ${mark}`).toBeVisible();
+      return words.evaluateAll((drawn) => {
+        const boxes = drawn.map((one) => one.getBoundingClientRect());
+        return {
+          bottom: Math.max(...boxes.map((box) => box.bottom)),
+          top: Math.min(...boxes.map((box) => box.top)),
+        };
+      });
+    };
+    const due = await edges("data-plan-due");
+    const now = await edges("data-plan-now");
+    const ticks = await edges("data-plan-tick");
+    expect(due.bottom, "Due runs into Now").toBeLessThanOrEqual(now.top);
+    expect(now.bottom, "Now runs into the ticks").toBeLessThanOrEqual(ticks.top);
   });
 });
 

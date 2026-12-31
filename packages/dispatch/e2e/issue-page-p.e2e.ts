@@ -2314,13 +2314,13 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
     await page.keyboard.press("Tab");
     await expect(actionsMenu(page), "Tab left the menu open at 390 px").toHaveCount(0);
     await expect(
-      header.getByTestId("issue-details-control"),
+      editTitleButton(page),
       "Tab out of the menu did not go on to the control after Issue actions"
     ).toBeFocused();
     await expectFocusInSight(page, "Tab out of the menu left the focus unseen");
     for (const [what, target] of [
-      ["Edit title", editTitleButton(page)],
       ["the Status select", header.getByRole("combobox", { name: "Status" })],
+      ["Details", header.getByTestId("issue-details-control")],
     ] as const) {
       let reached = false;
       for (let press = 1; press <= 6 && !reached; press += 1) {
