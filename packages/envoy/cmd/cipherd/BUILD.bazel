@@ -385,6 +385,13 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-native",
     },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    },
     _HUBPROCESS_BINARIES,
 ]
 
@@ -428,6 +435,7 @@ go_test(
         "detached_reread_test.go",
         "development_settings_test.go",
         "device_grant_test.go",
+        "device_login_stand_test.go",
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",
@@ -566,6 +574,7 @@ go_test(
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
+        "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/internal/testnats/cmd/hubprocess",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
@@ -674,6 +683,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -692,6 +702,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -710,6 +721,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -728,6 +740,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -746,6 +759,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -764,6 +778,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -782,6 +797,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -800,6 +816,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -818,6 +835,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -836,6 +854,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
@@ -854,6 +873,7 @@ go_test(
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
+            "//packages/envoy/internal/listenertest",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natsholdwire",
