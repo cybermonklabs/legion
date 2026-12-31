@@ -1,8 +1,18 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import type { scopeAtCursor } from "../search/bar-scope";
+import type { KeymapAction } from "./keymap";
+
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
+export interface Opening {
+  readonly actions: KeymapAction[];
+  readonly block: ReturnType<typeof scopeAtCursor>;
+}
+
 interface Said {
+  readonly entered: boolean;
+  readonly openedAt: Opening | undefined;
   readonly sendsTo: string | undefined;
   readonly text: string;
 }
@@ -11,11 +21,18 @@ export interface EarlyWords extends Said {
   readonly caret: RefObject<Caret | null>;
 }
 
+export const NOTHING_SAID: Said = {
+  entered: false,
+  openedAt: undefined,
+  sendsTo: undefined,
+  text: "",
+};
+
 export type SayEarly = (part: Partial<Said>) => void;
 
 export function useEarlyWords(): [EarlyWords, SayEarly] {
   const caret = useRef<Caret | null>(null);
-  const [said, setSaid] = useState<Said>({ sendsTo: undefined, text: "" });
+  const [said, setSaid] = useState<Said>(NOTHING_SAID);
   const say = useCallback<SayEarly>((part) => setSaid((before) => ({ ...before, ...part })), []);
   return [{ caret, ...said }, say];
 }
