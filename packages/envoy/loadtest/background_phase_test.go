@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -386,13 +387,25 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	}
 }
 
+// A consumer that the server no longer binds would stop every pre-window phase at its drain, and one
+// that it adds would go uncounted.
+func TestTheDeliveryIntakesCountEachConsumerTheServerBindsAndNoOther(t *testing.T) {
+	t.Parallel()
+	var counted []string
+	for _, c := range loopDef(t, "delivery intakes").consumers {
+		counted = append(counted, delivery.DurableDuties(c.durable)...)
+	}
+	if bound := delivery.IntakeDuties(); len(bound) == 0 || !slices.Equal(counted, bound) {
+		t.Errorf("the delivery intakes count the consumers of the duties %q, and the server's delivery intakes hold %q", counted, bound)
+	}
+}
+
 // While the CI lane serves, the CI intake reads three consumers, and a copy missing the stream or
 // the durable of one of them leaves the intake's count unmeasured, naming it, and stops steps 0 and
 // 1 at their drain of it, naming it, though the consumers bound owe nothing; once all three are
-// bound, it is counted and drained. So do the delivery intakes, whose two durables the server binds
-// (delivery.StartIntakes): the event intake's alone, its job intake's missing, leaves them
-// unmeasured and stops both drains naming the job intake's durable, and with both bound they are
-// counted and drained.
+// bound, it is counted and drained. So do the delivery intakes: each durable the server binds for them
+// (delivery.IntakeDuties) that is missing leaves them unmeasured and stops both drains, naming it, and
+// with each bound they are counted and drained.
 func TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -422,7 +435,6 @@ func TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain(t *testi
 	c.provisionCIEvidence(t)
 	missing(intake, "no consumer "+def.consumers[2].durable+" of "+def.consumers[2].stream)
 
-	missing(deliveries, "no consumer "+bus.DispatchDeliveryDurable+" of "+bus.Stream)
 	bind := func(durable string) {
 		t.Helper()
 		if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverNewPolicy,
@@ -430,14 +442,15 @@ func TestAMissingIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain(t *testi
 			t.Fatal(err)
 		}
 	}
-	bind(bus.DispatchDeliveryDurable)
-	missing(deliveries, "no consumer "+bus.DispatchJobDurable+" of "+bus.Stream)
-	bind(bus.DispatchJobDurable)
+	for _, c := range deliveries[0].consumers {
+		missing(deliveries, "no consumer "+c.durable+" of "+c.stream)
+		bind(c.durable)
+	}
 	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops["delivery intakes"].Unmeasured != "" || loops["delivery intakes"].Owed != 0 {
-		t.Errorf("with both their durables bound, the delivery intakes are counted %+v, want 0 counted", loops["delivery intakes"])
+		t.Errorf("with each of their durables bound, the delivery intakes are counted %+v, want 0 counted", loops["delivery intakes"])
 	}
 	if drained, err := drainPhaseLoops(ctx, conn, c.js, deliveries, time.Minute, 50*time.Millisecond, read, seen, wait); err != nil || len(drained) != 1 || drained[0].Left != 0 {
-		t.Errorf("step 1 with both delivery durables bound gave %+v, %v; want them drained at 0", drained, err)
+		t.Errorf("step 1 with each delivery durable bound gave %+v, %v; want them drained at 0", drained, err)
 	}
 
 	c.bindCIRepairDurable(t)

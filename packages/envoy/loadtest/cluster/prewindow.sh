@@ -76,7 +76,7 @@ webhook_rates_needed() {
         die "$cmd: --$flag is for the deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and $whose names no --github-fake"
     done
     [ -z "${OPT[background-multiple]:-}" ] ||
-      die "$cmd: --background-multiple runs the pre-window phase, which counts and drains the delivery intakes through the two durables Dispatch binds for them, and $whose names no --github-fake: with no GitHub App Dispatch binds neither (delivery.StartIntakes), so steps 0 and 1 could not count them; bring the copy up with --github-fake. Nothing was started"
+      die "$cmd: --background-multiple runs the pre-window phase, which counts and drains the delivery intakes through the durables Dispatch binds for them, and $whose names no --github-fake: with no GitHub App Dispatch binds none of them (delivery.StartIntakes), so steps 0 and 1 could not count them; bring the copy up with --github-fake. Nothing was started"
     return 0
   fi
   [ "$load" = true ] && [ -z "${OPT[webhook-rates]:-}${OPT[webhook-no-record]:-}" ] || return 0
