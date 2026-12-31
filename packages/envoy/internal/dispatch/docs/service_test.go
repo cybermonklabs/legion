@@ -606,7 +606,15 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("read indexed ask: %v", err)
 	}
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-	answerAskOnItsNode(t, service, askID, answer)
+	answerJSON, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatalf("encode answer: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		select by_hand.settle($1, 'answered', $2)
+	`, askID, answerJSON); err != nil {
+		t.Fatalf("answer indexed ask: %v", err)
+	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
 	var repaired int
@@ -3433,7 +3441,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2
+		select by_hand.settle(id, 'answered', $3) from asks where block_artifact_id = $1 and block_id = $2
 	`, artifactID, blockID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3636,14 +3644,12 @@ func resolveOpenAsksUnder(t *testing.T, service *Service, artifactID string, ask
 				return
 			}
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle(id, 'resolved', null, jsonb_build_object(
 				      'kind', 'resolved',
 				      'reason', 'repaired by the delete the refusal names',
 				      'actor', jsonb_build_object('kind', 'user', 'id', 'alice'),
 				      'at', now()
-				    )
+				    )) from asks
 				where block_artifact_id = $1 and block_id = $2 and state = 'open'
 			`, artifactID, decision); err != nil {
 				t.Fatalf("resolve the open ask of the decision %q the delete drops: %v", decision, err)

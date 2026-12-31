@@ -114,10 +114,8 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		for _, id := range restored {
-			if _, err := settleAsk(ctx, tx, f.service.events, f.artifactID, id, asks.NowReopened(reopener, time.Now())); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(ctx, `select by_hand.settle(id, 'open') from asks where id = any($1::uuid[])`, restored); err != nil {
+			return fmt.Errorf("restore the withdrawn asks: %w", err)
 		}
 		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{f.decision}, reopener, false); err != nil {
 			return err

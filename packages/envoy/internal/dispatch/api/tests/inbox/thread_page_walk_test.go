@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.ThreadPageJSON {
@@ -114,7 +115,7 @@ func fixtureTime(n int) time.Time {
 func timeFixtureEntry(t *testing.T, db *store.Store, table, id string, n int) string {
 	t.Helper()
 	at := fixtureTime(n)
-	apitest.LegionExec(t, db, "update "+table+" set created_at = $2 where id = $1", id, at)
+	facts.ExecItems(t, db.Pool, "update "+table+" set created_at = $2 where id = $1", id, at)
 	return at.Format(walkTimeLayout)
 }
 

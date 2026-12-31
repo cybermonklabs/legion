@@ -541,6 +541,7 @@ var Order = []string{
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
 	IndexRetirement.Name,
+	OwedIndexBuild.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
