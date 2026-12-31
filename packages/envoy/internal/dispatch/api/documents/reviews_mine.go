@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -21,40 +23,53 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := ownhistory.Page(r)
+	viewer, err := s.CallerViewer(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyReviews(r, caller, limit, offset)
+	query := core.V2Query[ownhistory.V2Query](r)
+	filters, err := query.Filters()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reviews, total, err := s.readMyReviews(r.Context(), caller, viewer, filters, query.Limit, query.Offset)
+	if err == nil && len(reviews) == 0 && query.Offset > 0 {
+		_, total, err = s.readMyReviews(r.Context(), caller, viewer, filters, 1, 0)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	for index := range response.Rows {
-		response.Rows[index].Shape(reader)
+	for index := range reviews {
+		reviews[index].Actor = core.VisibleActor(r.Context(), reviews[index].Document.Project, reviews[index].Actor)
+		reviews[index].Shape(reader)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews, total, query.PageQuery))
 }
 
-func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
-	filters, err := ownhistory.Parse(r)
-	if err != nil {
-		return core.MyReviewsRead{}, err
-	}
+func (s *Server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.Where(&args, ownhistory.Columns{
+	seen, under, topIssue, parentIssue := "", refs.IssuesUnder, refs.TopIssueOf, "review.parent_issue_key"
+	everyRow := access.SeesEveryRow(viewer)
+	if !everyRow {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen, under, topIssue = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4"), refs.TopIssueSeen("$4")
+		parentIssue = "case when " + access.ProjectClause(access.KeyProjectSQL(parentIssue), "$4") + " then " + parentIssue + " end"
+	}
+	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
-	}, refs.IssuesUnder)
+	}, under)
 	ownDocument := ""
-	if filters.ByPlace() {
+	if filters.ByPlace() || !everyRow {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
  with mine as materialized (
    select review.id, review.created_at
    from artifact_reviews review `+ownDocument+`
@@ -74,9 +89,9 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
  )
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
-        review.content_sha256, review.content_sha256_source, review.parent_issue_key,
+        review.content_sha256, review.content_sha256_source, `+parentIssue+`,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
+        `+topIssue("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id
@@ -90,25 +105,25 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return core.MyReviewsRead{}, err
+		return nil, 0, err
 	}
-	return collectMyReviews(rows, limit, offset)
+	return collectMyReviews(rows)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows) ([]core.MyReviewRead, int, error) {
 	defer rows.Close()
-	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
+	reviews, total := []core.MyReviewRead{}, 0
 	for rows.Next() {
 		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
 			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source, &row.ParentIssueKey,
-			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
-			return response, fmt.Errorf("scan my review: %w", err)
+			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &total); err != nil {
+			return nil, 0, fmt.Errorf("scan my review: %w", err)
 		}
 		if err := json.Unmarshal(actor, &row.Actor); err != nil {
-			return response, fmt.Errorf("decode my review actor: %w", err)
+			return nil, 0, fmt.Errorf("decode my review actor: %w", err)
 		}
 		row.Document.ID = row.ArtifactID
 		if root != nil {
@@ -121,7 +136,7 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, err
 			row.Ref = "dispatch://" + row.Document.Project + "/artifact/" + url.PathEscape(row.Document.Slug)
 		}
 		row.Ref += "@v" + strconv.Itoa(row.Version)
-		response.Rows = append(response.Rows, row)
+		reviews = append(reviews, row)
 	}
-	return response, rows.Err()
+	return reviews, total, rows.Err()
 }
