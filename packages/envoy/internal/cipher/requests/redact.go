@@ -23,9 +23,9 @@ const redactedArgument = "[redacted]"
 const minRedactedBytes = 8
 
 // credentialToken is one token shape a release redacts wherever it came from: the prefix that
-// names it, the characters of its body, and the fewest of them a whole token holds. Both
-// patterns are built from this one table, so a shape added here is matched whole and at the cut
-// alike.
+// names it, the characters of its body, and the fewest of them a whole token holds. A shape
+// added to credentialTokens is matched whole and at the cut alike, since credentialPatterns builds
+// both patterns from it.
 type credentialToken struct {
 	prefix, body string
 	least        int
@@ -39,11 +39,25 @@ var credentialTokens = []credentialToken{
 	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},
 	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},
 	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},
+	{`tskey-`, `[A-Za-z0-9_-]`, 1},
+	{`sk-ant-`, `[A-Za-z0-9_-]`, 1},
 }
 
 // pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the
 // argument first, to the argument's end, so it needs no form of its own at the cut.
 const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
+
+// signedToken matches a whole signed JWT whose header opens with {" and a letter, which base64url
+// writes as eyJ: the header, the claims, and a signature of 32 bytes or more. The two lengths leave
+// a dotted name that only holds those three letters as written. signedTokenAtCut matches what a cut
+// leaves of such a JWT, which can end in any of its parts: a header that ended before the cut has
+// the same least length there, and one that the cut ran through can have any. So other base64 text
+// that starts with eyJ and ends an argument record.ReachesTheCut accepts is redacted too, also where
+// the argument was that long to begin with.
+const (
+	signedToken      = `eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43,}`
+	signedTokenAtCut = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
+)
 
 // knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
 // the start of a token shape running to an argument's end, which is what a cut leaves of a token
@@ -51,8 +65,8 @@ const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:----
 var knownCredential, knownCredentialAtCut = credentialPatterns()
 
 func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
-	starts := make([]string, 0, len(credentialTokens))
+	wholes := []string{pemPrivateKey, signedToken}
+	starts := []string{signedTokenAtCut}
 	for _, token := range credentialTokens {
 		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
 		starts = append(starts, token.prefix+token.body+"*")
@@ -86,11 +100,12 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 }
 
 // redactArgument is arg with each run that holds a secret replaced by one redactedArgument: every
-// place a value of values occurs, overlapping ones included; every knownCredential match; and,
-// in an argument that record.ReachesTheCut, an end that is the start of a value or of a token
-// shape, which is what a cut leaves of a secret it ran through. It marks every such byte before
-// it writes anything, so two secrets that overlap are one run with no tail of either left over,
-// and a marker the replacement writes is never matched again.
+// place a value of values occurs or knownCredential matches, overlapping ones included, since the
+// body of one token can take in the first bytes of the next; and, in an argument that
+// record.ReachesTheCut, an end that is the start of a value or of a token shape, which is what a
+// cut leaves of a secret it ran through. It marks every such byte before it writes anything, so two
+// secrets that overlap are one run with no tail of either left over, and a marker the replacement
+// writes is never matched again.
 func redactArgument(arg string, values []string) string {
 	var covered []bool
 	mark := func(from, to int) {
@@ -111,8 +126,13 @@ func redactArgument(arg string, values []string) string {
 			at += found + 1
 		}
 	}
-	for _, match := range knownCredential.FindAllStringIndex(arg, -1) {
-		mark(match[0], match[1])
+	for at := 0; at < len(arg); {
+		match := knownCredential.FindStringIndex(arg[at:])
+		if match == nil {
+			break
+		}
+		mark(at+match[0], at+match[1])
+		at += match[0] + 1
 	}
 	if record.ReachesTheCut(arg) {
 		for _, value := range values {

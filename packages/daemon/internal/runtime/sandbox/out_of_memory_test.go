@@ -3,8 +3,10 @@ package sandbox
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -80,6 +82,48 @@ func TestTheRolesContainerOutOfMemoryEndIsMarkedOnTheRolesItCut(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	container := restartedContainer(runtime.IssuePodContainer, outOfMemoryEnd)
+	container.State.Running.StartedAt = metav1.NewTime(rigNow)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels),
+		podObject(name, recorded, sandboxUID, labels, oneContainerStatus(corev1.PodRunning, container))}, withoutController())
+	loc := rolesLocator(workerToken, recorded)
+	generation := loc.Sandbox.Generation
+	beforeRestart := rigNow.Add(-time.Minute)
+	check := func(label string, launchRecordedAt *time.Time, want bool) {
+		t.Helper()
+		ended, err := g.r.NativeTaskScopeEnd(g.ctx, loc, generation, launchRecordedAt)
+		if err != nil || ended != want {
+			t.Fatalf("%s: native scope ended %t, error %v, want ended %t", label, ended, err, want)
+		}
+	}
+	g.r.launchers.Accept(workerToken, launcherIssue(workerToken), time.Time{},
+		shimwire.LauncherHello{PodUID: recorded, LauncherID: "launcher-after-restart"})
+	check("launcher has yet to send its state", &beforeRestart, false)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{})
+	obs, err := g.r.Probe(g.ctx, loc)
+	if err != nil || obs.Kind != runtime.Gone || !obs.OutOfMemory {
+		t.Fatalf("the observer did not identify the restarted container's exit: %+v, %v", obs, err)
+	}
+	check("no receipt for this launch", nil, false)
+	check("launch and container restart share the same timestamp", &rigNow, false)
+	check("empty launcher in a container started after the launch receipt", &beforeRestart, true)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{
+		Child:    &shimwire.LauncherChild{Generation: generation, PID: 42},
+		LastExit: &shimwire.LauncherExit{Generation: generation},
+	})
+	check("a later node timestamp does not override a child still draining", &beforeRestart, false)
+
+	g.reportLauncher(workerToken, shimwire.LauncherState{})
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) })
+	check("restart cannot prove drain when the Pod shares the process namespace", &beforeRestart, false)
 }
 
 func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {

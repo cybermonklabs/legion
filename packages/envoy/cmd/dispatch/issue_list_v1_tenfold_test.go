@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -335,7 +334,7 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
 	t.Helper()
 	server := startDispatchProcessWith(t, databaseURL,
-		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+		dispatchOptions{Binary: binary, EarlierBuild: binary == os.Getenv(v1TenfoldBaseServerEnv), SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	server.waitHealthy(t)
 	return server
 }
@@ -420,15 +419,14 @@ func readV1List(t *testing.T, server *dispatchProcess, query, agent string) v1Li
 	read.wholeMS = since()
 	testwait.Until(t, "the access line of "+agent, func() (string, bool) {
 		for _, line := range accesslogtest.Lines(server.Output.String()) {
-			if named, _ := horizontest.Field(line, "user_agent"); named == agent {
+			if accesslogtest.Field(line, "user_agent") == agent {
 				read.access = line
 				return "", true
 			}
 		}
 		return "no line yet", false
 	})
-	field, _ := horizontest.Field(read.access, "db_ms")
-	if read.databaseMS, err = strconv.ParseFloat(field, 64); err != nil {
+	if read.databaseMS, err = strconv.ParseFloat(accesslogtest.Field(read.access, "db_ms"), 64); err != nil {
 		t.Fatalf("db_ms of %q: %v", read.access, err)
 	}
 	return read

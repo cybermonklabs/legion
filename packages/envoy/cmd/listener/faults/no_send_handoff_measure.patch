@@ -1,0 +1,6 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -758,3 +758,2 @@
+ 				session: targetSession, stampSender: true,
+-				checkFinishedBody: d.stampedTooLarge,
+ 				optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,

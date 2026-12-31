@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The plugin's start no longer loads an HTML parser. The code that reads an `ask` form's question is a
+  bundle of its own, `dist/ask-form-question.js`, which the plugin loads at the first `ask` call it
+  shows in the agent stream, so `dist/envoy.js` no longer holds parse5. If that file is missing or
+  cannot be loaded, the plugin logs a warning once and still publishes the `ask` call, without its
+  question.
+time: 2026-12-30T15:54:18Z
+custom:
+  Issue: LINUX-2501

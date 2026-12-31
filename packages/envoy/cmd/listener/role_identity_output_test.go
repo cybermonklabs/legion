@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +31,9 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 	} {
 		t.Run(judgment.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPassRig(t)
+			rig, counted := newPassRig(t), metrics.New()
+			outcomes := newDeliveryOutcomes(counted)
+			rig.deps.delivery.outcomes = outcomes
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			keys := []string{
 				"agent." + passHolder + ".0123456789abcdef0123456789abcdef",
@@ -59,7 +63,7 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 				second := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url))
 				claimRoleFor(t, second.registry, second.sessions, passHolder, passRole, nil)
 				delivery = second.config
-				delivery.logger = rig.deps.delivery.logger
+				delivery.logger, delivery.outcomes = rig.deps.delivery.logger, outcomes
 			} else {
 				rig.comesBack(t)
 			}
@@ -73,6 +77,8 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 					t.Fatalf("the terminal conflict has %d stored-notice outcomes, want one key_conflict", len(lines))
 				}
 			}
+			once := outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(len(conflict))}
+			requireCounts(t, counted, once)
 			want := append(first, following)
 			requireInOrder(t, "the holder, without either conflicting message,", rig.forwards(t, passHolder), want...)
 			cursor, err := delivery.client.ReadKeptRoleCursor(testwait.Context(t), passRole)
@@ -85,6 +91,7 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 			for _, item := range conflict {
 				rig.requireDeadLetters(t, item, 1)
 			}
+			requireCounts(t, counted, once)
 		})
 	}
 }
@@ -217,12 +224,15 @@ func mintedSizeCopy(t *testing.T, key string, mainFits bool) (*passRig, *bus.Cli
 	item.Payload = "m"
 	accepted := rig.route(t, mintedSizeToken, item, map[string]any{"handoff": false}).require(t, "the size calibration", http.StatusAccepted)
 	raw := rawCopy(t, client, bus.KeptRoleSubject(calibrationRole), accepted.taken.EventID)
-	if raw.Header.Get(bus.KeptKeyedHeader) != "true" || raw.Header.Get(receiptsWire) != "true" || raw.Header.Get(originWire) != item.Topic {
-		t.Fatalf("the calibration lacks its keyed, receipt or origin metadata: %v", raw.Header)
-	}
 	var kept contracts.Envelope
 	if err := json.Unmarshal(raw.Data, &kept); err != nil {
 		t.Fatal(err)
+	}
+	if key == "" {
+		key = kept.DedupeKey
+	}
+	if raw.Header.Get(bus.KeptKeyedHeader) != "true" || raw.Header.Get(receiptsWire) != "true" || raw.Header.Get(originWire) != item.Topic {
+		t.Fatalf("the calibration under the key %q lacks its keyed, receipt or origin metadata: %v", key, raw.Header)
 	}
 	subject := contracts.LegacyAgentSubject(mintedSizeHolder)
 	main := kept
@@ -280,22 +290,6 @@ func mintedSizeLetters(t *testing.T, rig *passRig, eventID string) int {
 	return count
 }
 
-func requireMintedSizePending(t *testing.T, rig *passRig, role string) {
-	t.Helper()
-	sleeps := clocktest.New(time.Now())
-	delivery := *rig.deps.delivery
-	delivery.clock = clocktest.TimeoutsAtGiveUp(t, sleeps)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	ended := startDrain(ctx, delivery, role, time.Now)
-	_, end := endedOrAsleep(t, sleeps, ended)
-	if !end.paused {
-		t.Fatalf("the event-ID-only minted copy ended (%v), want it pending before expiry", end.err)
-	}
-	cancel()
-	testwait.Receive(t, "the stopped pending drain", ended)
-}
-
 func requireMintedSizeConflict(t *testing.T, rig *passRig, eventID string) {
 	t.Helper()
 	if got := mintedSizeLetters(t, rig, eventID); got != 1 {
@@ -306,59 +300,43 @@ func requireMintedSizeConflict(t *testing.T, rig *passRig, eventID string) {
 	}
 }
 
-func TestAFreshEventIDOnlyMintedCopyWaitsThenExpiresOnceAndUnblocksTheLane(t *testing.T) {
+func TestAMintedCopyThatFitsOnlyUnderItsEventIDEndsAtOnceAsTooLarge(t *testing.T) {
 	t.Parallel()
 	for name, key := range map[string]string{
 		"publish": "publish.0123456789abcdef0123456789abcdef",
 		"agent":   "agent." + mintedSizeHolder + ".0123456789abcdef0123456789abcdef",
+		"no_key":  "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, client, item := mintedSizeCopy(t, key, false)
 			item.EventID = rig.route(t, mintedSizeToken, item, map[string]any{"handoff": false}).require(t, "the event-ID-only copy", http.StatusAccepted).taken.EventID
-			first := rawCopy(t, client, bus.KeptRoleSubject(mintedSizeRole), item.EventID)
-			awaitKeptHandoversIdle(t, rig.deps.delivery, mintedSizeRole)
-			claimRoleFor(t, rig.harness.registry, rig.harness.sessions, mintedSizeHolder, mintedSizeRole, nil)
-			requireMintedSizePending(t, rig, mintedSizeRole)
-			if got := copiesOf(storedEnvelopes(t, client, contracts.LegacyAgentSubject(mintedSizeHolder)), item.EventID); got != 0 {
-				t.Fatalf("the pending copy reached the holder %d times, want none", got)
-			}
-			if got := mintedSizeLetters(t, rig, item.EventID); got != 0 {
-				t.Fatalf("the pending copy has %d letters, want none without conflict or expiry evidence", got)
-			}
-			cursor, err := client.ReadKeptRoleCursor(testwait.Context(t), mintedSizeRole)
-			if err != nil || cursor.Cursor.Kept >= first.Sequence {
-				t.Fatalf("the pending cursor is %+v (%v), want it before %d", cursor.Cursor, err, first.Sequence)
-			}
-			expires := func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
-			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, mintedSizeRole, expires); err != nil {
-				t.Fatal(err)
-			}
-			if got := mintedSizeLetters(t, rig, item.EventID); got != 1 {
-				t.Fatalf("the expired copy has %d letters, want exactly one expiry letter", got)
-			}
-			if lines := passLines(t, rig.harness.logs.String(), map[string]any{"msg": roleDeadLetterStoredLine, "event_id": item.EventID, "reason": "expired"}); len(lines) != 1 {
-				t.Fatalf("the expired copy has %d expiry outcomes, want one", len(lines))
-			}
-			rig.released(t, mintedSizeHolder, mintedSizeRole)
-			following := passEnvelope(mintedSizeRole, "agent", passSender, "following-"+id.New(), "following the expiry")
-			following.EventID = rig.route(t, rig.token, following, nil).require(t, "the following kept copy", http.StatusAccepted).taken.EventID
+			following := passEnvelope(mintedSizeRole, "agent", passSender, "following-"+id.New(), "behind the message that is too large")
+			following.EventID = rig.route(t, rig.token, following, nil).require(t, "the kept copy behind it", http.StatusAccepted).taken.EventID
 			last := rawCopy(t, client, bus.KeptRoleSubject(mintedSizeRole), following.EventID).Sequence
 			awaitKeptHandoversIdle(t, rig.deps.delivery, mintedSizeRole)
 			claimRoleFor(t, rig.harness.registry, rig.harness.sessions, mintedSizeHolder, mintedSizeRole, nil)
-			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, mintedSizeRole, time.Now); err != nil {
-				t.Fatal(err)
+			for _, drain := range []struct {
+				when string
+				now  func() time.Time
+			}{
+				{"long before its expiry", time.Now},
+				{"after its expiry", func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }},
+			} {
+				if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, mintedSizeRole, drain.now); err != nil {
+					t.Fatalf("the drain %s: %v", drain.when, err)
+				}
+				if got := mintedSizeLetters(t, rig, item.EventID); got != 1 {
+					t.Fatalf("after the drain %s the sender has %d letters, want one", drain.when, got)
+				}
+				if lines := passLines(t, rig.harness.logs.String(), map[string]any{"msg": roleDeadLetterStoredLine, "event_id": item.EventID, "reason": string(rolenotice.TooLarge)}); len(lines) != 1 {
+					t.Fatalf("after the drain %s the message has %d too-large outcomes, want one", drain.when, len(lines))
+				}
+				requireInOrder(t, "the holder after the drain "+drain.when, rig.forwards(t, mintedSizeHolder), following)
 			}
-			if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, mintedSizeRole, expires); err != nil {
-				t.Fatal(err)
-			}
-			requireInOrder(t, "the holder after expiry", rig.forwards(t, mintedSizeHolder), following)
-			if got := mintedSizeLetters(t, rig, item.EventID); got != 1 {
-				t.Fatalf("the re-drain has %d expiry letters, want exactly one", got)
-			}
-			cursor, err = client.ReadKeptRoleCursor(testwait.Context(t), mintedSizeRole)
+			cursor, err := client.ReadKeptRoleCursor(testwait.Context(t), mintedSizeRole)
 			if err != nil || cursor.Cursor.Kept < last || cursor.Cursor.Claiming != 0 || cursor.Cursor.DeadLetter != "" {
-				t.Fatalf("the following-copy cursor is %+v (%v), want settled through %d", cursor.Cursor, err, last)
+				t.Fatalf("the cursor is %+v (%v), want it settled through %d", cursor.Cursor, err, last)
 			}
 		})
 	}
@@ -449,9 +427,7 @@ func TestAMintedSizeBoundaryJudgesDistinctMailInBothOrders(t *testing.T) {
 				}
 				drainBoundary := func() {
 					t.Helper()
-					if family == "publish" {
-						requireMintedSizePending(t, rig, mintedSizeRole)
-					} else if err := drainKeptRole(testwait.Context(t), delivery, mintedSizeRole, time.Now); err != nil {
+					if err := drainKeptRole(testwait.Context(t), delivery, mintedSizeRole, time.Now); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -464,14 +440,8 @@ func TestAMintedSizeBoundaryJudgesDistinctMailInBothOrders(t *testing.T) {
 				}
 				want := small
 				if family == "publish" {
-					if got := mintedSizeLetters(t, rig, boundary.EventID); got != 0 {
-						t.Fatalf("the pending boundary copy has %d letters, want none", got)
-					}
-					if err := drainKeptRole(testwait.Context(t), delivery, mintedSizeRole, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }); err != nil {
-						t.Fatal(err)
-					}
 					if got := mintedSizeLetters(t, rig, boundary.EventID); got != 1 {
-						t.Fatalf("the expired boundary copy has %d letters, want one", got)
+						t.Fatalf("the boundary copy that does not fit has %d letters, want one", got)
 					}
 				} else if smallFirst {
 					requireMintedSizeConflict(t, rig, boundary.EventID)

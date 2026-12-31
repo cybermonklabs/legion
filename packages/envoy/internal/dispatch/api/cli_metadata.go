@@ -5,61 +5,20 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-type CLIInput struct {
-	In   RequestPart `json:"in"`
-	Name string      `json:"name"`
-}
-
-type CLIFixed struct {
-	CLIInput
-	Value any `json:"value"`
-}
-
-type CLIBind struct {
-	CLIInput
-	Item bool   `json:"item,omitempty"`
-	Flag string `json:"flag,omitempty"`
-}
-
-type CLIVariant struct {
-	TargetFlag string   `json:"target_flag"`
-	Flags      []string `json:"flags"`
-	Output     string   `json:"output"`
-}
-
-type CLICompletion struct {
-	Flag      string `json:"flag"`
-	Operation string `json:"operation"`
-}
-
-type CLIBinding struct {
-	Path     string          `json:"path"`
-	Fixed    []CLIFixed      `json:"fixed,omitempty"`
-	Bind     []CLIBind       `json:"bind,omitempty"`
-	Variant  *CLIVariant     `json:"variant,omitempty"`
-	Examples []string        `json:"examples"`
-	Text     []string        `json:"text,omitempty"`
-	Complete []CLICompletion `json:"complete,omitempty"`
-}
-
-type DataCheck struct {
-	Check string   `json:"check"`
-	Input CLIInput `json:"input"`
-	Code  string   `json:"code"`
-}
 
 type cliPathUse struct {
 	row     string
-	variant *CLIVariant
+	variant *core.CLIVariant
 }
 
-func validateCLIMetadata(routes []apiRoute) []string {
+func validateCLIMetadata(routes []core.ApiRoute) []string {
 	var faults []string
 	var usedPaths map[string][]cliPathUse
 	for _, route := range routes {
-		if route.Version != apiV2 || (len(route.CLI) == 0 && len(route.DataChecks) == 0) {
+		if route.Version != core.ApiV2 || (len(route.CLI) == 0 && len(route.DataChecks) == 0) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -137,45 +96,45 @@ func validCLIPath(path string) bool {
 
 func emptyCLIText(text string) bool { return strings.TrimSpace(text) == "" }
 
-func distinctCLIVariants(left, right *CLIVariant) bool {
+func distinctCLIVariants(left, right *core.CLIVariant) bool {
 	return left != nil && right != nil && !emptyCLIText(left.TargetFlag) &&
 		!emptyCLIText(right.TargetFlag) && left.TargetFlag != right.TargetFlag
 }
 
 type cliOperationInputs struct {
 	path          []string
-	query         QuerySchema
+	query         core.QuerySchema
 	legacyQuery   reflect.Type
 	bodyKind      bodyKind
-	discriminator CLIInput
+	discriminator core.CLIInput
 }
 
-func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
+func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
-	case bodyStateUnion:
-		inputs.discriminator = CLIInput{In: PartBody, Name: "state"}
-	case bodyKindUnion:
-		if PatternNames(route.Pattern, "kind") {
-			inputs.discriminator = CLIInput{In: PartPath, Name: "kind"}
+	case core.BodyStateUnionForAPI:
+		inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "state"}
+	case core.BodyKindUnionForAPI:
+		if core.PatternNames(route.Pattern, "kind") {
+			inputs.discriminator = core.CLIInput{In: PartPath, Name: "kind"}
 		} else {
-			inputs.discriminator = CLIInput{In: PartBody, Name: "kind"}
+			inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "kind"}
 		}
 	}
-	if route.decoded() {
-		query, err := compileV2Query(route.Query)
+	if route.Decoded() {
+		query, err := core.CompileV2Query(route.Query)
 		inputs.query = query
 		return inputs, err
 	}
-	inputs.legacyQuery = reflect.TypeOf(route.shape().Params)
+	inputs.legacyQuery = reflect.TypeOf(route.ShapeForAPI().Params)
 	return inputs, nil
 }
 
-func (inputs cliOperationInputs) declares(input CLIInput, body reflect.Type) bool {
+func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type) bool {
 	switch input.In {
 	case PartPath:
 		return slices.Contains(inputs.path, input.Name)
-	case PartQuery:
+	case core.PartQuery:
 		if input.Name == "session" {
 			return true
 		}
@@ -189,35 +148,35 @@ func (inputs cliOperationInputs) declares(input CLIInput, body reflect.Type) boo
 				}
 			}
 		}
-	case PartBody:
+	case core.PartBody:
 		if input == inputs.discriminator {
 			return true
 		}
-		if inputs.bodyKind == bodyUpload {
+		if inputs.bodyKind == core.BodyUploadForAPI {
 			if _, declared := MultipartSchema(false)["properties"].(map[string]any)[input.Name]; declared {
 				return true
 			}
 		}
 		if body != nil {
-			_, declared := membersDeclaredBy(body)[input.Name]
+			_, declared := core.MembersDeclaredBy(body)[input.Name]
 			return declared
 		}
 	}
 	return false
 }
 
-func (inputs cliOperationInputs) bodyType(body requestBody, fixed []CLIFixed) reflect.Type {
+func (inputs cliOperationInputs) bodyType(body core.RequestBodyForAPI, fixed []core.CLIFixed) reflect.Type {
 	switch body.Kind {
-	case bodyJSON, bodyUpload:
+	case core.BodyJSONForAPI, core.BodyUploadForAPI:
 		return reflect.TypeOf(body.Type)
-	case bodyStateUnion, bodyKindUnion:
+	case core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
 	default:
 		return nil
 	}
 	for _, value := range fixed {
 		if value.CLIInput == inputs.discriminator {
 			if name, ok := value.Value.(string); ok {
-				return reflect.TypeOf(body.Arms[name])
+				return body.Arms[name]
 			}
 			return nil
 		}

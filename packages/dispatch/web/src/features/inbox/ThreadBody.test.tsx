@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -288,8 +288,18 @@ test("an Agent row's card draws the message, the session's reply and the compose
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
-function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
+function readReplyAcceptedAsTurn(
+  withdrawnAt?: string,
+  answer?: "the attempt's stored reply" | "a session reply to it",
+  refused?: string,
+  envelopeId: string | null = "envelope-1"
+): void {
   listed([session]);
+  const answered = message("reply-2", "The build is green.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:02:00Z",
+    in_reply_to: answer === "a session reply to it" ? "reply-1" : "message-1",
+  });
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -304,17 +314,18 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
               attempt: 1,
               created_at: "2026-10-12T01:00:01Z",
               delivery: "steer",
-              envelope_id: "envelope-1",
-              error: null,
+              envelope_id: envelopeId,
+              error: refused ?? null,
               message_id: "reply-1",
-              reply_id: null,
+              reply_id: answer === "the attempt's stored reply" ? answered.id : null,
               session_id: "planner",
-              state: "sent",
+              state: refused === undefined ? "sent" : "failed",
               ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
             },
           ],
           in_reply_to: "message-1",
         }),
+        ...(answer === undefined ? [] : [answered]),
       ],
     } satisfies MessageRead,
   ]);
@@ -325,10 +336,26 @@ test("a reply the session took as a user turn says so and links the live view", 
   readReplyAcceptedAsTurn();
 
   const note = await screen.findByTestId("agent-reply-accepted");
-  expect(note.textContent).toBe("Taken as a turn of the live conversation.");
+  expect(note.textContent).toBe(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
 });
+
+test.each(["the attempt's stored reply", "a session reply to it"] as const)(
+  "a reply the session took as a user turn and answered with %s says it was accepted, not that it is unconfirmed, and links the live view",
+  async (answer) => {
+    readReplyAcceptedAsTurn(undefined, answer);
+
+    const note = await screen.findByTestId("agent-reply-accepted");
+    expect(note.textContent).toBe("Accepted as a turn of the live conversation.");
+    expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
+  }
+);
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
@@ -340,6 +367,28 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
     "href",
     "/agents/planner/live"
   );
+});
+
+test("a reply the session accepted as a user turn and then answered with an error shows that answer in place of the accept", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn");
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "The session answered: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+    "href",
+    "/agents/planner/live"
+  );
+});
+
+test("a reply whose accepted attempt failed before Dispatch stored its receipt shows the stored error", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn", null);
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
@@ -657,8 +706,6 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      // The answer's path picks the colouring: a file the highlighter draws plain, so no
-      // worker's colours replace the code the row reads.
       path: "guide.txt",
     },
   });
@@ -1332,7 +1379,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inboxQuery().queryKey)?.dataUpdateCount).toBe(1);
+    expect(getInbox).toHaveBeenCalledTimes(inboxThreadReads());
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>

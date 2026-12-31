@@ -61,7 +61,7 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	keepParkedDecision(t, pool, old, child, childAsk)
 
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Blockers: []string{blocker},
+		Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Blockers: []string{blocker},
 		Rank: "B", HandedOver: handed, DaemonActor: true}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
@@ -97,7 +97,7 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	keepParkedDecision(t, pool, old, child, childAsk)
 
 	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "B", HandedOver: handed},
+		Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Rank: "B", HandedOver: handed},
 		admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
@@ -192,7 +192,7 @@ func TestAGrandchildHandedOverBesideItsParentTakesTheDecisionKeptOnIt(t *testing
 					handOverParent = child
 				}
 				applyMirrored(t, pool, admission, "handover-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
-					Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: handOverParent, Rank: "B",
+					Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: key, Parent: handOverParent, Rank: "B",
 					HandedOver: handed, DaemonActor: true}, admission.engine)
 				if got := issue(t, pool, key); got.Tree != key {
 					t.Fatalf("%s = %#v, want a tree of its own", key, got)

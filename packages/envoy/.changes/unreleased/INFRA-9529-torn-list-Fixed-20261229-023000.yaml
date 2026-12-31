@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A role takeover or a session hand-over no longer passes over a message of the former session where
+  the notification stream is restored to an earlier state while the pass lists that session's
+  subjects. A pending hand-over no longer takes the mailbox for empty where a former leader answers
+  one of its check's own requests for unread mail from a stream that ends before the hand-over's
+  record. Where a former leader gave such an answer to the list that the sweep makes for its passes,
+  the check can still find no mail, and the ERROR line comes one sweep later.
+
+  The search that finds the place to save has a time limit of 10 seconds, and a pass logs at WARN where
+  that search fails. A connection that is stuck while it sends can hold the pass for longer.
+time: 2026-12-29T02:30:00Z
+custom:
+    Issue: INFRA-9529

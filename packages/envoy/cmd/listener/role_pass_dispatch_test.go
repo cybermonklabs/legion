@@ -563,6 +563,26 @@ func (r *passRig) awaitLaneDrained(t *testing.T) {
 	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
 }
 
+func (r *passRig) failRead(t *testing.T, reads *bustest.UnreadableReads, kind bustest.ReadKind, subject string) {
+	t.Helper()
+	if kind != bustest.SequenceRead {
+		reads.Fail(kind, subject, -1)
+		return
+	}
+	stored := r.stored(t, subject)
+	if len(stored) != 1 {
+		t.Fatalf("the stream holds %d messages on %s, want the one to fail the reads of", len(stored), subject)
+	}
+	reads.FailAt(stored[0].Sequence, -1)
+}
+
+func requireRefusedRead(t *testing.T, reads *bustest.UnreadableReads) {
+	t.Helper()
+	if sent := reads.Reads(); !slices.ContainsFunc(sent, func(read bustest.StoredRead) bool { return read.Unread }) {
+		t.Fatalf("NATS answered every read, so this case tried nothing: %+v", sent)
+	}
+}
+
 func (r *passRig) requireWindowEnds(t *testing.T, what string, answered <-chan passedResult) {
 	t.Helper()
 	r.sends.Advance(publishDeliveryWindow)
@@ -822,7 +842,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 		waits   bool
 	}{
 		{"the last one, which the holder has already", bustest.LastRead, bus.KeptRoleSubject(passRole), false},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">", true},
+		{"the next one, where the last one can be read", bustest.SequenceRead, bus.KeptRoleSubject(passRole), true},
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -840,8 +860,9 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 				rig.awaitLaneDrained(t)
 				want = []contracts.Envelope{first, second}
 			}
-			reads.Fail(row.read, row.subject, -1)
+			rig.failRead(t, reads, row.read, row.subject)
 			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusOK)
+			requireRefusedRead(t, reads)
 			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it"); len(logged) != 1 {
 				t.Fatalf("the log has %d lines on the message that NATS cannot read, want 1: %v", len(logged), logged)
 			}
@@ -861,7 +882,7 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 		subject string
 	}{
 		{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">"},
+		{"the next one, where the last one can be read", bustest.SequenceRead, bus.KeptRoleSubject(passRole)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -886,8 +907,9 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
 			answered := rig.looksTwice(t, request)
-			reads.Fail(row.read, row.subject, -1)
+			rig.failRead(t, reads, row.read, row.subject)
 			testwait.Receive(t, "the second event's second forward", secondTry)
+			requireRefusedRead(t, reads)
 			rig.requireWindowEnds(t, "the second event", answered)
 			for line, want := range map[string]int{
 				"listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it": 1,
@@ -927,8 +949,11 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 				rig.awaitLaneDrained(t)
 				rig.goesSilent()
 			}
-			reads.Fail(row.read, row.subject, -1)
+			rig.failRead(t, reads, row.read, row.subject)
 			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusAccepted)
+			testwait.Eventually(t, "NATS to refuse a read of the lane", func() bool {
+				return slices.ContainsFunc(reads.Reads(), func(read bustest.StoredRead) bool { return read.Unread })
+			})
 			reads.Heal()
 			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first, second)
 			rig.comesBack(t)

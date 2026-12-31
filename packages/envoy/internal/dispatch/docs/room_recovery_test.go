@@ -100,6 +100,14 @@ func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string)
 	return loaded, err
 }
 
+func (s *failRoomDuringLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err == nil {
+		s.failDuringLoad(room)
+	}
+	return loaded, err
+}
+
 func (s *failRoomDuringLoadStore) failDuringLoad(room string) {
 	if room != s.room || !s.armed.Load() {
 		return
@@ -292,6 +300,8 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
 		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
+		{"a bare 57014, as an operator's cancel or a statement's bound ends a load", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read %s: %w", marker, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
+		{"a 57014 marked with context.Canceled, as a docs reader returns a client's close", "canceled", errors.Join(context.Canceled, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 		{"a store that did not hold the room's edits within the delivery limit", "store_late", fmt.Errorf("%w: %s", errStoreLate, marker)},
 		{"a store that will never hold an edit the room took", "store_dropped", fmt.Errorf("%w: %s", errStoreDropped, marker)},
@@ -675,8 +685,12 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 			t.Fatalf("the operation returned (%v) before it took the owner lock", err)
 		default:
 		}
-		taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner("DOC-1"))
-		if err != nil {
+		var taken []store.Owner
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			taken, err = store.TryLockOwners(ctx, tx, store.IssueOwner("DOC-1"))
+			return err
+		}); err != nil {
 			t.Fatalf("probe the owner lock: %v", err)
 		}
 		return len(taken) == 0

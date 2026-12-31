@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,18 +10,10 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type CIStamp struct {
-	VerifiedRev    uint64
-	VerifiedStream int64
-}
-
-type CIStamps interface {
-	Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error)
-}
 
 type ciVerificationQuery struct {
 	Issue  string `query:"issue" required:"true"`
@@ -40,26 +31,29 @@ type ciVerificationResponse struct {
 var ciVerificationIssueVisible = `select ` + access.IssueProjectClause("$1::text", "$2")
 
 func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	_, viewer, ok := s.actingViewer(w, r)
+	_, viewer, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[ciVerificationQuery](r)
+	query := core.V2Query[ciVerificationQuery](r)
 	owner, repo, err := refs.SplitGitHubRepo(query.Owner + "/" + query.Repo)
 	if err != nil || !text.IsIssueKey(query.Issue) || query.Number < 1 || !commitid.Valid(query.SHA) {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery,
 			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and a head commit of "+commitid.Words))
 		return
 	}
-	notFound := func() { s.writeHandlerError(w, r, errorf(apicode.NotFound, "not found")) }
+	notFound := func() { s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "not found")) }
 	var visible bool
-	if err := pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the visibility of a CI verification issue: %w", err))
+	stop := core.AuthTimeOf(r.Context()).Span()
+	err = pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible)
+	stop()
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the visibility of a CI verification issue: %w", err))
 		return
 	}
 	if !visible {
@@ -68,27 +62,27 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	repository, err := refs.IssueRepository(r.Context(), pool, query.Issue)
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the repository of a CI verification issue: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the repository of a CI verification issue: %w", err))
 		return
 	}
 	if repository == nil || !strings.EqualFold(*repository, owner+"/"+repo) {
 		notFound()
 		return
 	}
-	if s.deps.CIStamps == nil {
-		s.writeHandlerError(w, r, errors.New("the CI record reader is unavailable"))
+	if s.Deps.CIStamps == nil {
+		s.WriteHandlerError(w, r, errors.New("the CI record reader is unavailable"))
 		return
 	}
-	stamp, found, err := s.deps.CIStamps.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
+	stamp, found, err := s.Deps.CIStamps.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read CI verification: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read CI verification: %w", err))
 		return
 	}
 	if !found {
 		notFound()
 		return
 	}
-	WriteJSON(w, http.StatusOK, ciVerificationResponse{
+	core.WriteJSON(w, http.StatusOK, ciVerificationResponse{
 		VerifiedRev:    strconv.FormatUint(stamp.VerifiedRev, 10),
 		VerifiedStream: strconv.FormatInt(stamp.VerifiedStream, 10),
 	})

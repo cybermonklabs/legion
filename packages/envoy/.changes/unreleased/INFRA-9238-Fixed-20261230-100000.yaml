@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The event store's views of GitHub use, `events.github_holds`, `events.github_use_hourly` and
+  `events.github_refused_hourly`, take the form of the other public views (migration
+  `20261230100000_github_use_views_prewhere`). Each returns the same columns and rows as before.
+time: 2026-12-30T10:00:00Z
+custom:
+    Issue: INFRA-9238

@@ -9,13 +9,14 @@
 // can read them all through events_person_words_with_declines and keep the session's, which costs
 // fewer buffers there and is still bounded by the window (query). The other forms of the
 // session's copy (subjectnames.OtherAgentForms, under the projects the store holds) are read in a
-// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. An
+// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. That
+// statement holds each of its values in a subselect, so both its plans find the events through
+// events_person_words_destinations, by the forms and the window's start in one index condition. An
 // after read (Changes) answers what changed in that list since an earlier read's position,
 // rendering the items the events after it name as List renders them.
 package sessionanswers
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,11 +43,11 @@ import (
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
-// owns that ask: it wrote the ask (asks.author) or follows it, read through ask_followers' primary
-// key (ask_id, session_id, 0029). It is false, never null, where a is null: a comment outside an
+// owns that ask: it wrote the ask (asks.author) or follows it, read through the primary
+// key of its followers (ask_id, session_id). It is false, never null, where a is null: a comment outside an
 // ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1))`
+	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
 
 // destinationColumns are the columns that the destination arm of query and cutQuery reads of each
 // event: its type, the id its payload names, and the resolution an ask.resolved carries.
@@ -86,26 +88,25 @@ func readOtherForms(ctx context.Context, q store.Queryer, session string) ([]str
 	return subjectnames.OtherAgentForms(session, projects), nil
 }
 
-func onForms(forms string) string {
+func onForms(since, forms string) string {
 	return personWords + `
-			  and e.published_destinations && ` + forms + `::text[]`
+			  and e.published_destinations && ` + forms + `
+			  and e.created_at >= ` + since
 }
 
-func formsDestination(columns, since, forms, extra string) string {
+func formsDestination(columns, since, forms, where string) string {
 	return `select ` + columns + ` from (
-			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-			       e.created_at, e.published_at
+			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
 			from events e
-			where ` + onForms(forms) + `
-			offset 0
-		) f
-		where f.created_at >= ` + since + extra
+			where ` + onForms(`(select `+since+`::timestamptz)`, `(select `+forms+`::text[])`) + `
+		) f` + where
 }
 
 const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
 		when 'comment.created' then 'comment' else 'message' end, f.id`
 
-const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+const formsProbeItems = `
+		where f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
 
 var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
 
@@ -120,7 +121,7 @@ var formsQuery = `
 
 var formsCutQuery = `
 	with reached_by_destination as (
-		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` and f.published_at <= $4::timestamptz`) + `
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` where f.published_at <= $4::timestamptz`) + `
 	), ` + itemSources(cutAnswerEvents, false, formsSources) + itemRows("$5", true) + itemOrder
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
@@ -173,13 +174,13 @@ var formsCutQuery = `
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
 // is one row. Every row is then read at its current words: an ask's current answer as every read
-// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
+// of an answer shows it (R3, askrows.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
 // answered, null on an ask it holds otherwise, and the row's own answer where the row names no
 // node, its answer's one record until the boot step's backfill marks it - when that answer's own
 // time is in the window; a comment or message's current body, with its edit time and deletion
 // mark. The answer is read in the statement rather than through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
-// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// `(a.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
 // published_destinations hold the session's topic. The asks row supplies the question, owner and
 // whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
@@ -192,7 +193,7 @@ var formsCutQuery = `
 // followers, but the session route, the claimant route, a credit on the issue's primary document
 // and a mention reach other sessions too, and each of those reads the item by its own reason.
 //
-// replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
+// replaced counts an ask's real answers as askrows.AnswerEvents does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
 // answered block writes the same answer again under its editor). answer_events reads the listed
 // asks' ask.answered events by their payload id alone (presentAnswerEvents, through
@@ -244,7 +245,7 @@ func cutPublicationOf(destinationEvents string) string {
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from asks a` + postOwnerJoins("a", true) + `
+		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", true) + `
 		      where a.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type = 'comment.created' then exists (
@@ -279,13 +280,10 @@ func queryAtCut(commandOutcomes bool) string {
 }
 
 var cutSources = sourceFilter{
-	mentionsOf:   attemptsOnItsPosts("comment_deliveries", "comment_id") + ` cd`,
-	deliveriesOf: attemptsOnItsPosts("message_deliveries", "message_id") + ` md`,
-}
-
-func attemptsOnItsPosts(deliveries, post string) string {
-	return `(` + asof.PostsAttemptedTo(deliveries, post, "$1", deliveredSince) + `) picked
-		cross join lateral (select one.* from ` + deliveries + ` one where one.` + post + ` = picked.` + post + ` offset 0)`
+	mentions: ` and cd.comment_id = any(array(` +
+		asof.PostsAttemptedTo("comment_deliveries", "comment_id", "$1", deliveredSince, "$4::timestamptz") + `))`,
+	deliveries: ` and md.message_id = any(array(` +
+		asof.PostsAttemptedTo("message_deliveries", "message_id", "$1", deliveredSince, "$4::timestamptz") + `))`,
 }
 
 const deliveredSince = `$2 - interval '1 hour'`
@@ -318,7 +316,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
-		from ` + cmp.Or(filter.mentionsOf, "comment_deliveries cd") + `
+		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
@@ -327,8 +325,8 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
-		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
-		-- transitionAskTx), and the only resolutions anything takes back are the retraction a
+		-- An ask holds at most one decline: a resolved ask is not resolved again
+		-- (usecases/asking), and the only resolutions anything takes back are the retraction a
 		-- document's settlement wrote when the block left (docs.settlementRetraction) and the
 		-- withdrawal an issue's close wrote, which its reopen undoes - never a decline. The
 		-- distinct on is what holds the list to one item per ask, the latest decline of it,
@@ -349,7 +347,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from ` + cmp.Or(filter.deliveriesOf, "message_deliveries md") + `
+		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries + `
 	), failed_receipt_ids as (
@@ -359,15 +357,12 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
-// message_deliveries md, and failedReceipts to the failed receipts' events e. mentionsOf and
-// deliveriesOf are the from items of the first two arms where they are not the whole tables. The
-// zero value narrows nothing, which the present statements of List take; cutQuery reads the first
-// two from the attempts on the posts with an attempt to the session (cutSources), so a read at a cut
-// builds no attempt on another post; an after read narrows each to the items it touched
-// (touchedFilter).
+// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
+// narrows nothing, which the present statements of List take; cutQuery narrows the first two to the
+// posts with an attempt to the session (cutSources), so a read at a cut builds no attempt on another
+// post; an after read narrows each to the items it touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
-	mentionsOf, deliveriesOf             string
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
@@ -410,6 +405,8 @@ func postOwnerJoins(post string, atCut bool) string {
 	return join
 }
 
+// readablePost judges an ask by the rule of a comment and not by access.OwnedRowClause: the
+// published text of the route says that the answers on conversation files use no such check.
 func readablePost(viewer string, atCut bool) string {
 	project := "coalesce(i.project_key, ar.project_key)"
 	session := "ar.session_id"
@@ -429,13 +426,13 @@ func readableMessage(viewer string, atCut bool) string {
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-// node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
+// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries.
 func itemRows(viewer string, atCut bool) string {
 	return `
-	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
+	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -446,9 +443,8 @@ func itemRows(viewer string, atCut bool) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join asks a on a.id::text = x.id
-	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + postOwnerJoins("a", atCut) + `
-	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
@@ -463,7 +459,7 @@ func itemRows(viewer string, atCut bool) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -556,7 +552,7 @@ func itemRows(viewer string, atCut bool) string {
 	       '',
 	       false
 	from decline_ids x
-	join asks a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)
 }

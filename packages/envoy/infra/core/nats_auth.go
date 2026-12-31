@@ -99,6 +99,11 @@ type Rules struct {
 }
 
 // Authorization is a hub's users, its fallback user and its callout, as its auth.conf renders them.
+// StreamsOperatorMade says that every program beside the hub but the topology Job, which signs in
+// through the auth service, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar), so
+// beside a callout each static user but the auth service's renders without a stream create, update,
+// delete or restore (renderedPublish), and the auth service's is refused a grant wider than the
+// auth service needs, since it renders as given.
 // Layout is the account layout step the render declares, natslayout.StepNone for the
 // single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
 // the step's delivery exports name, refused without Layout. Held renders the held render, which
@@ -106,17 +111,32 @@ type Rules struct {
 // HeldRenderMarker, so its pod template carries HeldRenderAnnotation. StaticPublishDeny are publish
 // denies the render adds to every user's rules that lacks them, after the held render gives its
 // grants, so a held grant keeps them too (WithPublishDeny). No aws:Authorization input and no start
-// script sets Layout, EdgeMachines, Held or StaticPublishDeny.
+// script sets StreamsOperatorMade, Layout, EdgeMachines, Held or StaticPublishDeny.
+//
+// LoginLevel is the login level of the hub (natslevel), written in three places: the queue in the
+// login user's subscribe entry, the server's metadata and the last name of auth_users. nats-server
+// refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
+// writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
+// aws:Authorization input and no gcp:NatsHub input sets it.
+//
+// PrivateProjectsDaemon names the one user, beside the auth service's, that PrivateProjects takes:
+// the login that daemons share until its key is gone. It holds at most a daemon's rights
+// (natsgrant.Daemon) and two that such a login has kept from earlier daemons, so it reads every
+// message, those of private projects too. Empty, PrivateProjects takes the auth service's user
+// alone. No aws:Authorization input and no gcp:NatsHub input sets it.
 type Authorization struct {
-	Users              []User          `json:"users"`
-	NoAuthUser         string          `json:"noAuthUser"`
-	StaticUsersTCPOnly bool            `json:"-"`
-	Callout            *AuthCallout    `json:"callout"`
-	PrivateProjects    bool            `json:"privateProjects"`
-	Layout             natslayout.Step `json:"-"`
-	EdgeMachines       []string        `json:"-"`
-	Held               bool            `json:"-"`
-	StaticPublishDeny  []string        `json:"-"`
+	Users                 []User          `json:"users"`
+	NoAuthUser            string          `json:"noAuthUser"`
+	StaticUsersTCPOnly    bool            `json:"-"`
+	Callout               *AuthCallout    `json:"callout"`
+	PrivateProjects       bool            `json:"privateProjects"`
+	PrivateProjectsDaemon string          `json:"-"`
+	StreamsOperatorMade   bool            `json:"-"`
+	Layout                natslayout.Step `json:"-"`
+	EdgeMachines          []string        `json:"-"`
+	Held                  bool            `json:"-"`
+	StaticPublishDeny     []string        `json:"-"`
+	LoginLevel            *int            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -173,7 +193,7 @@ func (a Authorization) validated() (Authorization, error) {
 	if err := a.validateCallout(); err != nil {
 		return Authorization{}, err
 	}
-	return a, nil
+	return a.withLoginLevel()
 }
 
 func (a Authorization) validateFallback() error {
@@ -226,6 +246,9 @@ func (a Authorization) seedField() string {
 	}
 	if bus.HoldsSeed(a.NoAuthUser) {
 		return "noAuthUser"
+	}
+	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+		return "privateProjectsDaemon"
 	}
 	if a.Callout != nil {
 		return a.Callout.seedField()
@@ -457,7 +480,7 @@ func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 		}
 		user := Object{
 			{"nkey", u.NKey},
-			{"permissions", Object{{"publish", u.Publish.object()}, {"subscribe", u.Subscribe.object()}}},
+			{"permissions", Object{{"publish", a.renderedPublish(u).object()}, {"subscribe", u.Subscribe.object()}}},
 		}
 		if a.StaticUsersTCPOnly {
 			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})

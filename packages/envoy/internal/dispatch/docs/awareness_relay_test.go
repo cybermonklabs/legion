@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,11 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,6 +213,36 @@ func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.
 
 	alice.Close()
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "alice leaving task A removing her from bob's reader on task B")
+
+	bob.Close()
+	testwait.Until(t, "task B to let bob's socket go", func() (int, bool) {
+		count := connectedBrowsers(pair.taskB, pair.artifactID)
+		return count, count == 0
+	})
+	carol := pair.openReader(t, pair.serverA, "carol")
+	ended := make(chan struct{})
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		pair.taskB.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, serverB.Close)
+	page := openPage(t, serverB, pair.artifactID, "bob", bobClient, 1, cursorOf("bob", 1))
+	requireAwareness(t, carol, holdsAwareness(bobClient, cursorOf("bob", 1)), "bob's cursor on task B reaching carol on task A")
+	pair.gateB.hold()
+	sendUpdate(t, page, pair.artifactID, typedParagraph(t, "Typed before leaving."))
+	testwait.Eventually(t, "the store to hold what bob typed", func() bool { return pair.gateB.waiting.Load() == 1 })
+	if err := page.Close(); err != nil {
+		t.Fatalf("end bob's socket: %v", err)
+	}
+	requireAwareness(t, carol, lacksAwareness(bobClient),
+		"bob leaving task B removing him from carol's reader on task A while the store still holds what he typed")
+	select {
+	case <-ended:
+		t.Fatal("bob's socket ended before the store took what he typed, so nothing here is tested")
+	default:
+	}
+	pair.gateB.release()
+	testwait.Receive(t, "bob's socket to end once the store took what he typed", ended)
 }
 
 func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T) {
@@ -317,6 +353,46 @@ func relayedClients(service *Service, room string) int {
 	return len(relay.local[room])
 }
 
+func TestPendingAwarenessAtTheRecordBoundKeepsKnownChanges(t *testing.T) {
+	t.Parallel()
+	host := &oneRoomRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 4)}, aw: awareness.New(0)}
+	relay := newAwarenessRelay(host)
+	removed, err := decodeAwarenessEntries(awarenessStates(10_000, maxAwarenessRecordsPerRoom-2, 1, "null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.record(limitRoom, host.aw, removed)
+	announce := func(client, at uint64) {
+		t.Helper()
+		update := awarenessStates(client, 1, at, floodState)
+		if err := host.aw.ApplyUpdate(update, nil); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := decodeAwarenessEntries(update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relay.record(limitRoom, host.aw, entries)
+	}
+	announce(aliceClient, 1)
+	announce(bobClient, 1)
+	if _, queued := relay.pending[limitRoom][bobClient]; queued || relay.recordDrops.Load() != 1 {
+		t.Fatalf("a new client at the pending record bound was queued: %t, drops %d; want refused and one drop",
+			queued, relay.recordDrops.Load())
+	}
+	announce(aliceClient, 2)
+	if at := relay.local[limitRoom][aliceClient]; at != 2 {
+		t.Fatalf("a known client's renewal at the pending record bound has clock %d, want 2", at)
+	}
+	relay.record(limitRoom, host.aw, awarenessRemovalOf(t, aliceClient, 2))
+	if gone := relay.pending[limitRoom][aliceClient]; !gone.removed || gone.clock != 2 {
+		t.Fatalf("a known client's removal at the pending record bound was not queued: %+v", gone)
+	}
+	if _, listed := relay.local[limitRoom][aliceClient]; listed {
+		t.Fatal("a known client's removal at the pending record bound left it locally listed")
+	}
+}
+
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -352,7 +428,8 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) {
 	t.Parallel()
-	relay := newAwarenessRelay(&Service{processID: "00000000-0000-0000-0000-000000000001"})
+	const sender = "00000000-0000-0000-0000-000000000001"
+	relay := newAwarenessRelay(&Service{processID: sender, roomBus: roombus.New(roombus.Unreachable(), sender, roombus.Options{})})
 	room := "00000000-0000-0000-0000-000000000002"
 	batch := make(map[uint64]awarenessEntry)
 	for client := uint64(1); client <= 5; client++ {
@@ -402,6 +479,216 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 	}
 	if dropped := relay.oversized.Load(); dropped != 1 {
 		t.Fatalf("the relay counted %d oversized states, want 1", dropped)
+	}
+}
+
+type awarenessPublications struct {
+	roombus.Transport
+	published chan string
+}
+
+func (p awarenessPublications) Publish(_ string, body []byte) error {
+	p.published <- string(body)
+	return nil
+}
+
+func TestAwarenessBatchReachesTheBusBeforePostgresAnswersItsFirstNotification(t *testing.T) {
+	t.Parallel()
+	const sender, room = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+	published, dialled, refuse := make(chan string, 8), make(chan struct{}, 8), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(refuse) })
+	testcleanup.Add(t, letGo)
+	service := &Service{
+		processID: sender,
+		clock:     clock.Real(),
+		roomBus:   roombus.New(awarenessPublications{Transport: roombus.None(), published: published}, sender, roombus.Options{}),
+		roomSyncSender: &roomSyncSender{
+			dial: func(context.Context) (*pgx.Conn, error) {
+				dialled <- struct{}{}
+				<-refuse
+				return nil, errors.New("the database is away")
+			},
+			turn: make(chan struct{}, 1),
+		},
+	}
+	batch := make(map[uint64]awarenessEntry)
+	for _, client := range []uint64{1, 2, 3} {
+		entries, err := decodeAwarenessEntries(awarenessStates(client, 1, 1, `{"name":"`+strings.Repeat("x", 5_000)+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch[client] = entries[0]
+	}
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		newAwarenessRelay(service).send(room, batch)
+	}()
+	testwait.Receive(t, "the first notification to wait for Postgres", dialled)
+	var clients []uint64
+	for range 3 {
+		_, carried := relayedOf(t, testwait.Receive(t, "each notification to reach the bus while Postgres holds the first", published))
+		clients = append(clients, carried...)
+	}
+	if want := []uint64{1, 2, 3}; !slices.Equal(clients, want) {
+		t.Fatalf("the bus carried clients %v, want %v, each once", clients, want)
+	}
+	letGo()
+	testwait.Receive(t, "the batch to end at the notification Postgres refused", sent)
+	service.roomBus.Flush(testwait.Context(t))
+	if again, retried := len(published), len(dialled); again != 0 || retried != 0 {
+		t.Fatalf("after Postgres refused the first notification the bus carried %d more and Postgres was tried %d more times, want neither", again, retried)
+	}
+}
+
+func TestTheRelayForgetsARoomItsOwnPagesLeft(t *testing.T) {
+	t.Parallel()
+	entryOf := func(at uint64, state string) awarenessEntry {
+		t.Helper()
+		entries, err := decodeAwarenessEntries(awarenessStates(aliceClient, 1, at, state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries[0]
+	}
+	const live = `{"user":{"name":"alice"}}`
+	here, moved, gone, malformed := entryOf(1, live), entryOf(2, live), entryOf(2, "null"), entryOf(1, "{")
+	for _, test := range []struct {
+		name string
+		acts func(page *pageAwareness, flush func())
+		sent []string
+	}{
+		{
+			name: "a page whose arrival was sent before it left",
+			acts: func(page *pageAwareness, flush func()) {
+				page.announce(here)
+				flush()
+				page.leave()
+			},
+			sent: []string{"came true, removed false", "came false, removed true"},
+		},
+		{
+			name: "a page that left before its arrival was sent",
+			acts: func(page *pageAwareness, _ func()) {
+				page.announce(here)
+				page.leave()
+			},
+			sent: []string{"came true, removed true"},
+		},
+		{
+			name: "a page that announces again after it left",
+			acts: func(page *pageAwareness, flush func()) {
+				page.announce(here)
+				flush()
+				page.leave()
+				page.announce(moved)
+			},
+			sent: []string{"came true, removed false", "came false, removed true"},
+		},
+		{
+			name: "a page that leaves before its first announcement",
+			acts: func(page *pageAwareness, _ func()) {
+				page.leave()
+				page.announce(here)
+			},
+		},
+		{
+			name: "a page that took its cursor away before its arrival was sent",
+			acts: func(page *pageAwareness, flush func()) {
+				page.announce(here)
+				page.announce(gone)
+				flush()
+				page.leave()
+			},
+			sent: []string{"came true, removed true"},
+		},
+		{
+			name: "a page whose only state the room refused",
+			acts: func(page *pageAwareness, _ func()) {
+				page.announce(malformed)
+				page.leave()
+			},
+		},
+		{
+			name: "a page whose first state the room refused",
+			acts: func(page *pageAwareness, flush func()) {
+				page.announce(malformed)
+				page.announce(moved)
+				flush()
+				page.leave()
+			},
+			sent: []string{"came true, removed false", "came false, removed true"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			sendOn := make(chan struct{})
+			close(sendOn)
+			host := &oneRoomRelayHost{
+				closingRelayHost: closingRelayHost{flushes: make(chan func(), 4), sent: make(chan string, 4), sendOn: sendOn},
+				aw:               awareness.New(0),
+			}
+			relay := newAwarenessRelay(host)
+			relay.watchRoomAwareness(limitRoom, host.aw)
+			flush := func() {
+				for len(host.flushes) > 0 {
+					(<-host.flushes)()
+				}
+			}
+			test.acts(&pageAwareness{relay: relay, room: limitRoom, shares: true, client: aliceClient, known: true}, flush)
+			flush()
+
+			var sent []string
+			for len(host.sent) > 0 {
+				var message awarenessMessage
+				if err := json.Unmarshal([]byte(<-host.sent), &message); err != nil {
+					t.Fatal(err)
+				}
+				entries, err := relayNotificationUpdate(message)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					sent = append(sent, fmt.Sprintf("came %t, removed %t", message.Came, entry.removed))
+				}
+			}
+			if !slices.Equal(sent, test.sent) {
+				t.Errorf("the other processes were sent %q, want %q", sent, test.sent)
+			}
+			relay.mu.Lock()
+			kept, turns := len(relay.heard), len(relay.turns)
+			relay.mu.Unlock()
+			if kept != 0 || turns != 0 {
+				t.Errorf("after the only page left the relay keeps what it heard of %d rooms and the turns of %d, want none", kept, turns)
+			}
+		})
+	}
+}
+
+type reloadedRoomHost struct {
+	oneRoomRelayHost
+	reloaded *awareness.Awareness
+}
+
+func (h *reloadedRoomHost) injectAwareness(ctx context.Context, room string, update []byte) error {
+	h.aw = h.reloaded
+	return h.oneRoomRelayHost.injectAwareness(ctx, room, update)
+}
+
+func TestAPageWhoseRoomReloadsAsItAnnouncesLeavesNoCursorInTheReloadedRoom(t *testing.T) {
+	t.Parallel()
+	host := &reloadedRoomHost{
+		oneRoomRelayHost: oneRoomRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 4)}, aw: awareness.New(0)},
+		reloaded:         awareness.New(0),
+	}
+	page := &pageAwareness{relay: newAwarenessRelay(host), room: limitRoom, shares: true, client: aliceClient, known: true}
+	page.announce(awarenessEntry{client: aliceClient, clock: 1, raw: relayStateEntry(aliceClient, 1, `{"user":{"name":"alice"}}`)})
+	if _, held := host.reloaded.GetStates()[aliceClient]; !held {
+		t.Fatal("the reloaded room did not take the page's cursor, so nothing here is tested")
+	}
+	page.leave()
+	if states := host.reloaded.GetStates(); len(states) != 0 {
+		t.Fatalf("after the page left the reloaded room still holds %v", states)
 	}
 }
 
@@ -503,19 +790,23 @@ func (h *closingRelayHost) roomAwareness(string) (*awareness.Awareness, bool) { 
 
 func (h *closingRelayHost) injectAwareness(context.Context, string, []byte) error { return nil }
 
-func (h *closingRelayHost) notifyAwareness(_ context.Context, payload string) error {
-	h.sent <- payload
-	<-h.sendOn
+func (h *closingRelayHost) notifyAwareness(_ context.Context, _ string, payloads ...string) error {
+	for _, payload := range payloads {
+		h.sent <- payload
+		<-h.sendOn
+	}
 	return nil
 }
+
+func (h *closingRelayHost) roomBusDown() bool { return false }
+
+func (h *closingRelayHost) roomsWithReaders() []string { return nil }
 
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 
 func (h *closingRelayHost) relaySender() string { return "closing-relay" }
 
 func (h *closingRelayHost) hasLocalConnection(string) bool { return false }
-
-func (h *closingRelayHost) holdsRoomForReaders(string) bool { return false }
 
 func (h *closingRelayHost) coalesceAwareness(flush func()) { h.flushes <- flush }
 

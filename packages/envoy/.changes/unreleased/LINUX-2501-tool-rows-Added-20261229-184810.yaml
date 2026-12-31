@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  In an agent's live view, every tool call draws as one row with its title, its state in words, an
+  icon for its kind and, when its plugin sends the times, how long it ran, counting while it runs. A
+  press opens the row, which also shows the pictures of the call's result; the call's raw arguments
+  show only behind its "raw" control. Once the session's plugin sends a call's kind, the row opens
+  to what that kind needs. A command's row also shows its exit code when it is not 0 and opens to
+  the command, its working directory and its output. An edit's row opens to each file's changed
+  lines with their line numbers, the lines around them colored for the file's language where the
+  view knows it, and the count of lines left out; an edit that did not complete, or whose diff shows
+  no added or removed line, also shows the tool's own words. A read's row opens to the file and the
+  lines it asked for, a search's row to what it looks for and where, and a fetch's row to its
+  address and its query, each above what the tool returned; a call of another kind opens to what the
+  tool returned. A question from the agent shows its words and its choices while it waits, with a
+  count of the choices and questions left out; once answered it folds, unless the person's last
+  press opened it. A call from a plugin that sends no kind draws in the same row; an older Oh My Pi
+  plugin's open question still shows its words and how to reply, or, on a subagent's page, that it
+  is answered only where the session runs.
+time: 2026-12-29T18:48:10Z
+custom:
+  Issue: LINUX-2501

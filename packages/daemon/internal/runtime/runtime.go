@@ -34,6 +34,11 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+type Freezer interface {
+	Freeze(ctx context.Context, loc Locator) error
+	Thaw(ctx context.Context, loc Locator) error
+}
+
 type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
@@ -303,6 +308,23 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
+// IssueSuspenderWithReceipt binds cleanup to the Sandbox the outbox row authorized.
+type IssueSuspenderWithReceipt interface {
+	IssueSuspender
+	SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) (resumed bool, err error)
+}
+
+type IssueSuspensionReceipt struct {
+	Key               string
+	SandboxUID        string
+	SandboxGeneration int64
+	BindSandbox       func(ctx context.Context, uid string, generation int64) error
+	Reauthorize       func(context.Context) (bool, error)
+}
+
+var ErrSandboxChanged = errors.New("the Sandbox changed before cleanup")
+
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -315,7 +337,7 @@ type IssueVolumeRecoveryReader interface {
 // IssueVolumeRecovery describes the volume that predates the update round.
 type IssueVolumeRecovery struct {
 	Kept      bool
-	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
+	BlockedBy string
 }
 
 type GatewayClassWriter interface {
@@ -444,15 +466,13 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
-	// SideHeadsRead is the answer's own word that it read the side heads or every head
-	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
+	Head          string
+	Changed       bool
+	Commits       []string
+	Count         int
+	PodUID        string
+	MergedHeads   []string
+	OriginHeld    []string
 	SideHeadsRead bool
 }
 
@@ -547,6 +567,11 @@ type TaskScopeEndReader interface {
 	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
 }
 
+type NativeTaskScopeEndReader interface {
+	NativeIssuePod(context.Context, string) (string, error)
+	NativeTaskScopeEnd(context.Context, Locator, uint64, *time.Time) (bool, error)
+}
+
 type TaskScopeStopper interface {
 	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
 	// Sending a stop signal or losing contact with the process is not proof.
@@ -576,8 +601,15 @@ type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
 
+// TaskWorktree names a local working copy and the revision from which to create it.
+type TaskWorktree struct {
+	Name     string
+	Revision string
+}
+
 type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
+	TaskWorktree             *TaskWorktree `json:",omitempty"`
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
@@ -619,6 +651,8 @@ type SpawnSpec struct {
 	MergedHeads  []string
 	PlanRole     bool
 	PhaseCommits PhaseCommits
+
+	AgentProgram string
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

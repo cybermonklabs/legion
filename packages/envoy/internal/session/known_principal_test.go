@@ -377,7 +377,7 @@ func (writesRefused) Update(string, []byte, uint64) (uint64, error) {
 func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []string, lastSeen int64, bucketPrincipal, copyPrincipal string) uint64 {
 	t.Helper()
 	value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: bucketPrincipal, PrincipalRecorded: true,
-		Scope: NewKnownScope(bucketPrincipal, nil)})
+		Scope: NewKnownScope(bucketPrincipal, TokenProjects{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []s
 	_, epoch := watcher.Handle()
 	known.mu.Lock()
 	known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: copyPrincipal, PrincipalRecorded: true,
-		Scope: NewKnownScope(copyPrincipal, nil)}, kvchunk.Layout{}), revision+1000)
+		Scope: NewKnownScope(copyPrincipal, TokenProjects{})}, kvchunk.Layout{}), revision+1000)
 	known.mu.Unlock()
 	if held, _ := known.Get(sessionID); held.Principal != copyPrincipal {
 		t.Fatalf("the copy holds %q; the test needs it at %q", held.Principal, copyPrincipal)

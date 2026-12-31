@@ -177,8 +177,8 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 }
 
 // TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact holds each filter list a session's
-// follows give: the reduction of the follows as they are, and beside it each own subject that no
-// follow contains.
+// follows give: the reduction of the follows as they are, the private form of each that reaches the
+// record family, and beside them each own subject that no follow contains.
 func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testing.T) {
 	t.Parallel()
 	const session = "ses_own_forms"
@@ -211,21 +211,21 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 		{
 			name:   "a follow of all of Dispatch's lane, which contains the own form",
 			topics: []string{"notifications.dispatch.>"},
-			want:   slices.DeleteFunc(ownWith("notifications.dispatch.>"), func(subject string) bool { return subject == dispatchOwn }),
+			want:   slices.DeleteFunc(ownWith("notifications.dispatch.>", "private.*.notifications.dispatch.record.>"), func(subject string) bool { return subject == dispatchOwn }),
 		},
 		{name: "a follow of all of GitHub's lane", topics: []string{everyRepository}, want: ownWith(contracts.GithubSessionTopics(everyRepository)...)},
 		{name: "a repository's follow", topics: []string{repository}, want: ownWith(contracts.GithubSessionTopics(repository)...)},
 		{name: "a pull request's follow", topics: []string{pullRequest}, want: ownWith(pullRequest)},
 		{name: "a follow of every kind of every repository under the session's id", topics: []string{sessionKinds}, want: ownWith(contracts.GithubSessionTopics(sessionKinds)...)},
-		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily)},
+		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily, "private.INFRA.notifications.dispatch.record.INFRA.>")},
 		{name: "another session's literal form and Dispatch's form lane of one project", topics: []string{otherLiteral, formLane}, want: ownWith(formLane)},
-		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject)},
+		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject, "private.OTHER.notifications.dispatch.record.OTHER.*.>")},
 		{name: "one issue's every family beside its project's issue comments", topics: []string{oneIssue, issueComments}, want: ownWith(oneIssue, issueComments)},
 		{name: "one issue's every family alone", topics: []string{oneIssue}, want: ownWith(oneIssue)},
 		{
 			name:   "every family's comments of a project beside two narrower issue comment follows",
 			topics: []string{everyComment, "notifications.dispatch.issue.INFRA.!.comment.>", "notifications.dispatch.issue.INFRA.*.comment.*"},
-			want:   ownWith(everyComment),
+			want:   ownWith(everyComment, "private.INFRA.notifications.dispatch.record.INFRA.*.comment.>"),
 		},
 		{name: "two merge-state follows beside the session's own form", topics: []string{mergeOfEveryOwner, mergeOfOneOwner}, want: ownWith(mergeOfEveryOwner, mergeOfOneOwner)},
 		{name: "another session's form under every project", topics: []string{otherWildcard}, want: ownWith(otherWildcard)},

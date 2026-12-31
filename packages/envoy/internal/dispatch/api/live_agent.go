@@ -2,17 +2,20 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"log/slog"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,14 +25,14 @@ const (
 	agentEventFrame     = "frame"
 )
 
-func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
 	if !stream.Holds(model.ScopePerson) {
-		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
+		refusal := core.LiveRefusal(sub, apicode.OAuthScopeRequired, "this socket's credential does not hold the "+
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an agent view names its kind and its session_id and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -38,29 +41,107 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 	}
 	sessionID, problem := agentStreamSessionID(raw)
 	if problem != "" {
-		refusal := liveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
+		refusal := core.LiveRefusal(sub, apicode.SessionIDInput, problem)
 		return nil, &refusal
 	}
-	if s.deps.AgentStream == nil {
-		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
-		return nil, &refusal
-	}
-	ctx, _, err := s.socketViewContext(ctx, stream)
-	if err != nil {
-		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
+	if s.Deps.AgentStream == nil {
+		refusal := core.LiveRefusal(sub, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 
-func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
-	running.agentExit = &s.natsExit
+func (s *server) startAgentSubscription(ctx context.Context, stream core.LiveStreamer, sub string, sessionID string) core.LiveSubscription {
+	running := runSubscription(ctx, func(ctx context.Context) { s.serveAgentView(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.NatsExit
 	return running
 }
 
-func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
-	source := s.deps.AgentStream
+func (s *server) serveAgentView(ctx context.Context, stream core.LiveStreamer, sub, sessionID string) {
+	const question = "read whether its reader may see the session"
+	withdraw := func() {
+		if live, ok := stream.(*core.LiveSubscriptionStream); ok {
+			live.Withdrawn.Store(true)
+		}
+	}
+	end := func(reason string) {
+		if reason != "" {
+			_ = stream.SendWait(ctx, liveEnded(sub, reason))
+		}
+	}
+	seen, epoch, err := s.streamReadsSession(ctx, stream, sessionID)
+	if err != nil {
+		end(s.agentViewFailed(ctx, question, err))
+		return
+	}
+	viewCtx, stop := context.WithCancel(ctx)
+	ended := make(chan string, 1)
+	go func() {
+		defer close(ended)
+		if seen {
+			ended <- s.relayAgentConversation(viewCtx, stream, sub, sessionID)
+		} else {
+			holdUnseenAgentView(viewCtx, stream, sub)
+		}
+	}()
+	defer func() {
+		stop()
+		for range ended {
+		}
+	}()
+	for {
+		var reason string
+		select {
+		case reason = <-ended:
+			withdraw()
+		case <-epoch:
+			again, next, err := s.streamReadsSession(ctx, stream, sessionID)
+			if err == nil && again == seen {
+				epoch = next
+				continue
+			}
+			withdraw()
+			stop()
+			reason = liveEndedBehind
+			if err != nil {
+				reason = s.agentViewFailed(ctx, question, err)
+			}
+		}
+		end(reason)
+		return
+	}
+}
+
+func holdUnseenAgentView(ctx context.Context, stream core.LiveStreamer, sub string) {
+	if stream.SendWait(ctx, liveAgentFrame(sub, agentEventResponder, responderEvent(false))) == nil {
+		<-ctx.Done()
+	}
+}
+
+func (s *server) streamReadsSession(ctx context.Context, stream core.LiveStreamer, sessionID string) (bool, <-chan struct{}, error) {
+	ctx, cancel := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real()).WithTimeout(ctx, agentStreamSightTimeout)
+	defer cancel()
+	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		return false, nil, err
+	}
+	viewer := socketViewer(readerCtx)
+	seen, err := s.readsSessionContent(readerCtx, viewer, sessionID)
+	return seen, epoch, err
+}
+
+func (s *server) readsSessionContent(ctx context.Context, viewer model.Viewer, sessionID string) (seen bool, err error) {
+	if access.SeesEveryRow(viewer) {
+		return true, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
+		sessionID, access.VisibilityArgument(viewer)).Scan(&seen)
+	return seen, err
+}
+
+func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStreamer, sub, sessionID string) string {
+	source := s.Deps.AgentStream
 	queue := newAgentStreamQueue()
 	lost := source.Disconnected()
 	dropped := make(chan struct{})
@@ -73,16 +154,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		queue.push(frame)
 	})
 	if err != nil {
-		s.endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
-		return
+		return s.agentViewFailed(ctx, "subscribe to the session's frames", err)
 	}
 	var stopRelayOnce sync.Once
 	stopRelay := func() { stopRelayOnce.Do(unsubscribe) }
 	defer stopRelay()
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
-		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
-		return
+		return s.agentViewFailed(ctx, "tell the session a viewer is attached", err)
 	}
 
 	skipped := 0
@@ -91,12 +170,12 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			slog.Warn("dispatch: skipped agent frames that are not JSON", "skipped", skipped)
 		}
 	}()
-	clk := s.clock()
+	clk := s.Clock()
 	var wire agentFrameWire
 	send := func(event string, data []byte) bool {
 		frame := liveAgentFrame(sub, event, data)
 		if event == agentEventFrame {
-			frame.Data, frame.timing = wire.prepare(data)
+			frame.Data, frame.Timing = wire.prepare(data)
 		} else if !json.Valid(data) {
 			frame.Data = nil
 		}
@@ -106,13 +185,30 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		return stream.SendWait(ctx, frame) == nil
 	}
-	replay := s.replayAgentStream(ctx, source, sessionID)
+	type replayReply struct {
+		replay agentStreamReplay
+		err    error
+	}
+	askReplay := func(ctx context.Context) replayReply {
+		readerCtx, _, err := s.socketViewContext(ctx, stream)
+		if err != nil {
+			return replayReply{err: err}
+		}
+		return replayReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
+	}
+	const readReader = "read the socket's reader before a replay"
+	first := askReplay(ctx)
+	if first.err != nil {
+		stopRelay()
+		return s.agentViewFailed(ctx, readReader, first.err)
+	}
+	replay := first.replay
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
-		return
+		return ""
 	}
 	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
-		return
+		return ""
 	}
 
 	endedBy := func() string {
@@ -130,38 +226,33 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	answer := func(reply agentStreamReplay) bool {
+	answer := func(reply agentStreamReplay) (reason string, goesOn bool) {
 		switch {
 		case state == replayUnanswered && reply.state == replayNoResponder:
-			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
-			return false
+			return liveEndedBehind, false
 		case reply.state <= state:
-			return true
+			return "", true
 		}
 		if state == replayNoResponder && !send(agentEventResponder, responderEvent(true)) {
-			return false
+			return "", false
 		}
 		state = reply.state
-		return len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
-	}
-	type retryReply struct {
-		replay agentStreamReplay
-		err    error
+		return "", len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
 	}
 	var retryCtx context.Context
-	var replies chan retryReply
+	var replies chan replayReply
 	if state != replayAnswered {
 		var cancelRetry context.CancelFunc
 		retryCtx, cancelRetry = context.WithCancel(ctx)
 		defer cancelRetry()
-		replies = make(chan retryReply, 1)
+		replies = make(chan replayReply, 1)
 	}
 	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
 		var size int
-		var reply retryReply
+		var reply replayReply
 		var gotReply bool
 		wake := queue.wake
 		if state == replayUnanswered {
@@ -169,7 +260,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ""
 		case <-queue.overflow:
 		case <-lost:
 		case <-dropped:
@@ -184,61 +275,51 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			}
 			if err := source.Watch(sessionID); err != nil {
 				stopRelay()
-				s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
-				return
+				return s.agentViewFailed(ctx, "re-arm the session", err)
 			}
 			if state == replayAnswered {
 				rearm.Next()
 			} else {
-				go func(out chan<- retryReply) {
-					readerCtx, _, err := s.socketViewContext(retryCtx, stream)
-					if err != nil {
-						out <- retryReply{err: err}
-						return
-					}
-					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
-				}(replies)
+				go func(out chan<- replayReply) { out <- askReplay(retryCtx) }(replies)
 			}
 			continue
 		}
 		if reason := endedBy(); reason != "" {
-			_ = stream.SendWait(ctx, liveEnded(sub, reason))
-			return
+			return reason
 		}
 		if gotReply {
 			if reply.err != nil {
 				stopRelay()
-				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's reader before replay", reply.err)
-				return
+				return s.agentViewFailed(ctx, readReader, reply.err)
 			}
-			if !answer(reply.replay) {
-				return
+			if reason, goesOn := answer(reply.replay); !goesOn {
+				return reason
 			}
 			rearm.Next()
 			continue
 		}
 		for _, frame := range frames {
 			if !send(agentEventFrame, frame) {
-				return
+				return ""
 			}
 		}
 		queue.release(size)
 	}
 }
 
-func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+func (s *server) agentViewFailed(ctx context.Context, what string, err error) (reason string) {
 	if ctx.Err() != nil {
-		return
+		return ""
 	}
-	s.log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
-		return
+	s.Log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
+	if s.Clock().Sleep(ctx, agentStreamRetry) != nil {
+		return ""
 	}
-	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))
+	return liveEndedDropped
 }
 
-func liveAgentFrame(sub, event string, data []byte) LiveAgentFrame {
-	return LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
+func liveAgentFrame(sub, event string, data []byte) core.LiveAgentFrame {
+	return core.LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
 }
 
 type agentFrameWire struct {
@@ -246,14 +327,7 @@ type agentFrameWire struct {
 	decoder jsontext.Decoder
 }
 
-type agentFrameTiming struct {
-	publishedAt int64
-	closing     int
-}
-
-const maxEpochMillis = 1<<53 - 1
-
-func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
+func (w *agentFrameWire) prepare(data []byte) ([]byte, core.AgentFrameTiming) {
 	w.reader = *bytes.NewBuffer(data)
 	d := &w.decoder
 	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
@@ -263,12 +337,12 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 	}()
 	if d.PeekKind() != '{' {
 		if json.Valid(data) {
-			return data, agentFrameTiming{}
+			return data, core.AgentFrameTiming{}
 		}
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	if _, err := d.ReadToken(); err != nil {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	opening := int(d.InputOffset())
 	var output, hasPublishedAt bool
@@ -279,13 +353,13 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		start := int(d.InputOffset())
 		key, err := d.ReadToken()
 		if err != nil {
-			return nil, agentFrameTiming{}
+			return nil, core.AgentFrameTiming{}
 		}
 		name := key.String()
 		if name == "kind" && d.PeekKind() == '"' {
 			kind, err := d.ReadToken()
 			if err != nil {
-				return nil, agentFrameTiming{}
+				return nil, core.AgentFrameTiming{}
 			}
 			switch kind.String() {
 			case "message", "tool-result":
@@ -297,14 +371,14 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 		value, err := d.ReadValue()
 		if err != nil {
-			return nil, agentFrameTiming{}
+			return nil, core.AgentFrameTiming{}
 		}
 		switch name {
 		case "kind":
 			output = false
 		case "publishedAt":
 			if !hasPublishedAt && len(value) <= 16 {
-				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= maxEpochMillis {
+				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= core.MaxEpochMillis {
 					publishedAt = at
 				}
 			} else {
@@ -321,20 +395,20 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 	}
 	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	closing := int(d.InputOffset()) - 1
 	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	if !output {
 		publishedAt = -1
 	}
 	if len(relayFields) == 0 {
 		if publishedAt < 0 {
-			return data, agentFrameTiming{}
+			return data, core.AgentFrameTiming{}
 		}
-		return data, agentFrameTiming{publishedAt: publishedAt, closing: closing}
+		return data, core.AgentFrameTiming{PublishedAt: publishedAt, Closing: closing}
 	}
 	clean := make([]byte, 0, len(data))
 	copied := 0
@@ -346,22 +420,9 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 	}
 	clean = append(clean, data[copied:closing]...)
-	timing := agentFrameTiming{}
+	timing := core.AgentFrameTiming{}
 	if publishedAt >= 0 {
-		timing = agentFrameTiming{publishedAt: publishedAt, closing: len(clean)}
+		timing = core.AgentFrameTiming{PublishedAt: publishedAt, Closing: len(clean)}
 	}
 	return append(clean, data[closing:]...), timing
-}
-
-func (t agentFrameTiming) relay(data []byte, at time.Time) ([]byte, int64, bool) {
-	relayedAt := at.UnixMilli()
-	if relayedAt < 0 || relayedAt > maxEpochMillis {
-		return data, 0, false
-	}
-	const member = `,"relayedAt":`
-	stamped := make([]byte, 0, len(data)+len(member)+16)
-	stamped = append(stamped, data[:t.closing]...)
-	stamped = append(stamped, member...)
-	stamped = strconv.AppendInt(stamped, relayedAt, 10)
-	return append(stamped, data[t.closing:]...), relayedAt - t.publishedAt, relayedAt >= t.publishedAt
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -72,7 +75,7 @@ func TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned(t *te
 				replacement = testwait.Receive(t, "the replacement to bind after the stop", after)
 			}
 			if replacement != nil {
-				rig.requireRefused(t, "a valid hand-over before the shutdown wait")
+				rig.requireRefused(t, "a valid hand-over before the shutdown wait", listenerwire.CodeListenerStopping)
 			}
 			release()
 			receivePassed(t, "the hand-over admitted before the reconnect", answered).
@@ -92,7 +95,7 @@ func TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned(t *te
 				resumeBefore()
 				replacement = testwait.Receive(t, "the replacement to bind after its predecessor drained", after)
 			}
-			rig.requireRefused(t, "a valid hand-over after the installation wait expired")
+			rig.requireRefused(t, "a valid hand-over after the installation wait expired", listenerwire.CodeListenerStopping)
 			conn := rig.deps.client.Connection()
 			if err := conn.PublishRequest(native.RolePassSubject, passLatchReply, []byte(`{}`)); err != nil {
 				t.Fatalf("hold the replacement subscription's callback: %v", err)

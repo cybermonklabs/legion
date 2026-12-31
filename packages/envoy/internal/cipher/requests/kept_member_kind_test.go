@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // keptProcess is one broker process's Dispatch client, keeping in a store: the lines it logs and
@@ -39,6 +40,13 @@ func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptPro
 	p.client.UseClock(func() time.Time { return now })
 	p.client.Keep(st, slog.New(p.logs), p.registry)
 	return p
+}
+
+func awaitKept(t *testing.T, m *Machine) {
+	t.Helper()
+	if err := m.Projects.(*projectaccess.Client).AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // unchecked is the broker_member_kind_unchecked_total sample labelled kept, 0 when there is none.
@@ -156,6 +164,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		t.Fatalf("Create(SHARED_FRESH) under %s while Dispatch answers = %+v, %v; want it denied, a restricted member's", outsider, req, err)
 	}
 
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
@@ -206,6 +215,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		if conn, err := airlocked.AirlockConnection(ctx, placeholder); err != nil || conn.GrantID != grantID {
 			t.Fatalf("AirlockConnection while Dispatch answers = %+v, %v; want grant %s", conn, err, grantID)
 		}
+		awaitKept(t, airlocked)
 		stand.SetDown(true)
 		airlocked.Projects = newKeptProcess(stand, airlocked.Store).client
 		if conn, err := airlocked.AirlockConnection(ctx, placeholder); err != nil || conn.GrantID != grantID {
@@ -237,6 +247,7 @@ func TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked(t *testing.T) {
 	for _, person := range []string{secondMember, guestMember} {
 		listedStates(t, m, person, bothStates)
 	}
+	awaitKept(t, m)
 	rows.dispatch.SetDown(true)
 	t.Cleanup(func() { rows.dispatch.SetDown(false) })
 	groupRows := []string{listing(rows.pending, "pending"), listing(rows.expired, "expired")}

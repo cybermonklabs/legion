@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/credential-requests", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightOpenOnly,
-		Read:  s.declaredRead("GET /api/v1/credential-requests"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/credential-requests", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +
 			"first, then the expired ones nobody has dismissed, newest first. They are those naming the caller or a " +
 			"group whose last good read lists the caller and is at most two hours old, a shared secret's request that " +
@@ -27,12 +28,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
 			"full member within the hour. Needs the person scope. " +
-			brokerPageText + ". " + brokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
+			core.BrokerPageText + ". " + core.BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
-		Handler:  s.listCredentialRequestsV2,
-		Resource: "credential-requests", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerPendingCall)...),
+		Handler:  (&server{Server: s}).listCredentialRequestsV2,
+		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query:       core.BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
+		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerPendingCall)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -75,7 +75,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
+	if err := bus.CheckListenerMachineID(machine); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
 	raw := strings.TrimSpace(getenv("NATS_URLS"))

@@ -1,7 +1,6 @@
+import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
-import { activeTabIndicatorBorder, activeTabIndicatorText } from "../theme/classes";
-import { borderDefault, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
@@ -33,7 +32,6 @@ export function Tabs<Id extends string>({
   trailing?: ReactNode;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
-  const tabRefs = useRef<Partial<Record<Id, HTMLButtonElement | null>>>({});
   const pointerCapturedScroll = useRef(false);
 
   const selectTab = (tab: Id) => {
@@ -44,6 +42,9 @@ export function Tabs<Id extends string>({
     onSelect(tab);
   };
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
     const index = tabs.findIndex((tab) => tab.id === current);
     let nextIndex: number | undefined;
     if (event.key === "ArrowRight") {
@@ -64,28 +65,19 @@ export function Tabs<Id extends string>({
       return;
     }
     selectTab(next.id);
-    tabRefs.current[next.id]?.focus();
+    document.getElementById(tabButtonId(idPrefix, next.id))?.focus();
   };
 
-  const tabMinHeight = compact ? "min-h-11 md:min-h-9" : "min-h-11";
-  const tabPadding = compact ? "px-1.5 md:px-2" : "px-3";
-  const tabGap = compact ? "gap-0 md:gap-1" : "gap-1";
-
   return (
-    <div
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1 border-b ${borderDefault}`}
+    <TabRoot
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
+      value={activeTab}
     >
-      <div aria-label={ariaLabel} className={`flex min-w-0 flex-wrap ${tabGap}`} role="tablist">
+      <TabList aria-label={ariaLabel} lineBelow={false}>
         {tabs.map((tab) => (
-          <button
+          <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}
             aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
-            aria-selected={activeTab === tab.id}
-            className={
-              activeTab === tab.id
-                ? `${tabMinHeight} ${tabPadding} inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2 text-sm font-semibold whitespace-nowrap ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                : `${tabMinHeight} ${tabPadding} inline-flex shrink-0 items-center gap-1.5 py-2 text-sm whitespace-nowrap ${textSecondaryOnCanvas}`
-            }
             id={tabButtonId(idPrefix, tab.id)}
             key={tab.id}
             onClick={() => selectTab(tab.id)}
@@ -94,25 +86,20 @@ export function Tabs<Id extends string>({
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
-            ref={(node) => {
-              tabRefs.current[tab.id] = node;
-            }}
-            role="tab"
             tabIndex={activeTab === tab.id ? 0 : -1}
-            type="button"
+            value={tab.id}
           >
             {tab.label}
-            {}
             {tab.count === undefined ? null : (
               <>
                 {" "}
                 <Pill>{tab.count}</Pill>
               </>
             )}
-          </button>
+          </Tab>
         ))}
-      </div>
+      </TabList>
       {trailing}
-    </div>
+    </TabRoot>
   );
 }

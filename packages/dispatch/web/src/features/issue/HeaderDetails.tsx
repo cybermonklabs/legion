@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   createContext,
   type ReactNode,
@@ -8,14 +9,7 @@ import {
   useState,
 } from "react";
 
-import {
-  borderDefault,
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { useUserPreference } from "../shell/userPreference";
 
 export interface HeaderDetailsRow {
@@ -75,19 +69,18 @@ export function HeaderDetails({
         {leading}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {trailing}
-          <button
+          <Button
             aria-controls={panelId}
             aria-expanded={open}
-            className={`min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
             data-dd-action-name="Issue details"
             onClick={() => {
               if (open) onClose?.();
               setOpen(!open);
             }}
-            type="button"
+            variant="ghost"
           >
             Details
-          </button>
+          </Button>
         </div>
       </div>
       {refused.length === 0 ? null : (
@@ -109,7 +102,7 @@ export function HeaderDetails({
         hidden={!open}
         id={panelId}
       >
-        <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 @min-[56rem]:grid-cols-2">
+        <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 xl:any-pointer-coarse:gap-y-4 @min-[56rem]:grid-cols-2">
           {rows.map((row) => (
             <div
               className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1"

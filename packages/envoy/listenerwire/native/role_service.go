@@ -418,6 +418,22 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 	return verified, nil
 }
 
+// StatedEnvelope is envelope with an envelope's own members alone, each under its exact name, those of
+// its sender among them, as a TypeScript reader takes them. A decoder of encoding/json also takes a
+// member for a field whose name differs in case, so a program that decodes an envelope into a struct
+// decodes this text. It is nil for a body that is no supported envelope.
+func StatedEnvelope(envelope []byte) []byte {
+	fields, err := ReadEnvelope(envelope)
+	if err != nil {
+		return nil
+	}
+	text, err := json.Marshal(fields)
+	if err != nil {
+		return nil
+	}
+	return text
+}
+
 func readRoleEnvelope(r *recordReader) []byte {
 	var envelope string
 	if r.decode("envelope", &envelope, "a string") {

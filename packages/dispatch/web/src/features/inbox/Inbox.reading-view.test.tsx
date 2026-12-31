@@ -56,6 +56,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   inPhoneLayoutByDefault,
+  markOf,
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
@@ -145,9 +146,7 @@ test("a short Inbox row shares one plain projection between its control and prev
     const preview = await waitFor(() => {
       const value = shortRow(ask.id).querySelector("[data-markdown-preview]");
       expect(value).toHaveAttribute("title", "Compare with CORE-2");
-      expect(shortRow(ask.id).querySelector("input")?.getAttribute("aria-label")).toContain(
-        "Compare with CORE-2"
-      );
+      expect(markOf(ask.id).getAttribute("aria-label")).toContain("Compare with CORE-2");
       return value;
     });
     await waitFor(() =>
@@ -557,98 +556,109 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
   }
 });
 
-test("below the split width Request changes on the last approval leaves focus on the Inbox", async () => {
-  const user = userEvent.setup();
-  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
-    approval: {
-      artifact_id: "artifact-1",
-      documents: null,
+test.each([PHONE_LAYOUT_WIDTH, 1280])(
+  "at %i px Request changes on the last approval keeps focus through the empty reread",
+  async (width) => {
+    const user = userEvent.setup();
+    const viewport = movableReadingPaneWidth(width);
+    const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+      approval: {
+        artifact_id: "artifact-1",
+        documents: null,
+        name: "spec.md",
+        requested_version: 4,
+        version: 4,
+      },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+      kind: "approval",
+    });
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+    const getAsk = mockAskReads([only]);
+    const getIssue = mockIssueReads();
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+      created_at: only.created_at,
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-1",
+      issue_key: "CORE-1",
+      kind: "doc",
       name: "spec.md",
-      requested_version: 4,
+      primary: true,
+      project: "CORE",
+      ref_key: "CORE-1/spec",
+      session_id: null,
+      slug: "spec",
+      versions: [],
+    });
+    const written = Promise.withResolvers<ArtifactReview>();
+    const createReview = answerArtifactReviews().mockReturnValue(written.promise);
+    const review: ArtifactReview = {
+      actor: { id: "alice", kind: "user" },
+      artifact_id: "artifact-1",
+      ask_id: only.id,
+      carries_version: null,
+      content_sha256: null,
+      content_sha256_source: null,
+      created_at: only.created_at,
+      id: "review-1",
+      kind: "person",
+      reason: "Name the rollback step.",
+      state: "changes_requested",
       version: 4,
-    },
-    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
-    kind: "approval",
-  });
-  const reread = Promise.withResolvers<InboxRow[]>();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
-  const getAsk = mockAskReads([only]);
-  const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
-    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-    created_at: only.created_at,
-    created_by: { id: "alice", kind: "user" },
-    id: "artifact-1",
-    issue_key: "CORE-1",
-    kind: "doc",
-    name: "spec.md",
-    primary: true,
-    project: "CORE",
-    ref_key: "CORE-1/spec",
-    session_id: null,
-    slug: "spec",
-    versions: [],
-  });
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createReview = answerArtifactReviews().mockReturnValue(written.promise);
-  const review: ArtifactReview = {
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "artifact-1",
-    ask_id: only.id,
-    carries_version: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: only.created_at,
-    id: "review-1",
-    kind: "person",
-    reason: "Name the rollback step.",
-    state: "changes_requested",
-    version: 4,
-  };
-  const { unmount } = renderInbox();
-  try {
-    const inbox = await screen.findByRole("region", { name: "Inbox" });
-    await waitFor(() => expect(rowIds()).toEqual([only.id]));
-    await user.click(shortRow(only.id));
-    const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await (await viewMore(user, view)).findByRole("button", {
-      name: "Request changes",
-    });
-    act(() => opener.focus());
-    await user.keyboard("{Enter}");
-    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
-    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
-    const submit = dialog.getByRole("button", { name: "Request changes" });
-    act(() => submit.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
-    await afterFrameAndTasks();
-    expect(submit).toHaveFocus();
+    };
+    const { unmount } = renderInbox();
+    try {
+      const split = width === 1280;
+      const landingName = split ? "Inbox list" : "Inbox";
+      await waitFor(() => expect(rowIds()).toEqual([only.id]));
+      const inbox = screen.getByRole("region", { name: landingName });
+      await user.click(shortRow(only.id));
+      const view = await screen.findByTestId(split ? "inbox-pane" : "inbox-reading-view");
+      const opener = await (split ? within(view) : await viewMore(user, view)).findByRole(
+        "button",
+        {
+          name: "Request changes",
+        }
+      );
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+      await user.type(dialog.getByRole("textbox"), review.reason ?? "");
+      const submit = dialog.getByRole("button", { name: "Request changes" });
+      act(() => submit.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      expect(submit).toHaveFocus();
 
-    getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(review));
-    await waitFor(() => expect(view).not.toBeInTheDocument());
-    expect(rowIds()).toEqual([only.id]);
-    expect(inbox).toHaveFocus();
+      getInbox.mockReturnValue(reread.promise);
+      await act(async () => written.resolve(review));
+      await waitFor(() => expect(view).not.toBeInTheDocument());
+      expect(rowIds()).toEqual([only.id]);
+      expect(inbox).toHaveFocus();
 
-    await act(async () => reread.resolve([]));
-    await waitFor(() => expect(rowIds()).toEqual([]));
-    await afterFrameAndTasks();
-    expect(submit).not.toBeInTheDocument();
-    expect(inbox).toHaveFocus();
-  } finally {
-    await act(async () => {
-      written.resolve(review);
-      reread.resolve([]);
-    });
-    unmount();
-    createReview.mockRestore();
-    getArtifact.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+      await act(async () => reread.resolve([]));
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await afterFrameAndTasks();
+      expect(submit).not.toBeInTheDocument();
+      expect(screen.getByRole("region", { name: landingName })).toBe(inbox);
+      expect(inbox).toHaveFocus();
+    } finally {
+      await act(async () => {
+        written.resolve(review);
+        reread.resolve([]);
+      });
+      unmount();
+      viewport.restore();
+      createReview.mockRestore();
+      getArtifact.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 test("below the split width a snooze from the reading view's head reads the next row, and the last one goes back to the list", async () => {
   const user = userEvent.setup();
@@ -723,7 +733,7 @@ test("below the split width a short row's checkbox marks the row without opening
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
     }
   } finally {
     unmount();
@@ -753,17 +763,14 @@ test("below the split width with a row open and a row marked, Clear selection on
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      expect(
-        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
-          .checked
-      ).toBe(marked === "ask-b");
+      expect(markOf("ask-b").getAttribute("aria-checked")).toBe(String(marked === "ask-b"));
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
       );
       await waitFor(() => expect(mark).toHaveFocus());
-      expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+      expect(markOf("ask-b")).not.toBeChecked();
       expect(view.isConnected).toBe(true);
 
       await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
@@ -1188,7 +1195,7 @@ test("at 390 px, with the bar's Snooze of the open row out, an x on the view's s
     const mark = await snoozeOpenRow(user);
     await user.click(mark);
     await user.keyboard("x");
-    expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+    expect(markOf("ask-b")).not.toBeChecked();
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
@@ -1727,7 +1734,6 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
     act(() => scroller.focus());
     return scroller;
   };
-  const rowMark = (id: string) => within(shortRow(id)).getByRole("checkbox", { hidden: true });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1744,13 +1750,13 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
     fromScroller();
     await user.keyboard("x");
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
-    expect(rowMark("ask-b")).toBeChecked();
+    expect(markOf("ask-b")).toBeChecked();
     fromScroller();
     await user.keyboard("x");
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
     );
-    expect(rowMark("ask-b")).not.toBeChecked();
+    expect(markOf("ask-b")).not.toBeChecked();
 
     fromScroller();
     await user.keyboard("j");
@@ -1886,7 +1892,17 @@ test("below the split width the list drawn again while the first thread read is 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
+  const readAsksAgain = async () => {
+    const read = threads.nextRead();
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await read.requested;
+    });
+    await read.land([]);
+    await act(() => refetched);
+  };
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1895,9 +1911,7 @@ test("below the split width the list drawn again while the first thread read is 
     await user.unhover(shortRow("ask-a"));
 
     served = rows.slice(1);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?item=ask-a");
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1905,9 +1919,7 @@ test("below the split width the list drawn again while the first thread read is 
 
     act(() => shortRow("ask-b").focus());
     served = [];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(shortRow("ask-b")).toHaveFocus();
 
@@ -2696,7 +2708,7 @@ test("beside the column, Back over a row opened below the split width goes back 
   }
 });
 
-test("below the split width a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below the split width a return onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2704,11 +2716,10 @@ test("below the split width a reload onto a thread row whose read lands after th
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox([
-    "/agents",
-    "/",
-    { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } },
-  ]);
+  const { unmount } = renderInbox(
+    ["/agents", "/", { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } }],
+    { asksReadBefore: rows }
+  );
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -2974,7 +2985,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       async (user, held) => {
         act(() => held.mark.focus());
         await user.keyboard("x");
-        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+        expect(markOf("ask-b")).not.toBeChecked();
       },
     ],
     [
@@ -3161,7 +3172,8 @@ async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
-  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
+  { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
   const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
@@ -3170,7 +3182,7 @@ async function onFirstScreenOfLoad<T>(
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const { queryClient, unmount } = renderInbox(route, { main: true });
+  const { queryClient, unmount } = renderInbox(route, { asksReadBefore, main: true });
   try {
     const loaded = await ready(queryClient);
     await onFakeClock(async () => {
@@ -3201,18 +3213,25 @@ async function onFirstScreenOfLoad<T>(
 async function timesFirstScreenOfLoad(
   key: string,
   route: string,
-  drawn: () => Promise<{ painted: Element; target: Element }>
+  drawn: () => Promise<{ painted: Element; target: Element }>,
+  options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
-  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
-    expect(watchedTarget()).toBe(target);
-    await jump(310);
-    paint(painted, 300);
-    expect(mark.mock.calls).toEqual([
-      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-    ]);
-    await jump(PRESS_LIMIT_MS);
-    expect(mark).toHaveBeenCalledTimes(1);
-  });
+  await onFirstScreenOfLoad(
+    key,
+    route,
+    drawn,
+    async ({ painted, target }, { mark, paint }) => {
+      expect(watchedTarget()).toBe(target);
+      await jump(310);
+      paint(painted, 300);
+      expect(mark.mock.calls).toEqual([
+        [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+      ]);
+      await jump(PRESS_LIMIT_MS);
+      expect(mark).toHaveBeenCalledTimes(1);
+    },
+    options
+  );
 }
 
 test.each([
@@ -3282,15 +3301,20 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
-        if (threads === "refused") await screen.findByText("Could not load your replies.");
-        await screen.findByRole("heading", { name: "Credential requests" });
-        await waitFor(() =>
-          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
-        );
-        const heading = screen.getByRole("heading", { name: "Credential requests" });
-        return { painted: heading, target: heading };
-      });
+      await timesFirstScreenOfLoad(
+        `credential-requests-${width}-${threads}`,
+        "/",
+        async () => {
+          if (threads === "refused") await screen.findByText("Could not load your replies.");
+          await screen.findByRole("heading", { name: "Credential requests" });
+          await waitFor(() =>
+            expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+          );
+          const heading = screen.getByRole("heading", { name: "Credential requests" });
+          return { painted: heading, target: heading };
+        },
+        threads === "refused" ? { asksReadBefore: [] } : {}
+      );
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
@@ -3354,7 +3378,8 @@ test.each([
           expect(watchedTarget()).toBe(target);
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
-        }
+        },
+        failure === "asks" ? {} : { asksReadBefore: [] }
       );
     } finally {
       heldThreads?.restore();

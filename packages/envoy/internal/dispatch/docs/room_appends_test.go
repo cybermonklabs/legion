@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -400,8 +400,7 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			rebuildAsTheBuildBefore(t, database, artifactID, "Rebuilt.\n")
 		}},
 		{name: "the batch's commit fails", refusal: func(err error) bool {
-			var raised *pgconn.PgError
-			return errors.As(err, &raised) && raised.Code == "P0001"
+			return store.ReadSQLState(err).Is(pgerrcode.RaiseException)
 		}, fail: failDocumentCommits},
 	}
 	for _, test := range cases {

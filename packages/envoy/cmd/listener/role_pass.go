@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,9 +19,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -372,7 +375,7 @@ func (p *rolePass) await(ctx context.Context) bool {
 func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") && !lifetime.current(p.deps.client) {
-			p.refuse(msg, "the NATS connection that this listener took role sends on has ended; try again in a moment")
+			p.refuse(msg, listenerwire.CodeRolePassUnavailable, "the NATS connection that this listener took role sends on has ended; try again in a moment")
 			return
 		}
 		p.take(msg)
@@ -385,14 +388,14 @@ func (p *rolePass) take(msg *nats.Msg) {
 		return
 	}
 	if !p.deps.client.Connection().AuthRequired() {
-		p.refuse(msg, "this listener takes no role send now: "+errRolePassUnguarded.Error())
+		p.refuse(msg, listenerwire.CodeRolePassUnavailable, "this listener takes no role send now: "+errRolePassUnguarded.Error())
 		return
 	}
 	arrived := p.deps.clk().Now()
 	select {
 	case p.slots <- struct{}{}:
 	default:
-		p.refuse(msg, "this listener serves as many role sends as it takes at once; try again in a moment")
+		p.refuse(msg, listenerwire.CodeRolePassBusy, "this listener serves as many role sends as it takes at once; try again in a moment")
 		return
 	}
 	admitted := p.running.TryGo(func() {
@@ -403,7 +406,7 @@ func (p *rolePass) take(msg *nats.Msg) {
 	})
 	if !admitted {
 		<-p.slots
-		p.refuse(msg, "this listener is stopping; try again in a moment")
+		p.refuse(msg, listenerwire.CodeListenerStopping, "this listener is stopping; try again in a moment")
 	}
 }
 
@@ -414,7 +417,7 @@ func (p *rolePass) request() (*http.Request, *requestRecord) {
 		Header:     http.Header{listenerwire.ReadsHeader: {listenerwire.ReadsKeyTaken}},
 		RemoteAddr: native.RolePassSubject,
 	}
-	record := &requestRecord{credential: credentialRolePass}
+	record := &requestRecord{credential: credentialRolePass, finishedBodyRefused: p.deps.finishedBodyRefused}
 	record.start(r, p.logger, native.RolePassSubject)
 	return r, record
 }
@@ -423,13 +426,13 @@ func (rec *requestRecord) passed(pass native.RolePassRequest) {
 	rec.publicationID, rec.principal = pass.PublicationID, pass.Caller.Kind+"/"+pass.Caller.Identity
 }
 
-func (p *rolePass) refuse(msg *nats.Msg, message string) {
+func (p *rolePass) refuse(msg *nats.Msg, code, message string) {
 	answer := &passedAnswer{header: http.Header{"Retry-After": {"1"}}}
 	_, record := p.request()
 	if pass, err := native.DecodeRolePassRequest(msg.Data); err == nil {
 		record.passed(pass)
 	}
-	record.refuse(answer, http.StatusServiceUnavailable, outcomeRolePassBusy, message)
+	record.refuseWith(answer, http.StatusServiceUnavailable, outcomeRolePassBusy, listenerwire.APIError{Code: code, Error: message})
 	p.reply(msg, answer)
 }
 
@@ -446,13 +449,22 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 		record.refuse(answer, http.StatusForbidden, outcomeAuthRefused, err.Error())
 		return
 	}
-	request, vouched, err := readPassedSend(pass)
+	envelope, lane, err := readPassedEnvelope(pass)
+	if err != nil {
+		record.refuse(answer, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
+		return
+	}
+	r = authorizeMailRequest(r.WithContext(ctx), p.deps)
+	if !countedElsewhere(pass, envelope, lane) {
+		record.enterRoleSend(r, p.deps.dispatchPrincipal, eventline.ViaRoleService, cmp.Or(store.RoleClaimKeyOf(lane), lane), envelope.SourceSession)
+	}
+	request, vouched, err := readPassedSend(pass, envelope, lane)
 	if err != nil {
 		record.refuse(answer, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
 	p.requests.Inc([2]string{"credential", credentialRolePass}, [2]string{"path", native.RolePassSubject})
-	publishMessage(answer, r.WithContext(ctx), p.deps, p.logger, record, request, arrived, vouched)
+	publishMessage(answer, r, p.deps, p.logger, record, request, arrived, vouched)
 }
 
 func (p *rolePass) reply(msg *nats.Msg, answer *passedAnswer) {

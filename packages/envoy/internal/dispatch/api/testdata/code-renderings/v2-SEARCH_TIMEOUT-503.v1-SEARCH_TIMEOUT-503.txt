@@ -1,0 +1,3 @@
+v1 v2 SEARCH_TIMEOUT 503, v1 SEARCH_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_TIMEOUT","error":"m"}
+v2 problem v2 SEARCH_TIMEOUT 503, v1 SEARCH_TIMEOUT 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#search_timeout","title":"Service Unavailable","status":503,"detail":"m","code":"SEARCH_TIMEOUT","error":"m"}
+v2 v2 SEARCH_TIMEOUT 503, v1 SEARCH_TIMEOUT 503	503	application/json	{}	{"code":"SEARCH_TIMEOUT","error":"m"}

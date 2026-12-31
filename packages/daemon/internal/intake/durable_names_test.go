@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		spec := freshSpec(t, &lockedBuffer{}, js)
 		want := func() []string {
 			var names []string
-			for _, logical := range fixedNames(spec.Project) {
+			for _, logical := range changingNames(spec.Project) {
 				names = append(names, GenerationConnection(currentName(t, pool, logical)))
 			}
 			slices.Sort(names)
@@ -107,7 +108,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		}
 		first := openIntake(t, js, pool, spec)
 		awaitConnections("one connection for each current, named for its generation", want())
-		wake := WakeConsumerName(spec.Project)
+		wake := wakeConsumerName(spec.Project)
 		gone := currentName(t, pool, wake)
 		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
 			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
@@ -452,12 +453,13 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			}
 		}
 		var currents []string
-		for _, logical := range fixedNames(spec.Project) {
+		for _, logical := range changingNames(spec.Project) {
 			currents = append(currents, currentName(t, pool, logical))
 		}
+		currents = append(currents, ownWakeNames(spec.Project)...)
 		slices.Sort(currents)
 		if names := consumerNames(t, stream); !slices.Equal(names, currents) {
-			t.Fatalf("the stream holds %v, want the currents %v and nothing else", names, currents)
+			t.Fatalf("the stream holds %v, want the currents and the readers of the project's own wakes, %v, and nothing else", names, currents)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
 		if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {
@@ -500,7 +502,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	js, stream, _ := freshJetStream(t)
 	fixedSpec := consumerSpec(&lockedBuffer{})
 	openIntake(t, js, pool, fixedSpec)
-	for _, name := range fixedNames(fixedSpec.Project) {
+	for _, name := range changingNames(fixedSpec.Project) {
 		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
 			t.Fatalf("delete the fixed name %s, as the cutover's convert does: %v", name, err)
 		}
@@ -513,12 +515,13 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 
 	notice := expiredKeptNotice()
 	waiting := publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
-	position, err := consumers.DispatchPosition(ctx)
+	barrier := barrierNow(t, consumers, waiting.Sequence)
+	position, err := consumers.DispatchPosition(ctx, barrier)
 	if err != nil {
 		t.Fatalf("DispatchPosition: %v", err)
 	}
-	if !position.Idle {
-		t.Fatalf("DispatchPosition = %+v, want the Dispatch consumer idle: nothing was published on its filter", position)
+	if !position.Reached(barrier) {
+		t.Fatalf("DispatchPosition = %+v, want coverage through the retained notice at %d", position, waiting.Sequence)
 	}
 	current := currentName(t, pool, kept)
 	awaitWaiting(t, stream, current, 1)
@@ -551,7 +554,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.id {
 		t.Fatalf("notices applied through the current = %+v, want only %s", got, notice.id)
 	}
-	for _, name := range fixedNames(spec.Project) {
+	for _, name := range changingNames(spec.Project) {
 		if heldInfo(t, stream, name) != nil {
 			t.Fatalf("the fixed name %s exists again: a reader made it", name)
 		}
@@ -581,7 +584,7 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 			js, stream, _ := freshJetStream(t)
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 5)
 			gone := consumernames.FreshName(wake)
 			putRecord(t, pool, wake, tc.record(gone, sentinelStreamID))
@@ -621,7 +624,7 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 			cutover(t, pool, consumernames.CutoverDone)
 			js, stream, _ := freshJetStream(t)
 			spec := freshSpec(t, &lockedBuffer{}, js)
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 3)
 			candidate := consumernames.FreshName(wake)
 			reserved := time.Now()
@@ -683,7 +686,7 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	unanswered := consumernames.FreshName(wake)
 	putRecord(t, pool, wake, consumernames.Record{Start: 1, Op: &consumernames.Op{
 		Kind: consumernames.OpCreate, Owner: "a daemon whose create went unanswered", Candidate: unanswered, ReservedAt: time.Now().Add(-time.Minute),
@@ -786,4 +789,42 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 			t.Fatalf("the refused boot created the fixed name %s", logical)
 		}
 	})
+}
+
+func TestAFreshDaemonStillWatchesItsDispatchGenerationsConnection(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, _, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	var dispatch atomic.Pointer[nats.Conn]
+	connect := spec.Connect
+	spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
+		conn, err := connect(ctx, name)
+		if err == nil && strings.HasPrefix(name, dispatchConsumerName(spec.Project)+"/") {
+			dispatch.Store(conn)
+		}
+		return conn, err
+	}
+	var gaps atomic.Int64
+	spec.DispatchGap = func() { gaps.Add(1) }
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	opened := gaps.Load()
+	watching, stop := context.WithCancel(testwait.Context(t))
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		consumers.WatchTaskDispatchConnection(watching)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the end of the watch", ended)
+	})
+	testwait.Eventually(t, "the watch begun", func() bool { return gaps.Load() > opened })
+	begun := gaps.Load()
+	if err := dispatch.Load().ForceReconnect(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the roster asked for after the Dispatch generation's connection came back", func() bool { return gaps.Load() > begun })
 }

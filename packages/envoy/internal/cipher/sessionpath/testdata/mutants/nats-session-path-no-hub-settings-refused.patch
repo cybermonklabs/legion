@@ -1,0 +1,16 @@
+# nats-session-path-no-hub-settings-refused: a copy without a hub refuses to start with the settings of the paths.
+# package: ./internal/cipher/config/
+# must fail: TestTheSettingsOfTheSessionPaths/offered
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -85,7 +85,7 @@
+ 		return NATSCallout{}, err
+ 	}
+ 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
+-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
++		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && getenv(NATSSessionProfilesVariable) != "legacy,native" {
+ 		for _, entry := range services {
+ 			if entry.Kind != NATSEdgeListener {
+ 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)

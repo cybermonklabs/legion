@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
@@ -104,12 +106,12 @@ type Progress struct {
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
-	state, err := w.KV().ReadStreamState(ctx)
+	state, err := w.KV().ReadLeadersState(ctx)
+	if errors.Is(err, bus.ErrNotFromLeader) {
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
+	}
 	if err != nil {
 		return Progress{}, err
-	}
-	if !state.FromLeader {
-		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}

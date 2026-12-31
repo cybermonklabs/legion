@@ -5,18 +5,21 @@ package rolesend
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
+// and nothing but ctx can end it.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -41,11 +44,25 @@ type Request struct {
 	Deadline func() time.Time
 }
 
-// Projects lists the project of an item and the project of the child issue that it is about, for
+// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
+// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
+// plan names its owner there.
+func SecondIssue(payload any) (key string, told bool) {
+	fields := model.StoredPayloadMembers(payload)
+	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
+		if value, has := fields[field]; has {
+			_ = json.Unmarshal(value, &key)
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// Projects lists the project of an item and the project of the second issue that it tells of, for
 // Request. Each may be empty.
-func Projects(own, childKey string) []string {
-	child, _ := contracts.IssueProject(childKey)
-	named := slices.DeleteFunc([]string{own, child}, func(project string) bool { return project == "" })
+func Projects(own, secondKey string) []string {
+	second, _ := contracts.IssueProject(secondKey)
+	named := slices.DeleteFunc([]string{own, second}, func(project string) bool { return project == "" })
 	slices.Sort(named)
 	return slices.Compact(named)
 }

@@ -32,11 +32,20 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 			"artifact", artifactID, "error", err)
 		return RenderStamp{}
 	}
+	stamp := stampWithoutToken()
+	stamp.Token = &token
+	return stamp
+}
+
+func stampWithoutToken() RenderStamp {
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return RenderStamp{Renderer: &renderer}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
+	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
+		return written.stamp
+	}
 	rendered := l.writtenRendering(artifactID)
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
@@ -82,12 +91,11 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
 		return versions.Stored{}, "", false, nil
 	}
-	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
+	rendering := s.renderingOf(live)
+	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != pmdoc.ServedSchema() {
 		return versions.Stored{}, "", false, nil
 	}
-	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
-		(*hook)(artifactID)
-	}
+	s.commitHooks.storedTextCounts(artifactID)
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
 		return versions.Stored{}, "", false, nil
 	}
