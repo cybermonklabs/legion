@@ -322,6 +322,7 @@ go_test(
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "job_consumer_gone_test.go",
+        "key_cases_test.go",
         "keyed_test.go",
         "linear_history_test.go",
         "lock_waits_test.go",
@@ -455,6 +456,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
@@ -470,6 +472,7 @@ go_test(
     tools = ["git"],  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",  # keep
@@ -634,6 +637,24 @@ go_test_part(
         "cpu:2",
         "resources:memory:384",
     ],
+)
+
+# keep
+go_test_part(
+    name = "delivery_postgres17_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARecordedTipMovesOnlyWhenItsCommitChanges",
+            "TestASweepWaitsForTheSweepThatReadTheTipBeforeIt",
+        ]),
+    ],
+    deadline = 60,
+    services = ["postgres17"],
+    shared = True,
 )
 
 # keep

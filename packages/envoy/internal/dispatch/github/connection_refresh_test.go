@@ -84,7 +84,12 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
 	results := make(chan Connection, 2)
 	failures := make(chan error, 2)
-	for _, process := range []*Connections{first, second} {
+	statements := &storetest.StatementArgsRecorder{}
+	traced := storetest.Traced(t, database.Pool, statements, nil)
+	watched := func(process *Connections) *Connections {
+		return &Connections{seal: process.seal, pool: traced}
+	}
+	for _, process := range []*Connections{watched(first), watched(second)} {
 		go func() {
 			next, err := process.Refresh(t.Context(), c, provider)
 			failures <- err
@@ -92,10 +97,13 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 		}()
 	}
 	<-provider.arrived
-	time.Sleep(10 * refreshPoll)
-	if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
-		t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
-	}
+	testwait.Until(t, "ten reads of the held claim by the process that waits for the refresh", func() (int, bool) {
+		if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
+			t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
+		}
+		reads := len(statements.Matching("refresh_claim_until > clock_timestamp()"))
+		return reads, reads >= 10
+	})
 	close(provider.release)
 	for range 2 {
 		if err := <-failures; err != nil {

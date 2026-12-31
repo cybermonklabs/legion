@@ -13,7 +13,8 @@ import (
 
 const sealedTokenPrefix = "gh1:"
 
-const tokenKeyInfo = "dispatch github account tokens v1"
+// TokenKeyInfo derives, from a signing key, the key that seals a person's GitHub tokens.
+const TokenKeyInfo = "dispatch github account tokens v1"
 
 type tokenKind int
 
@@ -41,7 +42,7 @@ func newTokenSeal(keys auth.SigningKeys) tokenSeal {
 		panic("dispatch: the GitHub token seal needs a signing key")
 	}
 	var seal tokenSeal
-	for _, key := range keys.Derive(tokenKeyInfo) {
+	for _, key := range keys.Derive(TokenKeyInfo) {
 		block, err := aes.NewCipher(key)
 		if err != nil {
 			panic(fmt.Sprintf("dispatch: GitHub token cipher: %v", err))
