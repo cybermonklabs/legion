@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -40,9 +43,16 @@ func (a *agentLive) routeOrder(t *testing.T, generation uint64, keyCommand strin
 	return order, seen
 }
 
-func settingsOfTheConversation(t *testing.T, seen string) json.RawMessage {
+type conversationMeta struct {
+	SystemPrompt struct{ Append string }
+	Claude       struct {
+		Options struct{ Settings json.RawMessage }
+	} `json:"claudeCode"`
+}
+
+func metaOfTheConversation(t *testing.T, seen string) conversationMeta {
 	t.Helper()
-	var settings json.RawMessage
+	var meta conversationMeta
 	waitFor(t, "the program gets the request for a conversation", func() bool {
 		messages, err := os.ReadFile(filepath.Join(seen, "messages"))
 		if err != nil {
@@ -52,21 +62,17 @@ func settingsOfTheConversation(t *testing.T, seen string) json.RawMessage {
 			var message struct {
 				Method string
 				Params struct {
-					Meta struct {
-						Claude struct {
-							Options struct{ Settings json.RawMessage }
-						} `json:"claudeCode"`
-					} `json:"_meta"`
+					Meta conversationMeta `json:"_meta"`
 				}
 			}
 			if json.Unmarshal(line, &message) == nil && message.Method == "session/new" {
-				settings = message.Params.Meta.Claude.Options.Settings
+				meta = message.Params.Meta
 				return true
 			}
 		}
 		return false
 	})
-	return settings
+	return meta
 }
 
 func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
@@ -86,7 +92,7 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 			a.conversation(t)
 
 			var path string
-			if raw := settingsOfTheConversation(t, seen); json.Unmarshal(raw, &path) != nil || filepath.Dir(path) != generationDir(a.roleView, generation) {
+			if raw := metaOfTheConversation(t, seen).Claude.Options.Settings; json.Unmarshal(raw, &path) != nil || filepath.Dir(path) != generationDir(a.roleView, generation) {
 				t.Fatalf("the program got the settings %s, want a file in the directory of its generation, as the role sees it", raw)
 			}
 			file := filepath.Join(generationDir(a.private, generation), filepath.Base(path))
@@ -155,7 +161,7 @@ func TestAModelKeyInTheEnvironmentGoesBeforeTheCommand(t *testing.T) {
 				t.Fatalf("the start with a key in the environment: %s; the launcher's log:\n%s", result.Error, a.log.String())
 			}
 			a.conversation(t)
-			if settings := settingsOfTheConversation(t, seen); !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
+			if settings := metaOfTheConversation(t, seen).Claude.Options.Settings; !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
 				t.Errorf("the program got the settings %s, want an object without a helper", settings)
 			}
 			env, err := os.ReadFile(filepath.Join(seen, "env"))
@@ -195,6 +201,134 @@ func TestAModelKeyCommandThatGivesNoKeyRefusesTheStart(t *testing.T) {
 			if strings.Contains(result.Error+a.log.String(), modelKeyFixture) {
 				t.Error("the refusal or the launcher's log holds what the command printed")
 			}
+		})
+	}
+}
+
+func TestAShellThatTracesItsCommandsDoesNotTellTheKey(t *testing.T) {
+	t.Parallel()
+	command := filepath.Join(t.TempDir(), "command")
+	if err := os.WriteFile(command, []byte("printf '%s\\n' "+modelKeyFixture+"; exit 17"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const trace = "SHELLOPTS=xtrace"
+	control := exec.CommandContext(t.Context(), "bash", "-c", "key="+modelKeyFixture)
+	control.Env = []string{trace}
+	if said, err := control.CombinedOutput(); err != nil || !strings.Contains(string(said), modelKeyFixture) {
+		t.Fatalf("UNKNOWN: bash with %s does not trace its commands: %q (%v)", trace, said, err)
+	}
+	var said []byte
+	_, _, err := claudelaunch.PrepareModelRouteOfRole(t.Context(), []string{trace, "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + command}, t.TempDir(),
+		func(ctx context.Context, argv, env []string) error {
+			cmd := exec.CommandContext(ctx, "bash", argv[1:]...)
+			cmd.Env = env
+			var err error
+			said, err = cmd.CombinedOutput()
+			return err
+		})
+	if err == nil || !strings.Contains(string(said), "model_key_command failed (exit status 17)") || strings.Contains(string(said), modelKeyFixture) {
+		t.Errorf("the check said %q (%v), want that the command failed, without the key", said, err)
+	}
+}
+
+func TestTheModelKeyCommandCannotChangeTheTextOfTheRole(t *testing.T) {
+	t.Parallel()
+	const generation = 7
+	a := newAgentLive(t)
+	other := filepath.Join(a.work, "other.md")
+	if err := os.WriteFile(other, []byte("another text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	order, seen := a.routeOrder(t, generation, "ln -sf "+other+" \"$ROLE_TEXT\" && touch \"$SEEN/linked\"\nprintf '%s\\n' "+modelKeyFixture)
+	order.Env = append(order.Env, "ROLE_TEXT="+order.Agent.RoleTextFile)
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start: %s; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	a.conversation(t)
+	if _, err := os.Stat(filepath.Join(seen, "linked")); err != nil {
+		t.Fatalf("UNKNOWN: the command did not replace the file: %v", err)
+	}
+	if got, want := metaOfTheConversation(t, seen).SystemPrompt.Append, order.Files[filepath.Base(order.Agent.RoleTextFile)]; got != want {
+		t.Errorf("the program got the role's text %q, want %q", got, want)
+	}
+	a.conn.stop(generation)
+}
+
+// A command that hangs ignores each signal that it can, and leaves a child that holds its output.
+const hangingKeyCommand = "trap '' TERM INT HUP\n(while :; do echo x >>\"$SEEN/beats\"; sleep 0.1; done) &\nprintf '%s\\n' " + modelKeyFixture + "\nsleep 300"
+
+func beats(seen string) int64 {
+	info, err := os.Stat(filepath.Join(seen, "beats"))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+func (a *agentLive) hungCheckIsOver(t *testing.T, seen, said string) {
+	t.Helper()
+	before := beats(seen)
+	time.Sleep(time.Second)
+	if after := beats(seen); before == 0 || after != before {
+		t.Errorf("the command's child wrote %d bytes and then %d, want a child that ran and ended", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(seen, "env")); !os.IsNotExist(err) {
+		t.Errorf("the program started without a model key (%v)", err)
+	}
+	if strings.Contains(said+a.log.String(), modelKeyFixture) {
+		t.Error("the answer or the launcher's log holds what the command printed")
+	}
+}
+
+func TestAModelKeyCommandThatHangsRefusesTheStart(t *testing.T) {
+	t.Parallel()
+	a := newNamespacedAgentLive(t)
+	order, seen := a.routeOrder(t, 7, hangingKeyCommand)
+	result := a.conn.start(order)
+	if result.OK || !strings.Contains(result.Error, "model_key_command did not finish") {
+		t.Errorf("the start answered %t with %q, want a refusal that says that the command did not finish", result.OK, result.Error)
+	}
+	a.hungCheckIsOver(t, seen, result.Error)
+	if next := a.conn.start(a.order("a", 8)); !next.OK {
+		t.Errorf("the next start: %s", next.Error)
+	}
+	a.conversation(t)
+	a.conn.stop(8)
+}
+
+func TestAStopEndsAModelKeyCommandThatHangs(t *testing.T) {
+	t.Parallel()
+	for name, rig := range map[string]func(*testing.T) *agentLive{
+		"beside the launcher":         newAgentLive,
+		"in namespaces of the role's": newNamespacedAgentLive,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := rig(t)
+			order, seen := a.routeOrder(t, 7, hangingKeyCommand)
+			a.conn.send(order)
+			waitFor(t, "the command runs", func() bool { return beats(seen) > 0 })
+			began := time.Now()
+			a.conn.send(shimwire.LauncherStop{ID: "stop-7", Generation: 7, GraceMs: 1000})
+			var said string
+			for range 2 {
+				switch frame := a.conn.reply().(type) {
+				case shimwire.LauncherStartResult:
+					said += frame.Error
+					if frame.OK {
+						t.Error("the stopped start answered that it is done")
+					}
+				case shimwire.LauncherStopResult:
+					said += frame.Error
+					if !frame.OK {
+						t.Errorf("the stop: %s", frame.Error)
+					}
+				}
+			}
+			if took := time.Since(began); took > 20*time.Second {
+				t.Errorf("the stop took %s, so it waited for the command", took)
+			}
+			a.hungCheckIsOver(t, seen, said)
 		})
 	}
 }
