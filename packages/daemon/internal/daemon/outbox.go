@@ -3769,8 +3769,8 @@ func (r *outbox) failedChildArchitectStart(ctx context.Context, held supervise.C
 	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
 		return false, nil
 	}
-	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
-		return false, wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
+	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits && r.now().Before(until.Add(-2*time.Minute)) {
+		return false, wait.Routine(wait.Until(until.Add(-2*time.Minute), "the child architect's launch failures still fill its retry window"))
 	}
 	earlier, err := store.ChildArchitectFailuresBefore(ctx, r.pool, held.Token, launch, held.FailedAt, supervise.ChildArchitectRetryWindow)
 	if err != nil {
