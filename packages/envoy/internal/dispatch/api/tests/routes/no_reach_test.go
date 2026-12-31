@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -154,6 +155,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	}
 
 	previousAsker, previousFollower := "019a1c0c-2222-7000-8000-000000000001", "019a1c0c-2222-7000-8000-000000000002"
+	facts.LetRowsDiffer(t, database.Pool)
 	var previous string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question) values ($1, $2, 'Who followed before?') returning id::text
@@ -203,6 +205,9 @@ func followersAcrossTheBackfill(t *testing.T) {
 	apiBefore, previousBefore := read(opened.ID), read(previous)
 	if got, want := followedBy(opened.ID), []string{"session:" + asker["id"].(string), "session:" + follower}; !slices.Equal(got, want) {
 		t.Fatalf("the ask opened and followed through the API answers followed_by %v before the backfill, want %v", got, want)
+	}
+	if got := followedBy(previous); len(got) != 0 {
+		t.Fatalf("the previous release's ask answers followed_by %v before the backfill, want none", got)
 	}
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
