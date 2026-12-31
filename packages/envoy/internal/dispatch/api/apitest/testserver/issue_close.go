@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,13 +31,15 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, nil, nil)
+	return newCloseRig(t, project, closeRigOptions(t, nil))
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, []string{project}, nil)
+	options := closeRigOptions(t, nil)
+	options.ParentStatusRuleProjects = []string{project}
+	return newCloseRig(t, project, options)
 }
 
 // NewCloseRigServing is NewCloseRig whose GitHub also serves each repository that branches names,
@@ -44,12 +47,11 @@ func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 // apitest.CloseRepo's default branch is main unless branches names another.
 func NewCloseRigServing(t *testing.T, project string, branches map[string]string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, nil, branches)
+	return newCloseRig(t, project, closeRigOptions(t, branches))
 }
 
-func newCloseRig(t *testing.T, project string, ruled []string, branches map[string]string) CloseRig {
+func closeRigOptions(t *testing.T, branches map[string]string) TestServerOptions {
 	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
 	defaults := map[string]string{apitest.CloseRepo: "main"}
 	for repo, branch := range branches {
 		defaults[repo] = branch
@@ -60,8 +62,20 @@ func newCloseRig(t *testing.T, project string, ruled []string, branches map[stri
 		}
 		return http.StatusOK, "diverged"
 	})
+	return options
+}
+
+// NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
+// App key nor a broker-backed repository reader.
+func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, TestServerOptions{})
+}
+
+func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
-	options.ParentStatusRuleProjects = ruled
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
 	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")
@@ -149,7 +163,7 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issues.IssueCloseRefusalBodyForTest {
 	t.Helper()
 	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
-	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
+	if response.Code != code.Status() || body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -163,7 +177,7 @@ func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code ap
 
 func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
-	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	body := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 	if response.Code != code.Status() || body.Code != code.Name() {
 		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
 	}

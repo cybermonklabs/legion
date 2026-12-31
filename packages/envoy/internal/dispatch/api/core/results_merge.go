@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -169,11 +171,11 @@ func (c *ComparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 // renamed is the name the read asks GitHub about the issue's own repository under where it is not
 // the issue's name (mergeRepository.renamed).
 type afterMergeSelection struct {
-	renamed     string
-	branch      string
-	merge       mergeAnswer
-	unread      string
-	storeFailed bool
+	renamed string
+	branch  string
+	merge   mergeAnswer
+	unread  string
+	failed  bool
 }
 
 func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
@@ -189,12 +191,12 @@ func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
 	if !set.read {
-		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, failed: true}
 	}
 	if len(set.pulls) == 0 && !linked {
-		pulls, read := c.childContainingPulls(ctx, issueKey, repo)
-		if !read {
-			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		pulls, unread := c.childContainingPulls(ctx, issueKey, repo)
+		if unread != "" {
+			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: unread, failed: true}
 		}
 		set.pulls = pulls
 	}
@@ -204,7 +206,7 @@ func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	}
 	target, idRead := c.mergeTargetOf(ctx, issueKey, repo, linked, set.pulls)
 	if !idRead {
-		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, failed: true}
 	}
 	if target.branch == noDefaultBranchNamed {
 		return afterMergeSelection{renamed: target.at.renamed(), merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(target.read)}
@@ -356,18 +358,18 @@ func childContainingMerges(ctx context.Context, q Queryer, issue, repository str
 	if err != nil {
 		return nil, err
 	}
-	return workflowstore.ChildContainingMerges(TaskDependencyContext(ctx, project), q, issue, repository, id)
+	return workflowstore.ChildContainingMerges(TaskDependencyContext(ctx, TiedTo(project)), q, issue, repository, id)
 }
 
-func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
+func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, string) {
 	q := c.server.Deps.Store.Pool
 	candidates, err := childContainingMerges(ctx, q, issue, repo)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: read protected containing merges", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
-		return nil, false
+		return nil, model.ReasonReadFailed
 	}
 	if len(candidates) == 0 {
-		return nil, true
+		return nil, ""
 	}
 	var pulls []delivery.MergedPullRequest
 	for _, candidate := range candidates {
@@ -375,13 +377,16 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		// a renamed repository.
 		pull, held, err := delivery.MergedPullRequestOf(ctx, q, cmp.Or(candidate.Finalized.Repository, repo), candidate.Pull, c.answers)
 		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
-			return nil, false
+			return nil, model.ReasonReadFailed
 		}
 		carries := true
 		for _, input := range candidate.Inputs {
-			switch c.holds(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision) {
+			switch read := c.holdOf(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision); read.answer {
 			case delivery.HoldUnknown:
-				return nil, false
+				if read.noReader {
+					return nil, model.ReasonNoGitHubReader
+				}
+				return nil, model.ReasonReadFailed
 			case delivery.DoesNotHold:
 				carries = false
 			}
@@ -396,7 +401,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 		c.containingMerges[[2]string{issue, repo}] = candidates
 	}
-	return pulls, true
+	return pulls, ""
 }
 
 type afterMergeStep struct {
@@ -647,15 +652,25 @@ func (c *ComparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 	return pull.LandedMerge()
 }
 
+type holdRead struct {
+	answer   delivery.HoldAnswer
+	noReader bool
+}
+
 func (c *ComparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
+	return c.holdOf(ctx, repo, commit, merge).answer
+}
+
+func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge string) holdRead {
 	if commit == merge {
-		return delivery.Holds
+		return holdRead{answer: delivery.Holds}
 	}
 	key := [3]string{strings.ToLower(repo), commit, merge}
-	if answer, memoized := c.holdAnswers[key]; memoized {
-		return answer
+	if read, memoized := c.holdAnswers[key]; memoized {
+		return read
 	}
-	answer := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), repo, commit, merge, c.server.ResultsNow(), c.readOnly)
-	c.holdAnswers[key] = answer
-	return answer
+	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), repo, commit, merge, c.server.ResultsNow(), c.readOnly)
+	read := holdRead{answer: answer, noReader: errors.Is(err, githubapp.ErrNoAppKey)}
+	c.holdAnswers[key] = read
+	return read
 }
