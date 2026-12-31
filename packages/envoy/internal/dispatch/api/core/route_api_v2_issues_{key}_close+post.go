@@ -56,9 +56,6 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			return nil
 		}
 	}
-	// A person may close with or without a reason. Any other caller's reason, and any close by a
-	// caller that is neither a person nor the issue's proven project daemon, takes the current
-	// managing parent's proven architect.
 	request.parentOnly = !writer.Credential.IsPerson() && (request.reason != "" || !writer.ProvesProjectDaemon(project))
 	held, found, err := request.readHeld(ctx, pool, key)
 	if err != nil {

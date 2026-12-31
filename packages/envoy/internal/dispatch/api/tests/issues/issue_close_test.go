@@ -231,9 +231,6 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	}
 }
 
-// closeCheckResultRows is every check result recorded on the issue or against one of its checks,
-// with every retraction and supersession that names one of them, as one text the test compares
-// before and after a close, and the number of those results that failed.
 func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) (string, int) {
 	t.Helper()
 	var rows string
@@ -251,11 +248,12 @@ func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) (string, int) {
 	return rows, failed
 }
 
-// A person can close an issue whose check never passed: with a reason the close is a cancellation.
-// An issue with no parent has no managing parent to send that reason, so before a person could, a
-// root whose work ended stayed open: the ordinary done is refused for its checks and the verified
-// close for its failed check. The cancellation keeps every check result, and a session that is not
-// the parent's architect and the project daemon still may not send the reason.
+// A person can close an issue whose check never passed: with a reason the close is a cancellation,
+// also for an issue with no parent, whose ordinary done is refused for its checks and whose
+// verified close is refused for its failed check. The cancellation keeps every check result, and a
+// repeat of its request returns the first close record. A session that is not the parent's
+// architect, the project daemon, a person's pod token and a personal token without the person
+// scope may not send the reason.
 func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) {
 	t.Parallel()
 	const reason = "The work ended; its failed check will not pass."
@@ -292,6 +290,9 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 			answer := apitest.LiveNamedToken(agent.Jkt)
 			answer.Projects, answer.Session = []string{rig.Project}, "session-not-the-parents-architect"
 			rig.BrokerSays("a-reasoned-close-agent-token", answer)
+			pod := apitest.PersonScopedTokenAnswer(agent.Jkt)
+			pod.PersonPod = true
+			rig.BrokerSays("a-reasoned-close-pod-token", pod)
 			records := rig.CloseRecords(t)
 			for _, refused := range []struct {
 				name   string
@@ -299,6 +300,8 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 			}{
 				{name: "a session that is not the parent's architect", caller: testserver.TourCaller{Token: "a-reasoned-close-agent-token", Broker: agent}},
 				{name: "the project daemon", caller: rig.Daemon},
+				{name: "a person's pod token", caller: testserver.TourCaller{Token: "a-reasoned-close-pod-token", Broker: agent}},
+				{name: "a personal token without the person scope", caller: testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database))},
 			} {
 				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": reason}
 				response := rig.CloseWith(t, refused.caller, body)
@@ -336,6 +339,16 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 			}
 			if after, _ := closeCheckResultRows(t, rig); after != results {
 				t.Fatalf("the reasoned close changed the check results of %s:\nbefore %s\nafter  %s", rig.Issue, results, after)
+			}
+			again := testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": reason}),
+				core.CloseOutcomeClosedForTest)
+			if again.RequestID != request || again.Reason != reason || !again.AnsweredAt.Equal(record.AnsweredAt) {
+				t.Fatalf("the repeated reasoned close answered %+v, want the first close record %+v", again, record)
+			}
+			testserver.WantCloseError(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": "A different reason."}),
+				apicode.CloseRequestReused)
+			if closed, stored := rig.Events(t, "issue.closed"), rig.CloseRecords(t); closed != 1 || stored != records+1 {
+				t.Fatalf("after the repeats %s has %d issue.closed events and %d close records, want 1 and %d", rig.Issue, closed, stored, records+1)
 			}
 		})
 	}
