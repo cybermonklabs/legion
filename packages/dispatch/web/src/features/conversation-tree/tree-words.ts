@@ -27,8 +27,12 @@ export const TREE_WORDS = {
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",
+    savedElsewhere:
+      "Your first words are saved as another row; what stands here and under it is not.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
+    textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
+    noAnswer: "Dispatch did not answer",
     unknown: "Dispatch did not answer; the tree is read again.",
     keptDeleted: "This row cannot be written again as it was, so it stays deleted.",
     unsaved: "Not saved yet; trying again.",

@@ -138,7 +138,6 @@ class ContainerLogs:
                     ("issuer_url", r"issuer listening url=(http://\S+)"),
                     ("nats_address", r"Listening for client connections on (\S+:\d+)"),
                     ("monitor_address", r"Starting http monitor on (\S+:\d+)"),
-                    ("dispatch_address", r'msg="dispatch: listening" addr=(\S+)'),
                 ):
                     match = re.search(pattern, line)
                     if match:
@@ -158,6 +157,8 @@ class ContainerLogs:
                 message = record.get("message")
                 if message == "broker listening":
                     self.events.setdefault("broker_address", record.get("addr"))
+                elif message == "dispatch: listening":
+                    self.events.setdefault("dispatch_address", record.get("addr"))
                 elif message == "broker: the NATS auth service is answering":
                     self.events["callout_ready"] = True
                 elif isinstance(message, str) and message.startswith("natscallout: refused NATS connections"):

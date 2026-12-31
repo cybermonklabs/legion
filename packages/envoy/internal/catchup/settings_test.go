@@ -27,6 +27,11 @@ func TestReadSettings(t *testing.T) {
 	values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_HEALTH_PORT=9090"))
 	require.NoError(t, err)
 	require.EqualValues(t, 9090, values.HealthPort)
+	for value, want := range map[string]bool{"on": true, "off": false} {
+		values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS="+value))
+		require.NoError(t, err, value)
+		require.Equal(t, want, values.RecordNeedsHeartbeats, value)
+	}
 
 	const secret = "a-secret"
 	for name, row := range map[string]struct {
@@ -42,6 +47,8 @@ func TestReadSettings(t *testing.T) {
 		"a missing token file":  {append(own[:1:1], "ENVOY_CATCHUP_NATS_TOKEN_FILE="+token+".missing"), "ENVOY_CATCHUP_NATS_TOKEN_FILE"},
 		"a blank token file":    {append(own[:1:1], "ENVOY_CATCHUP_NATS_TOKEN_FILE="+tokenFile(t, " \n")), "ENVOY_CATCHUP_NATS_TOKEN_FILE"},
 		"a port that is none":   {append(own[:2:2], "ENVOY_CATCHUP_HEALTH_PORT=0"), "ENVOY_CATCHUP_HEALTH_PORT"},
+		"an empty switch":       {append(own[:2:2], "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS="), "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"},
+		"a switch set to yes":   {append(own[:2:2], "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS=yes"), "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"},
 	} {
 		_, err := catchup.ReadSettings(row.environ)
 		require.ErrorContains(t, err, row.names, name)
