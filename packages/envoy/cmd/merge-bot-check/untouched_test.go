@@ -109,7 +109,7 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 		}, 1, "unknown"},
 		{"Bazel exited for a fault of the build service", func(r *untouchedRecord) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
-				`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36`, 1))
+				`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36,"leg_defects":["the verdict is FAIL, complete false: BuildFinished exit 36"]`, 1))
 		}, 1, "has no result"},
 		{"a job is still running", func(r *untouchedRecord) {
 			r.Jobs = append(r.Jobs, runJob{Name: "pr-title", Status: "in_progress", CheckRunURL: checkRunURL("15")})
@@ -146,7 +146,7 @@ func TestUntouchedComparesNoChangeWithAJobThatHasNoResult(t *testing.T) {
 		r := untouchedFixture()
 		r.Change.Files = []string{"a/BUILD.bazel"}
 		r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
-			fmt.Sprintf(`"complete":false,"infrastructure":"Bazel exited %d, none of 0, 1 and 3","infrastructure_exit":%d`, exit, exit), 1))
+			fmt.Sprintf(`"complete":false,"infrastructure":"Bazel exited %d, none of 0, 1 and 3","infrastructure_exit":%d,"leg_defects":["the verdict is FAIL, complete false: BuildFinished exit %d"]`, exit, exit, exit), 1))
 		return r
 	}
 	code, text := runUntouched(t, exited(8))

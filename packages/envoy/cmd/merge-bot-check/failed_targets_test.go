@@ -116,6 +116,73 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 	}
 }
 
+// A file that .bazelrc, or a file it imports, names as an option value is global: Bazel reads it
+// before any target, so a change to it can end the build with no failed target, as a block in the
+// downloader's configuration ends module resolution with exit 32 (ERROR_ACCESSING_REGISTRY). The
+// writer names each such file the checkout holds, whether the option gives it after = or after a
+// space, with %workspace% or as a label, and the reader reads that exit as an unknown cause for a
+// member that changes the file, while a member that changes another file has no result to give.
+// A label of a target that is no file, an option with no file as its value and a flag name name
+// nothing.
+func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
+	t.Parallel()
+	w := newLegWorkspace(t)
+	for name, text := range map[string]string{
+		".bazelrc": "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n" +
+			"build --run_under //bazel:runner\nbuild:ci --keep_going --jobs=HOST_CPUS\n" +
+			"build --@rules_go//go/config:race\ntry-import %workspace%/user.bazelrc\ntry-import %workspace%/absent.bazelrc\n",
+		".github/actions/setup-bazel/downloader.cfg": "rewrite (.*) mirror/$1\n",
+		"user.bazelrc":    "build --credential_helper %workspace%/tools/helper.sh\nbuild --workspace_status_command=//tools:status.sh\n",
+		"tools/helper.sh": "exit 0\n",
+		"tools/status.sh": "echo\n",
+	} {
+		p := filepath.Join(w.in.workspace, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`,
+		`{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 32"],"infrastructure_exit":32,`)
+	rewrite(t, w.in.verdict, `{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`,
+		`{"label":"//a:a_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`)
+	file := failedTargetsFile(w.in)
+	if len(file.Targets) != 0 || file.InfrastructureExit != 32 {
+		t.Fatalf("file %+v, want no failed target and exit 32", file)
+	}
+	for _, name := range []string{"downloader.cfg", "user.bazelrc", "helper.sh", "status.sh"} {
+		if !slices.Contains(file.GlobalNames, name) {
+			t.Errorf("global names %q omit %s", file.GlobalNames, name)
+		}
+	}
+	for _, name := range []string{"runner", "absent.bazelrc", "HOST_CPUS", "race"} {
+		if slices.Contains(file.GlobalNames, name) {
+			t.Errorf("global names %q hold %s, which names no file of the checkout", file.GlobalNames, name)
+		}
+	}
+	b, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		changed string
+		verdict mergebot.CauseVerdict
+	}{
+		{".github/actions/setup-bazel/downloader.cfg", mergebot.CauseSplits},
+		{"tools/helper.sh", mergebot.CauseSplits},
+		{"tools/status.sh", mergebot.CauseSplits},
+		{"README.md", mergebot.CauseRunsAgain},
+	} {
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}},
+			[]mergebot.MemberChange{{Number: 6, Files: []string{"b/b.go"}}, {Number: 7, Files: []string{tc.changed}}})
+		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
+			t.Errorf("a change to %s beside exit 32: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
+		}
+	}
+}
+
 func TestFailedTargetsIsIncompleteWhenItCannotShowEveryInput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -557,13 +624,15 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 // the group. A class of the build service's own fault names no member where no member reaches it,
 // so #8 alone leaves, and a group whose members reach no failed target merges. An exit of the
 // build service, which the file keeps as its exit, has no result where no member reaches a failed
-// target, so the run goes again with no departure. Every other path is an unknown cause, for the
-// group, for #8 alone and for a member that reaches no failed target, so no member leaves: a class
-// an action's own work can cause, such as a timeout or a lack of memory, and an exit of 2, a bad
-// option. The controls, a compile error with its log line, with the counts unchanged or with one of
-// them unread and the other unchanged, and two failed tests beside a kill or beside unread counts,
-// which R5 leaves to the members they reach, name #7 and #8, and the file records an unread count
-// as null, never as 0.
+// target, also beside the cache's eviction, so the run goes again with no departure; but where the
+// writer left the eviction's target out, for inputs that did not read whole or to fit the reader's
+// size, no member can be shown not to reach it, so the exit is an unknown cause. Every other path
+// is an unknown cause, for the group, for #8 alone and for a member that reaches no failed target,
+// so no member leaves: a class an action's own work can cause, such as a timeout or a lack of
+// memory, and an exit of 2, a bad option. The controls, a compile error with its log line, with the
+// counts unchanged or with one of them unread and the other unchanged, and two failed tests beside
+// a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and #8, and the
+// file records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -655,6 +724,12 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}, oomKills: unchanged},
 		{name: "cut to the reader's size", failure: `"spawn.NON_ZERO_EXIT","log":""`, cut: true,
 			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}, oomKills: unchanged},
+		{name: "an exit of the build service beside the cache's eviction", exit: 39, failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
+			mark: "Bazel exited 39, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged, unreached: mergebot.CauseRunsAgain},
+		{name: "an exit of the build service beside the cache's eviction left out by the writer", exit: 39, failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
+			omit: true, mark: "Bazel exited 39, none of 0, 1 and 3", kept: []string{"//b:b_test"}, oomKills: unchanged},
+		{name: "an exit of the build service beside the cache's eviction cut to the reader's size", exit: 39, failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
+			cut: true, mark: "Bazel exited 39, none of 0, 1 and 3", kept: []string{"//b:b_test"}, oomKills: unchanged},
 		{name: "a spawn a signal ended", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":137`,
 			mark: "//a:a_test failed to build when a signal ended it (signal 9, exit 137)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an exit of 128 or more that no signal gives", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":255`,

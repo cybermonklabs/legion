@@ -243,7 +243,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		fault   string
 	}{
 		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
-		{service, 1, incidentPart, 0, "PASS: goal"},
+		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change"},
 		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
 		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},

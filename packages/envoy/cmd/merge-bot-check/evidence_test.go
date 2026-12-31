@@ -113,13 +113,13 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 // A landing's failed target that failed to build for a cause of infrastructure an action's own work
 // can cause, or with no log line, shows no failure main's record can hold, as FindCause names no
 // member from it: the goal reads it as unread, whatever input keys main's record holds. A fault of
-// the build service, a remote cache's eviction, is no failure of the landed change, and the bot
-// merges beside it: the goal reads nothing from it, also where the target's rule can read a state no
-// input shows and the file is complete for every other target. A file marked for another fault,
-// such as an out-of-memory kill, is unread beside it, as the bot reads that mark as an unknown
-// cause. So is a file that names no packages or global files, whatever its targets, as the bot
-// reads no target of it. The same target failing on its action's own error, with its log line,
-// reads as the known failure it is.
+// the build service, a remote cache's eviction, names no member only where no member's change
+// reaches its target, and the landed record holds no member change, so the goal reads it as unread
+// too, also where the target's rule can read a state no input shows and the file is complete for
+// every other target. A file marked for another fault, such as an out-of-memory kill, is unread
+// beside it, as the bot reads that mark as an unknown cause. So is a file that names no packages or
+// global files, whatever its targets, as the bot reads no target of it. The same target failing on
+// its action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 	const kill = "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)"
 	for _, tc := range []struct {
@@ -130,8 +130,8 @@ func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 		graphless        bool
 		unknown          bool
 	}{
-		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, "", false, false},
-		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", false, false},
+		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, "", false, true},
+		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", false, true},
 		{"a fault of the build service on a target that can read the network, in a file with no build graph", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", true, true},
 		{"a fault of the build service beside an out-of-memory kill", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, kill, false, true},
 		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, "", false, true},
@@ -160,13 +160,6 @@ func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
-			}
-			if tc.infrastructure && !tc.unknown {
-				for _, line := range append(slices.Clone(out.unknown), out.failures...) {
-					if strings.Contains(line, "//tests:new") || strings.Contains(line, "evidence job") {
-						t.Fatalf("goal %q; want nothing read from the build service's fault", line)
-					}
-				}
 			}
 		})
 	}
