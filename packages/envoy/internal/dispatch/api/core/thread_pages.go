@@ -32,8 +32,8 @@ var commentThreadsWith = `
   group by coalesce(reply_to, id)
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `))
-   and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
-   and ($7 = '' or bool_or(author->>'kind' = 'user' or
+   and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
+   and ($10 = '' or bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
@@ -64,7 +64,8 @@ func (s *Server) readCommentThreadPageUnder(ctx context.Context, who model.Actor
 	if err != nil {
 		return CommentThreadPage{}, err
 	}
-	result := CommentThreadPage{Threads: make([]commentThreadRow, len(selected.Positions)), Before: selected.Before, Remaining: selected.Remaining}
+	result := CommentThreadPage{Threads: make([]commentThreadRow, len(selected.Positions))}
+	result.Before, result.Remaining = selected.Older()
 	if len(selected.Positions) == 0 {
 		return result, nil
 	}

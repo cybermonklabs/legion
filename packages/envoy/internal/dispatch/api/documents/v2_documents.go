@@ -138,6 +138,9 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	var list core.ArtifactList
 	list.Where("issue_key = " + list.Argument(key))
 	list.BySlugOrStanding(query.Slug)
+	if core.JudgeCalls(r.Context()) {
+		list.Where("slug = " + list.Argument(query.Slug))
+	}
 	if !query.IncludeDeleted {
 		list.Live()
 	}
@@ -475,10 +478,15 @@ func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactSubscribersV2Query struct {
-	core.PageQuery `dispatch:"private"`
+	core.SessionListQuery `dispatch:"private"`
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
+	query := core.V2Query[artifactSubscribersV2Query](r)
+	if err := query.CheckPosition(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	artifact, ok := s.PathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
@@ -487,7 +495,7 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[artifactSubscribersV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

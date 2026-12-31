@@ -179,12 +179,12 @@ const MaxPluginReceiptToAcceptMS = 60_000
 
 var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
-func (input *AcceptDeliveryInput) logTiming() (time.Time, float64) {
-	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+func acceptTimingOf(envoyStoredAt, pluginReceiptToAcceptMS json.RawMessage) (time.Time, float64) {
+	if len(envoyStoredAt) == 0 || len(pluginReceiptToAcceptMS) == 0 {
 		return time.Time{}, 0
 	}
 	var stamp string
-	if json.Unmarshal(input.EnvoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+	if json.Unmarshal(envoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
 		return time.Time{}, 0
 	}
 	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
@@ -195,7 +195,7 @@ func (input *AcceptDeliveryInput) logTiming() (time.Time, float64) {
 	if year := storedAt.Year(); year < 0 || year > 9999 {
 		return time.Time{}, 0
 	}
-	elapsedMs, err := strconv.ParseFloat(string(input.PluginReceiptToAcceptMS), 64)
+	elapsedMs, err := strconv.ParseFloat(string(pluginReceiptToAcceptMS), 64)
 	if err != nil || !(elapsedMs >= 0 && elapsedMs <= MaxPluginReceiptToAcceptMS) {
 		return time.Time{}, 0
 	}
@@ -212,7 +212,7 @@ func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	storedAt, elapsedMs := input.logTiming()
+	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
 	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
 }
 
@@ -690,6 +690,9 @@ func (s *Server) planMessageReply(
 	ctx context.Context, tx pgx.Tx, who model.Actor, message model.Message, body string, inReplyToBlock, quote *string, occurrence *int,
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body}
+	if message.DeletedAt != nil {
+		return plan, nil
+	}
 	if inReplyToBlock != nil {
 		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
@@ -797,7 +800,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
+	if err := DeletedMessageReplyRefusal(r.Context(), tx, message, input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -874,7 +877,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
+		read, posted, err := s.replyAfterAnswer(r.Context(), tx, message, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -977,6 +980,22 @@ func ReplyInputRefusal(input MessageReplyInput, body bool) error {
 	return nil
 }
 
+func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput) error {
+	if message.DeletedAt == nil {
+		return nil
+	}
+	var stored bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select from message_deliveries
+			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or state = 'failed' and error = $3)
+		)
+	`, message.ID, input.Attempt, input.Error).Scan(&stored); err != nil {
+		return err
+	}
+	return core.WithdrawnMessageRefusal(!stored)
+}
+
 func DeliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
 	if actor.Kind != "session" || body == failure {
 		return core.Errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
@@ -1066,27 +1085,31 @@ func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attem
 	return s.KeptRoleHolder(ctx, core.MessageTarget(target))
 }
 
-func (s *Server) replyAfterAnswer(
-	ctx context.Context, tx pgx.Tx, answer model.Message, actor model.Actor, post bool,
-	plan messageReplyPlan, trees bool,
-) (core.ReplyRead, *model.Event, error) {
-	if !post {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, answer, trees), Duplicate: true}, nil, nil
-	}
-	if err := core.WithdrawnMessageRefusal(answer.DeletedAt != nil); err != nil {
-		return core.ReplyRead{}, nil, err
-	}
-	posted, err := core.ScanMessage(tx.QueryRow(ctx, `
+func PostedUnderAnswer(ctx context.Context, q core.Queryer, answer model.Message, actor model.Actor, body string) (model.Message, error) {
+	return core.ScanMessage(q.QueryRow(ctx, `
 		select `+core.MessageColumns+`
 		from messages
 		where (id = $1 or in_reply_to = $1) and body = $2
 		  and author->>'kind' = 'session' and author->>'id' = $3
 		order by created_at desc limit 1
-	`, answer.ID, plan.body, actor.ID))
+	`, answer.ID, body, actor.ID))
+}
+
+func (s *Server) replyAfterAnswer(
+	ctx context.Context, tx pgx.Tx, message, answer model.Message, actor model.Actor, post bool,
+	plan messageReplyPlan, trees bool,
+) (core.ReplyRead, *model.Event, error) {
+	if !post {
+		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, answer, trees), Duplicate: true}, nil, nil
+	}
+	posted, err := PostedUnderAnswer(ctx, tx, answer, actor, plan.body)
 	if err == nil {
 		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, posted, trees), Duplicate: true}, nil, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
+		return core.ReplyRead{}, nil, err
+	}
+	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil); err != nil {
 		return core.ReplyRead{}, nil, err
 	}
 	followUpReply, event, err := s.insertSessionReply(ctx, tx, answer, actor, plan)
