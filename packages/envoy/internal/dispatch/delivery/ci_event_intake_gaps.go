@@ -37,6 +37,8 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	answer              bus.NotificationStreamState
+	oldEnd, wentBack    bool
 	// startsAtFirst says the durable delivers from the stream's first copy (deliver policy all), so a
 	// replacement durable delivers every copy stored after it existed.
 	startsAtFirst bool
@@ -156,7 +158,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 			lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now,
 		}}
 	}
-	if stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq {
+	if stored.epoch != reading.epoch || reading.wentBack || reading.lastSeq < stored.fetchedSeq {
 		start := reading.lastSeq
 		if reading.metadataOnly {
 			start = ciPositionStart(reading)
@@ -248,7 +250,7 @@ var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
 // watchCIPosition is watchCIPositionAs for a copy-lane writer of this generation that holds the
 // lane only under the lane lock, as a test's watch does.
-func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
+func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
 	return watchCIPositionAs(ctx, pool, positionKey, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration}, read, now)
 }
@@ -259,7 +261,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 // lane), then the position row, then the rows it writes: work rows, one gap row per observation,
 // the open heads' owed marks, the count and close of its own epochs' rows, and the position.
 func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, writer cievents.CILaneWriter,
-	read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
+	read func(context.Context, ciPosition) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -281,9 +283,12 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	reading, err := read(ctx)
+	reading, err := read(ctx, stored)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	if reading.oldEnd {
+		return ciGapFinding{position: stored}, nil, nil
 	}
 	finding := findCIGaps(stored, reading, now)
 	if !watchLoss {

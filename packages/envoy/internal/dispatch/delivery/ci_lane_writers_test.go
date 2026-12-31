@@ -132,7 +132,7 @@ func laneWriterPrefix(now time.Time) ciStreamReading {
 // called its read callback.
 func laneWriterWatch(ctx context.Context, pool *store.Pool, writer cievents.CILaneWriter, reading ciStreamReading) (bool, error) {
 	read := false
-	_, _, err := watchCIPositionAs(ctx, pool, bus.DispatchCICopiesPosition, writer, func(context.Context) (ciStreamReading, error) {
+	_, _, err := watchCIPositionAs(ctx, pool, bus.DispatchCICopiesPosition, writer, func(context.Context, ciPosition) (ciStreamReading, error) {
 		read = true
 		return reading, nil
 	}, reading.now)

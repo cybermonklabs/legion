@@ -393,6 +393,7 @@ go_test(
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
         "session_own_subjects_test.go",
+        "session_private_records_test.go",
         "session_pull_batch_test.go",
         "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",
@@ -491,6 +492,7 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
@@ -522,6 +524,7 @@ go_test(
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",

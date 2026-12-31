@@ -27,8 +27,6 @@ type summaryWitness struct {
 	ended     chan struct{}
 }
 
-var _ cirecord.SummaryObserver = (*summaryWitness)(nil)
-
 func (p *summaryWitness) SummaryScheduled(key string, revision uint64, kind string) {
 	p.mu.Lock()
 	p.records[key] = scheduledRecord{revision: revision, kind: kind, pass: p.completed + 1}

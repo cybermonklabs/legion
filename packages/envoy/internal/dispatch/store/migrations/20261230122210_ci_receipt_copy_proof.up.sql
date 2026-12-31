@@ -3,7 +3,14 @@ set lock_timeout = '1s';
 alter table ci_receipt_debts
     add column copy_seq bigint,
     add column answered_status_created_at timestamptz,
-    add column answered_status_id bigint;
+    add column answered_status_id bigint,
+    add column copy_wait_through bigint not null default 0;
+
+-- copy_wait_through is the copy stream's last sequence when the first loss pass would have read the
+-- row, or 0 before any pass has: the repair leaves the row to the copy intake until the committed
+-- copy position (ci_event_positions.last_applied_seq of dispatch-ci-copies at the row's stream
+-- epoch) reaches it or the copy stream's first sequence passes it. A constant default adds the
+-- column without a rewrite.
 
 -- ci_receipt_exact_copy_seq is the sequence of a ci_receipt_debts row's copy in its stream, or null
 -- where the row holds only a lower bound of it: raw_seq where copy_seq is null (a receipt that names
@@ -22,6 +29,6 @@ begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (answered_status_created_at, answered_status_id, copy_seq) on public.ci_receipt_debts to dispatch_reader;
+    grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through) on public.ci_receipt_debts to dispatch_reader;
 end
 $$;

@@ -42,7 +42,7 @@ func (l *laneObservations) watch(now, ruleNow time.Time) (ciGapFinding, []ciGap)
 	l.t.Helper()
 	l.reading.now, l.reading.ruleNow = now, ruleNow
 	reading := l.reading
-	finding, counted, err := watchCIPosition(l.t.Context(), l.pool, l.key, func(context.Context) (ciStreamReading, error) {
+	finding, counted, err := watchCIPosition(l.t.Context(), l.pool, l.key, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return reading, nil
 	}, now)
 	if err != nil {

@@ -386,6 +386,72 @@ func TestARequestRangeCanRecoverWhenItsProofWindowIsIncomplete(t *testing.T) {
 	}
 }
 
+// Using the live durable check for both paths suppresses the request. Using the
+// committed position for both paths lets the limited durable finish the proof.
+func TestACommittedCopyPositionAdmitsARequestWhileProofWaitsForTheDurable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLaneRepairRig(t)
+	rig.receive(laneRepairDebt{checkRun: 91, delivery: "lost-12", rawSeq: 12})
+	rig.retainCopy("later-15", 15)
+
+	sub, err := rig.js.PullSubscribe(cievidence.CopiesSubjects, "", natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	copies, err := sub.Fetch(1, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copies[0].AckSync(natsgo.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	durable, err := rig.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil || durable.AckFloor.Stream != 15 {
+		t.Fatalf("the copy durable needs acknowledgement floor 15: %+v, %v", durable, err)
+	}
+	setLimit := func(limit int) {
+		t.Helper()
+		config := durable.Config
+		config.MaxDeliver = limit
+		if _, err := rig.js.UpdateConsumer(cievidence.CopiesStream, &config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLimit(5)
+	rig.exec(`update ci_event_positions set last_applied_seq=15, consumer_created=$2
+		where durable=$1 and worker=0`, bus.DispatchCICopiesPosition, durable.Created.UnixMicro())
+	rig.exec(`insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at)
+		values ($1,11,12,15,$2,$3,'waiting',15,$2)`,
+		rig.epoch, rig.from, rig.from.Add(-contracts.GitHubCIReceiptTTL-time.Hour))
+
+	for range 2 {
+		if err := rig.pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if objects, total := rig.reads.Load(), rig.requests.Load(); objects != 1 || total != 3 ||
+		laneRepairClaimed(t, rig.pool, "lost-12") == 0 {
+		t.Errorf("the committed position should admit one object read and three total requests: got %d object reads and %d total", objects, total)
+	}
+	if phase := rig.row(11, 12).phase; phase != "ready" {
+		t.Errorf("a limited durable cannot finish the range proof: phase = %q, want ready", phase)
+	}
+	setLimit(-1)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if phase := rig.row(11, 12).phase; phase != "finished" {
+		t.Errorf("the unlimited durable should finish the proof: phase = %q", phase)
+	}
+	if total := rig.requests.Load(); total != 3 {
+		t.Errorf("finishing proof should make no GitHub requests: got %d total, want 3", total)
+	}
+}
+
 // TestAnOperatorPurgeInsideAnUnknownRangeIsCapturedAndRead pins A.2 of the design: an operator
 // purge record 11..14 inside a measured prefix 10..14, whose work row is unknown because its
 // receipt window was incomplete, is its own extent. The pass captures it as a work row of its own
