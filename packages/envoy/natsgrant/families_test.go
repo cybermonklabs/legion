@@ -41,7 +41,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.context.>", "notifications.envoy.context.>", nil},
 		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", []string{"kind:fanout"}},
-		{"notifications.envoy.list.*", "notifications.envoy.list.>", []string{"kind:catchup-store"}},
+		{"notifications.envoy.list.>", "notifications.envoy.list.>", []string{"kind:catchup-store"}},
 		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", []string{"kind:fanout"}},
 		{"notifications.envoy.authority.>", "notifications.envoy.authority.>", []string{"kind:fanout"}},
 		{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.*.*", []string{"kind:catchup-store"}},
@@ -342,7 +342,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 
 	for _, builder := range builders {
 		hears := len(builder.Grant.Subscribe) == 0 || slices.ContainsFunc(builder.Grant.Subscribe, func(entry string) bool {
-			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.*")
+			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.>")
 		})
 		if hears {
 			require.Contains(t, builder.Grant.SubscribeDeny, "notifications.envoy.list.>", "%s hears a session's list", builder.Name)
