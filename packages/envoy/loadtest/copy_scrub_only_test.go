@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,47 +181,6 @@ func issueCreated(t *testing.T, database *store.Store) time.Time {
 		t.Fatal(err)
 	}
 	return at
-}
-
-// rowsBeforeStart is each table's rows without the values that differ between any two copies: the ids
-// of transactions, the order numbers that the parallel writes of graph_tuples drew, the random client
-// and block ids inside a rewritten document's updates, and each time from start on, which a copy wrote
-// by its own clock. The text of those documents stands in artifact_versions, which is compared.
-func rowsBeforeStart(t *testing.T, database *store.Store, start time.Time) map[string]string {
-	t.Helper()
-	ctx := t.Context()
-	byChance := map[string][]string{
-		"graph_tuples": {"seq"}, "search_coverage_issues": {"inputs"}, "search_term_totals": {"snapshot"}, "doc_updates": {"update"},
-	}
-	meta, err := loadCopyTableMeta(ctx, database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := map[string]string{}
-	for _, table := range slices.Sorted(maps.Keys(meta)) {
-		if slices.Contains(copyOwnTables, table) {
-			continue
-		}
-		left, times := []string{}, []string{"'{}'::jsonb"}
-		for _, column := range meta[table].Columns {
-			name := column.Name
-			switch {
-			case column.TimeTZ:
-				times = append(times, fmt.Sprintf("case when t.%s < $2 then jsonb_build_object(%s, t.%s) else '{}' end", quoteIdent(name), store.QuoteLiteral(name), quoteIdent(name)))
-				left = append(left, name)
-			case column.UDT == "xid8", slices.Contains(byChance[table], name):
-				left = append(left, name)
-			}
-		}
-		var held string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(row, e'\n' order by row), '') from (
-			select ((to_jsonb(t) - $1::text[]) || `+strings.Join(times, " || ")+`)::text as row from public.`+quoteIdent(table)+` t where $2::timestamptz is not null) rows`,
-			left, start).Scan(&held); err != nil {
-			t.Fatalf("read the rows of %s: %v", table, err)
-		}
-		rows[table] = held
-	}
-	return rows
 }
 
 // TestTheSecondPartMovesTheFirstPartsOwnTimesOnce shifts a table whose times a server or the copy wrote

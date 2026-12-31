@@ -264,7 +264,7 @@ func TestTheCopyMovesEachListedTimeAndNoOther(t *testing.T) {
 			return
 		}
 		column := meta[held.Table].column(held.Column)
-		shifted, _, _ := copyShifted(held.Table, column, quoteIdent(column.Name), shift)
+		shifted, _ := copyShifted(held.Table, column, quoteIdent(column.Name), shift)
 		query := `select (` + shifted + `)::text, ($2::text::` + column.UDT + `)::text
 			from (select $1::text::` + column.UDT + ` as ` + quoteIdent(column.Name) + `, $3::text as ` + quoteIdent(by) + `) held`
 		for _, path := range held.Paths {
