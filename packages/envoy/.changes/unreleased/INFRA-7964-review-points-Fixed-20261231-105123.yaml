@@ -7,6 +7,9 @@ body: |-
   GitHub's error at one pull request's stack in the readiness census now leaves only that pull
   request uncovered. Before, it stopped the census, so the pull requests on that page and on
   later pages got no new observation from it.
+  The readiness reader asks GitHub for the App of at most 20 check runs in one pass, and its log
+  counts every run whose App stays unread. Before, it asked for each such run with no bound, and
+  its log kept only the last failed lookup. The census log line now has `run_app_reads`.
 time: 2026-12-31T10:51:23Z
 custom:
   Issue: INFRA-7964

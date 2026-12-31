@@ -107,6 +107,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 		cancel()
 		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
 			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
+			"run_app_reads", cost.readinessRunAppReads,
 			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "error", err)
 		r.logUnread(&cost)
 		if err != nil {

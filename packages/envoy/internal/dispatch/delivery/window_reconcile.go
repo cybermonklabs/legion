@@ -153,6 +153,7 @@ type windowPassCost struct {
 	readinessReviewFences                  map[string]map[int]windowReadinessReviewFences
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
+	readinessRunAppReads                   int
 	readinessRuleTime                      time.Duration
 }
 

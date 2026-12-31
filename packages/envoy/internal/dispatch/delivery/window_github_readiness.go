@@ -315,8 +315,15 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
-	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
-		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
+	} else if unread, skipped, err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil || unread != 0 {
+		cause := "could not read the Apps of the readiness head check runs"
+		if unread != 0 {
+			cause = fmt.Sprintf("could not read the Apps of %d readiness head check runs", unread)
+		}
+		if skipped != 0 {
+			cause += fmt.Sprintf(", %d of them past the bound of %d lookups a pass", skipped, windowReadinessRunAppReads)
+		}
+		cost.leftUnreadError(repo.full, p.Number, cause, err, "github_readiness_head_checks")
 	}
 	if mergeMatches {
 		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
@@ -327,42 +334,62 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	return out
 }
 
-func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
+// windowReadinessRunAppReads bounds the REST reads of a check run's App that one pass of the
+// readiness reader makes (resolveReadinessRunApps), as windowHeadReads bounds its head reads.
+const windowReadinessRunAppReads = 20
+
+// resolveReadinessRunApps asks GitHub for the App of each required run of o's head that the
+// window's checks hold with no App and the rollup does not show, at most
+// windowReadinessRunAppReads in one pass (cost), and records each App it learns
+// (recordWindowRunApps). It answers how many of those runs keep their App unread, how many of
+// them it did not ask for because the pass met its bound, and every error that kept one unread.
+func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness,
+	cost *windowPassCost) (unread, skipped int, err error) {
 	if len(o.Rules.Required) == 0 {
-		return nil // no stored run can be a required check without an App
+		return 0, 0, nil // no stored run can be a required check without an App
 	}
 	var settlement []byte
-	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
+	err = r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	var held windowSettlement
 	if err := json.Unmarshal(settlement, &held); err != nil {
-		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
+		return 0, 0, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
 	}
 	var named []cistore.CheckRunRef
+	var errs []error
 	for _, run := range held.evidence() {
 		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
 			return g.Name == run.Name && uint64(g.Run) == run.ID
 		}) {
 			continue
 		}
+		if cost.readinessRunAppReads >= windowReadinessRunAppReads {
+			unread, skipped = unread+1, skipped+1
+			continue
+		}
+		cost.readinessRunAppReads++
 		app, err := r.checkRunApp(ctx, repo, run)
 		if err != nil {
-			cost.leftUnreadError(repo.full, number, "could not read the App of a readiness head check run", err, "github_readiness_head_checks")
+			unread++
+			errs = append(errs, err)
 			continue
 		}
 		run.AppID = app
 		named = append(named, run)
 	}
-	if len(named) == 0 {
-		return nil
+	if len(named) != 0 {
+		if err := recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named); err != nil {
+			unread += len(named)
+			errs = append(errs, err)
+		}
 	}
-	return recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named)
+	return unread, skipped, errors.Join(errs...)
 }
 
 func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {

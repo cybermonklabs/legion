@@ -133,6 +133,7 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread too: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
+Where the record holds such a run with no App, the reader asks GitHub for the run's App, at most 20 times in one pass; a run whose App it did not read keeps the head's checks unread, and the reader's log counts those runs.
 A newer run of a required check also removes the head's checks from an observation that is already stored, whichever route records the run: the listener's delivery, the CI intake or the window's own read of the record.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
