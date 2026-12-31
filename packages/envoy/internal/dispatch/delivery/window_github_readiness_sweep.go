@@ -565,8 +565,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
+	if err := lockWindowFactsRow(ctx, tx, repo.full, p.Number, p.Head); err != nil {
 		return false, err
 	}
 	var held *mergewindow.GitHubReadiness

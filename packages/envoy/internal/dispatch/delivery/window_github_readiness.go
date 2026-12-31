@@ -424,9 +424,12 @@ type windowCheckRecords struct {
 }
 
 // readinessChecksNotBehind is whether checks, the GitHub head checks of a readiness observation
-// under rules, show each required run and status that records, the window's stored checks of that
-// head, hold, or a newer one. A required run of an App the rules pin to another App, and a status
-// of a context the rules pin to an App, count for nothing.
+// under rules, show each required run that records, the window's stored checks of that head, hold,
+// or a newer one, and the newest required status of each context that records hold, or a newer
+// one. A required run of an App the rules pin to another App, and a status of a context the rules
+// pin to an App, count for nothing. Where both records hold a status of a context that GitHub
+// created at the same time, GitHub orders the two by an id that the records drop, so checks may
+// show the state of either.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, records windowCheckRecords) bool {
 	if checks == nil || rules == nil {
 		return true
@@ -450,18 +453,32 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			return false
 		}
 	}
+	type newest struct {
+		at     time.Time
+		states []string
+	}
+	required := map[string]*newest{}
 	for _, s := range statuses {
 		if !slices.Contains(rules.Required, s.context) || len(rules.Checks.CheckApps[s.context]) > 0 {
 			continue
 		}
+		switch held := required[s.context]; {
+		case held == nil || s.at.After(held.at):
+			required[s.context] = &newest{at: s.at, states: []string{s.state}}
+		case s.at.Equal(held.at):
+			held.states = append(held.states, s.state)
+		}
+	}
+	for name, s := range required {
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			if g.Name != s.context || g.Run != 0 {
+			if g.Name != name || g.Run != 0 {
 				return false
 			}
+			shown := slices.ContainsFunc(s.states, func(state string) bool { return strings.EqualFold(g.State, state) })
 			if s.at.IsZero() {
-				return strings.EqualFold(g.State, s.state)
+				return shown
 			}
-			return g.At.After(s.at) || g.At.Equal(s.at) && strings.EqualFold(g.State, s.state)
+			return g.At.After(s.at) || g.At.Equal(s.at) && shown
 		}) {
 			return false
 		}

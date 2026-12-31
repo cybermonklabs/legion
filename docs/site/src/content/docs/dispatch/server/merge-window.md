@@ -133,15 +133,18 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread too: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
-Where the record holds such a run with no App, the reader asks GitHub for the run's App, at most 20 times in one pass over a repository, shared by all of its pull requests; a run whose App it did not read keeps the head's checks unread, and the reader's log counts those runs and keeps each other cause that the same pass met for that fact.
+Where the record holds such a run with no App, the reader asks GitHub for the run's App, at most 20 times in one pass over a repository, shared by all of its pull requests; a run whose App it did not read keeps the head's checks unread, and the reader's log counts those runs and keeps up to four other causes that the same pass met for that fact, each once.
 A newer run of a required check, or a newer commit status of a required context that no rule pins to an App, also removes the head's checks from an observation that is already stored, whichever route records it: the listener's delivery, the CI intake or the window's own read of the record.
-The route writes its record only together with that removal: where the removal fails, the route writes nothing, and where a sweep is storing the pull request's first observation, the route waits for it and then checks it.
+Where both of the head's records hold a status of one context that GitHub created at the same time, the head's checks may show the state of either.
+The route writes its record only together with that removal: where the removal fails, the route writes nothing, and where a sweep is storing an observation of the pull request, the route waits for it and then checks it.
+A facts row that such a route or a sweep adds for a pull request the window has not read yet holds the pull request's state unread, which is how a pull request with no row reads, and it does not stop a read that began before it from writing.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 GitHub's error at one pull request's stack leaves only that pull request's stack unread, and the sweep's log names it: the sweep still reads the other pull requests.
 The pull request then stays out of the sweep's coverage, unless a fact that does not depend on its stack keeps it from being ready (it is a draft, its review decision is `CHANGES_REQUESTED` or `REVIEW_REQUIRED`, or it conflicts), or a later read in the same sweep answers it.
+An invalidation or a policy change that comes after the sweep began to read a pull request also makes the sweep store nothing for it and count it as covered, except a task subject that conflicts; its stored observation stays as that change left it until a later read.
 
 ### The `merge-window` check run
 

@@ -388,17 +388,30 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 // checks show, as a checks delivery does (invalidateWindowReadiness's "checks" case). Each writer
 // of the window's checks calls it in the transaction of its write (commitWindowObservation), so a
 // newer record that arrives by any route makes the readiness repair read the head again. It first
-// takes the pull request's facts row, inserting it where none is committed yet, as the readiness
-// census does (storeReadinessSubject): a census that is storing the first observation of the pull
-// request then either commits it before this check reads it, or reads this write's checks after it
-// commits.
+// takes the pull request's facts row (lockWindowFactsRow), whatever head the row names: a census
+// that is storing an observation of the pull request then either commits it before this check
+// reads it, or reads this write's checks after it commits.
 func invalidateBehindReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, head string) error {
-	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo, number, head); err != nil {
+	if err := lockWindowFactsRow(ctx, tx, repo, number, head); err != nil {
 		return err
 	}
 	return invalidateWindowReadiness(ctx, tx, windowSource{repo: repo,
 		p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": head}})
+}
+
+// lockWindowFactsRow takes repo's pull request number's facts row for the rest of tx, as the
+// listener's checks delivery does (lockChecksFacts): on a conflict, ON CONFLICT DO UPDATE locks the
+// row although its WHERE false updates nothing, and it waits for a writer that inserted the row
+// and has not committed. Where no row exists, it inserts one at head that claims no fact: the row
+// holds the state fact unread, as a pull request with no row reads, and its updated_at is the
+// epoch, so a read of the pull request that began before the insert still writes its facts
+// (writePull's updated_at < started).
+func lockWindowFactsRow(ctx context.Context, tx pgx.Tx, repo string, number int, head string) error {
+	_, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, 'epoch')
+		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false`,
+		repo, number, head, windowNames(mergewindow.UnreadState))
+	return err
 }
 
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
@@ -419,8 +432,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if err := lockWindowFactsRow(ctx, tx, source.repo, number, sha); err != nil {
 				return err
 			}
 		}

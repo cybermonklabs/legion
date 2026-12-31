@@ -5,7 +5,11 @@ body: |-
   the merge window's own read of the CI record. Before, only the listener's checks delivery
   removed them, so the window could judge a head by a passing run that a newer run had replaced
   until a later readiness read. Such a route now writes its record only together with that
-  removal: where the removal fails, it writes nothing.
+  removal: where the removal fails, it writes nothing, and it waits for a readiness census that
+  is storing an observation of the same pull request.
+  A facts row that a checks route, a review delivery or the readiness census adds for a pull
+  request the window has not read yet now holds the pull request's state unread, and it no longer
+  stops a read that began before it from writing.
   GitHub's error at one pull request's stack in the readiness census now leaves only that pull
   request's stack unread. Before, it stopped the census, so the pull requests on that page and on
   later pages got no new observation from it. An error path whose node index is not a whole
@@ -13,8 +17,8 @@ body: |-
   The readiness reader asks GitHub for the App of at most 20 check runs in one pass over a
   repository, and its log counts every run whose App stays unread. Before, it asked for each such
   run with no bound, and its log kept only the last failed lookup. The census log line now has
-  `run_app_reads`, and the unread log line of a pull request keeps each distinct earlier cause of
-  a fact in the same pass, under `<fact>_earlier`.
+  `run_app_reads`, and the unread log line of a pull request keeps up to four earlier causes of a
+  fact in the same pass, each once, under `<fact>_earlier`.
 time: 2026-12-31T10:51:23Z
 custom:
   Issue: INFRA-7964

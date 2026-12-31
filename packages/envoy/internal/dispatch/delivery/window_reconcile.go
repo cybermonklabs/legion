@@ -160,12 +160,18 @@ type windowPassCost struct {
 
 // windowUnreadCause is why a pass left one fact of a pull request unread: its message and, for a
 // cause with an error, the error's log fields (apirefusal.LogFields). earlier holds each other
-// cause the same pass recorded for that fact before, oldest first, at most windowUnreadEarlier of
-// them, so a later read of the pull request in the pass does not hide what an earlier one met.
+// cause the same pass recorded for that fact before, once each, ordered by when the pass last
+// recorded it, at most windowUnreadEarlier of them, so a later read of the pull request in the
+// pass does not hide what an earlier one met.
 type windowUnreadCause struct {
 	message string
 	fields  []any
 	earlier []windowUnreadCause
+}
+
+// same is whether c and o name one cause: the same message and the same error fields.
+func (c windowUnreadCause) same(o windowUnreadCause) bool {
+	return c.message == o.message && fmt.Sprint(c.fields) == fmt.Sprint(o.fields)
 }
 
 const windowUnreadEarlier = 4
@@ -194,11 +200,8 @@ func (c *windowPassCost) keepUnread(repo string, number int, cause windowUnreadC
 	for _, fact := range facts {
 		kept := cause
 		if held, ok := c.unread[pull][fact]; ok {
-			kept.earlier = held.earlier
-			if held.message != cause.message {
-				kept.earlier = append(slices.Clone(held.earlier), windowUnreadCause{message: held.message, fields: held.fields})
-				kept.earlier = kept.earlier[max(0, len(kept.earlier)-windowUnreadEarlier):]
-			}
+			kept.earlier = slices.DeleteFunc(append(slices.Clone(held.earlier), windowUnreadCause{message: held.message, fields: held.fields}), cause.same)
+			kept.earlier = kept.earlier[max(0, len(kept.earlier)-windowUnreadEarlier):]
 		}
 		c.unread[pull][fact] = kept
 	}
