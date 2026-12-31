@@ -16,27 +16,27 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/e474ab7a-3bfc-4154-916a-e5d68cc35553/text",
+    request: "GET //stub/api/v1/artifacts/0eb5b38f-7f34-4dfd-bb60-224fae8d96ed/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=rollout",
+    request: "GET //stub/api/v2/search-results?q=rollout",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/750c5993-ed6d-44fc-82d6-0c2dc875125e",
+    request: "GET //stub/api/v1/asks/1985ddcd-d856-4307-90dd-57ac69d3794f",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/abd6100f-e642-4fa1-b630-d7dee88ac022/text",
+    request: "GET //stub/api/v1/artifacts/63e9d8a9-1a82-48e2-832a-c6944b415f8e/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/search?q=rollout",
+    request: "GET //stub/api/v2/search-results?q=rollout",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   }
 );
