@@ -2192,13 +2192,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
+  It also turns each kept answer that shows the lost project (`project_standing`) into one that hides it, so nobody sees the project by it while Dispatch is away.
+  An answer in the memory of a copy of the broker counts for 30 seconds.
+  A token that has ended keeps its row until it expires, since a loss finds by the row whose connections have to go.
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.
   It keeps each for 40 days, since a Dispatch that is restored from a backup has forgotten it.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
-  A trade reads the counts of the people and the projects that it asks Dispatch about, and compares them in the transaction that stores its token.
+  A trade reads the counts of the people and the projects that it asks Dispatch about.
+  The transaction that stores its token compares those of the token's person, of the person it is held for and of its projects.
   Where one has gone up, it stores nothing and has the caller ask again.
+  It does not compare the person of the entry of the machine that a sign-in acts through: what that entry admits ends after five minutes in any case.
   It compares no two times: they would come from the clocks of two machines, and an answer can be on its way for any time that its caller waits.
   A loss takes a lock for each of its names alone, and the trades of a name share it, so a loss finds each token that was stored before it, and a trade that comes after it finds the count.
   Both take these locks in the order of their keys and before those of the tokens, and the tokens in the order of their signatures, so none waits for another in a circle.
