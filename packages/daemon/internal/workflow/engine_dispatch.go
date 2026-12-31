@@ -227,12 +227,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		actor := parkStopActor(fact)
 		holds := actor != record.StopActorUnnamed
-		if carried {
+		// A park carried over a stop the record holds keeps that stop. An older release recorded a
+		// verification park with no stop: a person's park of it is a stop of its own.
+		if carried && left.StoppedBy != "" {
 			fenced, err := e.spareTree(ctx, tx, left, nil)
 			if err != nil {
 				return intake.Result{}, err
 			}
-			return intake.Result{}, e.leaveCutting(ctx, tx, left, fact.Status, movedBy(fact), true, holds && left.StoppedBy != "" && stopsWork(fact.Status), fenced, kept...)
+			return intake.Result{}, e.leaveCutting(ctx, tx, left, fact.Status, movedBy(fact), true, holds && stopsWork(fact.Status), fenced, kept...)
 		}
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
@@ -413,8 +415,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
 		// A controller's park carried to a root its own park already holds keeps that stop. A park
 		// the record has not taken (a second park after a todo the record missed) is a new stop, and
-		// it ends work that started after the todo.
-		if record.VerificationParked(issue) && ParkCarried(issue, fact) {
+		// it ends work that started after the todo. So is a park whose write also takes the legion
+		// label away (R36).
+		if record.VerificationParked(issue) && ParkCarried(issue, fact) && (fact.HandedOver || !issue.HandedOver) {
 			issue.Status = fact.Status
 			return true, e.keepStatus(ctx, tx, issue, fact)
 		}
