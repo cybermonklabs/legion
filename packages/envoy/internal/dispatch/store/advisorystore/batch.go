@@ -61,6 +61,7 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	item := QueuedTake{a}
 	fn := q.Fn
 	q.Fn = func(results pgx.BatchResults) error {
+		a.sent.called()
 		var err error
 		switch {
 		case fn != nil && !a.sent.failing():

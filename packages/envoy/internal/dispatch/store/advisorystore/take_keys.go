@@ -209,15 +209,16 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	s := newKeyStatement(row, sql, keys)
 	s.shared = make([]bool, len(keys))
 	var exclusive string
+	seen := false
 	for i, mode := range modes {
 		if !row.waitsIn(mode) {
 			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
 		}
 		if mode == Exclusive && row.oneExclusiveKey {
-			if exclusive != "" && keys[i].member != exclusive {
+			if seen && keys[i].member != exclusive {
 				panic("advisorystore: a transaction takes at most one " + row.Name + " key exclusive, so a wait takes no more")
 			}
-			exclusive = keys[i].member
+			exclusive, seen = keys[i].member, true
 		}
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
@@ -511,6 +512,9 @@ func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql stri
 func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 	a.part.called()
 	_, err := results.Exec()
+	if a.conn == nil {
+		return nil
+	}
 	a.probed = true
 	if err == nil {
 		a.runs = true
@@ -523,7 +527,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	ended := a.part.ended(err)
-	a.unread = err != nil && a.part.calls > a.calls && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
+	a.unread = err != nil && a.part.calls > 0 && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
 	if ended {
 		a.attempt.cancel(a.state())
 		return
@@ -542,7 +546,7 @@ func (a *KeyAnswer) state() *connection {
 func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	a.part.called()
 	rows, _ := results.Query()
-	if a.probed && !a.runs {
+	if a.part != nil && !a.runs {
 		rows.Close()
 		return a.part.read(&a.attempt, rows.Err())
 	}
