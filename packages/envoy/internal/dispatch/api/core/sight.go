@@ -105,6 +105,19 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+// SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
+// sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
+func SeenProjects(ctx context.Context, named []string) []string {
+	viewer, held := ViewerFrom(ctx)
+	switch {
+	case !held || access.SeesEveryRow(viewer):
+		return named
+	case named == nil:
+		return append([]string{}, viewer.Sees...)
+	}
+	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
 // project the caller sees, with the argument that this binds. column names a row's project. While no project is
 // private it adds nothing.
