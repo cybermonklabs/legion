@@ -243,6 +243,32 @@ func TestARepeatLeavesNoCopyOfAMessageThatEnded(t *testing.T) {
 	}
 }
 
+// The first try stores the message and stops before its outcome. The pass ends the message after the repeat has
+// looked for an outcome and before it stores.
+func TestARepeatLeavesNoCopyOfAMessageThatEndsByItsAge(t *testing.T) {
+	s := plainScene(t)
+	s.engine = s.once("Outcomes.Write", func(func() error) error { return errors.New("the process stops") })
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendUnavailable || waiting(t, s) != 1 {
+		t.Fatalf("a try that stops before its outcome = %+v with %d copies, want unavailable and one", got, waiting(t, s))
+	}
+	s.world.Pass(72 * time.Hour)
+	s.engine = s.once("Mail.Put", func(put func() error) error {
+		if err := s.world.Engine().Pass(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if n := waiting(t, s); n != 0 {
+			t.Errorf("the pass leaves %d copies, want none", n)
+		}
+		return put()
+	})
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndExpired || waiting(t, s) != 0 {
+		t.Errorf("the repeat of a message that ended by its age = %+v with %d copies, want ended and none", got, waiting(t, s))
+	}
+	if n := len(notices(s)); n != 1 {
+		t.Errorf("the sender hears %d times of the end, want once", n)
+	}
+}
+
 func TestTheSameIdOfTwoCallersIsTwoMessages(t *testing.T) {
 	for _, principal := range []string{"person-1", ""} {
 		s := plainScene(t)
