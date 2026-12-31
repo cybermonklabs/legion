@@ -351,6 +351,7 @@ type DispatchArtifact struct {
 	Issue *dispatch.Issue
 
 	StatusChangedSeq int64
+	HandoverStopSeq  int64
 
 	DigestOwed     *bool
 	Verdict        *bool
@@ -1863,6 +1864,15 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 
 		if applied, err = records.DispatchIssueApplied(ctx, tx, event.Key); err != nil {
 			return nil, err
+		}
+	}
+	if asker.Requester == record.RequesterPerson && issue.Status == "todo" {
+		recorded, err := records.Issue(ctx, tx, event.Key)
+		if err != nil {
+			return nil, err
+		}
+		if recorded != nil {
+			applied = max(applied, recorded.StopSeq)
 		}
 	}
 	switch {

@@ -75,3 +75,19 @@ func TestWalkIssueEventsRefusesAnEventItCannotDecode(t *testing.T) {
 		})
 	}
 }
+
+func TestHandoverHistoryKeepsAnInheritedStopUntilThePersonsTodo(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		issueLogEvent(1, "issue.created", "user", "legion"),
+		logEvent(2, StopReachedEventType, "user", `{"key":"LEGION-755","by":"OTHER-1","by_seq":5,"cause":"backlog"}`),
+		logEvent(3, "issue.updated", "session", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+		logEvent(4, "issue.updated", "user", `{"key":"LEGION-755","status":"in_progress","labels":["legion"]}`),
+		logEvent(5, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+	}
+	for _, tc := range []struct{ through, want int64 }{{1, 0}, {2, 2}, {3, 2}, {5, 0}} {
+		if got, err := HandoverStopSequence(events, tc.through); err != nil || got != tc.want {
+			t.Errorf("hold at revision %d = %d, %v, want %d", tc.through, got, err, tc.want)
+		}
+	}
+}

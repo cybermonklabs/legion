@@ -46,9 +46,16 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 		log   []json.RawMessage
 		want  int
 	}{
-		{name: "no change of status after the approval queues the handover",
+		{name: "no change of status after the approval queues the first handover",
 			order: []intake.Fact{event(5, "icebox"), approval}, want: 1,
-			log: []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
+			log: []json.RawMessage{
+				logEvent(1, "issue.created", `{"key":"LEGION-755","status":"triage","title":"LEGION-755","labels":[]}`),
+				logEvent(4, "issue.updated", `{"key":"LEGION-755","status":"icebox","title":"LEGION-755","labels":[]}`),
+				issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
+				issueEvent(11, "issue.updated", "icebox", key+", renamed")}},
+		{name: "a fresh approval whose earlier stop has not reached intake",
+			order: []intake.Fact{approval},
+			log: []json.RawMessage{issueEvent(1, "issue.created", "todo", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
 				issueEvent(11, "issue.updated", "icebox", key+", renamed")}},
 		{name: "the todo applies after the second park, then the approval",
 			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), event(10, "todo"), approval}, log: parkedAgain},
