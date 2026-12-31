@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
-@@ -664,7 +664,6 @@
+@@ -662,7 +662,6 @@
  			case "":
  				of.NoContext++
  			default:

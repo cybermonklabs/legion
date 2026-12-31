@@ -237,6 +237,7 @@ A copy that is late because of such a wait counts as late.
 - `TestAWriteIsSentAgainForAsLongAsNoServerAnswers` fails under `faults/missing-answer-counts.patch`.
 - `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
 - `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.
+- `TestASliceWhoseLastPlaceIsNotStoredIsNotDone` fails under `faults/last-place-not-judged.patch`.
 
 ## Rows
 
