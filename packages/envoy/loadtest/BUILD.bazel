@@ -2041,6 +2041,7 @@ go_test(
     deadline = 60,
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    shared_inner = True,
     tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
