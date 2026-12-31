@@ -377,7 +377,6 @@ func dumpServiceState(service *Service, artifactID string) string {
 		<-service.roomBus.Idle()
 	}
 	d := newStateDumper(map[string]string{service.processID: "<process>", artifactID: "<artifact>"})
-	d.value("service", reflect.ValueOf(service))
 	_, guarded := guardedRooms.Load(artifactID)
 	d.line("guardedRooms[<artifact>]", fmt.Sprint(guarded))
 	return d.out.String()
