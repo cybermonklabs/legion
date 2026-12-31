@@ -2218,16 +2218,14 @@ test("P5: a claim without an answer goes on for hours", () => {
   expect(rig.now - last).toBeLessThan(MINUTE);
 });
 
-test("rule 11: the looks for a role that was handed back end with one from after the 12 minutes", () => {
+test("rule 11: the looks for a role that was handed back go with each heartbeat until one from after the 12 minutes, and then with each fourth", () => {
   const rig = new Rig().holds().on({ kind: "let-go", mode: "hand_back" }).answer("release", DONE);
-  const beats = 20;
-  for (let beat = 1; beat <= beats; beat += 1) {
+  for (let beat = 1; beat <= 20; beat += 1) {
     rig.wait(90 * SECOND).on({ kind: "beat" });
     rig.answer("read", { result: "lease", holder: null, holder_epoch: 7n });
   }
-  const looks = rig.timesOf("read");
-  expect(looks.at(-1)).toBe(12 * MINUTE);
-  expect(looks.length).toBeLessThan(beats);
+  const looks = [1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20];
+  expect(rig.timesOf("read")).toEqual(looks.map((beat) => beat * 90 * SECOND));
 });
 
 describe("section 2: a role that is let go and wanted again while the connection is down", () => {
