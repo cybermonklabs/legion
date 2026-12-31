@@ -163,7 +163,7 @@ var goingRowParts = map[string]string{
 	"summary": goingPartWords, "titles": goingPartWords,
 	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
 	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
-	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape,
+	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape, "rows.also": goingPartShape,
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
 	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
