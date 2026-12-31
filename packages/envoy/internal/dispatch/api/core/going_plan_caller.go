@@ -398,8 +398,11 @@ var goingPassingCodes = map[apicode.Code]bool{
 const heldByAnotherWords = "the issue's claim is held by someone else"
 
 func goingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
-	if slices.Contains(holderRefusals, code) {
+	switch {
+	case slices.Contains(holderRefusals, code):
 		return heldByAnotherWords
+	case code == apicode.EnvoyUnavailable:
+		return goingRowRefusedWords
 	}
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {

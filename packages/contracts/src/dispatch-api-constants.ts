@@ -830,8 +830,8 @@ export const ROLE_SEND_UNREAD_CAUSE =
 export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
 
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,

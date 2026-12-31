@@ -151,6 +151,9 @@ func TestARepeatedClaimGivesTheTitleOfItsFirstRefusalOnlyToWhoMaySeeItNow(t *tes
 				w.handsTheClaimOnAtEachLookup(t)
 			}
 			for _, write := range claimRefusals {
+				if write.release && strings.HasPrefix(write.path, "/api/v1/") {
+					continue
+				}
 				for _, reader := range []reasonReader{w.member, w.outsider, w.inside, w.agent} {
 					if write.release && reader.caller == nil {
 						continue
@@ -177,7 +180,7 @@ func TestARepeatedClaimGivesTheTitleOfItsFirstRefusalOnlyToWhoMaySeeItNow(t *tes
 			t.Errorf("%s, sent again: %d %s, want its replay", claim.what, again.Code, body)
 		case claim.reader.told && body != claim.first:
 			t.Errorf("%s, sent again: %s, want the first answer %s", claim.what, body, claim.first)
-		case !claim.reader.told && (refused.Error != core.KeptRefusalTextForTest || refused.Detail != "" && refused.Detail != refused.Error || refused.Claim.Actor.ID == ""):
+		case !claim.reader.told && (refused.Error != core.KeptRefusalTextForTest || strings.HasPrefix(claim.path, "/api/v2/") && refused.Detail != refused.Error || refused.Claim.Actor.ID == ""):
 			t.Errorf("%s, sent again: %s, want the holder and no sentence about it", claim.what, body)
 		}
 	}

@@ -308,12 +308,13 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []struct {
-		name   string
-		code   apicode.Code
-		reason string
+		name, words string
+		code        apicode.Code
+		reason      string
 	}{
-		{"a refusal that passes by itself", apicode.DocNewerContent, "a newer build wrote an element of the document"},
-		{"a fault of the server", apicode.InternalError, "internal server error"},
+		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
+		{"a fault of the server", "internal server error", apicode.InternalError, "internal server error"},
+		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, core.GoingRowRefusedWordsForTest},
 	} {
 		for _, behind := range []struct {
 			name, state, reason string
@@ -333,7 +334,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				apitest.RequireCommandStatus(t, "approve both closes", w.Review(t, path, w.ReadPlan(t, path),
 					apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 				before := w.Issues(t)
-				w.AnswerWritesTo(first, refusal.code, refusal.reason)
+				w.AnswerWritesTo(first, refusal.code, refusal.words)
 				for range 2 {
 					w.PlannerCarriesOut(t, 0)
 					if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
