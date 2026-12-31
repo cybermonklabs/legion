@@ -120,7 +120,7 @@ func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T
 			if err != nil || !active {
 				t.Fatal(active, err)
 			}
-			if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeStage); err != nil || !ok {
+			if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeStage, nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			var count int
