@@ -475,6 +475,10 @@ async function refusedReplies() {
   return {
     answer: () => act(async () => answers[1]?.resolve(thread(ask))),
     fail: () => act(async () => answers[1]?.reject(noAnswer())),
+    readAgain: () =>
+      act(async () => {
+        void card.queryClient.refetchQueries({ queryKey: ["ask-thread", ask.id] });
+      }),
     reads: () => reads,
     restore: () => {
       act(() => onlineManager.setOnline(true));
@@ -519,6 +523,26 @@ test.each([
     }
   }
 );
+
+test("Replies unavailable — retrying…, pressed while the page reads the replies again by itself, sends no read and gives the focus to Write a reply once it is answered", async () => {
+  const user = userEvent.setup();
+  const replies = await refusedReplies();
+  try {
+    await replies.readAgain();
+    expect(replies.retry).toHaveAccessibleName("Replies unavailable — retrying…");
+    act(() => replies.retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(replies.reads()).toBe(2);
+    await replies.answer();
+    expect(replies.retry).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(replies.reads()).toBe(2);
+    expect(replies.view.getByRole("button", { name: "Write a reply" })).toHaveFocus();
+  } finally {
+    replies.restore();
+  }
+});
 
 test("Replies unavailable — retry keeps the focus and takes a press again when its read gets no answer", async () => {
   const user = userEvent.setup();

@@ -44,6 +44,7 @@ export interface ReadButton {
     readonly "aria-disabled": true | undefined;
     readonly "data-acts-at-once": undefined;
     readonly onClick: (event: MouseEvent<HTMLElement>) => void;
+    readonly onClickCapture: (event: MouseEvent<HTMLElement>) => void;
     readonly ref: RefCallback<HTMLElement>;
   };
 }
@@ -201,22 +202,19 @@ export function useReadButton({
     const of = pressOfWrite();
     begin(of, pressWriteOut(of));
   };
-  const press = heldPress(out || held, () => {
-    follow();
-    start();
-  });
   return {
     label: out ? words.busy : words.idle,
     out,
     props: {
-      ...press,
-      onClick: (event) => {
+      ...heldPress(out || held, () => {
+        follow();
+        start();
+      }),
+      onClickCapture: (event) => {
         if (out && !held && !pressLive(pressed() ?? null)) {
           armHeldClick(event);
           follow();
-          return;
         }
-        press.onClick(event);
       },
       "data-acts-at-once": undefined,
       ref,

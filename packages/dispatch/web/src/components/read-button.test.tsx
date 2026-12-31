@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { notifyManager, onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
@@ -41,7 +42,11 @@ interface ButtonPage {
 
 async function focusOnPage(
   acts: (page: ButtonPage) => Promise<void>,
-  { first = [IDLE], landing = false }: { first?: readonly ButtonRead[]; landing?: boolean } = {}
+  {
+    design = false,
+    first = [IDLE],
+    landing = false,
+  }: { design?: boolean; first?: readonly ButtonRead[]; landing?: boolean } = {}
 ): Promise<{ readonly focus: string; readonly sent: number }> {
   let show: (next: Shown) => void = () => undefined;
   let starts = 0;
@@ -55,7 +60,11 @@ async function focusOnPage(
       },
       words: { busy: "Loading…", idle: "Show more" },
     });
-    return (
+    return design ? (
+      <Button {...more.props} pending={more.out}>
+        {more.label}
+      </Button>
+    ) : (
       <button type="button" {...more.props}>
         {more.label}
       </button>
@@ -140,135 +149,140 @@ const leavesAndComesBack = async ({ user }: ButtonPage) => {
   await user.tab();
 };
 
-test.each<{
-  readonly acts: (page: ButtonPage) => Promise<void>;
-  readonly first?: readonly ButtonRead[];
-  readonly focus: string;
-  readonly landing?: boolean;
-  readonly reader: string;
-  readonly sent: number;
-}>([
-  {
-    acts: ({ user }) => user.keyboard("{Enter}"),
-    first: [OUT],
-    focus: "Row",
-    reader: "presses it while it reads",
-    sent: 0,
-  },
-  {
-    acts: ({ button, user }) => user.click(button),
-    first: [OUT],
-    focus: "Row",
-    reader: "clicks it while it reads",
-    sent: 0,
-  },
-  {
-    acts: async ({ user }) => {
-      await user.keyboard("{Enter}");
-      await tick(ACTION_BOUND_MS * 2, 1_000);
+describe.each([
+  ["a plain button", false],
+  ["the design package's Button", true],
+])("on %s", (_kind, design) => {
+  test.each<{
+    readonly acts: (page: ButtonPage) => Promise<void>;
+    readonly first?: readonly ButtonRead[];
+    readonly focus: string;
+    readonly landing?: boolean;
+    readonly reader: string;
+    readonly sent: number;
+  }>([
+    {
+      acts: ({ user }) => user.keyboard("{Enter}"),
+      first: [OUT],
+      focus: "Row",
+      reader: "presses it while it reads",
+      sent: 0,
     },
-    first: [WAITS_FOR_THE_NETWORK],
-    focus: "Row",
-    reader: "presses it while its read waits for the network",
-    sent: 0,
-  },
-  {
-    acts: ({ user }) => user.keyboard("{Enter}"),
-    first: [OUT],
-    focus: "Named",
-    landing: true,
-    reader: "presses it while it reads, where it names a landing",
-    sent: 0,
-  },
-  {
-    acts: async ({ user }) => {
-      await user.keyboard("{Enter}");
-      await user.tab({ shift: true });
-      await user.tab({ shift: true });
+    {
+      acts: ({ button, user }) => user.click(button),
+      first: [OUT],
+      focus: "Row",
+      reader: "clicks it while it reads",
+      sent: 0,
     },
-    first: [OUT],
-    focus: "Named",
-    reader: "presses it while it reads and then moves to another control",
-    sent: 0,
-  },
-  {
-    acts: async ({ show, user }) => {
-      await user.keyboard("{Enter}");
-      await show(LOST);
-      await tick(5_000, 1_000);
-      await show(READS);
-    },
-    first: [OUT],
-    focus: "Row",
-    reader: "presses it during a read with no answer, before the read that answers",
-    sent: 0,
-  },
-  {
-    acts: async () => undefined,
-    first: [OUT],
-    focus: "the body",
-    reader: "never presses it",
-    sent: 0,
-  },
-  {
-    acts: async (page) => {
-      await page.user.keyboard("{Enter}");
-      await tick(10);
-      await leavesAndComesBack(page);
-      await page.user.keyboard("{Enter}");
-    },
-    focus: "Row",
-    reader: "starts its read, tabs away and back, and presses it again",
-    sent: 1,
-  },
-  {
-    acts: async ({ button, user }) => {
-      await user.keyboard("{Enter}");
-      await tick(10);
-      await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
-      await user.click(button);
-    },
-    focus: "Row",
-    reader: "starts its read, clicks beside it, and clicks it again",
-    sent: 1,
-  },
-  {
-    acts: async (page) => {
-      await page.user.keyboard("{Enter}");
-      await leavesAndComesBack(page);
-      await page.user.keyboard("{Enter}");
-    },
-    first: [OUT],
-    focus: "Row",
-    reader: "presses it while it reads, tabs away and back, and presses it again",
-    sent: 0,
-  },
-  {
-    acts: async (page) => {
-      await page.user.keyboard("{Enter}");
-      await tick(10);
-      await page.show(LOST);
-      await leavesAndComesBack(page);
-      await page.show(READS);
-      await page.user.keyboard("{Enter}");
-    },
-    focus: "Row",
-    reader: "gets no answer, tabs away and back, and presses it during the next read",
-    sent: 1,
-  },
-])(
-  "once the answer takes the button away, a reader who $reader has the focus on $focus",
-  async ({ acts, first = [IDLE], focus, landing = false, sent }) => {
-    const ends = await focusOnPage(
-      async (page) => {
-        await acts(page);
-        await page.show(ANSWERED);
+    {
+      acts: async ({ user }) => {
+        await user.keyboard("{Enter}");
+        await tick(ACTION_BOUND_MS * 2, 1_000);
       },
-      { first, landing }
-    );
-    expect(ends).toEqual({ focus, sent });
-  }
-);
+      first: [WAITS_FOR_THE_NETWORK],
+      focus: "Row",
+      reader: "presses it while its read waits for the network",
+      sent: 0,
+    },
+    {
+      acts: ({ user }) => user.keyboard("{Enter}"),
+      first: [OUT],
+      focus: "Named",
+      landing: true,
+      reader: "presses it while it reads, where it names a landing",
+      sent: 0,
+    },
+    {
+      acts: async ({ user }) => {
+        await user.keyboard("{Enter}");
+        await user.tab({ shift: true });
+        await user.tab({ shift: true });
+      },
+      first: [OUT],
+      focus: "Named",
+      reader: "presses it while it reads and then moves to another control",
+      sent: 0,
+    },
+    {
+      acts: async ({ show, user }) => {
+        await user.keyboard("{Enter}");
+        await show(LOST);
+        await tick(5_000, 1_000);
+        await show(READS);
+      },
+      first: [OUT],
+      focus: "Row",
+      reader: "presses it during a read with no answer, before the read that answers",
+      sent: 0,
+    },
+    {
+      acts: async () => undefined,
+      first: [OUT],
+      focus: "the body",
+      reader: "never presses it",
+      sent: 0,
+    },
+    {
+      acts: async (page) => {
+        await page.user.keyboard("{Enter}");
+        await tick(10);
+        await leavesAndComesBack(page);
+        await page.user.keyboard("{Enter}");
+      },
+      focus: "Row",
+      reader: "starts its read, tabs away and back, and presses it again",
+      sent: 1,
+    },
+    {
+      acts: async ({ button, user }) => {
+        await user.keyboard("{Enter}");
+        await tick(10);
+        await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
+        await user.click(button);
+      },
+      focus: "Row",
+      reader: "starts its read, clicks beside it, and clicks it again",
+      sent: 1,
+    },
+    {
+      acts: async (page) => {
+        await page.user.keyboard("{Enter}");
+        await leavesAndComesBack(page);
+        await page.user.keyboard("{Enter}");
+      },
+      first: [OUT],
+      focus: "Row",
+      reader: "presses it while it reads, tabs away and back, and presses it again",
+      sent: 0,
+    },
+    {
+      acts: async (page) => {
+        await page.user.keyboard("{Enter}");
+        await tick(10);
+        await page.show(LOST);
+        await leavesAndComesBack(page);
+        await page.show(READS);
+        await page.user.keyboard("{Enter}");
+      },
+      focus: "Row",
+      reader: "gets no answer, tabs away and back, and presses it during the next read",
+      sent: 1,
+    },
+  ])(
+    "once the answer takes the button away, a reader who $reader has the focus on $focus",
+    async ({ acts, first = [IDLE], focus, landing = false, sent }) => {
+      const ends = await focusOnPage(
+        async (page) => {
+          await acts(page);
+          await page.show(ANSWERED);
+        },
+        { design, first, landing }
+      );
+      expect(ends).toEqual({ focus, sent });
+    }
+  );
+});
 
 test("of two reads, the one that ends first leaves the press to the other", async () => {
   const steps = [{ reads: [REFUSED, OUT] }, { after: 5_000 }, { gone: [REFUSED, IDLE] }];

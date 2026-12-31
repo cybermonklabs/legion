@@ -90,7 +90,10 @@ export function AskThreadDisclosure({
           aria-expanded="false"
           className={`mt-3 min-h-11 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
           {...again.props}
-          onClickCapture={retried}
+          onClickCapture={(event) => {
+            retried();
+            again.props.onClickCapture(event);
+          }}
           title={message}
           type="button"
         >

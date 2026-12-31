@@ -2273,6 +2273,29 @@ test("a sent message whose list gets no answer after it leaves the line that the
   }
 });
 
+test("questions, messages and handoffs that get no answer again each say so in a line over the turns that stay", async () => {
+  const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
+  const lists = [api.listHandoffs, api.listIssueAskThreads, api.listIssueMessages] as const;
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText("Message A");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    for (const list of lists) (list as Mock<() => Promise<never>>).mockRejectedValue(noAnswer());
+    await act(() => client.invalidateQueries());
+    expect(screen.getAllByRole("alert").map((line) => line.textContent)).toEqual([
+      "Could not load the questions.",
+      "Could not load the messages.",
+      "Could not load the handoffs.",
+    ]);
+    expect(screen.getByText("Message A")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("Retry of the comments, pressed twice without a connection, is held and says so, reads once, and leaves the focus in the Conversation", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

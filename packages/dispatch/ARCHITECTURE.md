@@ -104,7 +104,7 @@ Each concern goes through one module (paths under `web/src/`):
   A read that only adds to a page, such as an issue's subscribers or a pull request's checks, keeps its data when a later read gets no answer.
   Its error takes its place where nothing was loaded or Dispatch refused it (`replaced` of `usePageRead`).
   `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it keeps its data at a refusal too.
-  The Legion block, Referenced by, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
+  The Legion block, Referenced by, a document's references in Artifacts, the Conversation, the Reviews dialog, the default assignees in Settings and the check of a lost token's projects say a failed read in a line beside what they keep.
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
