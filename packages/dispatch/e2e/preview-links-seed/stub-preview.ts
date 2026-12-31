@@ -72,7 +72,7 @@ function start(): void {
           Array.from({ length: blocks }, (_, index) => ({ id: `b${index + 1}` }))
         );
       }
-      if (request.method === "POST" && url.pathname === "/api/v1/issues") {
+      if (request.method === "POST" && url.pathname === "/api/v2/issues") {
         return Response.json(
           {
             key: `${String(body?.project)}-${made}`,

@@ -28,7 +28,6 @@ import {
   toggleAgentGroup,
 } from "./agents";
 import {
-  changeIssueStatus,
   claimIssue,
   createAgentMessage,
   createAsk,
@@ -3350,7 +3349,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
     await nextFrames(page);
     const context = page.context();
-    const written = new RegExp(`^/api/v1/issues/(${taken.join("|")})$`);
+    const written = new RegExp(`^/api/v2/issues/(${taken.join("|")})$`);
     const answers: { response: APIResponse; route: Route }[] = [];
     const heldReads: Route[] = [];
     let writing = false;
@@ -3628,7 +3627,7 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     if (refused === undefined || closed === undefined)
       throw new Error("the seed holds four projects");
 
-    await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
+    await page.route(/\/api\/v2\/issues\/[^/?]+$/, refuseUpdates);
     await openIssuesTab(page, refused.key, "List");
     await markAndPick(refused);
     await page.keyboard.press("Enter");
@@ -3636,7 +3635,7 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await expect(
       bar.getByRole("button", { exact: true, name: "Take out of epic" })
     ).not.toHaveAttribute("aria-disabled", "true");
-    await page.unroute(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
+    await page.unroute(/\/api\/v2\/issues\/[^/?]+$/, refuseUpdates);
     await expect(move).toHaveAttribute("aria-disabled", "true");
     await expect(move).toBeFocused();
     await nextFrames(page);
@@ -3863,7 +3862,7 @@ test("the project List's header filters draw no count while the closed issues th
   for (const title of ["Closed work one", "Closed work two"]) {
     const issue = await createIssue({ project: "CORE", title });
     await patchIssue(issue.key, { assignee: "alice", priority: 1 });
-    await changeIssueStatus(issue.key, { status: "done" });
+    await patchIssue(issue.key, { status: "done" });
     closed.push(issue.key);
   }
   let holding = true;
@@ -4080,7 +4079,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
   let holding = false;
   const held: Route[] = [];
   const writes: { key: string; removesParent: boolean; writesRank: boolean }[] = [];
-  const issuePatch = /\/api\/v1\/issues\/([^/?]+)$/u;
+  const issuePatch = /\/api\/v2\/issues\/([^/?]+)$/u;
   await page.route(issuePatch, async (route) => {
     const request = route.request();
     if (request.method() !== "PATCH") return route.fallback();
@@ -4403,7 +4402,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
   await page.setViewportSize({ height: 664, width: 390 });
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+\/status-change$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const dryRun = (route.request().postData() ?? "").includes('"dry_run":true');
     if (!holding || !dryRun) return route.fallback();
     held.push(route);
@@ -4702,7 +4701,7 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 }) => {
   let holding = false;
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+\/status-change$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const dryRun = (route.request().postData() ?? "").includes('"dry_run":true');
     if (!holding || !dryRun) return route.fallback();
     held.push(route);
@@ -5495,7 +5494,7 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => /^\/api\/v1\/issues\/[^/]+$/u.test(url.pathname),
+    (url) => /^\/api\/v2\/issues\/[^/]+$/u.test(url.pathname),
     async (route) => {
       if (route.request().method() !== "PATCH" || !holding) return route.fallback();
       held.push(route);

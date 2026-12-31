@@ -340,7 +340,7 @@ test("a components write that settles after a live update took away the control 
     const [saved, movedTo, left] = keys;
 
     const answer = Promise.withResolvers<() => Promise<void>>();
-    await page.route(`**/api/v1/issues/${saved}`, async (route) => {
+    await page.route(`**/api/v2/issues/${saved}`, async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       const response = await route.fetch();
       answer.resolve(() => route.fulfill({ response }));

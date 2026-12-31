@@ -162,7 +162,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   const pressed = await pressAndRelease(
     assign,
     "PATCH",
-    new RegExp(`/api/v1/issues/${issue.key}$`),
+    new RegExp(`/api/v2/issues/${issue.key}$`),
     {
       beforeRelease: () => sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
     }
@@ -489,7 +489,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
       const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
-      await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
+      await pressAndRelease(assign, "PATCH", new RegExp(`/api/v2/issues/${issue.key}$`), {
         beforeRelease: () =>
           sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),
       });
@@ -1001,7 +1001,7 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
   await selectRow(page, ask.id);
   const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
   await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
-  const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
+  const held = await holdRequests(page, "PATCH", new RegExp(`/api/v2/issues/${issue.key}$`));
   try {
     await picker.focus();
     await page.keyboard.press("ArrowDown");

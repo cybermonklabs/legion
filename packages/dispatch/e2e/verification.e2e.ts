@@ -210,7 +210,7 @@ The history of this check.
       return url.pathname === path && url.searchParams.get("comparisons") === "none";
     });
     const dashboardCoverage = page.waitForResponse(
-      (answer) => new URL(answer.url()).pathname === `/api/v1/issues/${issue.key}/coverage`
+      (answer) => new URL(answer.url()).pathname === `/api/v2/issues/${issue.key}/coverage`
     );
     await page.getByRole("tab", { name: "Dashboard" }).click();
     const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);

@@ -797,7 +797,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
   const missed = new Set<string>();
   const holdIssueWrites = async () => {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const pattern = "**/api/v1/issues/*";
+    const pattern = "**/api/v2/issues/*";
     await page.route(pattern, async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       await promise;
@@ -1129,7 +1129,7 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
         status: 409,
       });
     };
-    await page.route("**/api/v1/issues", keyCommitted);
+    await page.route("**/api/v2/issues", keyCommitted);
     await openIssuesTab(page, "CORE", "List");
     await main.getByRole("checkbox", { exact: true, name: `Select ${listFirst.key}` }).check();
     await main.getByRole("checkbox", { exact: true, name: `Select ${listSecond.key}` }).check();
@@ -1145,7 +1145,7 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
     await page.keyboard.press("Enter");
     await expect(epicNotice).toHaveCount(0);
     await after(where, "Enter on the unanswered epic's Dismiss");
-    await page.unroute("**/api/v1/issues", keyCommitted);
+    await page.unroute("**/api/v2/issues", keyCommitted);
 
     where = `Artifacts tab at ${at}`;
     await page.goto(`/issues/${issue}/artifacts`);
@@ -2974,12 +2974,13 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
   test.setTimeout(240_000);
   let holding = "";
   const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+  await page.route(/\/api\/v2\/issues\/[^/?]+$/, async (route) => {
     const request = route.request();
     if (
       request.method() !== "PATCH" ||
       holding === "" ||
-      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
+      new URL(request.url()).pathname !== `/api/v2/issues/${holding}` ||
+      request.postDataJSON().dry_run === true
     ) {
       return route.fallback();
     }
