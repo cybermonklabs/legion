@@ -1480,10 +1480,6 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		(c.WorkingRepository != nil || repository == "")
 }
 
-// issueWorkspace reports whether place is the issue's own workspace. Dispatch names that workspace by
-// the issue's key. The import of the release before's runs names it by the run's branch, which is the
-// issue's branch, or by the task's key where the run named no branch (legacyTaskWorkflow.placement),
-// and Dispatch keeps that name on the imported launch.
 func issueWorkspace(place report.Placement, issue, task string) bool {
 	return place.Workspace == "issue" && place.PlaceKey != "" &&
 		(place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue) || place.PlaceKey == task)

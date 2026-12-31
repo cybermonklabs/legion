@@ -1,12 +1,11 @@
 kind: Fixed
 body: |-
-  A worker that the release before left running in its issue's own workspace goes on with its step
-  after the upgrade. Before, the daemon resumed the worker's session at boot but did not give it the
-  imported task: the import names the issue's workspace by the issue's branch, or by the task's key
-  where the run named no branch, and the daemon took only the issue's key as that workspace. So the
-  worker stayed idle and the issue made no progress. The daemon now reads all three names as the
-  issue's own workspace, also when the worker's next task comes after the imported one. The notice that lists the nonmerging implementations whose branches a
-  Verification approval enters now lists such an imported implementation too.
+  The import of the release before's runs names the issue's own workspace by the issue's branch, or by
+  the task's key where the run named no branch. Each check of the daemon that asks whether a place is
+  the issue's own workspace now reads those two names as it reads the issue's key. So a worker that
+  holds an imported launch keeps its session for its next task launch, and the notice that lists the
+  nonmerging implementations whose branches a Verification approval enters lists an imported
+  implementation too.
 time: 2026-12-31T09:57:29Z
 custom:
   Issue: INFRA-10393

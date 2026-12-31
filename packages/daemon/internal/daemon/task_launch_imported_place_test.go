@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// importedIssuePlaces lists the place keys an imported launch can name for the issue's own workspace, with
-// the place keys of other workspaces that must stay apart. The import of the release before's runs
-// (legacyTaskWorkflow.placement) names the issue's workspace by the run's branch, which is the issue's
-// branch, or by the task's key where the run named no branch; Dispatch names it by the issue's key.
 func importedIssuePlaces(issue, task string) []struct {
 	name, key string
 	issues    bool
@@ -33,14 +29,17 @@ func importedIssuePlaces(issue, task string) []struct {
 	}
 }
 
-func TestAnImportedLaunchGoesOnInTheSessionTheBootResumed(t *testing.T) {
+// The import of the release before's runs (legacyTaskWorkflow.placement) names the issue's own
+// workspace by the run's branch, which is the issue's branch, or by the task's key where the run named
+// no branch; Dispatch names it by the issue's key. The boot resumed the worker at a new process
+// generation, so no launch is held at it, and the imported launch matches the resumed session in each
+// of the three names. Another issue's branch and another task's key stay apart.
+func TestAnImportedLaunchOnTheIssuesWorkspaceMatchesTheSessionTheBootResumed(t *testing.T) {
 	t.Parallel()
 	const issue, task = "LEGION-72", "default/a"
 	repository := ghrepo.MustParse("example-org/source")
 	worker := claim.Token("legion-legion-legion-72-task-imported")
 	locator := runtime.Locator{Claim: worker, Incarnation: "pod-1/2"}
-	// The boot resumed the release before's worker: its process is generation 2, while the import
-	// held the launch at the generation the release before ran, 1.
 	resumed := supervise.Claim{Issue: issue, Tree: issue, Role: claim.RoleImplementer, Token: worker, Session: "ses_implementer",
 		Generation: 2, Locator: &locator, WorkingRepository: &repository, State: supervise.StateReady,
 		SessionRun: supervise.SessionRun{Role: claim.RoleImplementer}}
@@ -107,9 +106,8 @@ func TestTheNextLaunchKeepsTheSessionThatHeldAnImportedLaunch(t *testing.T) {
 	}
 }
 
-// nonmergingIssueBranches makes the same comparison as taskSessionPlacementMatches
-// (verification_branch_entries.go:130), so it must read the same three names as the issue's own
-// workspace.
+// nonmergingIssueBranches makes the same comparison as taskSessionPlacementMatches, so it reads the
+// same three names as the issue's own workspace.
 func TestAnImportedImplementationOnTheIssuesWorkspaceIsANonmergingIssueBranch(t *testing.T) {
 	t.Parallel()
 	const issue, task = "LEGION-72", "default/a"
