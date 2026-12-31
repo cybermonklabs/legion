@@ -38,22 +38,29 @@ function declarations(
 const ROOT = /^(:root|:root,:host)$/;
 const PAGE_PALETTE: Readonly<Record<string, string>> = {
   accent: "page-ink",
+  "attention-text": "page-waiting-text",
+  "attention-tint": "page-waiting-tint",
+  "badge-danger-ink": "page-paper",
+  "badge-danger-raised": "page-failed",
   bg: "page-paper",
   border: "page-line",
   "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
   "empty-state": "page-quiet",
+  "ink-muted-strong": "page-muted",
   link: "page-ink",
   "on-primary": "page-paper",
   primary: "page-ink",
   success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
+  "surface-muted-strong": "page-mark",
   "surface-recessed": "page-paper",
   text: "page-ink",
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
+  "warning-line": "page-waiting",
 };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 const PALETTE_RULES: Readonly<

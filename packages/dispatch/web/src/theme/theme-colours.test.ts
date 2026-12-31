@@ -430,9 +430,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › errorCodeBlockText": ["text=slate-900/rose-300"],
   "classes.ts › focusBorder": ["focus:border=sky-600/sky-400"],
   "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
-  "classes.ts › forcedColorsPressedOutline": [
-    "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
-  ],
   "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
   "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
@@ -528,12 +525,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
-  "classes.ts › pageHeaderControl": [
-    "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
-    "focus-visible:ring=sky-600/sky-400",
-    "text=page-muted/slate-300",
-  ],
   "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
   "classes.ts › pageInkBorder": ["border=page-ink/slate-100"],
   "classes.ts › pageIssueBg": ["bg=page-issue/stone-300"],
