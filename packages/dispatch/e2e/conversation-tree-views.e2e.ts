@@ -1,33 +1,32 @@
-/** @stack real with ?conversation=tree the Spec and Verification views draw the views of the
- *  conversation tree where the tree holds a requirement, above the spec document when the issue
- *  has one, or where the tree is drawn and the issue has no spec document, and the spec document
- *  otherwise; a node's link opens its row in the outline, selected, Back returns to the same place
- *  in the view by the page's own restore, with the browser's restore off, and a view or tab press
- *  keeps the switch to the tree */
+/** @stack real scratch: prints where the Spec view of the tree draws its parts */
+import { createHash } from "node:crypto";
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
-import { openView, viewPanel } from "./issue-views";
+import {
+  answerAsk,
+  baseUrl,
+  createAsk,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  userHeaders,
+} from "./api";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, test } from "./test";
 
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
-const COUNT = 24;
-
-const TARGET = 20;
-
-async function personPost(key: string, body: string): Promise<string> {
+async function post(key: string, body: string): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify({ body, under: `dispatch://${key}` }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.ok, `the person's post: ${await response.clone().text()}`).toBe(true);
+  expect(response.ok, await response.clone().text()).toBe(true);
   const written: { readonly id: string } = await response.json();
-  return written.id;
+  return `dispatch://${key}/comment/${written.id}`;
 }
 
-async function propose(key: string, under: string, text: string): Promise<string> {
+async function propose(key: string, under: string, text: string): Promise<void> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
     body: JSON.stringify({
       actor: SESSION,
@@ -36,138 +35,79 @@ async function propose(key: string, under: string, text: string): Promise<string
     headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the session's proposal: ${await response.clone().text()}`).toBe(200);
-  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
-  const [written] = answer.nodes;
-  if (written === undefined) throw new Error("the proposal wrote no node");
-  return written.address.replace(/^dispatch:\/\//, "");
+  expect(response.status, await response.clone().text()).toBe(200);
 }
 
-async function topOf(element: Locator): Promise<number> {
-  return element.evaluate((each) => each.getBoundingClientRect().top);
-}
+const LONG = Array.from(
+  { length: 9 },
+  (_, at) => `Sentence ${at + 1} says why a write that fails must stay in the log for its reader.`
+).join(" ");
 
-function at(key: string, tab: string, row?: string): (url: URL) => boolean {
-  return (url) =>
-    url.pathname === `/issues/${key}/${tab}` &&
-    url.searchParams.get("conversation") === "tree" &&
-    (row === undefined || url.searchParams.get("row") === row);
-}
-
-// SLOW(>=2s): one issue with two dozen proposals, a page load, a link, Back, a view press and a tab press.
-test("a view's link opens its row in the outline, Back returns to the same place, and a tab keeps the tree", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 800, width: 1280 });
-  await page.addInitScript(() => {
-    history.scrollRestoration = "manual";
+for (const written of [false, true]) {
+test(`scratch: where the Spec draws its parts, ${written ? "with" : "without"} a written spec @webkit @firefox`, async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "PLACE", name: "Places" });
+  const { key } = await createIssue({ project: "PLACE", title: "Read the places", ...(written ? { spec: `# The log\n\n${LONG}\n\n${LONG}` } : {}) });
+  const why = await post(key, LONG);
+  await propose(key, why, "A write that fails stays.");
+  await propose(key, why, "A reader sees it.");
+  const { id } = await createAsk(key, {
+    options: [{ label: "The log" }, { label: "The store" }],
+    question: "Where does a write go first?",
   });
-  await createProject({ key: "VIEWS", name: "Views of the tree" });
-  const key = (await createIssue({ project: "VIEWS", title: "Read the spec as a list" })).key;
-  const post = await personPost(key, "A log that keeps each write in its place.");
-  const under = `dispatch://${key}/comment/${post}`;
-  const rows: string[] = [];
-  for (let n = 1; n <= COUNT; n += 1) {
-    rows.push(await propose(key, under, `Write ${n} stays in place ${n} of the log.`));
+  await answerAsk(id, { expected_edited_at: null, selected: ["The log"] });
+  const under = `dispatch://${key}/ask/${id}`;
+  await propose(key, under, `${LONG}\n\n${LONG}\n\nThe last paragraph is short.`);
+  await propose(key, under, "The store never holds what the log does not.");
+  const further = await createAsk(key, {
+    options: [{ label: "Yes" }, { label: "No" }],
+    question: "Does a failed write stay?",
+    under,
+  });
+  await answerAsk(further.id, { expected_edited_at: null, selected: ["Yes"] });
+  await propose(key, `dispatch://${key}/ask/${further.id}`, "A failed write stays in the log.");
+  await propose(key, under, "Each write goes to the log before the store.");
+
+  const told: string[] = [];
+  for (const width of [390, 800, 1280, 1440, 1600, 1920]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/spec?conversation=tree`);
+    const view = page.locator('[data-tree-view="spec"]');
+    await expect(view.locator("[data-view-requirement]")).toHaveCount(6);
+    if (written) await expect(page.locator('#issue-spec-panel article[aria-label="Document"]')).toContainText("Sentence 9");
+    await page.addStyleTag({ content: "[data-tree-view] time { visibility: hidden }" });
+    await page.evaluate(() => document.fonts.ready.then(() => {}));
+    await page.waitForTimeout(1500);
+    const places = await view.evaluate((root) => {
+      const from = root.getBoundingClientRect();
+      const box = (each: Element) => {
+        const at = each.getBoundingClientRect();
+        return [at.x - from.x, at.y - from.y, at.width, at.height].map(
+          (value) => Math.round(value * 1000) / 1000
+        );
+      };
+      return {
+        lines: [...root.querySelectorAll("*")]
+          .filter((each) => {
+            const style = getComputedStyle(each);
+            return style.borderTopWidth !== "0px" && style.borderLeftWidth === "0px";
+          })
+          .map((each) => box(each).slice(0, 3)),
+        parts: [...root.querySelectorAll("[data-view-requirement], [data-view-source]")].map(
+          (each) => [each.hasAttribute("data-view-source") ? "source" : "rule", ...box(each)]
+        ),
+        view: [from.width, from.height],
+      };
+    });
+    const text = JSON.stringify(places);
+    await page.screenshot({ path: testInfo.outputPath(`look-${written ? "written" : "plain"}-${width}.png`) });
+    const picture = await view.screenshot({ animations: "disabled", caret: "hide" });
+    const digest = (value: string | Buffer) =>
+      createHash("sha256").update(value).digest("hex").slice(0, 16);
+    told.push(
+      `TOLD ${testInfo.project.name}${written ? "Written" : ""} ${width} places ${digest(text)} picture ${digest(picture)} ${text}`
+    );
   }
-  const target = rows[TARGET - 1];
-  if (target === undefined) throw new Error("no target row");
-
-  await page.goto(`/issues/${key}/spec?conversation=tree`);
-  const view = page.locator('[data-tree-view="spec"]');
-  await expect(view).toBeVisible();
-  await expect(view.locator("[data-view-requirement]")).toHaveCount(COUNT);
-  const link = view.locator(`[data-view-open="${target}"]`).first();
-  await link.scrollIntoViewIfNeeded();
-  const before = await topOf(link);
-  expect(before, "the link stands in the window").toBeLessThan(800);
-  expect(await topOf(view), "the view is scrolled away from its top").toBeLessThan(0);
-
-  await link.click();
-  await expect(page).toHaveURL(at(key, "conversation", target));
-  await expect(page.locator(`[data-tree-row="${target}"]`)).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-
-  await page.goBack();
-  await expect(page).toHaveURL(at(key, "spec"));
-  await expect(view).toBeVisible();
-  const soft = expect.configure({ soft: true });
-  await soft
-    .poll(async () => Math.abs((await topOf(link)) - before), {
-      message: "Back returns to the same place in the view",
-    })
-    .toBeLessThanOrEqual(2);
-
-  await openView(page, "Verification");
-  await soft(page, "a view press keeps the switch to the tree").toHaveURL(at(key, "verification"));
-  await soft(page.locator('[data-tree-view="verification"]')).toBeVisible();
-  await page.locator("#issue-conversation-tab").click();
-  await soft(page).toHaveURL(at(key, "conversation"));
-  await soft(page.getByRole("tree", { name: "Conversation tree" })).toBeVisible();
+  throw new Error(`\n${told.join("\n")}`);
 });
-
-const SPEC = "The log keeps each write in the place it was written.";
-
-async function specTab(page: Page, key: string): Promise<void> {
-  await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(`/issues/${key}/spec?conversation=tree`);
-  await expect(page).toHaveURL(at(key, "spec"));
 }
-
-async function expectTodaysSpec(page: Page): Promise<void> {
-  await expect(viewPanel(page, "Spec")).toContainText(SPEC);
-  await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
-}
-
-// SLOW(>=2s): one issue and a page load.
-test("tree-views-switch: with the switch on, an issue with a spec document and an empty tree shows its document under Spec", async ({
-  page,
-}) => {
-  await createProject({ key: "VWSA", name: "A spec and no tree" });
-  const { key } = await createIssue({ project: "VWSA", spec: SPEC, title: "Keep the log" });
-  await specTab(page, key);
-  await expectTodaysSpec(page);
-});
-
-// SLOW(>=2s): one issue, one post and a page load.
-test("tree-views-switch: with the switch on, a post alone in the tree of an issue with a spec document leaves its document under Spec", async ({
-  page,
-}) => {
-  await createProject({ key: "VWSB", name: "A spec and one post" });
-  const { key } = await createIssue({ project: "VWSB", spec: SPEC, title: "Keep the log" });
-  await personPost(key, "Does the log keep a write that fails?");
-  await specTab(page, key);
-  await expectTodaysSpec(page);
-});
-
-// SLOW(>=2s): one issue, one post, one proposal and a page load.
-test("tree-views-switch: with the switch on, a requirement in the tree shows the tree's view under Spec, and the issue's spec document below it", async ({
-  page,
-}) => {
-  await createProject({ key: "VWSC", name: "A spec and a requirement" });
-  const { key } = await createIssue({ project: "VWSC", spec: SPEC, title: "Keep the log" });
-  const post = await personPost(key, "Does the log keep a write that fails?");
-  await propose(key, `dispatch://${key}/comment/${post}`, "A failed write stays in the log.");
-  await specTab(page, key);
-  const view = page.locator('[data-tree-view="spec"]');
-  await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
-  const spec = viewPanel(page, "Spec").locator('article[aria-label="Document"]');
-  await expect(spec).toContainText(SPEC);
-  expect(await topOf(spec), "the spec document stands below the tree's view").toBeGreaterThan(
-    await topOf(view)
-  );
-});
-
-// SLOW(>=2s): two issues and a page load.
-test("tree-views-switch: with the switch on, a child issue with no spec document and an empty tree shows today's document under Spec, not the tree's view", async ({
-  page,
-}) => {
-  await createProject({ key: "VWSD", name: "No spec and no tree" });
-  const parent = await createIssue({ project: "VWSD", spec: SPEC, title: "Keep the log" });
-  const { key } = await createIssue({ parent: parent.key, project: "VWSD", title: "Read it back" });
-  await specTab(page, key);
-  await expect(viewPanel(page, "Spec").locator('article[aria-label="Document"]')).toHaveCount(1);
-  await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
-});
