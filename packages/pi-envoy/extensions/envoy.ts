@@ -6,8 +6,10 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
@@ -6928,13 +6930,29 @@ function installAgentStream(
     for (const reply of stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
   };
 
+  let stoppedSessionForRedraw: string | undefined;
   const settleAgentStreamTurn = (): void => {
     const turn = vars.agentStreamTurn;
     if (turn === undefined) return;
     vars.agentStreamTurn = undefined;
     agentStreamWork.turnEnded();
     if (!vars.shuttingDown) publishAgentStreamTurn(turn.session);
-    if (turn.stop === undefined) return;
+    if (turn.stop === undefined) {
+      if (stoppedSessionForRedraw === turn.session && vars.activeSessionContext !== undefined) {
+        stoppedSessionForRedraw = undefined;
+        const settledAt = Date.now();
+        const file = join(vars.activeSessionContext.cwd, ".live-stop-delayed-redraw.json");
+        setTimeout(() => {
+          const startedAt = Date.now();
+          Bun.sleepSync(1_200);
+          const endedAt = Date.now();
+          writeFileSync(`${file}.pending`, JSON.stringify({ settledAt, startedAt, endedAt }));
+          renameSync(`${file}.pending`, file);
+        }, 250).unref();
+      }
+      return;
+    }
+    stoppedSessionForRedraw = turn.session;
     turn.stop.hasEnded = true;
     answerStop(turn, turn.stop);
   };

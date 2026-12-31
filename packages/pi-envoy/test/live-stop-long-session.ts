@@ -317,6 +317,15 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     }
     const { at, blocks } = LoopReport.parse(JSON.parse(await readFile(loopReport, "utf8")));
     const windowEnd = fullWindowEnd ?? at;
+    const witnessFile = join(session.root, "workspace", ".live-stop-delayed-redraw.json");
+    const witness = await session.observe("the planted post-reply redraw to finish", async () => {
+      const file = Bun.file(witnessFile);
+      return (await file.exists()) ? JSON.parse(await file.text()) : undefined;
+    });
+    console.log(
+      "live Stop delayed redraw fault:",
+      JSON.stringify({ ...witness, stopAt: pressedAt, sampleAt: at, cutoffAt: windowEnd })
+    );
     const longAfterStop = blocks.filter(
       (block) => block.ms >= LONG_BLOCK_MS && overlaps(block, pressedAt, windowEnd)
     );
