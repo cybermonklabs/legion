@@ -63,7 +63,10 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 		BrokerURLVar: broker, IdentityVar: "metadata", MachineAudienceVar: audience,
 		KeyDirVar: dir, EnrollWaitVar: wait.String(), SignInDirVar: t.TempDir(),
 	}
-	credential := credentialFixture(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
+	credential, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
 	var sent []string
 	transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.Header.Get("Authorization"))
@@ -73,7 +76,7 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 	if status, err := request(t.Context()); err != nil || status != http.StatusOK || len(sent) != 1 || sent[0] == "" || len(trades) != 1 {
 		t.Fatalf("initial request returned status %d with error %t, %d sends and %d trades, want one signed request and trade", status, err != nil, len(sent), len(trades))
 	}
-	if len(trades) != 1 || (<-trades).thumbprint != keyThumbprint(t, key) {
+	if (<-trades).thumbprint != keyThumbprint(t, key) {
 		t.Fatal("the initial trade did not prove the enrolled role key")
 	}
 	remove := func(path string) {
