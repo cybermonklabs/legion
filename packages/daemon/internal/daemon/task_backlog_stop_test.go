@@ -419,8 +419,13 @@ func (r *backlogStopRig) settleAdmission(t *testing.T) {
 // intake builds for it (intake/task_issue.go taskIssueHint), and waits for the work it offers.
 func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 	t.Helper()
+	r.receiveWithEventID(t, event, 1000+event.Seq)
+}
+
+func (r *backlogStopRig) receiveWithEventID(t *testing.T, event intake.DispatchIssue, eventID int64) {
+	t.Helper()
 	r.client.mu.Lock()
-	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, 1000+event.Seq)
+	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, eventID)
 	r.client.mu.Unlock()
 	if err != nil || !found {
 		t.Fatalf("the stand-in Dispatch stores no event at %d of %s (%v)", event.Seq, event.Key, err)
@@ -437,7 +442,7 @@ func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 		t.Fatal(err)
 	}
 	moved := slices.Contains(stored.Payload.Changed, "status")
-	hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: stored.Type,
+	hint := intake.IssueHint{Issue: event.Key, Event: eventID, Revision: event.Seq, Kind: stored.Type,
 		Lifecycle: stored.Type == "issue.updated" && (stored.Payload.LegionLabelChange == "removed" ||
 			moved && (dispatch.Parked(stored.Payload.Status) || stored.Payload.Status == "triage" || stored.Payload.Status == "todo"))}
 	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {

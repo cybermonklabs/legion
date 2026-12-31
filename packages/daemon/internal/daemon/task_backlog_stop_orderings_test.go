@@ -19,11 +19,12 @@ const (
 // an issue a stop marks leaves the workflow in the same step (R36, spec.md:305-307).
 func TestBacklogStopNoOrderingLeavesAStoppedIssueAtWork(t *testing.T) {
 	t.Parallel()
+	const childParkID = 1001
 	rootBacklog := func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
 		return rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 	}
 	childPark := func(t *testing.T, rig *backlogStopRig) intake.DispatchIssue {
-		return rig.client.move(t, backlogStopChild, "status", backlogStopSession, backlogStopTo("backlog"))
+		return rig.client.moveWithEventID(t, childParkID, backlogStopChild, "status", backlogStopSession, backlogStopTo("backlog"))
 	}
 	listing := func(t *testing.T, rig *backlogStopRig, key string) {
 		t.Helper()
@@ -41,7 +42,7 @@ func TestBacklogStopNoOrderingLeavesAStoppedIssueAtWork(t *testing.T) {
 		steps []func(t *testing.T, rig *backlogStopRig)
 	}{
 		{name: "a session's park of the child, then the root's backlog, both delivered", steps: []func(*testing.T, *backlogStopRig){
-			func(t *testing.T, rig *backlogStopRig) { rig.receive(t, childPark(t, rig)) },
+			func(t *testing.T, rig *backlogStopRig) { rig.receiveWithEventID(t, childPark(t, rig), childParkID) },
 			func(t *testing.T, rig *backlogStopRig) { rig.receive(t, rootBacklog(t, rig)) },
 		}},
 		{name: "a session's park of the child taken by the give-up's read, then the root's backlog delivered", steps: []func(*testing.T, *backlogStopRig){
@@ -87,6 +88,10 @@ func TestBacklogStopNoOrderingLeavesAStoppedIssueAtWork(t *testing.T) {
 			}
 			if !stopped {
 				t.Fatal("no ordering step stopped the child or the grandchild: the check saw nothing it could fail on")
+			}
+			root := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+			if root.StoppedBy != backlogStopRoot || root.Phase != phase.Done || root.DispatchStatus != "backlog" {
+				t.Fatalf("root %s stands at %+v, want it stopped by its own Backlog in phase done", backlogStopRoot, root)
 			}
 		})
 	}
