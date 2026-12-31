@@ -130,21 +130,26 @@ const bunRule = [
   'and not any([folder.startswith(".") for folder in path.split("/")[:-1]]) ]',
 ].join(" ");
 
-test("bun_tests.bzl's rule for those names is Bun's, as written above, and leaves out only the build outputs, and no statement there changes a list", () => {
+test("bun_tests.bzl's rule for those names is Bun's, as written above, and leaves out only the build outputs, and its lists are lists of strings that nothing changes before Bazel freezes them", () => {
   const start = bzl.search(/^def bun_test_files\(\):\n/m);
   expect(start).toBeGreaterThan(-1);
   expect(statement(bzl, start)).toBe(`def bun_test_files(): "" ${bunRule}`);
   expect(strings(definition(bzl, "OUTPUTS")).sort()).toEqual(
     ["**/node_modules/**", ...Array.from(outputs, (folder) => `${folder}/**`)].sort()
   );
-  // Each top-level statement is the docstring, a load, a def or the one binding of a name, so no
-  // statement changes a list that the rule or the checks read before Bazel freezes it.
+  // Each top-level statement is the docstring, a load, a def whose parameters have no default
+  // value, or the one binding of a name to a list of strings. So no code runs while Bazel loads the
+  // file, and nothing changes a list that the rule or the checks read before Bazel freezes it; after
+  // that, Bazel refuses any change to it.
   const tops = bzl.split("\n").filter((line) => /^[^\s)\]}]/.test(line));
-  expect(tops.filter((line) => !/^(?:""|load\(|def \w+\(|[A-Z_][A-Z0-9_]* = )/.test(line))).toEqual(
-    []
-  );
+  const top = /^(?:""$|load\(|def \w+\((?:\w+(?:, \w+)*)?\):$|[A-Z_][A-Z0-9_]* = )/;
+  expect(tops.filter((line) => !top.test(line))).toEqual([]);
   const names = tops.flatMap((line) => /^([A-Z_][A-Z0-9_]*) = /.exec(line)?.[1] ?? []);
   expect(names).toEqual([...new Set(names)]);
+  const listOfStrings = /^\[(?: ?"",?)* ?\]$/;
+  expect(
+    names.filter((name) => !listOfStrings.test(definition(bzl, name).replace(/"[^"]*"/g, '""')))
+  ).toEqual([]);
 });
 
 // The files the build loads, and the names each may give. A macro of another file could make a
