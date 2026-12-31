@@ -54,6 +54,7 @@ Any other restore failure stops provisioning and reports the error from `vwsd`.
 After a tool that can write finishes, Oh My Pi asks the launcher to save the pane's working copy through a pod-local Unix socket.
 The tool waits up to two seconds for one line of durability information.
 Read-only tools skip the request.
+Codex has no hook that sends this request, so the launch of a Codex role on an issue that uses Lattice is refused.
 
 The launcher watches file changes in the working copies and `/legion/scratch`.
 It aims to start a save 500 ms after the last change or five seconds after the first pending change during a continuous burst.

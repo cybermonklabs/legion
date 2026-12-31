@@ -579,6 +579,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if l.lattice != nil && r.latticePodRefusal != nil {
 		return launch{}, refuse("runtime.kubernetes.sandbox.lattice selects this issue, so its pod carries the Lattice credentials: %v", r.latticePodRefusal)
 	}
+	if l.lattice != nil && !l.runsOMP() && !l.runsClaude() {
+		return launch{}, refuse("runtime.kubernetes.sandbox.lattice selects this issue, and the %s backend has no save hook: it cannot send the Lattice save request that a Lattice workspace needs after each tool that can write; run the role on Oh My Pi or Claude Code, or leave the issue out of the Lattice selection",
+			runtime.Of(spec.Backend))
+	}
 	if l.runsCodex() {
 		codex, err := r.codexInputs(l)
 		if err != nil {
