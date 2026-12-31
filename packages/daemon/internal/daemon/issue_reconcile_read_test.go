@@ -1049,3 +1049,92 @@ func TestAHeldFirstTodoDoesNotAdmitARootClosedMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUnreadableRecoveryBarrierDoesNotBlockOrdinaryAdmission(t *testing.T) {
+	t.Parallel()
+	const ordinary, recovery = "CAPTURE-970", "CAPTURE-971"
+	rig := newNativeIssueReconcileRig(t)
+	for _, key := range []string{ordinary, recovery} {
+		summary := dispatch.IssueSummary{
+			Key: key, Title: key, Status: "todo", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1,
+		}
+		rig.client.mu.Lock()
+		rig.client.listed = append(rig.client.listed, summary)
+		rig.client.mu.Unlock()
+		rig.client.seedHistory(summary)
+	}
+	ctx := t.Context()
+	if _, _, err := rig.w.consumers.ReconcileDispatch(ctx); err != nil {
+		t.Fatalf("the consumer position should be readable before the stream is lost: %v", err)
+	}
+	if err := rig.stream.DeleteStream(ctx, "ENVOY_NOTIFICATIONS"); err != nil {
+		t.Fatalf("remove the fixture's notification stream: %v", err)
+	}
+	if _, _, err := rig.w.consumers.ReconcileDispatch(ctx); err == nil {
+		t.Fatal("the deleted notification stream still supplied a recovery barrier")
+	}
+
+	rig.w.wakeTaskAdmission(ordinary)
+	rig.w.wakeIssueReconcile(recovery)
+	rig.w.reconcileOwed(ctx)
+	rig.settleNativeAdmission(t)
+
+	if got := readIssue(t, rig.w.pool, ordinary); got == nil || got.Generation != 1 || rig.w.admission.HoldsIssue(ordinary) {
+		t.Errorf("ordinary %s after the mixed read: record %+v, held=%t; want first admission despite the unreadable barrier",
+			ordinary, got, rig.w.admission.HoldsIssue(ordinary))
+	}
+	if got := readIssue(t, rig.w.pool, recovery); got != nil || !rig.w.admission.HoldsIssue(recovery) {
+		t.Errorf("recovery %s after the mixed read: record %+v, held=%t; want it held with no admission",
+			recovery, got, rig.w.admission.HoldsIssue(recovery))
+	}
+	if _, barrier := rig.w.admission.HoldBarrier(); barrier != (intake.RecoveryBarrier{}) {
+		t.Errorf("barrier after losing the notification stream = %s, want unknown", barrier)
+	}
+}
+
+func TestOrdinaryAdmissionKeepsAnExistingRecoveryHold(t *testing.T) {
+	t.Parallel()
+	const held, ordinary = "CAPTURE-970", "CAPTURE-971"
+	rig := newNativeIssueReconcileRig(t)
+	listed := []dispatch.IssueSummary{
+		{Key: held, Title: "Held", Status: "todo", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1},
+		{Key: ordinary, Title: "Ordinary", Status: "todo", HandedOver: true, Rank: "D", ResolvedRepo: "acme/widgets", LastSeq: 1},
+	}
+	rig.client.mu.Lock()
+	rig.client.listed = append(rig.client.listed, listed...)
+	rig.client.mu.Unlock()
+	for _, row := range listed {
+		rig.client.seedHistory(row)
+	}
+	ctx := t.Context()
+	rig.leaveUnread(t)
+	rig.w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{held})
+	if got := readIssue(t, rig.w.pool, held); got != nil || !rig.w.admission.HoldsIssue(held) {
+		t.Fatalf("the recovery read of %s has record %+v and held=%t, want only a hold", held, got, rig.w.admission.HoldsIssue(held))
+	}
+
+	rename := rig.client.move(t, held, "title", func(summary *dispatch.IssueSummary) { summary.Title = "New held title" })
+	revised, err := rig.client.IssueRow(ctx, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed[0] = summaryOf(revised)
+	if err := rig.w.reconcileTaskAdmission(ctx, listed, false); err != nil {
+		t.Fatal(err)
+	}
+	rig.settleNativeAdmission(t)
+	if got := readIssue(t, rig.w.pool, ordinary); got == nil || got.Generation != 1 || rig.w.admission.HoldsIssue(ordinary) {
+		t.Errorf("ordinary %s after the read: record %+v, held=%t; want first admission", ordinary, got, rig.w.admission.HoldsIssue(ordinary))
+	}
+	if got := readIssue(t, rig.w.pool, held); got != nil || !rig.w.admission.HoldsIssue(held) {
+		t.Fatalf("the ordinary read of %s has record %+v and held=%t, want only the hold", held, got, rig.w.admission.HoldsIssue(held))
+	}
+
+	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+		summary.Title = "The consumer caught up"
+	}))
+	rig.finishCatchUp(t, held)
+	if got := readIssue(t, rig.w.pool, held); got == nil || got.Generation != 1 || got.Title != rename.Title || got.LastDispatchSeq != rename.Seq {
+		t.Fatalf("%s after catch-up = %+v, want generation 1 at revision %d with title %q", held, got, rename.Seq, rename.Title)
+	}
+}
