@@ -413,7 +413,6 @@ _LIVE_TESTS = {
 # keep
 _LIVE_ENV = {
     "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
 }
 
 # keep
@@ -1354,7 +1353,6 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     local_tag = True,
