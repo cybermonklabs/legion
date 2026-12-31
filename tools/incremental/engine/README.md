@@ -350,9 +350,12 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
   Without `--jobs` your number alone counts, so say one that fits the machine, unless you give out the work yourself.
   It may ask an `answer` between them.
   A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
-  Until then, change and delete nothing that its units used: the engine still looks at it for their records.
-  The next request alone does not show that moment, because it can have been on its way when you wrote `done`.
-  Count instead: when `run` request number R comes, the engine has taken at least the first R − `takes` of your `done` lines.
+
+- Change and delete nothing that the units of a request used until the engine says `{"taken": 7}`, with the number of that request: it still looks at it for their records.
+  It says so only where your first line has `"taken": true`, once for each request that ended, and wants no reply.
+  A `run` request that comes after your `done` does not show that moment: it can have been on its way.
+  What a record names and you change after that is another answer for the next run, as if somebody else had changed it.
+  So delete only what no record names.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.

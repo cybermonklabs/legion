@@ -203,6 +203,10 @@ pub struct Closures<'a> {
     pub hears_later: Option<HearsLater<'a>>,
     /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
     pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
+    /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
+    pub hears_taken: Option<Box<dyn FnMut(&str) + 'a>>,
+    /// The units of each request of which the engine did not say that yet.
+    pub not_taken: BTreeMap<u64, Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -253,6 +257,8 @@ impl<'a> Closures<'a> {
             claims: RefCell::default(),
             hears_later: None,
             hears_out_of_date: None,
+            hears_taken: None,
+            not_taken: BTreeMap::new(),
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
@@ -355,6 +361,7 @@ impl Plugin for Closures<'_> {
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
+        self.not_taken.insert(id, units.iter().map(|one| one.unit.clone()).collect());
         let shared = format!("process {}", self.started.borrow().len());
         let world = self.root.clone().map(World::new);
         let got = |one: &Asked| match (one, &world) {
@@ -382,6 +389,16 @@ impl Plugin for Closures<'_> {
             events.push_back(Event::Shared(shared, shares));
         }
         events.push_back(Event::Done(id));
+        Ok(())
+    }
+
+    fn taken(&mut self, requests: &[u64]) -> Result<()> {
+        for id in requests {
+            let units = self.not_taken.remove(id).expect("a request that it got, and only once");
+            if let Some(hears) = &mut self.hears_taken {
+                units.iter().for_each(|unit| hears(unit));
+            }
+        }
         Ok(())
     }
 

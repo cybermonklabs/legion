@@ -134,6 +134,19 @@ fn a_plug_in_may_change_what_a_unit_used_once_a_later_request_shows_that_its_end
     }
 }
 
+/// A plug-in that asks for it hears when the engine needs the files of a request no more. No later request has to show it.
+#[test]
+fn a_plug_in_that_asks_hears_when_it_may_change_what_a_unit_used() {
+    let project = Project::new(&["named=read:a.txt", "edits-taken:a.txt:after"], &["--watch"]);
+    project.scratch.write("a.txt", "before");
+    assert_eq!(project.ran(), ["named"]);
+    let now = fs::read_to_string(project.scratch.path("a.txt")).unwrap();
+    assert_eq!(now, "after", "the plug-in changed it");
+    project.scratch.write("a.txt", "before");
+    let again = project.run();
+    assert!(again["named"].starts_with("kept"), "the record is that of the content before: {again:?}");
+}
+
 #[test]
 fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     let mut project = Project::new(&["file=read:a.txt"], &[]);
