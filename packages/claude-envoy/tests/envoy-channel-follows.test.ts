@@ -585,12 +585,10 @@ test("an unsubscribe that Dispatch names only after the session was left ends no
     await session.follow(REQUEST.topics)
     listing.resolve()
     await settled()
-    const before = registry.of(NEXT).length
-    await waitFor(
-      async () => registry.of(NEXT).length > before + 1,
-      "two more registrations of the next session",
-    )
-    expect(issueTopics(registry.of(NEXT).at(-1)?.topics)).toEqual(ISSUE_TOPICS)
+    await session.follow([TEAM])
+    const topics = registry.of(NEXT).at(-1)?.topics
+    expect(topics).toContain(TEAM)
+    expect(issueTopics(topics)).toEqual(ISSUE_TOPICS)
     expect(issueTopics(registry.releases.flat())).toEqual([])
   } finally {
     listing.resolve()

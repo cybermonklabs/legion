@@ -3842,7 +3842,7 @@ function installRecordRestore(
       records: opened.records,
       opened: opened.view,
       knowsTakes,
-      ...(knowsTakes ? {} : { starters: commandStarters }),
+      starters: commandStarters,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
         const isOpen = vars.recorded === active

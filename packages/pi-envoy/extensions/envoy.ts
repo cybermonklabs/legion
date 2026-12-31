@@ -5091,7 +5091,17 @@ function installDelivery(
   const pendingSubscriptions = new Set<string[]>();
   const pendingFollows = new Set<PendingFollow>();
   const releasesOnWire = new Map<string, Promise<void>>();
-  const releaseOnWire = (id: string, release: Promise<void>): Promise<void> => {
+  const releaseAtListener = (
+    id: string,
+    client: Pick<ReturnType<typeof createEnvoyClient>, "unsubscribe">,
+    topics: readonly string[]
+  ): Promise<void> => {
+    const release = client.unsubscribe({
+      sessionID: id,
+      topics,
+      exactTopics: true,
+      shortRegistryKeys: shortRegistryKeysFor(id),
+    });
     recordLatest(releasesOnWire, id, Promise.allSettled([releasesOnWire.get(id), release]));
     return release;
   };
@@ -5356,15 +5366,7 @@ function installDelivery(
     async unfollow(topics) {
       if (!sessionOpen(id) || active === undefined) return "unanswered";
       try {
-        await releaseOnWire(
-          id,
-          active.client.unsubscribe({
-            sessionID: id,
-            topics,
-            exactTopics: true,
-            shortRegistryKeys: shortRegistryKeysFor(id),
-          })
-        );
+        await releaseAtListener(id, active.client, topics);
       } catch (error) {
         logger.warn(
           isBusUnanswered(error)
@@ -6078,7 +6080,7 @@ function installDelivery(
     pendingSubscriptions,
     pendingFollows,
     releasesOnWire,
-    releaseOnWire,
+    releaseAtListener,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -9193,11 +9195,10 @@ function installSubagentRelays(
     attachedSubagents,
     subagentMail,
     pendingSubagentRemovals,
-    releaseOnWire,
+    releaseAtListener,
     childTopicHeld,
     parentTopicHeld,
     drainingFollows,
-    shortRegistryKeysFor,
     noteInbox,
     ledger,
     ledgerOpen,
@@ -9453,17 +9454,7 @@ function installSubagentRelays(
         !parentTopicHeld(topic, drainingFollows) &&
         !childTopicHeld(topic)
     );
-    if (release.length > 0) {
-      await releaseOnWire(
-        parentID,
-        active.client.unsubscribe({
-          sessionID: parentID,
-          topics: release,
-          exactTopics: true,
-          shortRegistryKeys: shortRegistryKeysFor(parentID),
-        })
-      );
-    }
+    if (release.length > 0) await releaseAtListener(parentID, active.client, release);
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
