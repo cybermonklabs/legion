@@ -79,7 +79,7 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []C
 		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
 	}
 	const publishedController = `exists (
-		select 1 from public.project_controllers where publication_revision is not null
+		select 1 from public.project_controllers where publication_revision is null
 	)`
 	const feedTriggersEnabled = `(
 		select count(*) = 2 from pg_catalog.pg_trigger
