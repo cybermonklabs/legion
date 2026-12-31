@@ -211,9 +211,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if err != nil {
 		return nil, err
 	}
-	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
-		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
-	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
@@ -608,9 +605,9 @@ const migrationLockKey int64 = 8150001
 const migrationKeyName = "the migration key"
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or after a step-off process
-// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
-// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// the six index migrations that release defers, in its migrate run or in a step-off process's
+// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a
 // session holds it, which a session does only while a process of that release runs.
@@ -690,9 +687,13 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
 			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
-			"key", key, "error", err)
+		logUnreleasedKey(name, key, err)
 	}
+}
+
+func logUnreleasedKey(name string, key int64, err error) {
+	slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+		"key", key, "error", err)
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -877,8 +878,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+		if err != nil {
 			err = errors.Join(err, keyErr)
+		} else if keyErr != nil {
+			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {

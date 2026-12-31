@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -158,6 +159,7 @@ func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	between := storetest.NewCommitBetweenReads("begin")
 	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
 	appendIssueEvent(t, database)
@@ -240,6 +242,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
@@ -414,6 +417,7 @@ func (g *blockIndexEventReadGate) TraceQueryEnd(ctx context.Context, conn *pgx.C
 func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	started := blockIndexEventCursor(t, database, "")

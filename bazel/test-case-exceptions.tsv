@@ -16163,8 +16163,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheDefinitionsRoutesServeNoOtherPerson"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheDefinitionsRoutesServeNoOtherPerson"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheHistoricalApprovalReadKeepsItsAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheHistoricalApprovalReadKeepsItsAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]]
-//packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]]
-//packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheNewTypesAreWrittenWithTheirNodesInOneWrite"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheNewTypesAreWrittenWithTheirNodesInOneWrite"]]
@@ -16532,8 +16530,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]]
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	go	["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]]
+//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadHasAllOfWhatTheFirstReadLeft"]	300	["//packages/envoy/internal/dispatch/api/tests/search:search_test","go",["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]]
+//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestABroadenedReadPastItsBoundFailsTheSearch"]	300	["//packages/envoy/internal/dispatch/api/tests/search:search_test","go",["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget"]]
@@ -19163,7 +19161,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestInterestReportsNotFoundForAnUnknownSession"]	300	-
-//packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestInterestReturnsOneSessionsTopics"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListInterestsMapsListenerRowsAndDefaultsMissingTopics"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListInterestsReportsUnavailableListener"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestListReadsTellARefillingListenerFromAnUnavailableOne"]	300	-
@@ -22625,8 +22622,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesFaviconIcoAsSvg"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForUnknownRoute"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin"]	300	-

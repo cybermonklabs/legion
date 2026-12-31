@@ -157,8 +157,14 @@ func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
 
 func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
 	refused := windowSendTooLarge(msg, laterCopy, limit)
+	if answered := w.sizeCheckAnswered.Load(); answered != nil {
+		(*answered)()
+	}
 	if refused == nil {
 		return nil
+	}
+	if err := w.expired(); err != nil {
+		return unsentBy(err)
 	}
 	if lost := w.pinLost(); lost != nil {
 		return unsentBy(lost)

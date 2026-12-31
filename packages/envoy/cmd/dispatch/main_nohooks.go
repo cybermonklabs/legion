@@ -58,6 +58,10 @@ func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
 
 func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }
 
+func brokerTokenGiveUpArm(bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	return nil
+}
+
 type blockIndexTestWake struct{}
 
 func blockIndexTestWakeOf(bootConfig, func(jobID, string) <-chan struct{}) blockIndexTestWake {

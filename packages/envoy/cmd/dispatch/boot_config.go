@@ -64,7 +64,6 @@ type bootConfig struct {
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
 	SearchIndexRetry              time.Duration
-	SmallIndexBuildBudget         time.Duration
 	IndexBuildRetry               time.Duration
 	IndexBuildOverdue             time.Duration
 	IndexBuildOverdueEvery        time.Duration
