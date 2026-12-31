@@ -1240,7 +1240,7 @@ test("tree-type-on: a new post opened again before its save is answered and type
   const beside = await comment(key, `dispatch://${key}`, "A post that stands first.");
   const sent: string[] = [];
   const opened = Promise.withResolvers<void>();
-  await page.route(/\/api\/v2\/(issues\/[^/]+\/comments|comments\/[^/]+)$/u, async (route) => {
+  await page.route(/\/api\/v\d\/(issues\/[^/]+\/comments|comments\/[^/]+)$/u, async (route) => {
     const method = route.request().method();
     if (method !== "POST" && method !== "PATCH") return route.continue();
     sent.push(method);
@@ -1257,6 +1257,7 @@ test("tree-type-on: a new post opened again before its save is answered and type
   await page.keyboard.press("Escape");
   await expect(field).toHaveCount(0);
   await expect.poll(() => sent).toEqual(["POST"]);
+  await expect(page.locator("[data-tree-row]").filter({ hasText: begun })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(field).toHaveValue(begun);
   const rest = " Then sixty more letters, typed while each answer comes back.";

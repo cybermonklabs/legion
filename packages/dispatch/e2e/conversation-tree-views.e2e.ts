@@ -198,7 +198,8 @@ test("tree-propose-under-post: a session proposes a requirement directly under a
   await page.goto(`/issues/${key}/spec?conversation=tree`);
   await expect(inSpec).toContainText("A failed write stays in the log.");
   await expect(inSpec).not.toContainText("waits for you");
-  await expect(
-    view.locator(`[data-view-group="${post}"]`, { has: inSpec }).locator("[data-view-source]")
-  ).toContainText(words);
+  const group = view
+    .locator(`[data-view-group="${post}"]`)
+    .filter({ has: page.locator(`[data-view-requirement="${proposed}"]`) });
+  await expect(group.locator("[data-view-source]")).toContainText(words);
 });
