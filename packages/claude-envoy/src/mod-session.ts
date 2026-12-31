@@ -25,6 +25,8 @@ import type { ModHolder } from "./mod-holder"
 import { type ModLink, ModRequestGoneError, ModRequestLateError } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const COMPOSER_TIMEOUT_MS = 3_000
 
 const STATE_READ_MS = 1_000
@@ -426,7 +428,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         const { endsBefore } = message
         if (endsBefore === undefined || endsBefore >= endsSeen) continue
         open.delete(message)
-        left.add(message)
+        if (!takesOut("left-forgotten")) left.add(message)
       }
       endedRows.clear()
     }
@@ -593,9 +595,9 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (answer.waits !== true) return as
       card = opened()
       card.endsBefore = endsBefore
-      if (taker !== undefined) card.taker = taker
+      if (taker !== undefined && !takesOut("card-waits-on")) card.taker = taker
       if (answer.as === "row") waitForRow(card, answer.uuid)
-      endIfGivenUp(card)
+      if (!takesOut("late-card-waits-on")) endIfGivenUp(card)
       return { ...as, end: card.end.promise }
     },
     async showStatus(text) {
@@ -729,6 +731,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       return { ...row, end: message.end.promise }
     },
     modGivenUp() {
+      if (takesOut("waits-on-gone")) return
       for (const message of [...open, ...left]) endIfGivenUp(message)
     },
     appendedRow,
@@ -770,9 +773,11 @@ export function modSession(options: ModSessionOptions): ModSession {
         .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
         .catch((error: unknown) => {
           const isLate = error instanceof ModRequestLateError
-          if (!isLate && !(error instanceof ModRequestGoneError)) throw error
+          const isGone = error instanceof ModRequestGoneError && !takesOut("fork-gone-told")
+          if (!isLate && !isGone) throw error
           warn(`a side question got no answer — ${messageFor(error)}`)
-          const reason = isLate ? SIDE_QUESTION_UNANSWERED : SIDE_QUESTION_CUT_OFF
+          const isTold = isLate || takesOut("cut-off-told-late")
+          const reason = isTold ? SIDE_QUESTION_UNANSWERED : SIDE_QUESTION_CUT_OFF
           throw new Error(reason, { cause: error })
         })
       if (!result.isAnswered) {
