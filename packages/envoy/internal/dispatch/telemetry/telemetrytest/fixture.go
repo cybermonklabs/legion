@@ -142,13 +142,30 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		each("SYSTEM REFRESH VIEW")
 		each("SYSTEM START VIEW")
 		each("SYSTEM WAIT VIEW")
-		each("SYSTEM STOP VIEW")
+		for _, view := range boot.Refresh {
+			if view != restoreMinuteView {
+				statements = append(statements, "SYSTEM STOP VIEW "+view)
+			}
+		}
+		if slices.Contains(boot.Refresh, restoreMinuteView) {
+			statements = append(statements, "SYSTEM STOP VIEW "+restoreMinuteView)
+		}
 	} else {
 		statements = append(statements, "SYSTEM START VIEWS")
 		each("SYSTEM REFRESH VIEW")
 		each("SYSTEM WAIT VIEW")
 	}
 	for _, statement := range statements {
+		if statement == "SYSTEM STOP VIEW "+restoreMinuteView {
+			defer func() {
+				if resetErr := admin.Exec(ctx, "SYSTEM TEST VIEW "+restoreMinuteView+" UNSET FAKE TIME"); resetErr != nil {
+					err = errors.Join(err, resetErr)
+				}
+			}()
+			if err := plantRestoreMinute(ctx, admin); err != nil {
+				return err
+			}
+		}
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
 		}
@@ -177,5 +194,51 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		}
 		return fmt.Errorf("the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q: %w", running, waitCtx.Err())
 	}
+	return nil
+}
+
+const restoreMinuteView = "events.tree_fact_rows_refresh"
+
+func plantRestoreMinute(ctx context.Context, admin *telemetry.Client) error {
+	plantCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	const from = " FROM system.view_refreshes WHERE database = 'events' AND view = 'tree_fact_rows_refresh'"
+	read := func(sql string) (string, error) {
+		for {
+			rows, err := admin.Query(plantCtx, sql)
+			if err != nil {
+				return "", err
+			}
+			if value := strings.TrimSpace(rows); value != "" {
+				return value, nil
+			}
+			select {
+			case <-plantCtx.Done():
+				return "", plantCtx.Err()
+			case <-tick.C:
+			}
+		}
+	}
+	times, err := read("SELECT formatDateTime(subtractSeconds(next_refresh_time, 1), '%Y-%m-%d %H:%i:%S'), " +
+		"formatDateTime(next_refresh_time, '%Y-%m-%d %H:%i:%S')" + from +
+		" AND status = 'Scheduled' AND toSecond(next_refresh_time) = 0 FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("minute boundary plant could not read the scheduled minute: %w", err)
+	}
+	before, boundary, ok := strings.Cut(times, "\t")
+	if !ok || before == "" || boundary == "" {
+		return fmt.Errorf("minute boundary plant read invalid times: %q", times)
+	}
+	for _, at := range []string{before, boundary} {
+		if err := admin.Exec(plantCtx, "SYSTEM TEST VIEW "+restoreMinuteView+" SET FAKE TIME "+quote(at)); err != nil {
+			return fmt.Errorf("minute boundary plant could not set the view clock: %w", err)
+		}
+	}
+	if _, err := read("SELECT status" + from + " AND status = 'Running' FORMAT TabSeparated"); err != nil {
+		return fmt.Errorf("minute boundary plant saw no scheduled refresh begin: %w", err)
+	}
+	fmt.Printf("minute boundary plant: %s crossed %s and is Running before stop\n", restoreMinuteView, boundary)
 	return nil
 }
