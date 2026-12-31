@@ -1758,9 +1758,9 @@ func (p *admittedParkRig) ownNotice(t *testing.T, key string, notice admittedPar
 	})
 }
 
-func (p *admittedParkRig) taskClaimOf(key string) api.OperatorClaim {
+func (p *admittedParkRig) taskClaimOf(key string, role claim.Role) api.OperatorClaim {
 	for _, c := range p.rigOf(key).api.claims() {
-		if c.Issue == key && strings.Contains(string(c.Token), "-task-") {
+		if c.Issue == key && c.Role == role && strings.Contains(string(c.Token), "-task-") {
 			return c
 		}
 	}
@@ -1772,7 +1772,7 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 	for _, tree := range p.trees {
 		var root, team api.OperatorClaim
 		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-			root, team = p.taskClaimOf(tree.root), p.taskClaimOf(tree.outside)
+			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, claim.RolePlanner)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
