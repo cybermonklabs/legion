@@ -68,17 +68,17 @@ test.each([
   }
 );
 
-test("a full last page is followed by one more read, so a row that joins between the count and the rows is kept", async () => {
+test("a row that joins between the count and the rows of a full page is not lost", async () => {
   const counted = named(0, WHOLE_LIST_PAGE);
-  const now = [added, ...counted];
+  const joined = [added, ...counted];
   const offsets: number[] = [];
   const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
     offsets.push(offset);
-    const total = offsets.length === 1 ? counted.length : now.length;
-    return { items: now.slice(offset, offset + limit), total };
+    const { length: total } = offsets.length === 1 ? counted : joined;
+    return { items: joined.slice(offset, offset + limit), total };
   };
 
-  expect(await everyRow(readPage, idOf, KEPT_CHANGING)).toEqual(now);
+  expect(await everyRow(readPage, idOf, KEPT_CHANGING)).toEqual(joined);
   expect(offsets).toEqual(TWO_READINGS);
 });
 

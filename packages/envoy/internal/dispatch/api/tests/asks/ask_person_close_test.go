@@ -84,7 +84,7 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 	key := rig.Issue(t, nil, "", "")
 	openWith := func(t *testing.T, send func(*testing.T, string, string, map[string]any) *httptest.ResponseRecorder, question string) string {
 		t.Helper()
-		opened := send(t, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}})
+		opened := send(t, http.MethodPost, "/api/v2/issues/"+key+"/asks", map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}})
 		apitest.RequireTaken(t, "open "+question, opened, http.StatusCreated)
 		return apitest.DecodeBody[struct {
 			ID string `json:"id"`
@@ -109,22 +109,22 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 	}
 	t.Run("a body naming another session than the token proved", func(t *testing.T) {
 		ask := testserver.OpenAskAs(t, rig.Handler, key, "session-asking", "Which transport, under another session's name?")
-		named := map[string]any{"kind": "resolved", "reason": "Settled in the call.", "actor": map[string]any{"kind": "session", "id": "session-someone-else"}}
-		refused := token.Send(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", named)
-		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.ActorSessionMismatch.V1Name() {
-			t.Fatalf("the close naming another session = %d %s; want 403 %s", refused.Code, refused.Body.String(), apicode.ActorSessionMismatch.V1Name())
+		named := map[string]any{"state": "resolved", "reason": "Settled in the call.", "actor": map[string]any{"kind": "session", "id": "session-someone-else"}}
+		refused := token.Send(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", named)
+		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.ActorSessionMismatch.Name() {
+			t.Fatalf("the close naming another session = %d %s; want 403 %s", refused.Code, refused.Body.String(), apicode.ActorSessionMismatch.Name())
 		}
 		apitest.RequireAskState(t, rig.Database, "after the refused close", ask, "open")
 	})
 	t.Run("the person's token closes a question the person opened at their browser", func(t *testing.T) {
 		browser := rig.Credential(t, apitest.LegionBrowserSignIn)
 		ask := openWith(t, browser.Send, "Which transport, the person's own?")
-		apitest.RequireTaken(t, "the close", token.Send(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", askCloses[0].body), http.StatusOK)
+		apitest.RequireTaken(t, "the close", token.Send(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", closeOnV2("resolved", nil)), http.StatusOK)
 		requireCloser(t, rig, "the person's own question", ask, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, apitest.BrokerTestSession)
 	})
 	t.Run("the person's token repeats its close of another session's question on /api/v2", func(t *testing.T) {
 		ask := testserver.OpenAskAs(t, rig.Handler, key, "session-asking", "Which transport, closed twice?")
-		path, body := fmt.Sprintf(askCloses[2].path, ask), askCloses[2].body
+		path, body := "/api/v2/asks/"+ask+"/state", closeOnV2("resolved", nil)
 		apitest.RequireTaken(t, "the close", token.Send(t, http.MethodPut, path, body), http.StatusOK)
 		apitest.RequireTaken(t, "the repeat", token.Send(t, http.MethodPut, path, body), http.StatusOK)
 		requireCloser(t, rig, "the repeated close", ask, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, apitest.BrokerTestSession)
@@ -135,7 +135,7 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 	t.Run("the person's token closes another session's approval request", func(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, rig.Handler, "PSC", "An approval request the person withdraws", "A spec")
 		ask := testserver.OpenApprovalAsk(t, rig.Handler, issue.PrimaryArtifactID)
-		apitest.RequireTaken(t, "the retract", token.Send(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", askCloses[1].body), http.StatusOK)
+		apitest.RequireTaken(t, "the retract", token.Send(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", closeOnV2("retracted", nil)), http.StatusOK)
 		requireCloser(t, rig, "another session's approval request", ask, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, apitest.BrokerTestSession)
 	})
 }

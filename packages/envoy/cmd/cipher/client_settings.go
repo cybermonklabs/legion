@@ -26,6 +26,7 @@ type Settings struct {
 	SecretsPrefix          string `json:"secrets_prefix"`
 	GoogleExchangeAudience string `json:"google_exchange_audience,omitempty"`
 	SecretTypeTag          bool   `json:"secret_type_tag,omitempty"`
+	SecretVersionReadback  bool   `json:"secret_version_readback,omitempty"`
 	// JudgeKeys is each key whose judge tag gives the model judge seconds of it, with those
 	// seconds and its guidance tag; absent where no key carries one. `secret show` reads it to
 	// say who decides a request for a key and what the judge will look for.
@@ -52,7 +53,7 @@ type Settings struct {
 
 type settingsJSON Settings
 
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "secret_version_readback": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
 
 func (s *Settings) UnmarshalJSON(data []byte) error {
 	var fixed settingsJSON
@@ -136,15 +137,19 @@ func (c *client) Settings(ctx context.Context) (Settings, error) {
 // said so at all: a broker answers a call with no proof 202, the same for every name, and says
 // nothing of what it serves, only that it took the reread.
 type Reread struct {
-	Name   string `json:"name"`
-	Served bool   `json:"served"`
-	Reason string `json:"reason"`
-	Type   string `json:"type"`
-	Told   bool   `json:"-"`
+	Name    string `json:"name"`
+	Served  bool   `json:"served"`
+	Reason  string `json:"reason"`
+	Type    string `json:"type"`
+	Version string `json:"version,omitempty"`
+	Told    bool   `json:"-"`
 }
 
-func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string) (Reread, error) {
+func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string, confirmVersion bool) (Reread, error) {
 	path := "/v1/secrets/" + name + "/reread"
+	if confirmVersion {
+		path += "?confirm_version=true"
+	}
 	var status int
 	var raw []byte
 	var err error

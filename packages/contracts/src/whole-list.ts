@@ -35,9 +35,10 @@ async function readOnce<Row>(
     }
     const added = last === undefined ? page : page.slice(1);
     rows.push(...added);
-    if (added.length === 0 || (rows.length >= total && page.length < WHOLE_LIST_PAGE)) {
-      return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
+    if (rows.length === total && page.length < WHOLE_LIST_PAGE) {
+      return new Set(rows.map(keyOf)).size === total ? rows : undefined;
     }
+    if (added.length === 0 || rows.length > total) return undefined;
   }
 }
 

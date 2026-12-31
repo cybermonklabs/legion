@@ -152,7 +152,7 @@ func (r *xpRig) read(hint intake.IssueHint) {
 	case <-time.After(time.Minute):
 		r.t.Fatalf("the issue worker did not finish its read of %s within a minute", hint.Issue)
 	}
-	(&gcRig{t: r.t, queue: r.queue}).settle()
+	r.settle()
 }
 
 func (r *xpRig) pass() {
