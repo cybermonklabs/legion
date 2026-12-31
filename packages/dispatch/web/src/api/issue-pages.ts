@@ -10,8 +10,8 @@ const wholeIssueList = wholeList<IssueSummaryPage, IssueSummary>({
   keyOf: ({ key }) => key,
   limit: MAX_ISSUE_PAGE_LIMIT,
   pageSlot: pageSlots(),
+  rowsMove: { mustEqual: ({ rank, status }) => [status, rank] },
   rowsOf: ({ issues }) => issues,
-  sameRow: (before, after) => before.status === after.status && before.rank === after.rank,
 });
 
 export async function everyIssue(

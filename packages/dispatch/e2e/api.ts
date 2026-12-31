@@ -9,7 +9,6 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
-import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -24,6 +23,7 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
+import { everyProject } from "../web/src/api/project-pages";
 import type {
   Actor,
   AskRewriteAnswer,
@@ -541,8 +541,20 @@ export async function listIssues(project: string, options: ApiOptions = {}) {
 
 const EVERY_ROW = { limit: 200 } as const;
 
+function everyRowOf<Row>(
+  route: string,
+  page: { readonly items: Row[] | null; readonly total: number }
+): Row[] {
+  const rows = page.items ?? [];
+  if (page.total > rows.length) {
+    throw new Error(`GET ${route} answered ${rows.length} rows of ${page.total}, not every row`);
+  }
+  return rows;
+}
+
 export async function listPriorities(options: ApiOptions = {}) {
-  return (await get("/api/v2/priorities", { query: EVERY_ROW }, options)).items ?? [];
+  const route = "/api/v2/priorities";
+  return everyRowOf(route, await get(route, { query: EVERY_ROW }, options));
 }
 
 export function createPriority(
@@ -566,7 +578,7 @@ export function endPriority(id: string, options: ApiOptions = {}) {
 
 export async function listPriorityActs(id: string, options: ApiOptions = {}) {
   const route = "/api/v2/priorities/{id}/acts";
-  return (await get(route, { params: { id }, query: EVERY_ROW }, options)).items ?? [];
+  return everyRowOf(route, await get(route, { params: { id }, query: EVERY_ROW }, options));
 }
 
 export function getInbox(options: ApiOptions = {}) {
@@ -1403,12 +1415,8 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
+  const rows = await everyProject((page) =>
+    get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options)
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }

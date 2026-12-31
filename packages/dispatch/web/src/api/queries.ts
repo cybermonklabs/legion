@@ -49,11 +49,10 @@ import type {
   MyRepliesResponse,
   PageOfArtifactV2,
   PrioritiesV2,
-  PriorityAct,
   PriorityRow,
   ReferenceTarget,
 } from "./types";
-import { WALKS, wholeList } from "./whole-list";
+import { wholeGrowingList, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -686,7 +685,7 @@ const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
   keptChanging: "The priorities kept changing while they were read. Try again.",
   keyOf: ({ id }) => id,
   limit: LARGEST_PAGE,
-  rowsMoveUp: true,
+  rowsMove: { mustEqual: "two walks" },
   rowsOf: ({ items }) => items,
 });
 
@@ -707,30 +706,18 @@ export const prioritySummaryQuery = (projects: readonly string[] = []) =>
     queryFn: () => api.listPriorities({ project: [...projects], limit: 0 }),
   });
 
-async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
-  for (let walk = 0; walk < WALKS; walk += 1) {
-    const acts: PriorityAct[] = [];
-    for (;;) {
-      const last = acts.at(-1);
-      const { items, total } = await api.listPriorityActs(id, {
-        limit: LARGEST_PAGE,
-        offset: last === undefined ? 0 : acts.length - 1,
-        sort: "at",
-      });
-      const read = items ?? [];
-      if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
-      const next = last === undefined ? read : read.slice(1);
-      acts.push(...next);
-      if (next.length === 0 || acts.length >= total) return acts;
-    }
-  }
-  throw new Error("The history kept changing while it was read. Try again.");
-}
+const wholePriorityHistory = wholeGrowingList({
+  keptChanging: "The history kept changing while it was read. Try again.",
+  limit: LARGEST_PAGE,
+});
 
 export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
-    queryFn: async () => (await everyPriorityAct(id)).reverse(),
+    queryFn: async () =>
+      (
+        await wholePriorityHistory((page) => api.listPriorityActs(id, { ...page, sort: "at" }))
+      ).reverse(),
   });
 
 const LIVE = {
@@ -812,6 +799,7 @@ const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
   keptChanging: "The documents kept changing while they were read. Try again.",
   keyOf: ({ id }) => id,
   limit: LARGEST_PAGE,
+  rowsMove: "never",
   rowsOf: ({ items }) => items,
 });
 
