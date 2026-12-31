@@ -129,7 +129,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		shapeTable:  "a table of counts or of items",
 		shapeChart:  "a chart, a graph or a plot",
 	}
-	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart only when it says chart, graph or plot, and table when it says table or breakdown.")
+	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart when it says chart, graph or plot, and when it counts items per day, per week or per month, a series over time, and does not say table. Choose table when it says table or breakdown.")
 	groups := map[string]string{"none": "no grouping: one list or one number"}
 	allowed := []string{"status", "priority", "assignee", "label", "project", "parent", "claim", "closed_week", "created_week", "closed_month", "created_month", "closed_day", "created_day"}
 	if asks {
