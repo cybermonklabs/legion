@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -165,6 +166,60 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 				t.Errorf("the refused read left a request for a whole read of %s, want none", asked)
 			}
 			ci.requireDone(t, ci.issue, row.closed)
+		})
+	}
+}
+
+// TestARateLimitedCloseLeavesItsKeyForTheRetry: the record of a GitHub rate limit is no part of the
+// close whose read of CI met the limit. Its transaction leaves the close's key uncommitted, so after
+// the limit ends the same close runs under the same key, and a third call replays its answer.
+// Raising the fence after the unavailable answer leaves that key for the new leader too.
+func TestARateLimitedCloseLeavesItsKeyForTheRetry(t *testing.T) {
+	t.Parallel()
+	for _, raised := range []bool{false, true} {
+		name := "without a fence"
+		if raised {
+			name = "a new leader after the unavailable answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const key = "the-rate-limited-close"
+			ci := newFenceCIRig(t)
+			if raised {
+				requireFenceAnswer(t, "the old leader's raise", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+			}
+			ci.onList(func(w http.ResponseWriter, _ *http.Request) { apitest.DiscoveryRateLimited.Write(w) })
+			send := func(epoch int64) *httptest.ResponseRecorder {
+				t.Helper()
+				request := ci.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+ci.issue, epoch, map[string]any{
+					"status": "done", "actor": apitest.DaemonSessionOf(fenceTestProject),
+				})
+				if !raised {
+					request.Header.Del(contracts.LegionEpochHeader)
+				}
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return ci.Serve(request)
+			}
+			requireFenceRefusal(t, "the rate-limited close", send(2), http.StatusServiceUnavailable, apicode.IssueChecksUnreadable.V1Name(), "")
+			ci.requireDone(t, ci.issue, false)
+			committed := apitest.CountRows(t, ci.Database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key)
+			limits := apitest.CountRows(t, ci.Database, `select count(*) from github_rate_limits`)
+			if committed != 0 || limits != 1 {
+				t.Errorf("the unavailable close left %d committed keys and %d limits; want 0 and 1", committed, limits)
+			}
+			if raised {
+				requireFenceAnswer(t, "the new leader's raise", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+			}
+			ratelimittest.PassLimits(t, ci.Database)
+			repeat := apitest.WantStatus(t, "the close once the limit passed", send(3), http.StatusOK)
+			if apitest.Replayed(repeat) {
+				t.Errorf("the retry answered %s replayed, want the close run", repeat.Body.String())
+			}
+			ci.requireDone(t, ci.issue, true)
+			third := apitest.WantStatus(t, "the third call", send(3), http.StatusOK)
+			if !apitest.Replayed(third) || third.Body.String() != repeat.Body.String() {
+				t.Errorf("the third call answered %s (replayed %v), want the retry's answer %s replayed", third.Body.String(), apitest.Replayed(third), repeat.Body.String())
+			}
 		})
 	}
 }
