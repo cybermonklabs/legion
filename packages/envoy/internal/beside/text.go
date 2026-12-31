@@ -84,9 +84,10 @@ type dispatchEvent struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"actor"`
-	Notify   *bool            `json:"notify"`
-	Quiet    *bool            `json:"quiet"`
-	Delivery *json.RawMessage `json:"delivery"`
+	Notify *bool `json:"notify"`
+	Quiet  *bool `json:"quiet"`
+	// Delivery is there when Dispatch aimed the event at one session.
+	Delivery *json.RawMessage `json:"-"`
 	Payload  struct {
 		ID          string  `json:"id"`
 		SessionID   string  `json:"session_id"`
@@ -107,12 +108,24 @@ type dispatchEvent struct {
 	Raw json.RawMessage `json:"payload"`
 }
 
-// readDispatchEvent reads what it can: an event of another shape is shown as it came.
+// readDispatchEvent reads what it can: an event of another shape is shown as it came. Dispatch sends an
+// event that it aims at one session inside {"event": ..., "delivery": ...}, and one of a topic alone.
 func readDispatchEvent(payload string) dispatchEvent {
-	var event dispatchEvent
-	if json.Unmarshal([]byte(payload), &event) != nil {
+	var aimed struct {
+		Event    json.RawMessage  `json:"event"`
+		Delivery *json.RawMessage `json:"delivery"`
+	}
+	if json.Unmarshal([]byte(payload), &aimed) != nil {
 		return dispatchEvent{}
 	}
+	if aimed.Event == nil {
+		aimed.Event = json.RawMessage(payload)
+	}
+	var event dispatchEvent
+	if json.Unmarshal(aimed.Event, &event) != nil {
+		return dispatchEvent{}
+	}
+	event.Delivery = aimed.Delivery
 	_ = json.Unmarshal(event.Raw, &event.Payload)
 	return event
 }
