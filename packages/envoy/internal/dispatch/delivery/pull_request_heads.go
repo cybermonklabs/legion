@@ -1886,8 +1886,9 @@ const PullRequestHeadBatch = 200
 // stores no read inputs (read_inputs_digest), as every row written before them does: its refresh
 // stores the inputs and, where the commits can decide its issue, the commit keys, so an event the
 // row's read stands for keeps it without a read (keptHeadRead) and the keys are filled off the
-// event path. A refusal stores an empty digest to end that offer. An open row with complete
-// attribution and missing provider IDs is retried after a delay, behind the existing offers.
+// event path. A read that got no answer stores an empty digest to end that offer. An open row with
+// complete attribution and missing provider IDs is then retried after a delay, behind the existing
+// offers; one that refused GitHub's answer is not (refusedAnswerDigest).
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
@@ -1984,8 +1985,15 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 	return heads, nil
 }
 
-var stampPullRequestHeadChecked = `
-	update pull_request_heads set checked_at = $3, read_inputs_digest = '',
+var stampPullRequestHeadChecked = stampPullRequestHeadCheckedAs("")
+
+// refusedAnswerDigest marks a row that refused GitHub's answer, apart from one GitHub did not answer
+// for, whose digest is empty: only the second is read again for its provider IDs.
+const refusedAnswerDigest = "refused-answer"
+
+func stampPullRequestHeadCheckedAs(digest string) string {
+	return `
+	update pull_request_heads set checked_at = $3, read_inputs_digest = '` + digest + `',
 		attribution_rule = coalesce($4::integer, case when checked_at is null then ` + strconv.Itoa(attributionRuleUnidentified) + ` else attribution_rule end),
 		base_sha = case when base_sha_unordered then null else base_sha end,
 		base_sha_unordered = false,
@@ -1993,6 +2001,7 @@ var stampPullRequestHeadChecked = `
 		base_sha_ref = case when base_sha_head is null then base_ref else base_sha_ref end,
 		base_sha_event_at = case when base_sha_head is null then event_at else base_sha_event_at end
 	where repo = $1 and number = $2 and unread_marks <= $5`
+}
 
 // MarkPullRequestHeadChecked stamps checked_at on a row the reconcile read but could not
 // complete — the repository unreadable, the pull request gone — so one unreadable pull request
@@ -2017,7 +2026,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 const lateCopyLimit = time.Hour
 
 func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullRequestHead, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
 		and coalesce(event_at < $3::timestamptz - $6::interval, true)`,
 		answer.Repo, answer.Number, now, AttributionRuleVersion, answer.unreadMarks, lateCopyLimit); err != nil {
 		return fmt.Errorf("settle the head of %s#%d, which refuses GitHub's answer: %w", answer.Repo, answer.Number, err)
