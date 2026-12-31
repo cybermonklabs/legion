@@ -103,17 +103,26 @@ export async function runShotSet<Seeded>(
   only?: ReadonlySet<string>
 ): Promise<string[]> {
   if (!set.shots.some((shot) => only === undefined || only.has(shot.id))) return [];
+  let last = performance.now();
   const seeded = await withinStepTimeout(
     () => `${set.set}: the reset and seed`,
     harness.reset().then(() => set.seed())
   );
+  console.log("census docs seed ms", set.set, performance.now() - last);
   const seededAt = new Date().toISOString();
   const failures: string[] = [];
   for (const shot of set.shots) {
+    last = performance.now();
+    const mark = (phase: string) => {
+      const now = performance.now();
+      console.log("census docs shot phase", set.set, shot.id, phase, now - last);
+      last = now;
+    };
     let doing = "its prepare";
     const capture = async () => {
       await shot.prepare?.(seeded);
       if (only !== undefined && !only.has(shot.id)) return;
+      mark("prepare");
       const out = join(SHOTS_ROOT, set.set, `${shot.id}.png`);
       mkdirSync(dirname(out), { recursive: true });
       doing = "opening its page";
@@ -122,21 +131,28 @@ export async function runShotSet<Seeded>(
       const errors = pageErrors(page);
       try {
         await page.goto(typeof shot.route === "string" ? shot.route : shot.route(seeded));
+        mark("context and navigation");
         doing = "its ready";
         await shot.ready(page, seeded);
+        mark("ready");
         doing = "its steps";
         await shot.steps?.(page, seeded);
+        mark("steps");
         doing = "waiting for the page to settle";
         await waitForSettled(page);
+        mark("settle");
         doing = "the screen check and the capture";
         await assertScreenClean(page, errors, [
           ...(set.allowEmpty ?? []),
           ...(shot.allowEmpty ?? []),
         ]);
+        mark("screen checks");
         const options = { animations: "disabled", caret: "hide", path: out } as const;
         const element = shot.element?.(page, seeded);
         await (element ?? page).screenshot(options);
+        mark("screenshot");
         await recordTimeElements(page, element, set.set, shot.id, seededAt);
+        mark("time elements");
         console.log(`${set.set}/${shot.id}: ${relative(REPO, out)}`);
       } catch (error) {
         doing = "keeping what its page showed";
@@ -149,6 +165,7 @@ export async function runShotSet<Seeded>(
       } finally {
         doing = "closing its page";
         await context.close();
+        mark("close");
       }
     };
     await withinStepTimeout(() => `${set.set}/${shot.id}, in ${doing}`, capture());
