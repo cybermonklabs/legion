@@ -725,6 +725,9 @@ func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) 
 	if err := ForgetStoppedCodegraphBuild(t.TempDir(), run); err != nil {
 		t.Errorf("a workspace without a build: %v", err)
 	}
+	if (warmBuild{}).wrote(time.Now(), 0) {
+		t.Error("a record that names no process takes a lock that names none for its own")
+	}
 }
 
 func TestTheLeaseOfAWarmUpThatAStopKilledIsTakenBackByItsRunAlone(t *testing.T) {

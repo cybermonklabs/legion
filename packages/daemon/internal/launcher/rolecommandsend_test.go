@@ -219,7 +219,7 @@ func TestAStopTellsOfACommandWhoseProcessesItCouldNotEnd(t *testing.T) {
 		ctx, stop := context.WithCancel(context.Background())
 		stop()
 		killed := make(chan struct{})
-		err := awaitRoleCommand(ctx, roleCommand{Argv: []string{"build"}}, func() error {
+		err := commandManager(t).awaitRoleCommand(ctx, roleCommand{Argv: []string{"build"}}, func() error {
 			<-killed
 			return tc.ended
 		}, func() { close(killed) })

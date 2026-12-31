@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -195,6 +197,13 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 func waitsForTheDrain(id uint64) bool {
 	trace, live := goroutinetest.Trace(id)
 	return live && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+}
+
+func batchWaitsForTheDrain(asker uint64) bool {
+	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	})
 }
 
 func contextWatcherWaits(taker uint64) bool {

@@ -5,6 +5,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -53,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -294,7 +296,7 @@ func (r *dispatchBrokerRig) setUp() {
 
 func (r *dispatchBrokerRig) createProject(key, name string) {
 	r.t.Helper()
-	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
 	}, http.StatusCreated, nil)
 }
@@ -1004,7 +1006,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 				var refusal struct {
 					Code string `json:"code"`
 				}
-				if json.Unmarshal(answer.body.Bytes(), &refusal) == nil {
+				if json.Unmarshal(answer.plain(), &refusal) == nil {
 					record.Code = refusal.Code
 				}
 			}
@@ -1108,6 +1110,18 @@ func (a *answerRecorder) Write(b []byte) (int, error) {
 }
 
 func (a *answerRecorder) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+func (a *answerRecorder) plain() []byte {
+	if a.Header().Get("Content-Encoding") != "gzip" {
+		return a.body.Bytes()
+	}
+	unpacked, err := gzip.NewReader(&a.body)
+	if err != nil {
+		return nil
+	}
+	body, _ := io.ReadAll(unpacked)
+	return body
+}
 
 type rigWrite struct {
 	write   string
@@ -1339,10 +1353,10 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	})
 	stepID, step := uuid.NewString(), daemonStep(r.qIssue, time.Now().UTC())
 	stepOnQ := r.daemonCall("PutStep on "+r.qIssue, false, func() error {
-		return client.PutStep(ctx, r.qIssue, stepID, step)
+		return client.PutStep(ctx, r.qIssue, stepID, stepWritten(step))
 	})
 	ratingOnQ := r.daemonCall("PutStepRating on "+r.qIssue, false, func() error {
-		return client.PutStepRating(ctx, r.qIssue, stepID, step, daemonRating)
+		return client.PutStepRating(ctx, r.qIssue, stepID, daemonRating(step))
 	})
 	planOnQ := r.daemonCall("PutPlan on "+r.qIssue, false, func() error {
 		return client.PutPlan(ctx, r.qIssue, uuid.NewString(), daemonPlan())
@@ -1751,18 +1765,25 @@ type daemonRefs struct {
 	tasks                              *daemonTaskRefs
 }
 
-func daemonStep(key string, started time.Time) dispatch.StepWrite {
-	return dispatch.StepWrite{
+func daemonStep(key string, started time.Time) record.StepRecord {
+	return record.StepRecord{
 		Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
 		Agent: "legion-example-" + strings.ToLower(key) + "-implementer", Generation: 1, StartedAt: &started,
+		StartCommit: new(rigCommit), EndCommit: new(rigCommit),
 	}
 }
 
-var daemonRating = dispatch.PlanRating{Rating: 4, Reason: "The rig's retro rates the plan its issue ran."}
+func stepWritten(step record.StepRecord) report.StepWrite {
+	return report.StepWrite{StepRun: stepRunOf(step)}
+}
 
-func daemonPlan() dispatch.PlanWrite {
-	return dispatch.PlanWrite{Generation: 1, Source: "default",
-		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
+func daemonRating(step record.StepRecord) report.StepRatingWrite {
+	return report.StepRatingWrite{StepRun: stepRunOf(step), Rating: new(4), RatingReason: new("The rig's retro rates the plan its issue ran.")}
+}
+
+func daemonPlan() report.PlanWrite {
+	return report.PlanWrite{Generation: new(int64(1)), Source: new("default"),
+		Tasks: []report.PlanTaskInput{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
 }
 
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
@@ -1828,18 +1849,20 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
-	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, step) })
-	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, step, daemonRating) })
+	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
+	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
-		return client.PutStepExperiment(ctx, issueKey, stepID, step, dispatch.StepExperiment{Experiment: "memory", Variant: "off"})
+		return client.PutStepExperiment(ctx, issueKey, stepID, report.StepExperimentWrite{
+			StepRun: report.StepRun{StepIdentity: stepIdentityOf(step)}, Experiment: new("memory"), Variant: new("off")})
 	})
 	call("PutStepCommits", false, func() error {
-		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
+		commits, _ := stepCommitsOf(step)
+		return client.PutStepCommits(ctx, issueKey, stepID, commits)
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {
 		return client.PutAttestation(ctx, issueKey, dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3},
-			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
+			report.AttestationWrite{Step: &stepID, Entry: new(int64(1)), Attempt: new(int64(1)), SourceHead: new(rigCommit), ReadHead: new(rigCommit), Verdict: new("pass")})
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
@@ -2176,11 +2199,13 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		})
 		return err
 	})
-	step := dispatch.StepWrite{
+	step := record.StepRecord{
 		Task: "default", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
 		Agent: "broker-report-worker", Generation: 1, StartedAt: &refs.started,
 	}
-	call("PutStep", false, func() error { return client.PutStep(ctx, refs.steps, refs.step, step) })
+	call("PutStep", false, func() error {
+		return client.PutStep(ctx, refs.steps, refs.step, stepWritten(step))
+	})
 	for launch := uint64(1); launch <= 3; launch++ {
 		call("BindReportLaunch", false, func() error {
 			return client.BindReportLaunch(ctx, refs.steps, refs.step, launch,
@@ -2250,7 +2275,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	continuing := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
 		[]byte(refs.imported+"/1/default/step/2/1")).String()
 	step.Step, step.Role, step.Type, step.Agent = 2, "tester", "testing", "broker-continuing-tester"
-	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, step) })
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, stepWritten(step)) })
 	call("ContinueTaskWorkflow", false, func() error {
 		_, err := client.ContinueTaskWorkflow(ctx, refs.imported, refs.continuation)
 		return err

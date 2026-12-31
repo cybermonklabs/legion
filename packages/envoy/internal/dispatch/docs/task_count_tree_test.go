@@ -4,6 +4,8 @@ package docs
 
 import (
 	"context"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\"}\n" +
@@ -19,7 +22,15 @@ const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=
 	"- [x] The release note, which ships\n" +
 	":::\n" +
 	"\n" +
-	"- [ ] The migration, which waits\n"
+	"- [ ] The migration, which waits\n" +
+	"\n" +
+	":::plan_task{#parse-probe}\nPreserve the task's run.\n:::\n" +
+	"\n" +
+	"> :::plan_task{#nested-probe}\n> Preserve the nested task's run.\n> :::\n" +
+	"\n" +
+	"The prose mentions plan_task.\n" +
+	"\n" +
+	"```markdown\n:::plan_task{#code-probe}\nThis is code.\n:::\n```\n"
 
 type taskCountWrites struct {
 	API
@@ -71,8 +82,8 @@ func taskCountDocument(t *testing.T, database *store.Store, key string, number i
 	return artifactID
 }
 
+//nolint:paralleltest // pmdoc.ScanWork measures parser work across the whole process.
 func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) {
-	// Not parallel: pmdoc.ScanWork counts the whole process.
 	database := storetest.Open(t)
 	service := newShutdownTestService(t, database, nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -80,9 +91,11 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 		name     string
 		issue    string
 		replaced string
+		noStarts bool
 	}{
 		{name: "a creation", issue: "TASKS-1"},
 		{name: "an upload", issue: "TASKS-2", replaced: "The spec, before the upload.\n"},
+		{name: "an upload over a version that stores no task run starts", issue: "TASKS-3", replaced: "An earlier draft.\n\n" + taskCountWritten, noStarts: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			artifactID := taskCountDocument(t, database, test.issue, index+1)
@@ -93,6 +106,13 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 					return err
 				}); err != nil {
 					t.Fatalf("write the text the upload replaces: %v", err)
+				}
+				if test.noStarts {
+					if _, err := database.Pool.Exec(context.Background(), `
+						delete from artifact_version_forms f using artifact_versions v
+						where v.artifact_id = $1 and f.version_id = v.id`, artifactID); err != nil {
+						t.Fatalf("remove the predecessor's task run starts: %v", err)
+					}
 				}
 			}
 			writes := &taskCountWrites{API: service}
@@ -130,6 +150,139 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 				t.Errorf("issue %s counts %d/%d at version %d, want %d/%d at version %d, the count of the tree the write stored",
 					test.issue, done, total, version, want.Done, want.Total, written.Version.Number)
 			}
+			starts := map[string]int{"parse-probe": written.Version.Number, "nested-probe": written.Version.Number}
+			if test.noStarts {
+				starts = nil
+			}
+			requireTaskCountRunStarts(t, database, artifactID, written.Version.Number, starts)
 		})
 	}
+}
+
+func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	artifactID := taskCountDocument(t, database, "TASKS-1", 1)
+	const markdown = ":::plan_task{#in-the-markdown}\nReview the change.\n:::\n"
+	tree, err := pmdoc.Parse(strings.ReplaceAll(markdown, "in-the-markdown", "in-the-tree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.SeedText(ctx, artifactID, markdown, alice); err != nil {
+			return err
+		}
+		ledger := ledgerFrom(ctx)
+		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
+			return err
+		}
+		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("write version 1: %v", err)
+	}
+	requireTaskCountRunStarts(t, database, artifactID, 1, map[string]int{"in-the-tree": 1})
+}
+
+func requireTaskCountRunStarts(t *testing.T, database *store.Store, artifactID string, number int, want map[string]int) {
+	t.Helper()
+	var got map[string]int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select f.task_run_starts
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&got); err != nil {
+		t.Fatalf("read version %d's task run starts: %v", number, err)
+	}
+	if (got == nil) != (want == nil) || !maps.Equal(got, want) {
+		t.Errorf("version %d's task run starts = %#v, want %#v", number, got, want)
+	}
+}
+
+func TestTaskRunsContinueAcrossUnflushedLedgerVersions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newShutdownTestService(t, database, nil)
+	artifactID := taskCountDocument(t, database, "TASKS-1", 1)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const tasks = ":::plan_task{#parse-probe}\nPreserve the task's run.\n:::\n\n" +
+		"> :::plan_task{#nested-probe}\n> Preserve the nested task's run.\n> :::\n"
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := WriteDocumentText(ctx, service, artifactID, tasks, alice, nil, true, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("write the stored predecessor: %v", err)
+	}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		for _, markdown := range []string{tasks, "The tasks were removed.\n", tasks, tasks} {
+			if _, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, false, nil); err != nil {
+				return err
+			}
+			tx, _ := txFromContext(ctx)
+			var stored int
+			if err := tx.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&stored); err != nil {
+				return err
+			}
+			if stored != 1 {
+				t.Fatalf("the ledger flushed %d versions before commit, want only the stored predecessor", stored)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("queue and commit the successive writes: %v", err)
+	}
+	for _, test := range []struct {
+		number   int
+		markdown string
+		stamped  bool
+		starts   map[string]int
+	}{
+		{1, tasks, true, map[string]int{"parse-probe": 1, "nested-probe": 1}},
+		{2, tasks, false, map[string]int{"parse-probe": 1, "nested-probe": 1}},
+		{3, "The tasks were removed.\n", true, map[string]int{}},
+		{4, tasks, true, map[string]int{"parse-probe": 4, "nested-probe": 4}},
+		{5, tasks, false, map[string]int{"parse-probe": 4, "nested-probe": 4}},
+	} {
+		requireTaskCountRunStarts(t, database, artifactID, test.number, test.starts)
+		tree, err := pmdoc.Parse(test.markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var token *string
+		var renderer *int
+		var declared int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select v.document_token, v.renderer_version, coalesce(`+versions.SchemaVersionOf("v")+`, 0)
+			from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, test.number).Scan(&token, &renderer, &declared); err != nil {
+			t.Fatalf("read version %d's render stamp and schema version: %v", test.number, err)
+		}
+		if (token != nil) != test.stamped || (renderer != nil) != test.stamped || declared != pmdoc.DocumentSince(tree) {
+			t.Errorf("version %d stored the render stamp %v, %v and the schema version %d, want both parts of the stamp %t and version %d", test.number, token, renderer, declared, test.stamped, pmdoc.DocumentSince(tree))
+		}
+	}
+}
+
+func TestQueueVersionRefusesTextWithoutPreparedMetadata(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newShutdownTestService(t, database, nil)
+	artifactID := taskCountDocument(t, database, "TASKS-1", 1)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		stored, err := service.SeedText(ctx, artifactID, taskCountWritten, alice)
+		if err != nil {
+			return err
+		}
+		other := Stored{Markdown: ":::plan_task{#other}\nUnprepared text.\n:::\n", Tree: stored.Tree}
+		if _, err := ledger.QueueVersion(ctx, artifactID, other, []model.Actor{alice}, nil); err == nil {
+			t.Fatal("queueing text with no prepared metadata succeeded")
+		}
+		_, err = ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the prepared write after refusing another text: %v", err)
+	}
+	requireTaskCountRunStarts(t, database, artifactID, 1, map[string]int{"parse-probe": 1, "nested-probe": 1})
 }
