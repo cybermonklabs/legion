@@ -41,14 +41,14 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, role, legions string
-		hour, next          bool
+		freed, next         bool
 	}{
 		{"the agent's own role", "lead", "", false, false},
 		{"Legion's role", legionsRole, legionsRole, false, false},
-		{"Legion's role after more than an hour", legionsRole, legionsRole, true, false},
+		{"Legion's role, which Envoy freed", legionsRole, legionsRole, true, false},
 		{"the agent's own role, and a new conversation", "lead", "", false, true},
 		{"Legion's role, and a new conversation", legionsRole, legionsRole, false, true},
-		{"Legion's role after more than an hour, and a new conversation", legionsRole, legionsRole, true, true},
+		{"Legion's role, which Envoy freed, and a new conversation", legionsRole, legionsRole, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,8 +89,9 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 				return woken[hubSession] && woken[role]
 			})
 
-			if row.hour {
-				// Until then the claim stands, and counts again as soon as the session is registered.
+			if row.freed {
+				// Envoy does this when it has not heard of the session for an hour. A claim that still stands counts
+				// again as soon as the session is registered.
 				require.NoError(t, server.ReleaseRole(role))
 			}
 			p.resumed = !row.next
@@ -106,6 +107,8 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			require.Equal(t, before, p.holder(t, role).ClientInstanceID)
 			p.admits(true)
 			p.awaitWaiting(t, 2)
+			_, waiting := p.texts()
+			require.ElementsMatch(t, []string{"for the role", "for the session"}, waiting)
 			require.Contains(t, p.described(t).Topics, followed{team, "both"})
 		})
 	}
@@ -150,7 +153,7 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 				}
 				met <- struct{}{}
 				if hangs {
-					// The server sees that the caller is gone only when it has read all of the request.
+					// With an unread request the server would not see that the caller is gone.
 					_, _ = io.Copy(io.Discard, r.Body)
 					<-r.Context().Done()
 				}
@@ -176,6 +179,8 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 			p.resumed = true
 			p.startProgram(t)
 			p.awaitWaiting(t, 2)
+			_, waiting := p.texts()
+			require.ElementsMatch(t, []string{"for the role", "for the session"}, waiting)
 			p.awaitRole(t, legionsRole)
 			require.Equal(t, before, p.holder(t, legionsRole).ClientInstanceID)
 			require.False(t, strings.Contains(p.program.Output.String(), "no longer has the role"))
