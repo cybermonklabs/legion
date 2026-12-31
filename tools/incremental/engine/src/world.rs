@@ -2380,9 +2380,14 @@ impl World {
             return Since::Same;
         };
         drop(looks);
-        // Where the clock was put back, or this is about an output that is still to be put back, no look tells anything, and
-        // `since` says so itself. Nothing was looked at then, so nothing is kept for later either.
-        if after.is.is_some() || at.is_lost() || self.is_foreseen(question) {
+        // Where the clock was put back since the looks began, no time says which of a look and a read came first. The moment that
+        // `since` is asked about can be from before the clock went ahead, and then it is not lost.
+        if at.is_lost() {
+            return self.since_by_looks(question, at, true);
+        }
+        // Where this is about an output that is still to be put back, no look tells anything, and `since` says so itself. Nothing
+        // was looked at then, so nothing is kept for later either.
+        if after.is.is_some() || self.is_foreseen(question) {
             return after.is.unwrap_or(Since::Same);
         }
         let walked = |from| self.anew_since(from, || self.since_by_looks(question, at, true));
@@ -4889,6 +4894,31 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The clock was an hour ahead when the looks began and was put right since. The moment that is asked about is from before the
+    /// clock went ahead, so it is not lost, and the looks are.
+    #[test]
+    fn a_look_from_before_the_clock_was_put_back_vouches_for_no_answer() {
+        let root = std::env::temp_dir().join(format!("incremental-ahead-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        let file = Question::File("in".to_owned());
+        std::thread::sleep(3 * TICK);
+        let before = Moment::now(SystemTime::now());
+        let world = World::new(&root);
+        world.share_looks();
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        world.begin_looks(Moment { time: ahead, system: ahead, clock: Instant::now() });
+        assert_eq!(world.since(&file, before, true), Since::Same, "UNKNOWN: it changed before the write");
+        std::thread::sleep(3 * TICK);
+        fs::write(root.join("in"), "2").unwrap();
+        let answer = world.answer(&file);
+        let since = world.since(&file, before, true);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(answer, Some(Answer::Found(digest(b"2"))), "UNKNOWN: the answer is from before the write");
+        assert_ne!(since, Since::Same);
     }
 
     /// The way of a directory is worked out once for all who ask, and serves no longer than the looks it was worked out from: not
