@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
 const LeaderReadTry = leaderReadTry
 
