@@ -747,6 +747,83 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 	}
 }
 
+// When Dispatch committed a person's keyed handover write and lost its answer, the retry settles the
+// write at the first issue event past its reading, and it reads no event after that one: an issue
+// event after it that does not decode, or a page after it that Dispatch cannot answer, fails no
+// recovery of the write's own sequence.
+func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *testing.T) {
+	t.Parallel()
+	const issueKey = "LEGION-208"
+	const operation = "legion:outbox:1:3"
+	written := issueEvent(issueKey, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issueKey)},
+		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
+	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
+
+	for _, name := range []string{"an issue event after the write's own that does not decode", "a page after the write's own that Dispatch cannot answer"} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+issueKey:
+					var request struct {
+						Reading int64  `json:"expected_sequence"`
+						Status  string `json:"status"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Reading != 3 || request.Status != "todo" ||
+						r.Header.Get(dispatch.IdempotencyKeyHeader) != operation {
+						t.Errorf("keyed retry = %+v, key %q, error %v", request, r.Header.Get(dispatch.IdempotencyKeyHeader), err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set(dispatch.IdempotencyKeyHeader, operation)
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, `{"code":"KEY_COMMITTED","error":"the keyed write landed"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issueKey+"/events":
+					mu.Lock()
+					asked = append(asked, r.URL.RawQuery)
+					mu.Unlock()
+					switch r.URL.Query().Get("after") {
+					case "3":
+						items := []json.RawMessage{written}
+						if name == "an issue event after the write's own that does not decode" {
+							items = append(items, json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","notify":true,"payload":"not an object"}`))
+						} else {
+							for seq := int64(5); seq <= 203; seq++ {
+								items = append(items, issueEvent(issueKey, seq, "comment.created", dispatch.Actor{Kind: "user", ID: "smoke"}, map[string]any{}))
+							}
+						}
+						if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), items)); err != nil {
+							t.Errorf("write the event page: %v", err)
+						}
+					case "203":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(w, `{"error":"the later page is unavailable"}`)
+					default:
+						t.Errorf("unexpected event cursor %s", r.URL.RawQuery)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, dispatchtest.Contract, nil), log: quietLogger()}
+			seq, err := runner.recoverKeyedWrite(t.Context(), record.OutboxRow{ID: 1}, asker)
+			if err != nil || seq != 4 {
+				t.Fatalf("the committed handover recovered sequence %d, error %v, want sequence 4: the daemon's own todo, the first issue event past the reading 3", seq, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"after=3&limit=200"}; !slices.Equal(asked, want) {
+				t.Fatalf("the recovery asked Dispatch for the events %q, want only %q: the page that holds the first issue event past the reading", asked, want)
+			}
+		})
+	}
+}
+
 type keyedReplayDispatch struct {
 	*approvalStatusDispatch
 	answers   map[string]dispatch.Issue
