@@ -90,8 +90,11 @@ function useItemPresses(item: string, held = false) {
   const queryClient = useQueryClient();
   const came = useRef<Seen>({ at: 0, by: undefined });
   const freed = useRef<Seen>({ at: 0, by: undefined });
+  const heldFrom = useRef<Act | undefined>(undefined);
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
+    const pressedSince = (mark: Act | undefined): boolean =>
+      presses.run !== undefined && presses.run.acts[0] !== mark;
     const start = (repeats: boolean): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
@@ -109,20 +112,17 @@ function useItemPresses(item: string, held = false) {
       }
       return sent !== undefined && now - sent.at < SECOND_PRESS_MS;
     };
+    const seen = (mark: Act | undefined): Seen => {
+      const { run, sent } = presses;
+      const at = performance.now();
+      if (sent?.item === item && mark !== undefined && pressedSince(mark)) {
+        presses.sent = { at, item, repeats: false };
+      }
+      return { at, by: run };
+    };
     return {
       came: () => {
-        const { run, sent } = presses;
-        const at = performance.now();
-        const left = sent?.left;
-        if (
-          sent?.item === item &&
-          left !== undefined &&
-          run !== undefined &&
-          run.acts[0] !== left
-        ) {
-          presses.sent = { at, item, repeats: false };
-        }
-        came.current = { at, by: run };
+        came.current = seen(presses.sent?.left);
       },
       cancel: (fn: () => void) => {
         if (isSecond(false)) return;
@@ -131,7 +131,10 @@ function useItemPresses(item: string, held = false) {
       },
       cancelled: () => start(false),
       freed: () => {
-        freed.current = { at: performance.now(), by: presses.run };
+        freed.current = seen(heldFrom.current);
+      },
+      held: () => {
+        heldFrom.current = presses.run?.acts[0];
       },
       isSecond: () => isSecond(true),
       leave: () => {
@@ -158,8 +161,9 @@ function useItemPresses(item: string, held = false) {
     press.came();
     return press.leave;
   }, [press]);
-  const heldBefore = useRef(held);
+  const heldBefore = useRef(false);
   useLayoutEffect(() => {
+    if (!heldBefore.current && held) press.held();
     if (heldBefore.current && !held) press.freed();
     heldBefore.current = held;
   }, [held, press]);

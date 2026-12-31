@@ -185,6 +185,40 @@ test("a Retry of the question just sent works at once at the same spot when its 
   expect(sent).toEqual(["first", "first"]);
 });
 
+test("a Retry after a press at its spot while the question was held waits a second after its hold ends", async () => {
+  const { hold, landing, sent } = onePlace();
+  await press("Answer first");
+  act(() => landing.get("first")?.());
+  await tick(1_050);
+  await press("Retry first");
+  act(() => landing.get("first")?.());
+  expect(sent).toEqual(["first", "first"]);
+
+  hold(true);
+  await tick(300);
+  await press("Answer first");
+  await tick(2_000);
+  hold(false);
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first"]);
+
+  await tick(1_050);
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first", "first"]);
+});
+
+test("a Retry after a press beside it before its question was held works at once as the hold ends", async () => {
+  const { hold, landing, sent } = onePlace();
+  await press("Answer first");
+  act(() => landing.get("first")?.());
+  await pressBeside(SPOT.clientX + 20);
+  hold(true);
+  await tick(300);
+  hold(false);
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first"]);
+});
+
 test("a Retry of the question just sent works at once, and no second press reaches one of the next", async () => {
   const { landing, sent, show } = onePlace();
   await press("Answer first");
