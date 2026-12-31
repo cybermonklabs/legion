@@ -694,6 +694,9 @@ Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token
 Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
 the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
 `DaemonConsumers` gives `legion-go-<KEY>-github` no filter: only an earlier release opened that consumer, and the scoped grant lets the daemon read none of it.
+Of the consumers of every other name, list each that has a delivery subject, which `nats consumer info` shows, and delete each that no service you know owns:
+the wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events` and `legion-state-events`, which are Dispatch's.
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.

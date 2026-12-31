@@ -741,8 +741,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
   no record of the root.
 - `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
+  copy that an earlier release queued, or a run of its row again); the first line logged under that
+  key says what became of it.
 - `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
   person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
   set to `todo` already, so no controller is told, and its architect's start names the decision.
@@ -3014,7 +3014,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
-  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
+  create another boot left open or the cutover's replace of the fixed name, `update` is the boot's
   update of the selected consumer,
   `connect` and `info` are the dial of one name's own connection and a read on it, and
   `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
@@ -3023,24 +3023,24 @@ A person can end the repeated line with an edit or move that writes the issue's 
   unavailable, and the poll of a held release reads again. The `error` says why:
   - `consumer names: the cutover has not run`: the project's sentinel row
     (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
-    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
-    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
-    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
+    daemon reads only its own sentinel, so another project's cutover changes nothing here. No release
+    has a command that runs the cutover yet, so run the daemon with the fixed names
+    (`consumer_names: fixed`, the default).
   - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
     its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
     the row.
   - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
     but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
-    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
+    the cutover writes. The daemon tags each floor it records with that
     identity, and stops at its boot until it is written.
   - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
     position for the logical name and `intake_consumers` no row, so the record was lost; a new
-    consumer at the next message would skip what the daemon had not applied. The operator gives it
-    a start with `envoy-infra consumer-names replay`.
+    consumer at the next message would skip what the daemon had not applied. No release has a command
+    that gives it a start yet: restore the row from a backup of the daemon's database.
   - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
     start for one made again (no saved start, no floor read from that consumer on this stream).
-    The daemon never creates it by time or at the next message; the operator's `replay` gives it
-    a start.
+    The daemon never creates it by time or at the next message, and no release has a command that
+    gives it a start yet.
   - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
     a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
     and that connection was not admitted. The connection presents the daemon's own credential and
@@ -3048,7 +3048,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
     consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
     Nothing was deleted, and the next boot settles the step it left.
   - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
-    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
+    `no consumer delete`: the cutover replaced the fixed name, and its delete of the
     fixed name did not land, so the replace is still open and the stream still holds the fixed
     consumer. The daemon reads the fixed name on its own connection and closes the replace once the
     stream no longer holds it, but its grant has no consumer delete. The operator's credential is
@@ -3056,8 +3056,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
     fixed-name recovery cannot close this replace until an authorized recovery grant is available.
 
   A name the daemon retired after a create nobody answered stays on the server, since the daemon's
-  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
-  it.
+  grant has no consumer delete, and no release has a command that lists or deletes it yet. The daemon
+  never selects it again.
 - **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
   done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
   consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon

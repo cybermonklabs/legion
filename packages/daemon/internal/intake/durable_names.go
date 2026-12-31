@@ -341,7 +341,7 @@ var (
 	errSelectedConsumerMissing = errors.New("intake: the selected consumer is missing from the stream")
 )
 
-var errNoStreamID = errors.New("intake_consumers' sentinel records no stream identity (stream_id): the operator's convert or enroll writes it, with the identity of ENVOY_NOTIFICATIONS")
+var errNoStreamID = errors.New("intake_consumers' sentinel records no stream identity (stream_id): the cutover writes it, with the identity of ENVOY_NOTIFICATIONS, and no release has a command that runs the cutover yet")
 
 func (d *durableNames) requireStreamID(ctx context.Context, logical string) error {
 	state, err := d.store.State(ctx)
@@ -366,7 +366,7 @@ func (d *durableNames) missingRecord(ctx context.Context, logical string) error 
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %s applied through stream sequence %d, and intake_consumers holds no row for it; the operator's `envoy-infra consumer-names replay` gives it a start",
+	return fmt.Errorf("%w: %s applied through stream sequence %d, and intake_consumers holds no row for it; restore the row from a backup of the daemon's database: no release has a command that gives the consumer a start yet",
 		errCheckpointWithoutRecord, logical, seq)
 }
 
@@ -459,7 +459,7 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 }
 
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
-	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete, and no release has a command that deletes this name yet; on fresh names the daemon does not start until the stream no longer holds it", name)
 }
 
 type freshNaming struct {

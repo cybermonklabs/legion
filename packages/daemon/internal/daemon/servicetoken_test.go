@@ -96,15 +96,14 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.Hub, *nats.Conn, jetstream.Stream) {
+func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.Hub, jetstream.Stream) {
 	t.Helper()
 	hub := testnatscallout.Start(t, tokenServices, verify)
-	admin := hub.Admin(t)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	return hub, admin, createDaemonNotificationStream(t, js)
+	return hub, createDaemonNotificationStream(t, js)
 }
 
 type hubConnection struct {
@@ -194,7 +193,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
-	hub, _, stream := tokenHub(t, readServiceToken)
+	hub, stream := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
@@ -258,7 +257,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
-	hub, _, _ := tokenHub(t, readServiceToken)
+	hub, _ := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
@@ -419,7 +418,7 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	calls := quickAppMints()
 	verifier := &refusingVerifier{}
 	verifier.refuseNext(3)
-	hub, _, _ := tokenHub(t, verifier.verify)
+	hub, _ := tokenHub(t, verifier.verify)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
