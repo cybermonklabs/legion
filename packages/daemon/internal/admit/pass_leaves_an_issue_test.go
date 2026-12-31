@@ -278,7 +278,7 @@ func TestAPassThatBeginsAsASettlementTellsItsDebtPaysForNoAdoption(t *testing.T)
 	admission.store = &leavingPass{Store: admission.store, issue: root, leave: 1}
 	beside := &passAtTheDebt{pass: func() { runPass(t, pool, admission, aTick) }}
 	admission.UseOwedPassTimer(beside)
-	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees); err != nil {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees(Handlers(record.NewStore(), testProject, admission.engine, admission)...)); err != nil {
 		t.Fatalf("settle the retained trees: %v", err)
 	}
 	owed, paid, last := admission.OwedPasses()
@@ -301,7 +301,7 @@ func TestASettlementOfAPausedProjectOwesNoAdoption(t *testing.T) {
 	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.store = &leavingPass{Store: admission.store, issue: root, leave: 1}
 	settle := func() {
-		if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees); err != nil {
+		if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees(Handlers(record.NewStore(), testProject, admission.engine, admission)...)); err != nil {
 			t.Fatalf("settle the retained trees: %v", err)
 		}
 		runPass(t, pool, admission, aTick)
