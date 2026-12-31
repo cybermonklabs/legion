@@ -20,7 +20,7 @@ const (
 	meaningVectorsHNSWEFConstruction = 400
 )
 
-var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
+var ErrMeaningVectorIndexBuildHeld = errors.New("another session holds the meaning vector index build lock")
 
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
@@ -42,7 +42,7 @@ func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
-		return false, fmt.Errorf("read meaning vector work: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
+		return false, fmt.Errorf("read meaning vector work: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
 	}
 	return settled, nil
 }
@@ -59,7 +59,11 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !ready || !pending {
 		return nil, nil
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +127,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking.WatchConn = s.indexBuildWatchConn(conns)
 	for _, part := range partitions {
 		name := part + "_hnsw"
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
@@ -166,14 +170,21 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if err != nil || state == searchIndexValid {
 		return meaningVectorIndexResult{}, err
 	}
+	if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, searchIndexBuildKey); err != nil {
+		return meaningVectorIndexResult{}, err
+	}
+	if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
+		return meaningVectorIndexResult{}, err
+	}
 	build := pgmigrate.IndexBuild{
 		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,
 		Definition: fmt.Sprintf(`using hnsw (embedding_prefix halfvec_cosine_ops)
 		with (m = %d, ef_construction = %d)`, meaningVectorsHNSWM, meaningVectorsHNSWEFConstruction),
+		Before: deferToPartialIndexBuilds,
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
-	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
+	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, nil, nil, func(sent func()) error {
 		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
 	})
 	if err != nil {

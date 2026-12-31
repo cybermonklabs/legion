@@ -6,10 +6,12 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "legion_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "agent_pods_test.go",
         "agent_state_test.go",
         "agent_states_test.go",
+        "claim_going_mutation_test.go",
         "delegation_attribution_test.go",
         "delegation_fixture_test.go",
         "delegation_forbidden_test.go",
@@ -34,6 +36,7 @@ go_test(
         "legion_issue_socket_test.go",
         "legion_issue_test.go",
         "legion_label_test.go",
+        "legion_live_access_test.go",
         "legion_observations_privacy_test.go",
         "legion_outage_test.go",
         "lone_cr_actor_writes_test.go",
@@ -110,6 +113,7 @@ go_test(
         "workflow_task_lifecycle_test.go",
         "workflow_task_next_change_wait_test.go",
         "workflow_task_plan_own_wake_test.go",
+        "workflow_task_plan_schema_refusal_test.go",
         "workflow_task_report_replay_test.go",
         "workflow_task_review_regressions_test.go",
         "workflow_task_reviewer_report_test.go",
@@ -131,9 +135,10 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -143,7 +148,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -158,6 +163,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
@@ -168,9 +174,12 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -203,6 +212,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -216,10 +226,8 @@ go_test(
 test_parts(
     capped_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
     long_parts = [
         "board_telemetry_containers_test",
-        "no_database_test",
     ],
 )

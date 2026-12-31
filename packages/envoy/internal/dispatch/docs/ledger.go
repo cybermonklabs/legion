@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -33,14 +34,22 @@ type Ledger struct {
 	service         *Service
 	tx              pgx.Tx
 	ownTx           bool
+	schema          pmdoc.Schema
+	schemas         map[string]pmdoc.Schema
+	pinned          bool
+	stepping        bool
+	fixed           bool
+	staged          stagedWrites
 	events          []model.Event
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
 	seeds           map[string]ledgerSeed
 	rebuilds        []string
+	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
@@ -286,7 +295,8 @@ type PendingAnchor struct {
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Writes RefreshWrites
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -303,14 +313,26 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
 }
 
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
+}
+
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.writes.Sealed() {
 		return nil
 	}
-	pending := slices.Clone(ledger.anchors[artifactID])
-	for _, ask := range ledger.Asks.Anchors(artifactID) {
-		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: true})
+	unsent := ledger.Asks.Anchors(artifactID)
+	pending := slices.DeleteFunc(slices.Clone(ledger.anchors[artifactID]), func(row *PendingAnchor) bool {
+		return slices.ContainsFunc(unsent, func(ask asks.UnsentAnchor) bool { return ask.ID == row.ID })
+	})
+	for _, ask := range unsent {
+		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: ask.Open})
 	}
 	return pending
 }
@@ -544,6 +566,7 @@ type ledgerVersion struct {
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
+	askBlocks   map[string]struct{}
 	owesNothing bool
 }
 
@@ -551,8 +574,19 @@ type ledgerContextKey struct{}
 
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
+// Join opens a request's write on tx, under the block schema served now. Each schema-dependent
+// step of the write stages everything it decides and changes nothing shared before its check
+// (UnderWriteSchema); where the served schema is no longer the one the step's document was last
+// written under, the whole step runs once more under the served schema and its second result
+// replaces the first, so no step stores what it read or decided under two schemas. A second
+// install during that run answers ErrSchemaChangedDuringWrite, and so does one install that moved a
+// default under a version (pmdoc.KeptDefaultsSince), except in an issue close, which reads its
+// document again. Across steps, each row the write
+// stores is spelled whole under the one schema its step ran under, and the commit refuses no
+// install on its own: a row made before an install keeps its spelling, and the next writer that
+// meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
 		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,
@@ -604,9 +638,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
-// no room fails. Where COMMIT itself fails without proof that it was never sent
-// (store.CommitWasNotSent), the write may be stored, and a room that went on without it would
-// contradict the stored history, so its rooms fail and load again.
+// no room fails. Where COMMIT itself fails without proof that nothing is stored
+// (store.CommitStoredNothing), a room that went on without the write could contradict the stored
+// history, so its rooms fail and load again.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -658,7 +692,11 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+			l.forgetOwnerTakes()
+		}
+		l.ownerTakes = nil
 		l.endRebuilds()
 	})
 	if err == nil {
@@ -672,7 +710,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
-		if store.CommitWasNotSent(err) {
+		if store.CommitStoredNothing(err) {
 			l.release()
 		} else {
 			l.fail(err)
@@ -689,6 +727,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.publishSignals()
 	l.flushes = nil
 	l.creditRooms()
+	l.logUploads()
 	for _, prepared := range l.closing {
 		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
 	}
@@ -799,6 +838,7 @@ func (l *Ledger) release() {
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -815,6 +855,7 @@ func (l *Ledger) release() {
 	l.lockedOwners = nil
 	l.events = nil
 	l.signals = nil
+	l.forgetOwnerTakes()
 	l.endRebuilds()
 }
 
@@ -827,6 +868,20 @@ func (l *Ledger) endRebuilds() {
 		l.service.rebuilding.Delete(artifactID)
 	}
 	l.rebuilds = nil
+}
+
+func (l *Ledger) tookOwnership(tx pgx.Tx, held roomowner.Held) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.ownerTakes = append(l.ownerTakes, held)
+}
+
+func (l *Ledger) forgetOwnerTakes() {
+	for _, held := range l.ownerTakes {
+		l.service.roomOwners.ForgetTake(held)
+	}
+	l.ownerTakes = nil
 }
 
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
@@ -919,7 +974,7 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 }
 
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
-	ids := askBlockIDs(seed.rendered.tree)
+	ids := seed.askBlocks
 	authors := make(map[string]model.Actor, len(ids))
 	for id := range ids {
 		authors[id] = seed.actor
@@ -958,7 +1013,7 @@ func (l *Ledger) creditRooms() {
 		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
+		state.registerAskAuthors(seed.askBlocks, seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
 	for _, artifactID := range l.order {
@@ -976,11 +1031,11 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks, owesNothing: !owes}
 }
 
 func (l *Ledger) seedOwes(artifactID string) bool {
@@ -1021,17 +1076,26 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 type wholeText struct {
 	markdown      string
 	schemaVersion int
+	stamp         RenderStamp
 	repaired      bool
 }
 
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
+func (l *Ledger) wroteWholeText(artifactID string, written wholeText) {
 	if l == nil {
 		return
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+	l.wholeTexts[artifactID] = written
+}
+
+func (l *Ledger) wholeTextOf(artifactID string) (wholeText, bool) {
+	if l == nil {
+		return wholeText{}, false
+	}
+	written, held := l.wholeTexts[artifactID]
+	return written, held
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
@@ -1043,6 +1107,27 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 		return 0
 	}
 	return written.schemaVersion
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {

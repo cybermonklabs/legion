@@ -189,15 +189,6 @@ function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   return kept;
 }
 
-function attemptAfterReload(
-  kind: AnyKind | undefined,
-  detail: unknown,
-  request: WriteRequest | null
-): Attempt<unknown> | undefined {
-  if (kind?.resume !== undefined) return kind.resume(detail, request);
-  return request === null ? undefined : (bounds) => api.send(request, bounds);
-}
-
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -925,7 +916,13 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
+        void this.#files.get(kept.key).then((file) => {
+          if (this.#login === undefined || this.#login === login) {
+            this.#resume(kept, kind, detail, now, file);
+          } else {
+            this.#kept.forget(kept.key);
+          }
+        });
       } else {
         this.#resume(kept, kind, detail, now, undefined);
       }
@@ -936,7 +933,9 @@ export class Writes {
 
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
-    const attempt = attemptAfterReload(kind, detail, request);
+    let attempt: Attempt<unknown> | undefined;
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const refused =
       kept.state.status === "refused" &&
       kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
@@ -1432,7 +1431,7 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    const stored = kept && attemptAfterReload(kind, write.detail, entry.request) !== undefined;
+    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =

@@ -1,7 +1,71 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { heldPress } from "./held-press";
+import { armHeldClick, heldPress } from "./held-press";
+import type { PageWords } from "./tooltips";
+
+interface MoreWords {
+  readonly show_more: string;
+  readonly show_more_left: string;
+}
+
+export interface ListMoreValue {
+  readonly held: boolean;
+  readonly left: number | undefined;
+  readonly onMore: () => void;
+  readonly words: MoreWords & Pick<PageWords, "authorText" | "pageChrome">;
+}
+
+export function ListMoreControl({
+  className = "",
+  more,
+}: {
+  className?: string;
+  more: ListMoreValue | null;
+}): ReactNode {
+  if (more === null) return null;
+  return (
+    <div className={`w-full ${className}`}>
+      <Button
+        {...more.words.pageChrome}
+        onClick={(event) => {
+          armHeldClick(event);
+          more.onMore();
+        }}
+        pending={more.held}
+        presentation="show-more"
+        type="button"
+        variant="inline"
+      >
+        <ShowMoreLabel words={more.words}>
+          {more.left === undefined ? undefined : (
+            <span {...more.words.authorText}>{more.left}</span>
+          )}
+        </ShowMoreLabel>
+      </Button>
+    </div>
+  );
+}
+
+export function ShowMoreLabel({
+  children,
+  words,
+}: {
+  children: ReactNode;
+  words: MoreWords;
+}): ReactNode {
+  return (
+    <span>
+      {words.show_more}
+      {children === undefined ? null : (
+        <>
+          {" ("}
+          {children} {words.show_more_left})
+        </>
+      )}
+    </span>
+  );
+}
 
 export function ShowMore({
   fetching,

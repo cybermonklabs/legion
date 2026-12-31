@@ -16,14 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func openUnderListenerGrant(t *testing.T, name string) *Store {
 	t.Helper()
 	storeSeed, storePublic := testnats.User(t)
 	adminSeed, adminPublic := testnats.User(t)
-	listener := natsgrant.WebhookListener(name)
-	dispatch := natsgrant.Dispatch(name + "-dispatch")
+	listener := natsgrant.WebhookListener(name, natslayout.StoreAccountWords())
+	dispatch := natsgrant.Dispatch(name+"-dispatch", natslayout.StoreAccountWords())
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},

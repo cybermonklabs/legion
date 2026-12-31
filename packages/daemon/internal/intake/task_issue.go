@@ -104,8 +104,17 @@ func taskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" ||
+	return p.LegionLabelChange == "removed" || p.explicitStop() ||
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) explicitStop() bool {
+	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
+}
+
+func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
+	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
+		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -498,10 +507,9 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 // TaskStopEvent is one stored lifecycle event of an issue: a park or the removal of the legion label,
 // which can stop it, or a move to todo that resumes it, with the event's identity and its issue fact.
 type TaskStopEvent struct {
-	Hint         IssueHint
-	Change       TaskIssueLifecycle
-	Issue        DispatchIssue
-	RepeatedPark bool
+	Hint   IssueHint
+	Change TaskIssueLifecycle
+	Issue  DispatchIssue
 }
 
 // TaskStopNotice is one stored issue.stopped event of an issue: another issue's stop reaching it, at
@@ -548,39 +556,6 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 		return nil
 	})
 	return missed, err
-}
-
-func ReadTaskParks(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskStopEvent, error) {
-	var parks []TaskStopEvent
-	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		if event.Type != "issue.updated" {
-			return nil
-		}
-		change, fact, err := decodeTaskIssueLifecycle(event)
-		if err != nil {
-			return err
-		}
-		payload, err := taskLifecyclePayloadOf(event)
-		if err != nil {
-			return err
-		}
-		stop := TaskStopEvent{Change: change, Issue: fact,
-			Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}
-		stop.RepeatedPark = !change.RemovedLabel && !statusChanged(event.Type, payload.Changed) && payload.Status == "backlog" &&
-			payload.StatusRights != nil && *payload.StatusRights
-		if stop.RepeatedPark {
-			actor, controller := event.Actor.actor(), payload.StatusRole == "controller"
-			stop.Change.Parked, stop.Change.Actor = true, record.StopActorDispatch
-			if controller || personOf(actor) != "" {
-				stop.Change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
-			}
-		}
-		if stop.RepeatedPark || change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
-			parks = append(parks, stop)
-		}
-		return nil
-	})
-	return parks, err
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -1101,106 +1076,9 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
-type taskStreamGaps struct {
-	mu          sync.Mutex
-	first, last uint64
-	wake        chan struct{}
-}
-
-func (g *taskStreamGaps) enqueue(first, last uint64) {
-	g.mu.Lock()
-	if g.first == 0 {
-		g.first = first
-	}
-	g.last = last
-	g.mu.Unlock()
-	select {
-	case g.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (c *Consumers) watchTaskStreamGaps(ctx context.Context, closed <-chan struct{}, gaps *taskStreamGaps) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-closed:
-			return
-		case <-gaps.wake:
-		}
-		gaps.mu.Lock()
-		first, last := gaps.first, gaps.last
-		gaps.first, gaps.last = 0, 0
-		gaps.mu.Unlock()
-		if first == 0 {
-			continue
-		}
-		missing, err := c.taskStreamSequenceMissing(ctx, first, last)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			c.spec.Logger.Warn("intake: could not check for missing Dispatch stream sequences", "first", first, "last", last, "error", err)
-		}
-		if missing || err != nil {
-			c.spec.DispatchGap()
-		}
-	}
-}
-
-func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last uint64) (bool, error) {
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return false, err
-	}
-	state := stream.CachedInfo().State
-	if state.FirstSeq > first {
-		return true, nil
-	}
-	// A subject filter skips stored messages. Only missing stream sequences require a roster read.
-	if state.NumDeleted == 0 {
-		return false, nil
-	}
-	state, err = readDeletedSequences(ctx, stream)
-	if err != nil {
-		return false, err
-	}
-	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
-		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
-}
-
-func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
-	if c.spec.HandoffIssue == nil || c.spec.DispatchGap == nil {
-		return
-	}
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.spec.Logger.Warn("intake: could not read the stream for the Dispatch consumers", "error", err)
-		}
-	} else {
-		tail := stream.CachedInfo().State.LastSeq
-		for i := range c.lanes {
-			lane := &c.lanes[i]
-			if !lane.dispatch {
-				continue
-			}
-			name := lane.progress.name
-			info, err := c.consumerInfo(ctx, name)
-			if err != nil && ctx.Err() == nil {
-				c.spec.Logger.Warn("intake: could not compare the Dispatch consumer with the stream", "consumer", name, "error", err)
-			} else if err == nil && info.Delivered.Stream > tail {
-				c.spec.Logger.Warn("intake: the Dispatch consumer position is beyond the stream", "consumer", name, "delivered", info.Delivered.Stream, "last", tail)
-			}
-		}
-	}
-	c.spec.DispatchGap()
-}
-
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(*durableNames); ok {
+	if names, ok := c.names.(freshNaming); ok {
 		c.mu.Lock()
 		lanes := slices.Clone(c.lanes)
 		c.mu.Unlock()
@@ -1229,12 +1107,12 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 					if !open || state == nats.CLOSED {
 						return
 					}
-					c.checkTaskDispatchPosition(ctx)
+					c.spec.DispatchGap()
 				}
 			}
 		})
 	}
-	c.checkTaskDispatchPosition(ctx)
+	c.spec.DispatchGap()
 	watchers.Wait()
 }
 

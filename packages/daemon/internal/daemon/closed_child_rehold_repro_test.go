@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,11 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// The rig of the closed-child re-hold (INFRA-3570) is the smallest real path: the closed child
-// LEGION-2 of the root LEGION-1, whose architect works; a Dispatch board that serves the child's
-// verified close and its failed result; the outbox's own publish and finish of the notice row;
-// and the exception Envoy sends for that publish, handed to the outbox as its NATS subscription
-// hands it.
+// The rig of the closed-child check notice is the smallest real path: the closed child LEGION-2 of the
+// root LEGION-1, whose architect works; a Dispatch board that serves the child's verified close and
+// its failed result; and the outbox's own publish and finish of the notice row.
 const (
 	closedReholdRoot       = "LEGION-1"
 	closedReholdChild      = "LEGION-2"
@@ -160,8 +157,8 @@ func newClosedReholdRig(t *testing.T) closedReholdRig {
 }
 
 // keepCheckFailure writes the defect the composition's fact transaction keeps for the failed result
-// before it offers the notice (workflow/closed_check_failed.go), so the durable state at the
-// exception is what production holds then.
+// before it offers the notice (workflow/closed_check_failed.go), so the durable state is what
+// production holds then.
 func (r closedReholdRig) keepCheckFailure(t *testing.T) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -187,16 +184,6 @@ func (r closedReholdRig) publishOnce(t *testing.T, want int) outboxPublish {
 			delivered, outboxRows(t, r.pool), want, closedReholdRoot, r.logs.String())
 	}
 	return delivered[want-1]
-}
-
-// except hands the outbox the exception Envoy sends when its listener cannot forward the publish
-// to the architect's live session: the publish's topic, summary, payload and dedupe key.
-func (r closedReholdRig) except(t *testing.T, sent outboxPublish) {
-	t.Helper()
-	report := laneReport{"evt-exception", "delivery_failed", sent.topic, sent.message, sent.payload, sent.key, "ses_live"}
-	if err := r.runner.rehold(context.Background(), report.envelope(t)); err != nil {
-		t.Fatalf("handle the exception of the publish under %s: %v", sent.key, err)
-	}
 }
 
 // queued decodes each notice row of the outbox as the outbox decodes it to run it.
@@ -227,70 +214,24 @@ func (r closedReholdRig) queued(t *testing.T) []record.OutboxPayload {
 	return got
 }
 
-// TestAClosedChildCheckNoticeIsQueuedAgainAfterAnExceptionThatFollowsItsPublish is the reproduction
-// of INFRA-3570's re-hold gap. The closed-child check notice publishes and its row is deleted; then
-// Envoy reports that its listener could not forward the publish. The requirement: the notice is
-// queued again for the architect, with its proof, as an ordinary notice is. On the base the decode refuses kind closed-check-failed
-// (validNoticeKind), so nothing is queued; behind it, no published key is kept and a copy's resend_of is refused (validateOutboxPayload).
-func TestAClosedChildCheckNoticeIsQueuedAgainAfterAnExceptionThatFollowsItsPublish(t *testing.T) {
+// TestACopyOfAClosedChildCheckNoticeGoesOutUnderItsRowsKey: a copy that an earlier release left in
+// the outbox is published to the architect as the original was, as the plain notice without its proof
+// and under the original row's key.
+func TestACopyOfAClosedChildCheckNoticeGoesOutUnderItsRowsKey(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
-	rig.keepCheckFailure(t)
-	notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: closedReholdReason}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, closedReholdChild,
-		record.ClosedChildCheckNotice{Notice: notice, Proof: closedReholdProof}, time.Now()))
-
+	notice := rig.offer(t)
+	plain := func(sent outboxPublish) bool {
+		published, ok := sent.payload.(record.Notice)
+		return ok && published.Kind == notice.Kind && published.Reason == notice.Reason && published.ResendOf == 0
+	}
 	sent := rig.publishOnce(t, 1)
-	if published, ok := sent.payload.(record.Notice); !ok || published.Kind != notice.Kind || published.Reason != notice.Reason {
+	if !plain(sent) {
 		t.Fatalf("published %+v; want the plain closed-check-failed notice without its proof", sent.payload)
 	}
-	rig.except(t, sent)
-
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	queued := rig.queued(t)
-	copied, closedChild := record.ClosedChildCheckNotice{}, len(queued) == 1
-	if closedChild {
-		copied, closedChild = queued[0].(record.ClosedChildCheckNotice)
-	}
-	if !closedChild || copied.Proof != closedReholdProof || copied.Kind != notice.Kind || copied.Reason != notice.Reason ||
-		copied.Resends != 1 || copied.ResendOf != original {
-		t.Fatalf("after the exception of the publish under %s the outbox queues %+v; want one closed-child check notice of %s "+
-			"with its proof %+v, counted as one re-send of row %d", sent.key, queued, closedReholdChild, closedReholdProof, original)
-	}
-	resent := rig.publishOnce(t, 2)
-	if published, ok := resent.payload.(record.Notice); !ok || published.Kind != notice.Kind || resent.key != sent.key {
-		t.Fatalf("the copy went out as %+v under %q; want the closed-check-failed notice under %s, the key of row %d",
-			resent.payload, resent.key, sent.key, original)
-	}
-}
-
-// TestAnOrdinaryNoticeOfTheClosedChildIsQueuedAgainAfterTheSameException is the control of the
-// reproduction: in the same rig an ordinary notice of the same child, which deliverNotice publishes,
-// is queued again by the same exception path and published again to the architect. It shows the
-// reproduction can see a re-hold.
-func TestAnOrdinaryNoticeOfTheClosedChildIsQueuedAgainAfterTheSameException(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.keepCheckFailure(t)
-	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, closedReholdChild, notice, time.Now()))
-
-	sent := rig.publishOnce(t, 1)
-	rig.except(t, sent)
-
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	queued := rig.queued(t)
-	copied, ordinary := record.Notice{}, len(queued) == 1
-	if ordinary {
-		copied, ordinary = queued[0].(record.Notice)
-	}
-	if !ordinary || copied.Kind != notice.Kind || copied.Reason != notice.Reason || copied.Resends != 1 || copied.ResendOf != original {
-		t.Fatalf("after the exception of the publish under %s the outbox queues %+v; want one %s notice of %s, counted as one re-send of row %d",
-			sent.key, queued, notice.Kind, closedReholdChild, original)
-	}
-	resent := rig.publishOnce(t, 2)
-	if published, ok := resent.payload.(record.Notice); !ok || published.Kind != notice.Kind || resent.key != sent.key {
-		t.Fatalf("the copy went out as %+v under %q; want the %s notice under %s, the key of row %d",
-			resent.payload, resent.key, notice.Kind, sent.key, original)
+	rig.queueCopy(t, sent, 1)
+	if resent := rig.publishOnce(t, 2); !plain(resent) || resent.key != sent.key {
+		t.Fatalf("the copy went out as %+v under %q; want the plain closed-check-failed notice under %s, the key of the row it copies",
+			resent.payload, resent.key, sent.key)
 	}
 }

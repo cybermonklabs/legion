@@ -141,16 +141,15 @@ import {
   mayRepeat,
   repeats,
   STILL_HELD,
-  wordsKey,
 } from "@legion/envoy-client/host/identity";
-import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
+import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
   StartRefusedError,
 } from "@legion/envoy-client/host/record-delivery";
-import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
@@ -198,6 +197,7 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
+  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   registrySubscriptionTopics,
@@ -3649,14 +3649,6 @@ const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
   reason: "the conversation holds this message, and Dispatch does not say in which attempt",
 };
 
-function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
-  const key = wordsKey(identity);
-  return [...view.commands.values()].find(
-    (command) =>
-      command.state === "queued" && key !== undefined && wordsKey(command.identity) === key
-  );
-}
-
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
@@ -5637,13 +5629,17 @@ function installDelivery(
         return;
       }
       if (vars.hasRelayedSubagentTopics) {
+        const mail = {
+          subject: interestSubject(frame.subject),
+          storedAtMs: frame.storedAtMs,
+        };
         const forParent = isForMainConversation(
           owner.sessionID,
           parentFollows(owner.delivery),
-          frame
+          mail
         );
         let pending: Promise<void>[] | undefined;
-        for (const target of followingSubagents(frame)) {
+        for (const target of followingSubagents(mail)) {
           const writing = target.deliver(frame);
           if (writing !== undefined) {
             pending ??= [];
@@ -8328,7 +8324,7 @@ function installReconcile(
         (topic) => saved?.ended?.[topic] !== undefined
       )
     ) {
-      roleTopicFollows.open(former, vars.sessionID);
+      roleTopicFollows.open(launchSpelling(former), vars.sessionID);
     }
     const unended = Object.keys(saved?.follows ?? {}).filter(
       (topic) =>
@@ -8439,6 +8435,16 @@ function installReconcile(
     branch.findLast(isRoleClaimEntry)?.data;
   later.transcriptRoleRecord = transcriptRoleRecord;
 
+  const launchSpelling = (role: string): string => {
+    if (sessionRole === undefined || listenerRoleKey(role) !== listenerRoleKey(sessionRole)) {
+      return role;
+    }
+    const held = registrationState.heldRole();
+    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
+      ? held
+      : sessionRole;
+  };
+
   const launchRoleOver = (
     id: string,
     record: RoleClaimEntry["data"] | undefined
@@ -8454,10 +8460,7 @@ function installReconcile(
       record.launch_role !== undefined &&
       listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
     if (movedUnderLaunch) return undefined;
-    const held = registrationState.heldRole();
-    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
-      ? held
-      : sessionRole;
+    return launchSpelling(sessionRole);
   };
 
   const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
@@ -8469,7 +8472,9 @@ function installReconcile(
       registrationState.heldRole() !== undefined
     );
     if (!mayAct) return undefined;
-    return launchRoleOver(id, record) ?? record.role;
+    return (
+      launchRoleOver(id, record) ?? (record.role === null ? null : launchSpelling(record.role))
+    );
   };
 
   const ROLE_READ_FAILED = Symbol("the role read failed");
@@ -8497,7 +8502,7 @@ function installReconcile(
       held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
     if (heldHere !== undefined && record !== undefined) return want(heldHere);
     if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
+      return launchSpelling(sessionRole);
     }
     if (heldHere !== undefined) return want(heldHere);
     const laneRole = (row: Interest | undefined): string | undefined => {

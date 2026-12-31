@@ -280,6 +280,43 @@ test("a message whose picture list is malformed keeps its [image] text and reads
   }
 });
 
+test("an agent's reply shows its own picture under its text", async () => {
+  const read = servePieces();
+  try {
+    render(
+      <Harness
+        messages={thread([
+          {
+            kind: "message",
+            message: {
+              at: 20,
+              id: "a20",
+              images: [shownPng],
+              parts: [
+                { text: "Here is the chart.", type: "text" },
+                { text: "[image]", type: "text" },
+              ],
+              role: "assistant",
+              streaming: false,
+            },
+            seq: 3,
+            v: 1,
+          },
+        ])}
+      />
+    );
+    const reply = screen.getByTestId("agent-message-assistant");
+    expect(
+      await within(reply).findByRole("img", {
+        name: `PNG from the conversation, ${PNG_BYTES.length} B`,
+      })
+    ).toBeTruthy();
+    expect(reply).toHaveTextContent("Here is the chart.");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("a command's row, drawn by its kind, shows its result's picture under its output when opened", async () => {
   const user = userEvent.setup();
   const read = servePieces();
