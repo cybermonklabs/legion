@@ -38,6 +38,15 @@ func unreadChecks(pr *mergewindow.PullRequest) {
 	}
 }
 
+func withHeadChecks(pr *mergewindow.PullRequest, edit func(*mergewindow.GitHubReadinessChecks)) {
+	observed := *pr.GitHubReadiness
+	checks := *observed.HeadChecks
+	checks.Contexts = slices.Clone(checks.Contexts)
+	edit(&checks)
+	observed.HeadChecks = &checks
+	pr.GitHubReadiness = &observed
+}
+
 func holdChecksOf(r *stagingRig, numbers ...int) (lift func()) {
 	before := r.readiness
 	held := r.readiness
@@ -272,7 +281,7 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		}
 
 		lift()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("after the window read the checks again, the merges are %v and the staging is %+v; want %v and the landing done; logs %s",
@@ -296,11 +305,21 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 					p.CheckRuns[i].Conclusion, p.CheckRuns[i].Failed = "failure", true
 				}
 			}
+			withHeadChecks(p, func(checks *mergewindow.GitHubReadinessChecks) {
+				for i := range checks.Contexts {
+					if checks.Contexts[i].Name == "pr-title" {
+						checks.Contexts[i].Conclusion = "FAILURE"
+					}
+				}
+			})
 		}},
 		{"read_missing", func(p *mergewindow.PullRequest) {
 			p.PassedChecks = slices.DeleteFunc(slices.Clone(p.PassedChecks), func(n string) bool { return n == "pr-title" })
 			p.SuccessfulChecks = slices.DeleteFunc(slices.Clone(p.SuccessfulChecks), func(n string) bool { return n == "pr-title" })
 			p.CheckRuns = slices.DeleteFunc(slices.Clone(p.CheckRuns), func(c mergewindow.CheckRun) bool { return c.Name == "pr-title" })
+			withHeadChecks(p, func(checks *mergewindow.GitHubReadinessChecks) {
+				checks.Contexts = slices.DeleteFunc(checks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "pr-title" })
+			})
 		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -680,8 +699,7 @@ func TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound(t *testing.T) 
 			t.Fatalf("after #2 and #3 left, the latest staging is %+v; want a new staging of #1 and #4; logs %s", next, r.logs.String())
 		}
 		r.finish(next, nil)
-		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		want := []string{"merge #1 head-1", "merge #4 head-4"}
 		got, _, err := r.s.Staging(t.Context(), stagingRepo, next.ID)
 		if merges := g.merges(); err != nil || !slices.Equal(merges, want) || got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() {
@@ -732,9 +750,9 @@ func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 		judge      func(*stagingRig)
 	}{
 		{"failed_verification", string(mergebot.LeftOutIssueResultsNotPassed),
-			failing(mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}), nil},
+			failing(mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: []string{"before_merge"}}), nil},
 		{"failed_check_beside_one_on_ci", string(mergebot.LeftOutIssueResultsNotPassed),
-			failing(mergebot.IssueResults{Read: true, DependsOnCI: true, RestOnCI: []string{"ci_check"}, Failing: []string{"manual_check"}}), nil},
+			failing(mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, RestOnCI: []string{"ci_check"}, Failing: []string{"manual_check"}}), nil},
 		{"design_gate_not_open", string(mergebot.LeftOutDesignGateNotOpen), func(t *testing.T, r *stagingRig) {
 			linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
 		}, nil},
@@ -777,10 +795,10 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 		results mergebot.IssueResults
 		err     error
 	}{
-		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, DependsOnCI: true, RestOnCI: []string{"before_merge"}, Failing: []string{"before_merge"}}, nil},
+		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, RestOnCI: []string{"before_merge"}, Failing: []string{"before_merge"}}, nil},
 		{"results_unread", mergebot.IssueResults{Failing: []string{"before_merge"}}, nil},
 		{"read_fails", mergebot.IssueResults{}, errors.New("the gate could not read the CI record that before_merge rests on")},
-		{"stale_head", mergebot.IssueResults{Read: true, StaleHead: &mergebot.StaleHead{Stored: "head-2-before", Asked: "head-2"}, Failing: []string{"before_merge"}}, nil},
+		{"stale_head", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, StaleHead: &mergebot.StaleHead{Stored: "head-2-before", Asked: "head-2"}, Failing: []string{"before_merge"}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -795,7 +813,7 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 			requireStagingWaits(t, "the run passed while the window has not read #2's checks", r.p, r.first(t), started, r.all(t))
 
 			lift()
-			results, readErr = mergebot.IssueResults{Read: true, DependsOnCI: true}, nil
+			results, readErr = mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true}, nil
 			r.step(t)
 			got := r.first(t)
 			if got.ID != started.ID || got.Verdict != mergebot.StagingPassed || !sameMembers(got.Members, started.Members) {
