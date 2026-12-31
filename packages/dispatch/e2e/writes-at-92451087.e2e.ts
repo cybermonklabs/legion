@@ -738,6 +738,10 @@ for (const width of WIDTHS) {
         const spot = await centre(retry);
         await pressAt(page, width, spot);
         const answer = await answered;
+        const answerRead =
+          answer === null
+            ? undefined
+            : { body: (await answer.text().catch(() => "(unreadable)")).slice(0, 200), status: answer.status() };
         await page.waitForTimeout(2_000);
         const afterRetry = {
           focus: await describeAt(page, "focus"),
@@ -750,10 +754,7 @@ for (const width of WIDTHS) {
         await page.waitForTimeout(1_500);
         log({
           afterRetry,
-          answer:
-            answer === null
-              ? undefined
-              : { body: (await answer.text()).slice(0, 200), status: answer.status() },
+          answer: answerRead,
           atPress,
           before,
           case: "3 version changed, then Retry",
@@ -770,8 +771,9 @@ for (const width of WIDTHS) {
       });
     }
 
+    for (const how of ["at one spot", "on the button where it then stands", "by Enter"] as const) {
     for (const lists of ["as they come", "the Inbox list's reread held 4 s"] as const) {
-      test(`case 3: Send request for changes pressed twice at once at one spot, version 5 saved while version 4 is drawn, Inbox reads ${lists}`, async ({
+      test(`case 3: Send request for changes pressed twice at once ${how}, version 5 saved while version 4 is drawn, Inbox reads ${lists}`, async ({
         page,
       }) => {
         test.setTimeout(120_000);
@@ -811,11 +813,21 @@ for (const width of WIDTHS) {
             )
             .catch(() => null);
         const firstAnswer = answerTo();
-        await pressAt(page, width, spot);
+        if (how === "by Enter") {
+          if (!(await tabTo(page, "Send request for changes"))) throw new Error("Tab never reached Send");
+          await page.keyboard.press("Enter");
+        } else {
+          await pressAt(page, width, spot);
+        }
         const first = await firstAnswer;
-        const atSecond = { ...(await drawn(page, card)), underSpot: await describeAt(page, spot) };
+        const againSpot = how === "on the button where it then stands" ? await centre(send) : spot;
+        const atSecond = {
+          ...(await drawn(page, card)),
+          underSpot: how === "by Enter" ? "(Enter)" : await describeAt(page, againSpot),
+        };
         const secondAnswer = answerTo();
-        await pressAt(page, width, spot);
+        if (how === "by Enter") await page.keyboard.press("Enter");
+        else await pressAt(page, width, againSpot);
         const second = await secondAnswer;
         await page.waitForTimeout(5_000);
         log({
@@ -828,15 +840,16 @@ for (const width of WIDTHS) {
           atStart,
           case: "3 version changed, then Retry",
           end: { card: await drawn(page, card), shows: await shows(card) },
-          input: `${width === 390 ? "tap" : "mouse"} twice at one spot, the second as soon as the first answer came`,
+          input: `${how === "by Enter" ? "Enter" : width === 390 ? "tap" : "mouse"} twice ${how}, the second as soon as the first answer came`,
           item: await server(item),
           press: "Send request for changes",
           startVersion,
-          way: `twice at once, Inbox reads ${lists}`,
+          way: `twice at once ${how}, Inbox reads ${lists}`,
           width,
           writes: seen,
         });
       });
+    }
     }
   });
 }
