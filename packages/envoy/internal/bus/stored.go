@@ -1062,9 +1062,7 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err != nil {
 		return connWatch{}, err
 	}
-	if c.beforeRequestSend != nil {
-		c.beforeRequestSend()
-	}
+	c.beforeRequestSendForTest()
 	return watch, nil
 }
 
@@ -1159,21 +1157,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
 	if wait == 0 {
-		if c != nil {
-			if begins := c.replyWaitBegins.Load(); begins != nil {
-				(*begins)()
-			}
-		}
+		c.replyWaitBeginsForTest()
 		reply, err = replies.NextMsgWithContext(ctx)
 		return reply, false, err
 	}
 	try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 	defer cancel()
-	if c != nil {
-		if begins := c.replyWaitBegins.Load(); begins != nil {
-			(*begins)()
-		}
-	}
+	c.replyWaitBeginsForTest()
 	reply, err = replies.NextMsgWithContext(try)
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }
@@ -1232,9 +1222,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		}
 		return nil, err
 	}
-	if begins := c.replyWaitBegins.Load(); begins != nil {
-		(*begins)()
-	}
+	c.replyWaitBeginsForTest()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:

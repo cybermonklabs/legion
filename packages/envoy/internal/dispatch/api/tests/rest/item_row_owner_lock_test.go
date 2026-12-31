@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -40,37 +40,37 @@ func (c itemRowLockCase) Writer() string { return c.file + " " + c.function }
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
-		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		file:     "internal/dispatch/api/core/comment_create.go",
+		function: "WriteComment",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
-		file:     "internal/dispatch/api/comment_actions.go",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
 		function: "editCommentAs",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
-		file:     "internal/dispatch/api/comment_actions.go",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
 		function: "commentActionAs",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
-		file:     "internal/dispatch/api/comment_actions.go",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
 		function: "reopenCommentAs",
 		ready:    readyCommentReopen,
 	},
 	{
 		name:     "the comment delete route",
-		file:     "internal/dispatch/api/post_history.go",
+		file:     "internal/dispatch/api/conversations/post_history.go",
 		function: "clearDeletedPostBody",
 		ready:    readyCommentDelete,
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
@@ -112,25 +112,25 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the issue message route",
-		file:     "internal/dispatch/api/messages.go",
-		function: "prepareStoredMessage",
+		file:     "internal/dispatch/api/core/messages.go",
+		function: "PrepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{
 		name:     "the task workflow notice",
-		file:     "internal/dispatch/api/task_dependent_notices.go",
-		function: "appendTaskNoticeMessages",
+		file:     "internal/dispatch/api/core/task_dependent_notices.go",
+		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
 	{
 		name:     "the issue message edit route",
-		file:     "internal/dispatch/api/message_corrections.go",
+		file:     "internal/dispatch/api/conversations/message_corrections.go",
 		function: "editMessageAs",
 		ready:    readyMessageEdit,
 	},
 	{
 		name:     "the session reply route",
-		file:     "internal/dispatch/api/message_delivery.go",
+		file:     "internal/dispatch/api/conversations/message_delivery.go",
 		function: "insertSessionReply",
 		ready:    readySessionReply,
 	},
@@ -647,7 +647,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice message",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []api.TaskNoticeMessageForTest{*api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []core.TaskNoticeMessageForTest{*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {

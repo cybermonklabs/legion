@@ -75,9 +75,7 @@ func (c *Client) workThroughReconnects() {
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
-	if c.closedHook != nil {
-		c.closedHook()
-	}
+	c.closedHookForTest()
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
