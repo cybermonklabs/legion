@@ -981,7 +981,10 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 		q.work.log.Warn("workflow: a root's stop is taken and the history before it is not, since that history does not settle",
 			"issue", issue.Key, "recorded", issue.LastDispatchSeq, "stop", through, "error", unsettled)
 	}
-	if unsettled != nil || closed.Event == 0 {
+	if unsettled != nil {
+		return nil, unsettled
+	}
+	if closed.Event == 0 {
 		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
 	}
 	return nil, q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered)
