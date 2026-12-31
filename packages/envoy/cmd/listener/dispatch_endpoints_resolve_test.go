@@ -1048,6 +1048,8 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 				rig.requireOutcome(t, "the send", request(sent, false), handedOff)
 			}
 			rig.requireHandoffs(t, sent.sessionID, 1)
+			rig.requireOutcome(t, "its repeat while the session is stopped", request(sent, false), handedOff)
+			rig.requireHandoffs(t, sent.sessionID, 1)
 			rig.register(t, sent.sessionID, deliveryModes(nil))
 			rig.requireOutcome(t, "its repeat", request(sent, false), handedOff)
 			if answer, duplicate := route(t, sent, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Gone) || !duplicate {

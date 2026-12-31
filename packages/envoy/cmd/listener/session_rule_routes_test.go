@@ -812,6 +812,23 @@ func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *te
 			t.Errorf("the plugin of %s was probed %d times, want once by its send", sessionID, probed)
 		}
 	}
+
+	const switched = "ses_steered_then_btw_only"
+	keyed := map[string]any{"payload": steerFrame, "idempotency_key": "steer-once"}
+	rig.register(t, switched, deliveryModes(nil))
+	if first := rig.send(t, switched, keyed); first.status != http.StatusOK {
+		t.Fatalf("control: the keyed steer to a session that takes it: status %d, body %s; want 200", first.status, first.raw)
+	}
+	rig.register(t, switched, map[string]any{"capabilities": []string{"btw"}})
+	if another := rig.send(t, switched, map[string]any{"payload": steerFrame}); another.status != http.StatusForbidden {
+		t.Fatalf("control: another steer once the session takes btw alone: status %d, body %s; want 403", another.status, another.raw)
+	}
+	if repeat := rig.send(t, switched, keyed); repeat.status != http.StatusOK || !strings.Contains(repeat.raw, `"duplicate":true`) {
+		t.Errorf("the repeat of the stored steer once the session takes btw alone: status %d, body %s; want 200 for the stored copy", repeat.status, repeat.raw)
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(switched)); held != 1 {
+		t.Errorf("the stream holds %d messages for %s, want the first steer alone", held, switched)
+	}
 }
 
 // connected_only asks for a session that takes the message now, so a model or effort switch is
