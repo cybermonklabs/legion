@@ -13,6 +13,19 @@ type ReadConfig = Pick<ProxyConfig, "path" | "owner">;
 type ReadRequest = RequestBinding & { revision_arrived?: string };
 type ReadFailure = { first_failure_at: string; last_failure_at: string };
 
+export class UnreadableDispatchFact extends Error {}
+
+export function requireDispatchReadAnswer(
+  path: string,
+  answer: { status: number; body: unknown }
+): unknown {
+  if (answer.status === 404 || answer.status === 410)
+    throw new UnreadableDispatchFact(`Dispatch answered ${answer.status} for ${path}`);
+  if (answer.status < 200 || answer.status >= 300)
+    throw new Error(`Dispatch answered ${answer.status} for ${path}`);
+  return answer.body;
+}
+
 export class PersistentJudgeReadFailure extends Error {
   constructor(
     readonly read: string,
@@ -128,6 +141,12 @@ async function withReadHistory<T>(path: string, run: () => Promise<T>): Promise<
   }
 }
 
+async function clearFailure(path: string): Promise<void> {
+  if (!existsSync(path)) return;
+  await rm(path);
+  await syncReadDirectory(path);
+}
+
 export async function withJudgeRead<T>(
   config: ReadConfig,
   work: ReadRequest,
@@ -142,6 +161,10 @@ export async function withJudgeRead<T>(
     try {
       value = await run();
     } catch (error) {
+      if (error instanceof UnreadableDispatchFact) {
+        await clearFailure(path);
+        throw error;
+      }
       if (!isReadFailure(error)) throw error;
       const lastFailureAt = now().toISOString();
       const firstFailureAt = (await firstSavedFailure(path)) ?? lastFailureAt;
@@ -153,10 +176,7 @@ export async function withJudgeRead<T>(
         throw new PersistentJudgeReadFailure(read, firstFailureAt, lastFailureAt);
       throw error;
     }
-    if (existsSync(path)) {
-      await rm(path);
-      await syncReadDirectory(path);
-    }
+    await clearFailure(path);
     return value;
   });
 }
