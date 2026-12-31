@@ -10,19 +10,19 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
-import { inboxApprovalDrawn } from "./review-routes";
+import { inboxApprovalCardDrawn } from "./review-routes";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v2/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/cda8b6e7-73de-4706-9d3c-d384175cff72/text",
+    request: "GET //stub/api/v1/artifacts/{uuid}/text",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
   }
 );
@@ -52,7 +52,7 @@ async function openApproval(page: Page, scene: LayoutSeed, width: number): Promi
     });
   });
   await row.locator("time").first().click();
-  await expect(inboxApprovalDrawn(page).first()).toBeVisible();
+  await expect(inboxApprovalCardDrawn(page).first()).toBeVisible();
 }
 
 async function framesDrawn(page: Page, count: number): Promise<void> {
