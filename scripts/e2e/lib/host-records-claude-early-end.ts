@@ -3065,6 +3065,7 @@ async function requestFails(
 const IN_THE_STOP_MS = 1_000;
 /** What the plugin puts in the place of a line that it can't take. */
 const REPLACED = "A message from Dispatch stood here";
+const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
 const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
 
 /** The build's own word on what a held host does next, and what it did since `start`. */
@@ -3141,11 +3142,13 @@ async function unsavedOnItsLine(
       [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin.slice(toldBefore)].some((each) =>
         JSON.stringify(each).includes(REPLACED)
       );
-    const isRefused = (): boolean =>
-      linesOf(scenarios, words, letGoAt).some(({ kind, door }) => kind === "denied-line" && door !== "note");
+    let wasRefused = false;
+    // Claude Code gives no plugin the refusal of a line that it appends itself. It says on the screen that it did not follow it.
+    const isRefused = async (): Promise<boolean> =>
+      (wasRefused ||= unspaced(await host.file("output")).includes(IGNORED_REFUSAL));
     // A session that goes on is judged to its end, also where the plugin did nothing with the line.
-    const comes = then === "goes-on" ? (_: string, read: () => boolean) => soon(read, COMES_AGAIN_MS) : orRefuse;
-    await comes("The plugin refused and replaced no line of the message", () => isRefused() || isReplaced());
+    const comes = then === "goes-on" ? (_: string, read: () => boolean | Promise<boolean>) => soon(read, COMES_AGAIN_MS) : orRefuse;
+    await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced());
     if (then !== "a-stop-at-once") {
       await comes("The turn asked the model nothing after its call", () =>
         model.requests.slice(asked).some((each) => reads(each, typed))
@@ -3183,6 +3186,7 @@ async function unsavedOnItsLine(
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
       mostInOneRequest: mostInOneRequest(model.requests, words),
       timesInTheLastRequest: JSON.stringify(last.input.messages).split(words).length - 1,
+      wasRefused,
       isReplaced: isReplaced(),
       rows: await rows(),
       stopped: stopped ?? null,
@@ -3220,7 +3224,9 @@ async function unsavedOnItsLine(
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
     if (then === "a-stop" && !wasReadBeforeTheStop && !seen.isReplaced)
       throw new Refusal(`The agent did not have the message before the Stop: ${JSON.stringify(seen)}`);
-    if (!isRefused() && !seen.isReplaced)
+    if (cameBeforeTheServer === 0)
+      throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
+    if (!wasRefused && !seen.isReplaced)
       throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
   } finally {
     for (const each of [call, typed, words]) model.release(each);
