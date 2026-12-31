@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -192,9 +193,13 @@ func FetchAllV2IssuePages(
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
 		}
-		p := DecodeV2IssueListPage(t, resp)
+		var p V2IssueListTestPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", target, resp.Body.String(), err)
+		}
+		RequireStatedEventIDs(t, resp, len(p.Items))
 		if p.Total == nil {
-			t.Fatalf("GET %s: total is null, want integer count", target)
+			t.Fatalf("GET %s: total is null, want integer count: %s", target, resp.Body.String())
 		}
 		if wantTotal < 0 {
 			wantTotal = *p.Total

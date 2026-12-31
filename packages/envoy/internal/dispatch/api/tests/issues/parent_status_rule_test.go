@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -120,6 +121,10 @@ func requireRuleRefusals(t *testing.T, rig testserver.RuleRig, breaches []ruleBr
 func requireRuleRefusal(t *testing.T, request string, response *httptest.ResponseRecorder, holders []ruleHolder) {
 	t.Helper()
 	want := ruleRefusalBody(holders)
+	if strings.Contains(request, " /api/v2/") {
+		want["type"], want["title"] = dispatchwire.ProblemType("PARENT_STATUS_CONFLICT"), http.StatusText(http.StatusConflict)
+		want["status"], want["detail"] = float64(http.StatusConflict), want["error"]
+	}
 	var got any
 	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != http.StatusConflict || !reflect.DeepEqual(got, want) {
 		wanted, _ := json.Marshal(want)

@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"fmt"
+	"net/http"
 	"runtime"
 	"slices"
 	"strings"
@@ -34,7 +35,7 @@ func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
 	if claimed.Claim == nil || claimed.Claim.Actor.ID != "alice" {
 		t.Fatalf("the claim is %+v, want alice's", claimed.Claim)
 	}
-	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, "alice"); released.Key != created.Key || released.Claim != nil {
+	if released := apitest.ReleaseIssueClaim(t, handler, created.Key, nil, "alice"); released.Key != created.Key || released.Claim != nil {
 		t.Fatalf("the release answered %+v, want %s with no claim", released, created.Key)
 	}
 
@@ -47,6 +48,25 @@ func TestAnIssueActAnswersWhatItWrote(t *testing.T) {
 	slices.Sort(moved)
 	if want := []string{created.Key + " done", child.Key + " done"}; closed.Issue.Status != "done" || !slices.Equal(moved, want) {
 		t.Fatalf("the close answered %s with %v, want done with %v", closed.Issue.Status, moved, want)
+	}
+}
+
+func TestASessionReleasesTheClaimItMade(t *testing.T) {
+	t.Parallel()
+	live := &apitest.LiveRegistry{}
+	live.Set("session-one")
+	handler, _, _ := testserver.ClaimHandler(t, live)
+	key := testserver.ClaimIssueKey(t, handler, "todo")
+	bearer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer agent-token")
+		handler.ServeHTTP(w, r)
+	})
+	session := map[string]any{"actor": apitest.ClaimActorBody("session-one", "Implementer")}
+	if claimed := apitest.ClaimIssue(t, bearer, key, session, ""); claimed.Claim == nil || claimed.Claim.Actor.ID != "session-one" {
+		t.Fatalf("the claim is %+v, want session-one's", claimed.Claim)
+	}
+	if released := apitest.ReleaseIssueClaim(t, bearer, key, session, ""); released.Key != key || released.Claim != nil {
+		t.Fatalf("the release answered %+v, want %s with no claim", released, key)
 	}
 }
 
@@ -82,19 +102,25 @@ func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
 	keys := apitest.CreateListedIssues(t, handler, "SHAPES", 1)
 	const anotherAnswer = "answers something other than what was asked for"
 	for _, row := range []struct {
-		what, want string
-		act        func(testing.TB)
+		what string
+		want []string
+		act  func(testing.TB)
 	}{
-		{"a list without a count", "total is null", func(t testing.TB) {
+		{"a list without a count", []string{"total is null", `"key":"` + keys[0] + `"`}, func(t testing.TB) {
 			apitest.ListIssues(t, handler, "project=SHAPES&changed_after=0", "alice")
 		}},
-		{"a status change with a field that only a preview takes", "require dry_run", func(t testing.TB) {
+		{"a list that is no page", []string{"GET /api/v2/issues?project=SHAPES&", "decode no page"}, func(t testing.TB) {
+			apitest.ListIssues(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("no page"))
+			}), "project=SHAPES", "alice")
+		}},
+		{"a status change with a field that only a preview takes", []string{"status=400", "require dry_run"}, func(t testing.TB) {
 			apitest.ChangeIssueStatus(t, handler, keys[0], map[string]any{"status": "done", "repo": "acme/gadgets"}, "alice")
 		}},
-		{"a change that answers for several issues", anotherAnswer, func(t testing.TB) {
+		{"a change that answers for several issues", []string{anotherAnswer}, func(t testing.TB) {
 			apitest.ChangeIssue(t, handler, keys[0], map[string]any{"status": "done", "include_children": true}, "alice")
 		}},
-		{"a document at no slug", anotherAnswer, func(t testing.TB) {
+		{"a document at no slug", []string{anotherAnswer}, func(t testing.TB) {
 			apitest.IssueDocumentID(t, handler, keys[0], "")
 		}},
 	} {
@@ -105,8 +131,10 @@ func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
 			row.act(stopped)
 		}()
 		<-done
-		if !strings.Contains(stopped.failure, row.want) {
-			t.Errorf("%s: the helper failed the test with %q, want %q", row.what, stopped.failure, row.want)
+		for _, want := range row.want {
+			if !strings.Contains(stopped.failure, want) {
+				t.Errorf("%s: the helper failed the test with %q, want %q", row.what, stopped.failure, want)
+			}
 		}
 	}
 }

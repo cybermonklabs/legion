@@ -58,7 +58,7 @@ func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	issue := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := r.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Who is who", "spec": "# Spec\n\nA passage.",
 	})
 	if issue.Code != http.StatusCreated {
@@ -67,7 +67,7 @@ func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
 	key := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, issue).Key
-	if routed := r.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"route": "role:" + apitest.IdentityRole}); routed.Code != http.StatusOK {
+	if routed := r.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"route": "role:" + apitest.IdentityRole}); routed.Code != http.StatusOK {
 		t.Fatalf("route the issue to the role: status=%d body=%s", routed.Code, routed.Body.String())
 	}
 	return key
