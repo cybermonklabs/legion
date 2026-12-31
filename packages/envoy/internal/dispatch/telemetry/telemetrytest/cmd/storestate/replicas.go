@@ -249,6 +249,12 @@ func buildReplicas(kind string, files replicaFiles, migrations []string, out str
 			return err
 		}
 	}
+	if kind == replicasState {
+		// plant keeper-parts: the state alone, not the live digest, runs this statement.
+		if err := telemetry.NewClient(servers[0].URL, telemetrytest.Admin).Exec(ctx, `INSERT INTO events.code_repositories (version, project, repository, former_names, start_at) VALUES (1, 'plant', 'plant/plant', [], now64(3, 'UTC'))`); err != nil {
+			return fmt.Errorf("plant keeper-parts: %w", err)
+		}
+	}
 	keep, err := quiesceReplicas(ctx, servers)
 	if err != nil {
 		return err
