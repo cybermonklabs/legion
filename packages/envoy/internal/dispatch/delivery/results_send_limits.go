@@ -24,6 +24,14 @@ import (
 // lookup of a repository's installation, which its JWT signs, comes from one share of every
 // installation, ResultsLookupShare, of ResultsLookupSendsPerHour sends an hour.
 //
+// The sizes come from production's results sends in the 48 hours to 31 Dec 06:00Z. The busiest
+// installation's busiest hour sent 5,193, all kinds together; in the 30 Dec 22Z overrun two
+// installations sent 11,412 and 13,138. ResultsFactSendsPerHour is above 5,193 with margin. Logs
+// do not tell comparisons from other facts, so ResultsComparisonSendsPerHour comes from the
+// per-commit fan-out: a commit read from scratch sends at least three other facts (its pull
+// requests, the pull request, its commits) for each comparison. The two together, 9,600, stay
+// below 11,412. The busiest hour's lookups were 186.
+//
 // A send counts against exactly one share, and every send counts: every REST attempt, retry,
 // redirect and token request, and each page past the first.
 const (
@@ -32,15 +40,15 @@ const (
 	ResultsComparisonShare = "results-comparisons"
 	// ResultsComparisonSendsPerHour is the hour's sends of an installation's
 	// ResultsComparisonShare.
-	ResultsComparisonSendsPerHour = 60
+	ResultsComparisonSendsPerHour = 2400
 	// ResultsFactShare names each installation's share of every other fact.
 	ResultsFactShare = "results-facts"
 	// ResultsFactSendsPerHour is the hour's sends of an installation's ResultsFactShare.
-	ResultsFactSendsPerHour = 240
+	ResultsFactSendsPerHour = 7200
 	// ResultsLookupShare names the one share of the sends that name no installation.
 	ResultsLookupShare = "results-installation-lookups"
 	// ResultsLookupSendsPerHour is the hour's sends of ResultsLookupShare.
-	ResultsLookupSendsPerHour = 120
+	ResultsLookupSendsPerHour = 400
 )
 
 // ResultsAllowance is the share named share of installation on pool: the row
