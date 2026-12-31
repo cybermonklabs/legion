@@ -378,11 +378,13 @@ func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*Know
 		}
 		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
-	prior, err := s.priorOf(ctx, kv, sessionID, stored)
-	if err != nil {
-		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	var record KnownSession
+	if stored.Kind == bus.LeaderPut {
+		if err := json.Unmarshal(stored.Value, &record); err != nil {
+			return nil, fmt.Errorf("%w: %w", kvchunk.ErrDamaged, err)
+		}
 	}
-	return prior.record.Expiry, nil
+	return record.Expiry, nil
 }
 
 // UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over
