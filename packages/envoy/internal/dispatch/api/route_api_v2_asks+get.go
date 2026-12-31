@@ -39,7 +39,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"count the rows among " +
 			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
-			"among them), and as_of the database time the read was made at, or the past time that it answers.",
+			"among them), and as_of the database time the read was made at, or the past time that it answers. Dispatch-As-Of gives " +
+			"that time too, so as_of= with the time of the first page reads the other pages of a list that a past time serves as the list stood then.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},

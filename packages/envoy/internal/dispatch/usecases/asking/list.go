@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -52,19 +51,16 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 	}
 	var listed Listed
 	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
-		first := &store.ReadBatch{}
-		if cut, past := asof.CutFrom(ctx); past {
-			listed.AsOf = cut.Time()
-		} else {
-			asks.QueueSnapshotTime(first, &listed.AsOf)
-		}
-		page := &list.Page
+		page, show := &list.Page, list.Show
+		show.AsOf, show.WithoutRoutes = &listed.AsOf, withoutRoutes
 		if source := list.Source; source != nil {
 			page = nil
+			first := &store.ReadBatch{}
+			queueAsOf(ctx, first, show.AsOf)
 			if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
 				return Shown{}, err
 			}
-			first = nil
+			show.AsOf = nil
 			viewer, err := access.Resolve(ctx, tx, caller)
 			if err != nil {
 				return Shown{}, err
@@ -79,8 +75,6 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				}
 			}
 		}
-		show := list.Show
-		show.first, show.WithoutRoutes = first, withoutRoutes
 		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page), show)
 	})
 	return listed, err

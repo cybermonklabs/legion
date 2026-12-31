@@ -336,6 +336,95 @@ func (w *pastAsks) requirePages(t *testing.T, target string, items []any, total 
 	}
 }
 
+// TestAListOfAsksNamesTheTimeToReadItsOtherPagesAt: the first page of a list, read at the present,
+// gives its time in Dispatch-As-Of. as_of with that time gives the other pages as the list stood
+// then, although asks were edited, answered, replied to and opened between the two reads.
+func TestAListOfAsksNamesTheTimeToReadItsOtherPagesAt(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVH")
+	const limit = 2
+	type reading struct {
+		items []any
+		at    string
+	}
+	lists := map[string]string{
+		"an issue's asks": "/api/v2/issues/" + w.issue + "/asks?include=thread",
+		"the open asks":   "/api/v2/asks?sort=created_at&include=thread&project=ASVH",
+	}
+	stood := map[string]reading{}
+	for name, target := range lists {
+		items := w.ReadNow(t, target).(map[string]any)["items"].([]any)
+		first := testserver.ListRead(t, w.Handler, target+"&limit="+strconv.Itoa(limit), apitest.ListReadOptions{})
+		page := apitest.DecodeAsOfAnswer(t, target, first).(map[string]any)
+		if len(items) <= limit || !reflect.DeepEqual(page["items"], items[:limit]) {
+			t.Fatalf("%s: the first page holds %v, want the first %d of %v", name, page["items"], limit, idsOf(items))
+		}
+		stood[name] = reading{items: items, at: first.Header().Get(contracts.DispatchAsOfHeader)}
+	}
+	w.edit(t, w.anchored, "Is the intro right now?")
+	w.answer(t, w.late, map[string]any{"text": "Yes."})
+	for _, change := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/comments", map[string]any{"body": "Written after the first page.", "ask_id": w.replied}},
+		{"/asks", map[string]any{"question": "Opened after the first page?"}},
+	} {
+		apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+w.issue+change.path, change.body)
+	}
+	w.Settle(t)
+	for name, target := range lists {
+		t.Run(name, func(t *testing.T) {
+			then := stood[name]
+			at, err := asof.ParseCut(then.at)
+			if err != nil {
+				t.Fatalf("the first page names its time as %q: %v", then.at, err)
+			}
+			changed := false
+			for offset := limit; offset < len(then.items); offset += limit {
+				paged := target + "&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
+				read, left := w.ReadAt(t, paged, at)
+				page := read.(map[string]any)
+				want := map[string]any{"items": then.items[offset:min(offset+limit, len(then.items))]}
+				now := map[string]any{"items": w.ReadNow(t, paged).(map[string]any)["items"]}
+				_, moved := apitest.FirstDifference("", want, now)
+				changed = changed || moved
+				is := map[string]any{"items": page["items"]}
+				apitest.DropAbsent(want, is, left)
+				if difference, found := apitest.FirstDifference("", want, is); found {
+					t.Errorf("the page from %d at the first page's time: %s", offset, difference)
+				}
+				if page["total"] != number(len(then.items)) {
+					t.Errorf("the page from %d has the total %v, want %d as the first page", offset, page["total"], len(then.items))
+				}
+			}
+			if !changed {
+				t.Error("each other page is the same at the present, so the answers at the first page's time prove nothing")
+			}
+		})
+	}
+}
+
+// TestTheTimeOfAnIssuesAsksLeavesItsETagAlone: a later read of the same asks names a later time and
+// is a 304 all the same, which gives that time.
+func TestTheTimeOfAnIssuesAsksLeavesItsETagAlone(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVE")
+	for _, query := range []string{"", "?include=mark"} {
+		target := "/api/v2/issues/" + w.issue + "/asks" + query
+		first := testserver.ListRead(t, w.Handler, target, apitest.ListReadOptions{})
+		tag, at := first.Header().Get("ETag"), first.Header().Get(contracts.DispatchAsOfHeader)
+		if first.Code != http.StatusOK || tag == "" || at == "" {
+			t.Fatalf("GET %s: status=%d headers %v, want 200 with an ETag and %s", target, first.Code, first.Header(), contracts.DispatchAsOfHeader)
+		}
+		again := testserver.ListRead(t, w.Handler, target, apitest.ListReadOptions{Etag: tag})
+		later := again.Header().Get(contracts.DispatchAsOfHeader)
+		if again.Code != http.StatusNotModified || again.Header().Get("ETag") != tag || later == "" || later == at {
+			t.Errorf("GET %s again with %s: status=%d headers %v, want 304 with that ETag and a time after %s", target, tag, again.Code, again.Header(), at)
+		}
+	}
+}
+
 func requireSameRows(t *testing.T, was, is []any) {
 	t.Helper()
 	if len(was) != len(is) {

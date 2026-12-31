@@ -16,7 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An issue made after the cut is 404 ISSUE_NOT_FOUND."),
 		Description: "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), " +
 			"open, answered or resolved. " + core.AskRowText + " " + core.IncludedPageLimitText(core.V2AskList, askroutes.AsksOfIssueV2Query{}) +
-			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			" {items, total, limit, offset}. Dispatch-As-Of gives the time of the answer, and as_of= with the time of the first page " +
+			"reads the other pages as the list stood then. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&server{Server: s}).listIssueAsksV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:        askroutes.AsksOfIssueV2Query{},

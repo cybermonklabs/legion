@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -200,6 +201,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		answer.Page = routing.PageOf(answer.Items, query.PageQuery)
 		answer.Count = answer.Total
 	}
+	w.Header().Set(contracts.DispatchAsOfHeader, answer.AsOf)
 	h.Kit.Answer(w, http.StatusOK, answer)
 }
 
@@ -312,6 +314,9 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	}
 	show := include.showing()
 	show.Held = held
+	if owner.IssueKey != nil {
+		show.AsOf = new(time.Time)
+	}
 	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
 		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
 	if err != nil {
@@ -322,6 +327,9 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
+	}
+	if show.AsOf != nil {
+		w.Header().Set(contracts.DispatchAsOfHeader, apiform.Timestamp(*show.AsOf))
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }

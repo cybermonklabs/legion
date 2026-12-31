@@ -2693,41 +2693,41 @@
   },
   "GET /api/v2/issues/{key}/asks": {
     "cold": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 8
     },
     "warm": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 4
     }
   },
   "GET /api/v2/issues/{key}/asks [with threads]": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 10
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 5
     }
   },
   "GET /api/v2/issues/{key}/asks [with threads] trees": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 10
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 5
     }
   },
   "GET /api/v2/issues/{key}/asks trees": {
     "cold": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 8
     },
     "warm": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 4
     }
   },
