@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -938,6 +940,98 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 		t.Errorf("after the competing result, k1 stands %+v, want unknown for pass_and_fail at %s", stands, head)
 	}
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
+}
+
+// The close route's twin of the case above: a child whose only approved check passes, a close
+// request that has read that pass, and the pass retracted before the close takes the child. The
+// retraction is an event of the child, so the request in flight is refused at the revision it
+// expected and records nothing. Sent again at the new revision, the managing parent's request with
+// a reason records a cancellation, not a verified close, and a person's request without one is
+// refused with the child still open. Neither changes the parent.
+func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, reason string }{
+		{name: "the managing parent's request with a reason", reason: "The child's check no longer passes."},
+		{name: "a person's request without a reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+				if base == "main" && head == apitest.MergeCommit {
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			}))
+			testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseRepo)
+			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+			child := rig.Issue(t, nil, parent, "in_progress")
+			proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
+			proof.ApproveVerification(t, apitest.CloseDocumentCheck)
+			pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, child, "alice", apitest.ResultBody("d1", "pass", apitest.MergeCommit, nil))
+			proof.PassStands(t, "d1", model.PassStandsYes)
+			if state := proof.CloseState(t, testserver.TourPerson("alice")); len(state.Blockers) != 0 {
+				t.Fatalf("before the retraction the close of %s is blocked by %+v, want its conditions met", child, state.Blockers)
+			}
+
+			var armed, retracted atomic.Bool
+			(*api.ServerResultsPrefetchedForTest(rig.Served)) = func() {
+				if !armed.CompareAndSwap(true, false) {
+					return
+				}
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/state",
+					map[string]any{"state": "retracted", "reason": "The run read the wrong document."}, "alice")
+				if response.Code != http.StatusOK {
+					t.Errorf("retract the pass while the close is in flight: %d %s", response.Code, response.Body.String())
+					return
+				}
+				retracted.Store(true)
+			}
+			parentBefore := parentHoldOf(t, rig, parent, 0)
+			path := "/api/v2/issues/" + child + "/close"
+			send := func() *httptest.ResponseRecorder {
+				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, child)}
+				if tc.reason == "" {
+					return rig.AsPerson(t, http.MethodPost, path, body)
+				}
+				body["reason"] = tc.reason
+				return rig.ProvenSession(t, apitest.ChildStatusArchitect).Send(t, http.MethodPost, path, body)
+			}
+			armed.Store(true)
+			inFlight := send()
+			(*api.ServerResultsPrefetchedForTest(rig.Served)) = nil
+			if !retracted.Load() {
+				t.Fatalf("the close answered %d %s without reading its checks before the retraction", inFlight.Code, inFlight.Body.String())
+			}
+			testserver.WantCloseRefused(t, inFlight, apicode.CloseRevisionStale, child)
+			if closed := proof.Events(t, "issue.closed"); closed != 0 {
+				t.Fatalf("the close in flight across the retraction left %d issue.closed events on %s, want none", closed, child)
+			}
+			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "in_progress", parent)
+
+			again := send()
+			if tc.reason != "" {
+				if record := testserver.WantClosed(t, again, core.CloseOutcomeClosedForTest); record.Reason != tc.reason {
+					t.Fatalf("the close answered %+v, want the reason %q", record, tc.reason)
+				}
+				if mark := proof.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseCancelled || mark.Reason != tc.reason {
+					t.Fatalf("the close of %s marks %+v, want a cancellation with %q", child, mark, tc.reason)
+				}
+				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", parent)
+			} else {
+				testserver.WantCloseRefused(t, again, apicode.CloseCheckPending, "d1")
+				if closed := proof.Events(t, "issue.closed"); closed != 0 {
+					t.Fatalf("the refused close left %d issue.closed events on %s, want none", closed, child)
+				}
+				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "in_progress", parent)
+			}
+			var parentEvents []string
+			if tc.reason != "" {
+				parentEvents = []string{"child.status"}
+			}
+			requireParentHeld(t, rig, parent, parentBefore, parentEvents...)
+		})
+	}
 }
 
 func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {

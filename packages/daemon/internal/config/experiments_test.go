@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -271,7 +272,7 @@ func TestProjectExperimentsRefusals(t *testing.T) {
 const planningBlock = "planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}"
 
 func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
-	block := "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}, {name: c, plan: owner-alone}]}}"
+	block := "{planning: {mode: random, unit: issue, variants: [{name: a, weight: 2, plan: owner}, {name: b, plan: default}, {name: c, weight: 1, plan: owner-alone}]}}"
 	cfg, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -289,6 +290,9 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 	}
 	if got := planning.Variants[2].Plan; got != PlanGroupOwnerAlone {
 		t.Errorf("variant c's plan = %q, want %q", got, PlanGroupOwnerAlone)
+	}
+	if got := []int{planning.Variants[0].Weight, planning.Variants[1].Weight, planning.Variants[2].Weight}; !slices.Equal(got, []int{2, 1, 1}) {
+		t.Errorf("the variants' weights = %v, want [2 1 1]: half the issues to owner, a quarter each to default and owner-alone", got)
 	}
 	if !planning.SetsPlan() {
 		t.Error("planning.SetsPlan() = false, want true: its arms name plan")
