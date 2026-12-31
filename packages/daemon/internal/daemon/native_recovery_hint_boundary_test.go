@@ -570,8 +570,11 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 // parent and sequence before the event leaves the event's move to the event; a hidden parent so
 // listed, a listing that recorded a later move back under its root before the event was read, or one
 // at a later sequence that recorded the legion label taken away, keeps it, and the event does not
-// put the label back. The sibling, which never moved, is the control that the root's close can see a
-// member in both its work and its open children.
+// put the label back. Where Dispatch's current row of the member is at a later sequence than the
+// event and the workflow snapshot, with the same parent, a row without the legion label or a done
+// row keeps it in its tree, and a labelled row in progress, the control, lets it leave. The sibling,
+// which never moved, is the control that the root's close can see a member in both its work and its
+// open children.
 func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const elsewhere, elsewhereChild = "LEGION-300", "LEGION-301"
@@ -596,6 +599,7 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		listedParent string
 		removedLabel bool
 		movedBack    map[string]string
+		current      func(*dispatch.Issue)
 	}{
 		{name: "a title edit after its parent left", events: map[int64]json.RawMessage{1002: nativeStatusMove(nativeParkChild, 2, person, "in_progress",
 			map[string]any{"parent": elsewhereChild, "changed": []string{"title"}, "ancestors": []string{elsewhereChild, elsewhere}})}, revision: 2, leaves: true, ordinary: true},
@@ -608,6 +612,15 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		{name: "a parent in another live tree whose ancestor Dispatch shows back under its root since the event",
 			events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})}, revision: 2,
 			movedBack: map[string]string{elsewhereChild: nativeParkRoot, nativeParkRoot: ""}},
+		{name: "a parent in another live tree, where Dispatch's current row at a later sequence carries the legion label in progress",
+			events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})}, revision: 2, leaves: true,
+			current: func(row *dispatch.Issue) { row.LastSeq = 3 }},
+		{name: "a parent in another live tree, where Dispatch's current row at a later sequence has no legion label",
+			events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})}, revision: 2,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.HandedOver = 3, false }},
+		{name: "a parent in another live tree, where Dispatch's current row at a later sequence is done",
+			events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})}, revision: 2,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.Status = 3, record.DoneStatus }},
 		{name: "a parent beside it in its own tree", events: map[int64]json.RawMessage{1002: move(2, nativeParkSibling, []string{nativeParkSibling, nativeParkRoot})},
 			revision: 2},
 		{name: "a hidden parent beneath its own root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{nativeParkRoot})}, revision: 2},
@@ -665,6 +678,11 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 			board := nativeParkBoard(tc.events)
 			board.rows = nativeShownChain(t, nativeParkChild, tc.events, tc.movedBack)
+			if tc.current != nil {
+				row := board.rows[nativeParkChild]
+				tc.current(&row)
+				board.rows[nativeParkChild] = row
+			}
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine, queue.work.admission = engine, admission
 			snapshot := dispatch.WorkflowSnapshot{Issue: nativeParkChild, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: tc.revision}

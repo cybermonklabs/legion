@@ -497,8 +497,10 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 // tree of its own at generation 2: that row is the control that this route moves a member at all.
 // Where Dispatch shows the new parent back under the member's root since the event, the event's
 // ancestors are stale, and the member stays in its tree at generation 1. So it does where Dispatch no
-// longer serves an issue on the chain, and where a read of the chain fails, the prepare fails and the
-// event moves nothing until it is read again.
+// longer serves an issue on the chain, and where Dispatch's current row of the member, at a later
+// sequence than the event with the same parent, has no legion label or is done; a labelled row in
+// progress at that sequence is the control that lets it leave. Where a read of the chain fails, the
+// prepare fails and the event moves nothing until it is read again.
 func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside(t *testing.T) {
 	t.Parallel()
 	const tree, member, elsewhere, elsewhereChild = "LEGION-720", "LEGION-721", "LEGION-730", "LEGION-731"
@@ -507,11 +509,18 @@ func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainSti
 		under         string
 		gone, failing string
 		leaves        bool
+		current       func(*dispatch.Issue)
 	}{
 		{name: "an ancestor Dispatch still shows in the other tree", under: elsewhere, leaves: true},
 		{name: "an ancestor Dispatch shows back under the member's root since the event", under: tree},
 		{name: "an ancestor Dispatch no longer serves", under: elsewhere, gone: elsewhere},
 		{name: "an ancestor whose read fails", under: elsewhere, failing: elsewhereChild},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence labelled in progress", under: elsewhere, leaves: true,
+			current: func(row *dispatch.Issue) { row.LastSeq = 3 }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence without the legion label", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.HandedOver = 3, false }},
+		{name: "an ancestor Dispatch still shows in the other tree, the member's current row at a later sequence done", under: elsewhere,
+			current: func(row *dispatch.Issue) { row.LastSeq, row.Status = 3, record.DoneStatus }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -522,6 +531,11 @@ func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainSti
 			line := newAncestryLine(t, tree, running, recordedOn(elsewhere, elsewhere, "in_progress"), otherChild)
 			line.w.engine = line.engine
 			line.client.issues[member] = shownUnder(member, "in_progress", elsewhereChild, true)
+			if tc.current != nil {
+				row := line.client.issues[member]
+				tc.current(&row)
+				line.client.issues[member] = row
+			}
 			line.client.issues[elsewhereChild] = shownUnder(elsewhereChild, "in_progress", tc.under, true)
 			line.client.issues[elsewhere] = shownUnder(elsewhere, "in_progress", "", true)
 			line.client.gone, line.client.failing = tc.gone, tc.failing
@@ -542,8 +556,8 @@ func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainSti
 					member, elsewhereChild, tc.under, moved.Tree, moved.Generation)
 			}
 			if !tc.leaves && (moved.Tree != tree || moved.Generation != 1) {
-				t.Fatalf("%s after its event under %s, Dispatch's current chain %q unread (gone %q, failing %q) = tree %s, generation %d; want it kept in %s at generation 1",
-					member, elsewhereChild, tc.under, tc.gone, tc.failing, moved.Tree, moved.Generation, tree)
+				t.Fatalf("%s after its event under %s, where %s = tree %s, generation %d; want it kept in %s at generation 1",
+					member, elsewhereChild, tc.name, moved.Tree, moved.Generation, tree)
 			}
 		})
 	}
