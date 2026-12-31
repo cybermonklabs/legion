@@ -145,19 +145,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
-	m.tellRepeatedFailure()
 	return m.launchBudgetSpent()
-}
-
-func (m *Machine) tellRepeatedFailure() {
-	limit := m.deps.Limits.LaunchFailures
-	if m.exhausts() || limit <= 0 || m.claim.Budgets.LaunchFailures%limit != 0 || m.deps.ArchitectLaunchesFailing == nil {
-		return
-	}
-	failing := m.current()
-	m.log.Warn("supervise: the architect's launches keep failing; its issue's failure is handed to ArchitectLaunchesFailing, and the daemon keeps launching it",
-		"launchFailures", m.claim.Budgets.LaunchFailures, "limit", limit, "cause", m.claim.lastLaunchFailureCause())
-	m.awaitRecord(afterRecord{failing: &failing})
 }
 
 const launchFailureWindow = time.Hour

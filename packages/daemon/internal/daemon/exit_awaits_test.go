@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -43,6 +44,17 @@ func TestAnArchitectsExitLeavesWorkOpenOnlyWhileSomethingWouldStartItAgain(t *te
 		}},
 		{name: "a merge waiting on the architect's own acceptance", edit: func(s *dispatch.WorkflowSnapshot) {
 			s.Tasks = []dispatch.WorkflowTaskSlot{slot("accept", string(claim.RoleArchitect)), slot("merge", string(claim.RoleMerger))}
+		}},
+		{name: "an architect's task ready for a new take", edit: func(s *dispatch.WorkflowSnapshot) {
+			accept := slot("accept", string(claim.RoleArchitect))
+			accept.Ready = true
+			s.Tasks = []dispatch.WorkflowTaskSlot{accept}
+		}, open: true},
+		{name: "an architect's reported task still launch-ready", edit: func(s *dispatch.WorkflowSnapshot) {
+			accept := slot("accept", string(claim.RoleArchitect))
+			accept.Attempt, accept.LaunchReady = "attempt-1", true
+			s.Tasks = []dispatch.WorkflowTaskSlot{accept}
+			s.Attempts = []dispatch.WorkflowAttempt{{ID: "attempt-1", Report: &report.Receipt{}}}
 		}},
 		{name: "a closed task", edit: func(s *dispatch.WorkflowSnapshot) {
 			done := slot("test", string(claim.RoleTester))
