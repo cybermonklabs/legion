@@ -2104,11 +2104,8 @@ type batchWrite struct {
 	written      renderedTree
 	outcome      EditOutcome
 	precondition *model.EditPrecondition
-<<<<<<< refs/keep/pr19050
 	removal      model.RemovalRule
-=======
 	prevalidated *prevalidatedBatch
->>>>>>> origin/main
 	working      stillWorking
 }
 
@@ -2212,9 +2209,6 @@ func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, aft
 	return &pmdoc.RenderedDocument{Tree: after, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
 }
 
-<<<<<<< refs/keep/pr19050
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, removal model.RemovalRule, working stillWorking) (EditOutcome, error) {
-=======
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {
 	if errors.Is(err, websocket.ErrNoChanges) {
 		return w.outcome, nil
@@ -2232,8 +2226,7 @@ func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error)
 	return w.outcome, nil
 }
 
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
->>>>>>> origin/main
+func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, removal model.RemovalRule, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {

@@ -989,17 +989,21 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	return coverage.unguarded(tree, before)
 }
 
-<<<<<<< refs/keep/pr19050
-func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (batch editBatch, unguarded []model.EditBlockPrecondition, err error) {
-	if precondition.Document != "" {
-		batch, err = applyBatch(start, ops, nil, before, working)
-		return batch, nil, err
-	}
-	coverage := newGuardCoverage(precondition)
-	if batch, err = applyJudgedBatch(start, ops, coverage.collect, nil, before, working); err != nil {
+func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, checkTables operationValidator, before string, working stillWorking) (editBatch, []model.EditBlockPrecondition, error) {
+	coverage := watchedGuardCoverage(precondition)
+	batch, err := applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
+		if checkTables != nil {
+			if err := checkTables(current, op); err != nil {
+				return err
+			}
+		}
+		coverage.watch(current, op)
+		return nil
+	}, before, working)
+	if err != nil {
 		return editBatch{}, nil, err
 	}
-	unguarded, err = coverage.unguarded(start, before)
+	unguarded, err := coverage.unguarded(start, before)
 	return batch, unguarded, err
 }
 
@@ -1013,32 +1017,15 @@ func applyJudgedBatch(start *batchTree, ops []model.EditOp, judge, validate oper
 				refused = stampOperation(operation, err)
 			}
 		}
-		if validate == nil {
-			return nil
-		}
 		return validate(current, op)
-=======
-func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, checkTables operationValidator, before string, working stillWorking) (editBatch, []model.EditBlockPrecondition, error) {
-	coverage := watchedGuardCoverage(precondition)
-	batch, err := applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
-		if checkTables != nil {
-			if err := checkTables(current, op); err != nil {
-				return err
-			}
-		}
-		coverage.watch(current, op)
-		return nil
->>>>>>> origin/main
 	}, before, working)
+	if err == nil {
+		err = refused
+	}
 	if err != nil {
 		return editBatch{}, err
 	}
-<<<<<<< refs/keep/pr19050
 	return batch, nil
-=======
-	unguarded, err := coverage.unguarded(start, before)
-	return batch, unguarded, err
->>>>>>> origin/main
 }
 
 func unnamedBlocks(blocks, covered map[string]struct{}) []string {
