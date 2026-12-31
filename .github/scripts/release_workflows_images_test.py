@@ -27,6 +27,7 @@ from release_workflows_test import (
     expected_effects,
     load_workflow,
     rendered,
+    run_job,
     string,
     truthy,
     version_args,
@@ -190,9 +191,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         git("commit", "-q", "--allow-empty", "-m", "source")
         git("tag", "-a", "-m", "tag", "annotated")
         commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
-        jobs = load_workflow("release.yaml")["jobs"]
         for name in ("envoy_image_test", "merge_window_docker"):
-            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+            step, = [step for step in run_job("release.yaml", name)["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
             for selected, refused in ((commit, False), (tag, True)):
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
                                         capture_output=True, text=True)
@@ -369,7 +369,7 @@ esac
             self.assertEqual(len(writes.read_text().splitlines()), 1)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
-        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        job = run_job("release.yaml", "envoy_image_build")
         matrix = job["strategy"]["matrix"]["include"]
         self.assertEqual(sorted(row["arch"] for row in matrix), ["amd64", "arm64"])
         for row in matrix:
