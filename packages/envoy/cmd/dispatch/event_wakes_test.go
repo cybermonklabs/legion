@@ -1,4 +1,4 @@
-//go:build eventwakes
+//go:build eventwakes && testhooks
 
 package main
 
@@ -324,7 +324,7 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
 // names a server whose data is on a disk; NATS's store stays in memory there too:
 //
-//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes -count=25 -timeout 30m \
+//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
