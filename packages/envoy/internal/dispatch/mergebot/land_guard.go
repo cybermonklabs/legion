@@ -37,7 +37,6 @@ func (b *Bot) judgedLandingAllowed(repo string) bool {
 // cutover rolled back) stops the next post and the merge. A read GitHub answers 304 costs no rate
 // limit.
 func (b *Bot) landingRulesCurrent(ctx context.Context, repo string, seen evaluated) bool {
-	b.forgetRules(repo)
 	rules, current := b.currentRules(ctx, repo, seen)
 	return current && rulesetCutOver(rules)
 }
