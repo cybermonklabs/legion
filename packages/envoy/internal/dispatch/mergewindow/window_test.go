@@ -390,6 +390,20 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
 			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
 		})
+		t.Run("the merge bot leaves out the layer below a holder whose check runs", func(t *testing.T) {
+			s := window(pull(21, issueAt("ACME", 4), layerOf(9, "main")),
+				pull(22, issueAt("ACME", 5), layerOf(9, "b21"), func(p *mergewindow.PullRequest) {
+					p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+				}),
+				pull(23, issueAt("ACME", 20)))
+			s.RunningHolderLimit = 90 * time.Minute
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 22: {Running: true}, 23: {Take: true}}}
+			edges := conflictEdges("h23", "h22")
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 22)
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
+		})
 		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
 			s := window(
 				pull(21, issueAt("ACME", 40), layerOf(9, "main")),

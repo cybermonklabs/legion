@@ -615,7 +615,7 @@ func (w *window) botTakes(i int) bool {
 	if w.s.Bot == nil || w.queued(i) {
 		return true
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Take
+	return w.s.Bot.Takes[w.prs[i].Number].Take && !w.botExcludes(i)
 }
 
 func (w *window) maySetRank(i int) bool {
@@ -635,7 +635,7 @@ func (w *window) runningHolder(i int) bool {
 	if w.s.Bot == nil {
 		return len(w.running[i].checks) > 0
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Running
+	return w.s.Bot.Takes[w.prs[i].Number].Running && !w.botExcludes(i)
 }
 
 func (w *window) botUnread(i int) string {
