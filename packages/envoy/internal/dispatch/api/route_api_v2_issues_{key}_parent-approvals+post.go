@@ -44,10 +44,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: parentApprovalResponse{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.SpecFormBrokenRefusal,
+		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 			{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
-		},
+		}...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
