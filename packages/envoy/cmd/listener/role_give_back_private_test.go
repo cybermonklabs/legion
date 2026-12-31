@@ -17,20 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// These tests hold the relay's rule for a role message that the private check would drop as
-// private_project_not_named (judgeFrame, session_relay.go): while the session still holds the
-// message's role and that role's project is private and not named by the session, the relay gives
-// the message back to the server, with its give-back delay, rather than acknowledge it. The
-// session's next registration, within a heartbeat, releases the role (releaseRefusedRoles), and
-// takeOverFrame then copies the message to the role's kept lane. A message of a private project
-// to a role of a public project is still dropped, once.
-//
-// Each runs on a shared listener that reads the private projects (newPrivateRig), with PRIV
-// private and INFRA public.
 
 const (
 	roleGiveBackHolder        = "ses_role_give_back_holder"
@@ -40,9 +30,7 @@ const (
 	roleGiveBackHolderProcess = "process-of-the-holder"
 	roleGiveBackWithheldLine  = "listener withheld a frame from a session"
 	roleGiveBackReleasedLine  = "listener released a role claim of a private project the session's token does not name"
-	// roleGiveBackDeliveries is how many deliveries of the session's consumer after the session's
-	// projects narrowed show the relay judging the message again and giving it back.
-	roleGiveBackDeliveries = 3
+	roleGiveBackDeliveries    = 3
 )
 
 // TestAPrivateRolesMessageIsGivenBackUntilAClaimThatNarrowedTheSessionIsReleased: the session
@@ -60,7 +48,7 @@ func TestAPrivateRolesMessageIsGivenBackUntilAClaimThatNarrowedTheSessionIsRelea
 	g.claim(t, infra, roleGiveBackPublicRole)
 	g.step("the holder claimed %s with a token of INFRA alone", roleGiveBackPublicRole)
 	g.requireHolder(t, roleGiveBackHolder)
-	g.awaitScope(t, "the claim with a token of INFRA alone")
+	g.awaitScope(t, "the claim with a token of INFRA alone", "INFRA")
 	standIn := startSessionStandIn(t, g.rig.url, roleGiveBackHolder, answerDone)
 	g.step("a stand-in that answers attached for the holder, with no registration")
 
@@ -94,7 +82,7 @@ func TestARoleMessageJudgedWhileARegistrationsReleaseFailsReachesTheKeptLane(t *
 	}
 	g.step("the holder's registration with a token of INFRA alone answered 503: its release of %s failed (%d refused deletes)", roleGiveBackRole, deletes.refused.Load())
 	g.requireHolder(t, roleGiveBackHolder)
-	g.awaitScope(t, "the registration whose release failed")
+	g.awaitScope(t, "the registration whose release failed", "INFRA")
 	standIn := startSessionStandIn(t, g.rig.url, roleGiveBackHolder, answerDone)
 	g.step("a stand-in that answers attached for the holder, with no registration")
 
@@ -150,6 +138,159 @@ func TestAPrivateProjectsMessageToAPublicRoleIsDroppedOnce(t *testing.T) {
 	}
 }
 
+// TestAPrivateProjectsMessageToAPrivateRoleTheSessionReceivesIsDroppedOnce: the session,
+// registered with a token of INFRA and PRIV, holds PRIV's role. PRIV is private, but the session
+// receives it, so it may keep the role and no registration releases it. A Dispatch comment of an
+// issue of OTHER, which is private too and which the session's token does not name, addressed to
+// that role reaches the session's agent subject. The private check judges the message's own
+// project, OTHER, so the relay drops the message as private_project_not_named and acknowledges it,
+// once: it is not delivered, not kept, not given back, and not judged again after the relay's
+// give-back delay. Given back, it would come back on every delivery for as long as the session
+// holds PRIV's role.
+func TestAPrivateProjectsMessageToAPrivateRoleTheSessionReceivesIsDroppedOnce(t *testing.T) {
+	t.Parallel()
+	g := newRoleGiveBackRig(t)
+	g.rig.makePrivate(t, "OTHER")
+	if private, readable := g.rig.private.current(); !readable || !slices.Contains(private, "PRIV") || !slices.Contains(private, "OTHER") {
+		t.Fatalf("UNKNOWN: the relay reads the private projects as %v (readable %t), want PRIV and OTHER among them", private, readable)
+	}
+	token := g.token(roleGiveBackHolder, "INFRA", "PRIV")
+	standIn := startSessionStandIn(t, g.rig.url, roleGiveBackHolder, answerDone)
+	g.register(t, token, roleGiveBackHolder, "epoch-1", roleGiveBackLane("INFRA"), roleGiveBackLane("PRIV"))
+	g.claim(t, token, roleGiveBackRole)
+	g.requireHolder(t, roleGiveBackHolder)
+	g.awaitScope(t, "the claim with a token of INFRA and PRIV", "INFRA", "PRIV")
+	g.step("%s holds %s (PRIV private, received by the session; OTHER private, not named by its token)", g.session, g.key)
+
+	data := dispatchComment(t, "OTHER", "for PRIV's tester", contracts.RoleSubject("PRIV", roleGiveBackRole), "")
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatalf("UNKNOWN: decode the Dispatch comment of OTHER: %v", err)
+	}
+	dropped := func() int64 { return max(g.rig.withheld(t, withheldPrivateProject), 0) }
+	if before := dropped(); before != 0 {
+		t.Fatalf("UNKNOWN: %d frames were withheld as %s before the message was stored", before, withheldPrivateProject)
+	}
+	var base uint64
+	if info, err := g.rig.consumers.Info(testwait.Context(t), g.session); err == nil {
+		base = info.Delivered.Consumer
+	} else if !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("UNKNOWN: read the holder's consumer: %v", err)
+	}
+	stored, err := g.rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(roleGiveBackHolder), data)
+	if err != nil {
+		t.Fatalf("UNKNOWN: store the Dispatch comment of OTHER on the holder's agent subject: %v", err)
+	}
+	message := roleGiveBackForward{eventID: item.EventID, seq: stored.Sequence}
+	g.step("a Dispatch comment of OTHER-1 to PRIV's role %s stored on the holder's agent subject at %d", roleGiveBackRole, message.seq)
+	marker, _ := g.rig.storeEvent(t, roleGiveBackEvent("INFRA"))
+
+	deadline := time.Now().Add(listenerWaitBound(t))
+	reached := false
+	for !slices.Contains(g.frames, marker.EventID) || !g.settled(t, message.seq) || dropped() < 1 {
+		g.requireNotDelivered(t, standIn, message, "the relay judged a message of OTHER to PRIV's role")
+		info, err := g.rig.consumers.Info(testwait.Context(t), g.session)
+		if err != nil && !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			t.Fatalf("UNKNOWN: read the holder's consumer: %v", err)
+		}
+		if err == nil {
+			base = min(base, info.Delivered.Consumer)
+			reached = reached || info.Delivered.Stream >= message.seq
+			if info.AckFloor.Stream < message.seq && info.NumAckPending >= 1 && info.Delivered.Consumer >= base+2+roleGiveBackDeliveries {
+				t.Fatalf("the relay gave back the message of OTHER to PRIV's role at %d, not dropped: the holder's consumer made %d deliveries since it was stored, the message unacknowledged, frames withheld as %s: %d. The session receives PRIV, so it may keep the role and nothing releases it: the message comes back for as long as the session holds the role. In order:\n%s",
+					message.seq, info.Delivered.Consumer-base, withheldPrivateProject, dropped(), g.order(message.eventID))
+			}
+		}
+		if time.Now().After(deadline) {
+			if !reached {
+				t.Fatalf("UNKNOWN: the holder's consumer delivered nothing at or past the message's stream sequence %d, so the relay never judged it. In order:\n%s", message.seq, g.order(message.eventID))
+			}
+			t.Fatalf("the message of OTHER to PRIV's role at %d was not dropped: the event stored after it arrived %t, the message was acknowledged %t, frames withheld as %s: %d. In order:\n%s",
+				message.seq, slices.Contains(g.frames, marker.EventID), g.settled(t, message.seq), withheldPrivateProject, dropped(), g.order(message.eventID))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	g.requireHolder(t, roleGiveBackHolder)
+	g.step("the relay dropped the message at %d as %s and acknowledged it, the holder holding %s", message.seq, withheldPrivateProject, g.key)
+
+	g.drain(t, standIn, message, 2*time.Second)
+	closing, _ := g.rig.storeEvent(t, roleGiveBackEvent("INFRA"))
+	deadline = time.Now().Add(listenerWaitBound(t))
+	for !slices.Contains(g.frames, closing.EventID) {
+		g.requireNotDelivered(t, standIn, message, "it was dropped")
+		if time.Now().After(deadline) {
+			t.Fatalf("UNKNOWN: the event %s, stored after the relay's give-back delay had passed, did not reach the holder, so the row cannot tell whether the message came back. In order:\n%s", closing.EventID, g.order(message.eventID))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	g.step("an event stored past the relay's give-back delay reached the holder")
+	if got := dropped(); got != 1 {
+		t.Errorf("frames withheld as %s: %d, want the message of OTHER to PRIV's role dropped once and not judged again after the relay's give-back delay. In order:\n%s", withheldPrivateProject, got, g.order(message.eventID))
+	}
+	if kept := g.keptCopies(t, bus.KeptFilter(), message.eventID); len(kept) != 0 {
+		t.Errorf("the message of OTHER to PRIV's role has kept copies %v, want none: the session holds that role", roleGiveBackPlaces(kept))
+	}
+}
+
+// TestOneReadingWithholdsARoleMessageAndGivesItBack: the session holds PRIV's role with a scope of
+// INFRA alone. What the relay judges by changes at one of its reads of the clock: the session's
+// registration names PRIV again, or the list of private projects can no longer be read. The
+// message is given back whichever read that is, never dropped, since the reading that withholds it
+// also decides that it is given back.
+func TestOneReadingWithholdsARoleMessageAndGivesItBack(t *testing.T) {
+	t.Parallel()
+	g := newRoleGiveBackRig(t)
+	forward := g.unreadForward(t, g.token(roleGiveBackHolder, "PRIV"))
+	g.claim(t, g.token(roleGiveBackHolder, "INFRA"), roleGiveBackPublicRole)
+	g.requireHolder(t, roleGiveBackHolder)
+	g.awaitScope(t, "the claim with a token of INFRA alone", "INFRA")
+	sessions := g.rig.deps.sessions
+	narrowed, err := sessions.Get(g.session)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the holder's entry: %v", err)
+	}
+	widened := narrowed
+	widened.Projects = []string{"INFRA", "PRIV"}
+	put := func(t *testing.T, entry session.SessionEntry) {
+		t.Helper()
+		if err := sessions.Put(g.session, entry); err != nil {
+			t.Fatalf("UNKNOWN: store the holder's entry with the projects %v: %v", entry.Projects, err)
+		}
+	}
+	stored := g.copies(t, contracts.LegacyAgentSubject(g.session), forward.eventID)[0]
+	header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the header of the stored forward: %v", err)
+	}
+	message := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data, StreamSeq: stored.Sequence}
+	for _, row := range []struct {
+		name   string
+		change func(*testing.T, *privateProjects)
+	}{
+		{"the registration names PRIV", func(t *testing.T, _ *privateProjects) { put(t, widened) }},
+		{"the list cannot be read", func(_ *testing.T, private *privateProjects) { private.view.Store(nil) }},
+	} {
+		for changedAt := 1; changedAt <= 4; changedAt++ {
+			t.Run(fmt.Sprintf("%s from read %d on", row.name, changedAt), func(t *testing.T) {
+				put(t, narrowed)
+				private := listedCopy("PRIV")
+				now, reads := private.now, 0
+				private.now = func() time.Time {
+					if reads++; reads == changedAt {
+						row.change(t, private)
+					}
+					return now()
+				}
+				relays := &sessionRelays{cfg: g.rig.relays.cfg, sessions: sessions, private: private, logger: g.rig.relays.logger}
+				verdict, taken := relays.judgeCheckedFrame(testwait.Context(t), g.session, "", message, checkedStoredFrame(t, message.Subject, message.Data), framePasses(), nil)
+				if taken.handled || verdict.action != frameGiveBack {
+					t.Errorf("the relay took the message over: %t, action %d, reason %q; want it given back", taken.handled, verdict.action, verdict.reason)
+				}
+			})
+		}
+	}
+}
+
 type roleGiveBackForward struct {
 	eventID string
 	seq     uint64
@@ -174,13 +315,11 @@ func newRoleGiveBackRig(t *testing.T) *roleGiveBackRig {
 	return newRoleGiveBackOn(t, rig, roleGiveBackHolder, roleGiveBackRole)
 }
 
-// newRoleGiveBackOn holds session, the holder of role on rig, to the give-back rule.
 func newRoleGiveBackOn(t *testing.T, rig *privateRig, session, role string) *roleGiveBackRig {
 	t.Helper()
 	return &roleGiveBackRig{rig: rig, session: session, key: contracts.RoleClaimKey(mustClaimProject(t, role, ""), role), began: time.Now()}
 }
 
-// forwardOf answers the copy of eventID forwarded to the holder's agent subject.
 func (g *roleGiveBackRig) forwardOf(t *testing.T, eventID string) roleGiveBackForward {
 	t.Helper()
 	forwards := g.copies(t, contracts.LegacyAgentSubject(g.session), eventID)
@@ -202,9 +341,6 @@ func (g *roleGiveBackRig) step(format string, args ...any) {
 	g.steps = append(g.steps, fmt.Sprintf("test +%s: ", time.Since(g.began).Round(time.Millisecond))+fmt.Sprintf(format, args...))
 }
 
-// unreadForward has the holder register with holderToken and claim PRIV's role, closes its
-// stand-in, and has a sender of PRIV publish to the role: it answers the copy forwarded to the
-// holder's agent subject, which the holder's consumer has not acknowledged.
 func (g *roleGiveBackRig) unreadForward(t *testing.T, holderToken string) roleGiveBackForward {
 	t.Helper()
 	senderToken := g.token(roleGiveBackSender, "PRIV")
@@ -233,10 +369,6 @@ func (g *roleGiveBackRig) unreadForward(t *testing.T, holderToken string) roleGi
 	return forward
 }
 
-// requireGivenBack holds the relay to giving the forward back while the holder holds the role: the
-// holder's consumer delivers it roleGiveBackDeliveries more times, and it is neither acknowledged
-// nor delivered to the holder. A forward acknowledged meanwhile was dropped: the role's claim still
-// names the holder, so no takeOverFrame copies it to the kept lane, and it is lost.
 func (g *roleGiveBackRig) requireGivenBack(t *testing.T, standIn *sessionStandIn, forward roleGiveBackForward) {
 	t.Helper()
 	deadline := time.Now().Add(listenerWaitBound(t))
@@ -270,8 +402,6 @@ func (g *roleGiveBackRig) requireGivenBack(t *testing.T, standIn *sessionStandIn
 	}
 }
 
-// requireKeptOnce holds the forward to one copy on the role's kept lane once the role is released,
-// acknowledged on the holder's consumer, and never delivered to the holder.
 func (g *roleGiveBackRig) requireKeptOnce(t *testing.T, standIn *sessionStandIn, forward roleGiveBackForward) {
 	t.Helper()
 	lane := bus.KeptRoleSubject(g.key)
@@ -292,19 +422,17 @@ func (g *roleGiveBackRig) requireKeptOnce(t *testing.T, standIn *sessionStandIn,
 	g.step("the forward is on %s once, acknowledged, never delivered to the holder", lane)
 }
 
-// awaitScope waits until the relay's reading of the holder's projects (privateScope, what the
-// private check reads) is known and names INFRA alone.
-func (g *roleGiveBackRig) awaitScope(t *testing.T, after string) {
+func (g *roleGiveBackRig) awaitScope(t *testing.T, after string, receives ...string) {
 	t.Helper()
 	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
 		scope := g.rig.relays.privateScope(g.session)
-		if scope.known && slices.Equal(scope.receives, []string{"INFRA"}) {
+		if scope.known && slices.Equal(slices.Sorted(slices.Values(scope.receives)), receives) {
 			g.step("after %s the relay reads the holder's projects as %v", after, scope.receives)
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("UNKNOWN: after %s the relay reads the holder's projects as %v (known %t, stale %t), not INFRA alone, so the private check would not drop a message of PRIV", after, scope.receives, scope.known, scope.stale)
+			t.Fatalf("UNKNOWN: after %s the relay reads the holder's projects as %v (known %t, stale %t), not %v alone, the projects the row's private check rests on", after, scope.receives, scope.known, scope.stale, receives)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -344,9 +472,6 @@ func (g *roleGiveBackRig) settled(t *testing.T, seq uint64) bool {
 	return info.AckFloor.Stream >= seq
 }
 
-// order lists the test's steps and the listener's log lines of the holder's claim release, of the
-// relay's copy to a kept lane (takeOverFrame), of the private check's withholding, and of any other
-// line naming the message, in the order logged.
 func (g *roleGiveBackRig) order(eventID string) string {
 	lines := slices.Clone(g.steps)
 	for line := range strings.SplitSeq(strings.TrimSpace(g.rig.harness.logs.String()), "\n") {
@@ -360,7 +485,7 @@ func (g *roleGiveBackRig) order(eventID string) string {
 		case record["session_id"] == g.session && msg == roleGiveBackReleasedLine:
 			what = fmt.Sprintf("claim release: role %v", record["role"])
 		case record["session_id"] == g.session && (msg == relayCopiedLine || msg == relayNotCopiedLine || msg == relayUnacknowledgedLine):
-			what = fmt.Sprintf("takeOverFrame: %s (role holder %v, stream_seq %v, event %v)", msg, record["holder"], record["stream_seq"], record["event_id"])
+			what = fmt.Sprintf("takeOverCheckedFrame: %s (role holder %v, stream_seq %v, event %v)", msg, record["holder"], record["stream_seq"], record["event_id"])
 		case record["session_id"] == g.session && msg == roleGiveBackWithheldLine:
 			what = fmt.Sprintf("private check: %s (subject %v, reason %v)", msg, record["subject"], record["reason"])
 		case record["event_id"] == eventID:
@@ -431,7 +556,7 @@ func (g *roleGiveBackRig) keptCopies(t *testing.T, filter, eventID string) []bus
 	t.Helper()
 	return slices.DeleteFunc(g.copies(t, filter, eventID), func(stored bus.StoredMessage) bool {
 		var item contracts.Envelope
-		return json.Unmarshal(stored.Data, &item) == nil && strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix)
+		return json.Unmarshal(stored.Data, &item) == nil && strings.HasPrefix(item.DedupeKey, bus.WithdrawnCopyPrefix)
 	})
 }
 
@@ -463,8 +588,6 @@ func roleGiveBackPlaces(copies []bus.StoredMessage) []string {
 	return places
 }
 
-// roleDeleteRefusal refuses the role bucket's deletes of one role's claim while refusing is set,
-// counting each one it refuses, and passes every other call through.
 type roleDeleteRefusal struct {
 	natsgo.KeyValue
 	base     bus.KeyValue
@@ -491,8 +614,6 @@ func (kv *roleDeleteRefusal) Delete(key string, opts ...natsgo.DeleteOpt) error 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// refuseRoleDeletes puts a roleDeleteRefusal of PRIV's role in front of the listener's role bucket
-// for the rest of the test.
 func (g *roleGiveBackRig) refuseRoleDeletes(t *testing.T) *roleDeleteRefusal {
 	t.Helper()
 	var previous bus.KeyValue

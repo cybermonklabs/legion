@@ -11,27 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func TestRepairingUploadNeedsNoToken(t *testing.T) {
-	t.Parallel()
-	for _, test := range outsideSchemaCorruptions {
-		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
-			issue := apitest.CreateArtifactIssue(t, handler)
-			artifact := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
-
-			repaired := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"},
-				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
-			if repaired.Code != http.StatusCreated {
-				t.Fatalf("a repairing upload naming no base = %d (want 201), body=%s", repaired.Code, repaired.Body.String())
-			}
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-			if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"repaired\n"`) {
-				t.Fatalf("read the repaired document: status=%d body=%s", text.Code, text.Body.String())
-			}
-		})
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()

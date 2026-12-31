@@ -57,13 +57,14 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
 // and dispatchd-test's boot under DISPATCH_TEST_PROCESS_HEARTBEAT before anything reads them, can
 // shorten them; nothing else sets them. A test of another package runs beside tests that read
 // them, so a reader it needs on another window takes the window as a value of its own, as the API
-// server's CI reconcile passes routes do (api's recentCIPasses and ciPassesWithin).
+// server's CI reconcile passes route does (ciPassesWithin of package delivery).
 var (
 	// HeartbeatInterval is how often a registered process stamps its row's heartbeat_at.
 	HeartbeatInterval = 5 * time.Second
@@ -83,14 +84,13 @@ var (
 
 const heartbeatTimeout = 2 * time.Second
 
-const registryLock int64 = 0x4450524F43524547
-
-// LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
-// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
-// admission or the renewal of another process, or the dashboard prune, ahead holds it through its
-// whole transaction.
+// LockRegistry takes the registry's lock (advisorystore.ProcessRegistry) in tx until tx ends, a
+// wait that lifts the session's default statement_timeout and keeps any bound the transaction set
+// of its own, as every registry take that waits does (advisorystore's lockwait.go): the admission
+// or the renewal of another process, or the dashboard prune, ahead holds it through its whole
+// transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
 	}
 	return nil
@@ -116,9 +116,8 @@ var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
 // and what the decisions over the fleet read (migration 20261101030537); and what no row holds:
-// the clock its own timers in the registry run on, the bound of each heartbeat (heartbeatTimeout
-// where it is zero), and a test's hooks into the registration (AfterFenceRow) and into each
-// heartbeat (AfterBeatBegin).
+// the clock its own timers in the registry run on and the bound of each heartbeat (heartbeatTimeout
+// where it is zero).
 type Instance struct {
 	Commit             string
 	DashboardBuild     string
@@ -130,9 +129,8 @@ type Instance struct {
 	GoingRunShape      int
 	MergeableReadSince time.Time
 	Clock              clock.Clock
-	AfterFenceRow      func()
 	HeartbeatTimeout   time.Duration
-	AfterBeatBegin     func(uint32)
+	instanceHooks
 }
 
 // Process is one row of the registry.
@@ -333,24 +331,6 @@ func LiveDashboardBuilds(ctx context.Context, db store.Queryer) ([]string, error
 	return builds, nil
 }
 
-// LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
-// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
-// registration and renewal. Read the database's clock after taking the lock so a heartbeat
-// that lapsed while this transaction waited no longer protects queued work.
-func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
-	if err := LockRegistry(ctx, tx); err != nil {
-		return 0, fmt.Errorf("lock the live run capability: %w", err)
-	}
-	var shape int
-	if err := tx.QueryRow(ctx, `
-		select coalesce(max(going_run_shape), 0) from server_processes
-		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
-	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
-		return 0, fmt.Errorf("read the live run capability: %w", err)
-	}
-	return shape, nil
-}
-
 // Bucketless returns the live processes (Live) with no bucket: each one started without
 // DISPATCH_FILE_STORE_BUCKET, or of a build that predates the fleet columns (PredatesFleetColumns),
 // which registers no file_store and so reads as having none. The oldest comes first.
@@ -469,11 +449,11 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // refusal. The caller serves nothing meanwhile, since it serves only once Register returns, and
 // ctx ending ends the wait with ctx's error.
 //
-// Each admission is one transaction under registryLock (admit), so two processes booting at once
-// are serialised: the second reads the first's row and is refused if the two do not share. A row
-// whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
-// process resume, its heartbeat checks its keys against this one before it counts as live again
-// (Registration.renew).
+// Each admission is one transaction under the registry's lock (admit, LockRegistry), so two
+// processes booting at once are serialised: the second reads the first's row and is refused if the
+// two do not share. A row whose heartbeat is older than LiveWindow is a process gone, and refuses
+// nothing; should that process resume, its heartbeat checks its keys against this one before it
+// counts as live again (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
 // from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at
@@ -614,9 +594,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		id, FenceProtocol); err != nil {
 		return nil, err
 	}
-	if instance.AfterFenceRow != nil {
-		instance.AfterFenceRow()
-	}
+	instance.instanceHooks.afterFenceRowWritten()
 	if _, err := tx.Exec(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -734,9 +712,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if hook := r.instance.AfterBeatBegin; hook != nil {
-		hook(tx.Conn().PgConn().PID())
-	}
+	r.instance.instanceHooks.afterBeatBegun(tx)
 	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
