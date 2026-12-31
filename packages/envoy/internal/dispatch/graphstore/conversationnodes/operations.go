@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,7 +64,8 @@ const (
 // one refuses the write. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
-// person's words unseen.
+// person's words unseen. In serves and under of a create, op:N names the node that op N of the same
+// write created, N counting from 1, so one write proposes a requirement and the check that serves it.
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
@@ -72,9 +74,9 @@ type NodeOperation struct {
 	Kind       string            `json:"kind,omitempty" enum:"requirement,check"`
 	Node       string            `json:"node,omitempty"`
 	Text       string            `json:"text,omitempty"`
-	Under      string            `json:"under,omitempty"`
+	Under      string            `json:"under,omitempty" description:"In a create, op:N names the node that op N of the same write made, N counting from 1."`
 	After      string            `json:"after,omitempty"`
-	Serves     []string          `json:"serves,omitempty"`
+	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the requirement that op N of the same write made, N counting from 1."`
 	InformedBy []string          `json:"informed_by,omitempty"`
 	Fields     map[string]string `json:"fields,omitempty"`
 	Revision   string            `json:"revision,omitempty"`
@@ -130,6 +132,9 @@ type batch struct {
 	checked map[nodeKey]bool
 	placed  map[nodeKey]bool
 	before  map[nodeKey]string
+	ops     []NodeOperation
+	made    []nodeKey
+	current int
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -139,7 +144,10 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}, before: map[nodeKey]string{}}
+	b := &batch{
+		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
+		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
+	}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -156,23 +164,23 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		return nil, fmt.Errorf("read the time of the write: %w", err)
 	}
 	b.at = b.at.UTC()
-	answered := make([]nodeKey, len(ops))
 	err = graphstore.WriteEach(ctx, tx, func(write graphstore.WriteFunc) error {
 		b.write = write
 		for index, op := range ops {
+			b.current = index
 			key, err := b.apply(ctx, op)
 			if err != nil {
 				return opRefusal(index, op, err)
 			}
-			answered[index] = key
+			b.made[index] = key
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, StoreRefusal(err)
 	}
-	written := make([]Written, len(answered))
-	for index, key := range answered {
+	written := make([]Written, len(b.made))
+	for index, key := range b.made {
 		state, err := writtenState(ctx, tx, key)
 		if err != nil {
 			return nil, err
@@ -390,13 +398,22 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		return nodeKey{}, err
 	}
 	key := nodeKey{kind: op.Kind, id: uuid.NewString()}
-	serves, err := servedRequirements(op.Kind, op.Serves, true)
+	served := slices.Clone(op.Serves)
+	for index, address := range served {
+		if served[index], err = b.madeAddress("serves", address, graphstore.KindRequirement); err != nil {
+			return key, err
+		}
+	}
+	serves, err := servedRequirements(op.Kind, served, true)
 	if err != nil {
 		return key, err
 	}
-	under := op.Under
-	if under == "" && op.Kind == graphstore.KindCheck && len(op.Serves) > 0 {
-		under = op.Serves[0]
+	under, err := b.madeAddress("under", op.Under, "")
+	if err != nil {
+		return key, err
+	}
+	if under == "" && op.Kind == graphstore.KindCheck && len(served) > 0 {
+		under = served[0]
 	}
 	parent, err := b.parseSource(key, under)
 	if err != nil {
@@ -651,6 +668,31 @@ func parseNodeAddress(address string) (nodeKey, bool) {
 		return nodeKey{}, false
 	}
 	return nodeKey{kind: kind, id: id}, true
+}
+
+const madeByOp = "op:"
+
+func (b *batch) madeAddress(field, address, kind string) (string, error) {
+	number, ok := strings.CutPrefix(address, madeByOp)
+	if !ok {
+		return address, nil
+	}
+	n, err := strconv.Atoi(number)
+	switch {
+	case err != nil || n < 1 || strconv.Itoa(n) != number:
+		return "", refuse(apicode.NodeOperationInput,
+			"%s names %q: op:N names a node an earlier create of this write made, N its number counting from 1", field, address)
+	case n > b.current:
+		return "", refuse(apicode.NodeOperationInput,
+			"%s names %q, which is this op or a later one: op:N names only a node an earlier create of this write made", field, address)
+	case b.ops[n-1].Op != OpCreate:
+		return "", refuse(apicode.NodeOperationInput, "%s names %q, but op %d is a %s and makes no node", field, address, n, b.ops[n-1].Op)
+	}
+	made := b.made[n-1]
+	if kind != "" && made.kind != kind {
+		return "", refuse(apicode.NodeOperationInput, "%s names %q, the %s op %d made, and takes only a %s", field, address, made.kind, n, kind)
+	}
+	return Address(made.kind, made.id), nil
 }
 
 func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
