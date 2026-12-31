@@ -440,6 +440,90 @@ test("an edit refused as NODE_CHANGED closes its row, which keeps the note and d
   });
 });
 
+const textOf = (ops: readonly NodeOperation[] | undefined) =>
+  ops?.map((op) => (op.op === "text" ? [op.revision, op.text] : [op.op]));
+
+test("a row opened again before its save is answered holds the words it sent, and its second words wait for that answer and go out at the revision it brought", async () => {
+  const given = server();
+  const answer = holdAnswers(given);
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " First.");
+    const first = editorOf(row(R1)).value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+
+    await user.keyboard("e");
+    expect(editorOf(row(R1)).value).toBe(first);
+    await user.type(editorOf(row(R1)), " Second.");
+    await user.keyboard("{Escape}");
+    await act(() => Bun.sleep(50));
+    expect(given.sent, "the second save did not wait for the first answer").toHaveLength(1);
+
+    answer();
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(textOf(given.sent[1])).toEqual([["1010", `${first} Second.`]]);
+    await waitFor(() => expect(wordsOf(row(R1)).textContent).toBe(`${first} Second.`));
+    expect(noteOf(row(R1))).toBe("");
+    await act(() => Bun.sleep(50));
+    expect(given.sent).toHaveLength(2);
+  });
+});
+
+test("a row opened again before its save is answered and put back to the words it sent sends nothing more", async () => {
+  const given = server();
+  const answer = holdAnswers(given);
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " First.");
+    const first = editorOf(row(R1)).value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    for (const words of [" Second.", ""]) {
+      await user.keyboard("e");
+      await user.clear(editorOf(row(R1)));
+      await user.type(editorOf(row(R1)), `${first}${words}`);
+      await user.keyboard("{Escape}");
+    }
+    answer();
+    await waitFor(() => expect(wordsOf(row(R1)).textContent).toBe(first));
+    await act(() => Bun.sleep(50));
+    expect(given.sent).toHaveLength(1);
+    expect(noteOf(row(R1))).toBe("");
+  });
+});
+
+test("when somebody else changed the row, the second words that waited for the refused save are kept in the row and not sent until their writer changes them", async () => {
+  const given = server();
+  changedMeanwhile(given);
+  const answer = holdAnswers(given);
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " First.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    await user.keyboard("e");
+    await user.type(editorOf(row(R1)), " Second.");
+    const second = editorOf(row(R1)).value;
+    await user.keyboard("{Escape}");
+    answer();
+    await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+    expect(wordsOf(row(R1)).textContent).toBe(second);
+
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    expect(editorOf(row(R1)).value).toBe(second);
+    await user.keyboard("{Escape}");
+    await act(() => Bun.sleep(50));
+    expect(given.sent, "the waiting words went over somebody else's").toHaveLength(1);
+
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " Third.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(textOf(given.sent[1])).toEqual([["52", `${second} Third.`]]);
+  });
+});
+
 for (const way of ["another saved row it edits", "a new row it opened with Enter"] as const) {
   test(`a refusal that comes while the writer types in ${way} leaves that field, its words and the focus alone, and the refused words stand in their own row`, async () => {
     const given = server();

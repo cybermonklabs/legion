@@ -163,6 +163,7 @@ async function withTree(
     if (request.method === "PATCH" && rewording !== null) {
       store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(rewording[1] ?? "");
       const words = (request.body as { readonly question: string }).question;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -173,6 +174,7 @@ async function withTree(
     if (request.method === "PATCH" && editing !== null) {
       store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(editing[1] ?? "");
       const words = (request.body as { readonly body: string }).body;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -511,6 +513,38 @@ test("the reader edits her own saved post in place, and her own open question, e
     );
   });
 });
+
+for (const id of [`comment/${IDS.post}`, `ask/${MY_QUESTION}`]) {
+  test(`of two edits of ${id} the second goes out only after the first is answered, so the older words never come last`, async () => {
+    const answer = Promise.withResolvers<void>();
+    const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
+    await withTree(store, async ({ row, user }) => {
+      const edit = async (words: string) => {
+        act(() => row(id).focus());
+        await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("e");
+        const field = await waitFor(() =>
+          within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+        );
+        await user.type(field, words);
+        const typed = field.value;
+        await user.keyboard("{Escape}");
+        return typed;
+      };
+      const first = await edit(" First.");
+      await waitFor(() => expect(store.rewordTries).toBe(1));
+      const second = await edit(" Second.");
+      expect(second).toBe(`${first} Second.`);
+      await act(() => Bun.sleep(50));
+      expect(store.rewordTries, "the second edit did not wait for the first").toBe(1);
+      act(() => answer.resolve());
+      await waitFor(() =>
+        expect(store.reworded?.map(({ words }) => words)).toEqual([first, second])
+      );
+      await waitFor(() => expect(row(id).textContent).toContain("First. Second."));
+    });
+  });
+}
 
 test("a refused edit of the reader's own post, or one whose send failed, closes the row, says why and draws the words they typed; opened again the field holds them, and left unchanged it sends nothing", async () => {
   const store: Store = {

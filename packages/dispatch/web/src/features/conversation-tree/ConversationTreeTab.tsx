@@ -545,7 +545,8 @@ export default function ConversationTreeTab({
   const save = useCallback(
     (row: string, draft: string) => {
       const session = sessions.current.get(row);
-      if (session === undefined || draft === session.sent || draft === session.refused) return;
+      if (session === undefined) return;
+      if (!session.out && (draft === session.sent || draft === session.refused)) return;
       acts.save(session, draft);
       if (session.sent !== draft) return;
       setKept((before) => {
@@ -593,9 +594,17 @@ export default function ConversationTreeTab({
         setEditing({ draft: held.text, row: row.id });
         return;
       }
+      const going = sessions.current.get(row.id);
+      if (going?.out === true) {
+        setSelected(row.id);
+        setEditing({ draft: going.next ?? going.sent, row: row.id });
+        return;
+      }
       sessions.current.set(row.id, {
         address,
+        next: undefined,
         original: row.text,
+        out: false,
         refused: undefined,
         revision: row.node.revision,
         row: row.id,
