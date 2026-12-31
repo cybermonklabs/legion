@@ -205,7 +205,7 @@ unknown aimed class
 unknown model or route
 a mode has no --mark and the gate has no --no-mark
 a search of the main side shows the mark at work
-a run is not a run of production
+a run lacks the reads of run --commit
 an item has lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
@@ -217,7 +217,7 @@ expected a --no-mark reason in plain words
 no search of the change's side shows the mark at work
 production requires DISPATCH_URL
 searches carry more than one pipeline_version
-the checks of a run of production need --commit
+--paired-header and --mark need --commit
 the paired header needs --paired-label and --paired-out
 the gate mixes paired and separate runs
 the search coverage names no total

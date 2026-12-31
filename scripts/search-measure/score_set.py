@@ -472,7 +472,7 @@ def _run(args):
         paired = PairedHeader(name, value, args.paired_label, args.paired_out)
     marks = [parse_mark(text, "run") for text in args.mark]
     if (paired is not None or marks) and args.commit is None:
-        raise refused("run", "the checks of a run of production need --commit")
+        raise refused("run", "--paired-header and --mark need --commit")
     checks = ProductionChecks(args.commit, marks=marks, paired=paired) if args.commit is not None else None
     options = {"commit": args.commit, "settings": settings, "half": args.half, "limit": args.limit,
                "set_issue": args.set_issue, "checks": checks}
@@ -689,7 +689,7 @@ def _paired_sides_match(pair):
 def _run_problems(whole, every_run):
     problems = []
     if not all(of_production(run) for run in every_run):
-        problems.append(phrase("a run is not a run of production"))
+        problems.append(phrase("a run lacks the reads of run --commit"))
     paired = {"paired_header" in run.header for pair in whole.values() for run in pair.values()}
     if len(paired) > 1:
         problems.append(phrase("the gate mixes paired and separate runs"))
@@ -712,7 +712,7 @@ def _silent_lines(shown, silent, held, blind):
 
 
 def _side_findings(whole, every_run, marks, no_mark, query_set, *, dry_run, blind):
-    """Check that the runs are one gate's runs of production and that the change's side shows each
+    """Check that the runs are one gate's runs with the reads of --commit and that the change's side shows each
     mark at work where the main side does not. Return the lines to print and the counts that the
     gate record keeps. A gate run refuses at the first finding; a dry run prints each one."""
     out, lines = PublicOutput(), []
@@ -963,7 +963,7 @@ def main(argv=None):
     run.add_argument("--label", required=True)
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit",
-                     help="the commit that production's /healthz names; with it the run reads /healthz before "
+                     help="the commit that the server's /healthz names; with it the run reads /healthz before "
                           "and after, then the search coverage and its searches' records, and refuses the run "
                           "as a gate run requires")
     run.add_argument("--settings")

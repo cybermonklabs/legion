@@ -205,13 +205,7 @@ class SidesTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.clock = Clock()
         self.site = Site(self.clock)
-        server = self.enterContext(HTTPServer(("127.0.0.1", 0), StandIn))
-        server.site, server.route = self.site, "server"
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.url = self.serve(self.site)
         self.bearer = self.root / "bearer"
         self.bearer.write_text("stand-in-token\n", encoding="utf-8")
         held = (qid for n in itertools.count() if held_out(qid := f"H{n:04d}"))
@@ -223,6 +217,15 @@ class SidesTest(unittest.TestCase):
         self.enterContext(patch("quality_run.RECORDS_PAGE", 7))
         self.enterContext(patch("quality_run.time", self.clock))
         self.enterContext(patch("quality_run._wall", self.clock.wall))
+
+    def serve(self, site):
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), StandIn))
+        server.site, server.route = site, "server"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
 
     def text(self, qid):
         return f"parcel label {qid}"
@@ -236,9 +239,9 @@ class SidesTest(unittest.TestCase):
         return ("--paired-header", f"{header}=on", "--paired-label", "with-header",
                 "--paired-out", str(out or self.root / "with-header.gz"))
 
-    def run_command(self, *extras, mode="full", out=None, commit=BEFORE, status=0, bearer=True):
+    def run_command(self, *extras, mode="full", out=None, commit=BEFORE, status=0, bearer=True, url=None):
         out = out or self.root / f"plain-{mode}.gz"
-        args = ["run", "--set", str(self.set_path), "--set-issue", ISSUE, "--url", self.url,
+        args = ["run", "--set", str(self.set_path), "--set-issue", ISSUE, "--url", url or self.url,
                 *(("--bearer-file", str(self.bearer)) if bearer else ()), "--mode", mode, "--pace", "1",
                 "--label", "plain", "--out", str(out), *extras]
         if commit is not None:
@@ -495,7 +498,7 @@ class PairedRunTest(SidesTest):
         for extras in (("--mark", ARMS_MARK), self.paired()):
             with self.subTest(extras=extras):
                 _, err = self.run_command(*extras, commit=None, status=1)
-                self.assertIn("run: the checks of a run of production need --commit", err)
+                self.assertIn("run: --paired-header and --mark need --commit", err)
         for extras in (("--paired-header", f"{ARMS}=on"), ("--paired-header", f"{ARMS}=on", "--paired-label", "x")):
             with self.subTest(extras=extras):
                 self.run_command(*extras, status=1)
@@ -635,10 +638,10 @@ class GateSidesTest(SidesTest):
             paths["main", mode] = self.root / f"no-reads-{mode}.gz"
             self.run_command(mode=mode, out=paths["main", mode], commit=None)
         _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: a run is not a run of production\n", err)
+        self.assertIn("gate: a run lacks the reads of run --commit\n", err)
         self.assertNotIn((CHANGE, GATE_RECORD), self.records)
         out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        for finding in ("a run is not a run of production", "the gate mixes paired and separate runs"):
+        for finding in ("a run lacks the reads of run --commit", "the gate mixes paired and separate runs"):
             self.assertIn(f"Dry run finding: {finding}\n", out)
 
     def test_a_step_run_without_the_reads_is_refused(self):
@@ -649,7 +652,7 @@ class GateSidesTest(SidesTest):
         for mode in MODES:
             self.run_command(mode=mode, out=step[mode], commit=None)
         _, err = self.gate(paths, *option, *marks, status=1)
-        self.assertIn("gate: a run is not a run of production\n", err)
+        self.assertIn("gate: a run lacks the reads of run --commit\n", err)
         for mode in MODES:
             self.run_command(mode=mode, out=step[mode])
         out, _ = self.gate(paths, *option, *marks)
@@ -747,6 +750,31 @@ class SeparateRunsTest(SidesTest):
                     request["record"]["pipeline_version"] = None
 
         self.rewrite(paths["change", "keywords_only"], unversioned)
+        _, err = self.gate(paths, *SEPARATE, status=1)
+        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
+
+    def test_two_servers_of_two_builds_over_the_same_items_pass_and_one_build_on_both_sides_is_refused(self):
+        change_site = Site(self.clock)
+        change_site.records = self.site.records
+        change_site.commit, change_site.pipeline = AFTER, NEW_PIPELINE
+        change_url = self.serve(change_site)
+        paths = {}
+        for side, url, commit in (("main", self.url, BEFORE), ("change", change_url, AFTER)):
+            for mode in MODES:
+                paths[side, mode] = self.root / f"{side}-{mode}.gz"
+                self.run_command(mode=mode, out=paths[side, mode], commit=commit, url=url)
+        n = len(self.ids)
+        self.assertEqual((len(self.site.searches), len(change_site.searches), len(self.site.records)),
+                         (2 * n, 2 * n, 4 * n))
+        self.assertEqual(read_saved_run(paths["change", "full"]).header["url"], change_url)
+        out, _ = self.gate(paths, *SEPARATE)
+        self.assertIn(f"Answered searches with a search record, full: main {n} of {n}, change {n} of {n}\n", out)
+        self.assertIn("Pipeline versions: main 1, change 1, shared 0\n", out)
+        self.assertIn("Gate verdict: pass", out)
+        change_site.commit, change_site.pipeline = BEFORE, OLD_PIPELINE
+        for mode in MODES:
+            paths["change", mode] = self.root / f"same-build-{mode}.gz"
+            self.run_command(mode=mode, out=paths["change", mode], commit=BEFORE, url=change_url)
         _, err = self.gate(paths, *SEPARATE, status=1)
         self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
 

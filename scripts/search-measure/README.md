@@ -19,8 +19,8 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
   --no-mark "the change leaves no sign in the search records" --model-under-test none
 ```
 
-A gate run scores runs of production.
-`run --commit` takes the commit that production's `/healthz` names.
+A gate run compares a change with today's search on the recorded searches before people get the change: by a request header in production, or by two Dispatch servers over one copy of production's database.
+`run --commit` takes the commit that the server's `/healthz` names.
 It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
 Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
 Then it reads the search coverage, and saves those reads with each answer's `search_id`.
@@ -30,7 +30,10 @@ It refuses a run when either `/healthz` read names another commit, when an answe
 `--mark` is repeatable.
 The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
 A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
-Where no header turns the change on, make one run of each mode directly before the release and one directly after it, each with `--commit`, and give the gate a `--mark` for what the release changes in the records, or `--no-mark`, which then needs a release that changes the `pipeline_version`.
+Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit), over one copy of production's database.
+Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy; without it the searches go through `dispatch proxy` to `DISPATCH_URL`.
+`DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
+Give the gate a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
 
 The gate prints the records found on each side in each mode, and the time between the runs.
 The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410).

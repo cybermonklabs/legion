@@ -32,7 +32,7 @@ def write_rows(path, *rows):
 
 
 def production_run(header, lines, *, pipeline, shape="meaning-every", steps=(), url="https://example.invalid"):
-    """Give a hand-written saved run what a run of production for a gate saves: its server, --pace
+    """Give a hand-written saved run what a run with --commit saves for a gate: its server, --pace
     1, its /healthz reads, the search coverage and a search record with this pipeline_version for
     each answered search, holding these steps besides the common two."""
     commit = header.get("commit") or "a" * 40

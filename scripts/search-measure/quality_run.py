@@ -591,7 +591,7 @@ def run_start(run):
 
 
 def of_production(run):
-    """Whether the run saved what a run of production saves: its server, when it began, /healthz
+    """Whether the run saved what a run with --commit saves: its server, when it began, /healthz
     before and after, the search coverage and its searches' records."""
     return (run_start(run) is not None and isinstance(run.header.get("url"), str)
             and all(isinstance(run.header.get(name), dict) for name in ("healthz", "coverage", "search_records")))
@@ -630,7 +630,7 @@ def _same_answers(without, with_header):
 
 
 class ProductionChecks:
-    """The reads around a run of production, and the refusals they decide.
+    """The reads around a run with --commit, and the refusals they decide.
 
     Before the first search and directly after the last the run reads /healthz. Dispatch stores a
     search's record after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run
