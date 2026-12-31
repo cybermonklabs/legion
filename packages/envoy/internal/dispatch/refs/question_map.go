@@ -514,24 +514,21 @@ func copiedFromTupleJoin(alias string) string {
 		) c`
 }
 
-// CopiedAsks selects, as text, the ids of the asks whose questions the blocks of the document copied.
-func CopiedAsks(document string) string {
-	return `select c.to_id from document_blocks d
+func copiedBlocks(columns, document string) string {
+	return `select ` + columns + ` from document_blocks d
 		` + copiedFromTupleJoin("d") + `
 		where d.artifact_id = ` + document + `::uuid and d.node_address is not null and c.asserted`
 }
+
+// CopiedAsks selects, as text, the ids of the asks whose questions the blocks of the document copied.
+func CopiedAsks(document string) string { return copiedBlocks(`c.to_id`, document) }
 
 type BlockCopiedFrom struct {
 	Node, Ask string
 }
 
 func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[string]BlockCopiedFrom, error) {
-	rows, err := q.Query(ctx, `
-		select d.block_id, d.node_address, c.to_id
-		from document_blocks d
-		`+copiedFromTupleJoin("d")+`
-		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted
-	`, doc)
+	rows, err := q.Query(ctx, copiedBlocks(`d.block_id, d.node_address, c.to_id`, `$1`), doc)
 	if err != nil {
 		return nil, err
 	}

@@ -55,8 +55,8 @@ type AskReadV2Query struct {
 	Include []string `query:"include,comma" enum:"thread,mark"`
 }
 
-// IssueAsksV2Query asks for the asks on an issue or a document.
-type IssueAsksV2Query struct {
+// AskPageV2Query asks for a page of the asks on one issue or document.
+type AskPageV2Query struct {
 	routing.PageQuery
 	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
@@ -64,7 +64,7 @@ type IssueAsksV2Query struct {
 
 // AsksOfIssueV2Query asks for the asks on an issue, or for those about one of its documents.
 type AsksOfIssueV2Query struct {
-	IssueAsksV2Query
+	AskPageV2Query
 	Artifact         *string `query:"artifact"`
 	IncludeIssueOpen bool    `query:"include_issue_open"`
 }
@@ -286,15 +286,15 @@ func (h *Routes) ListOfIssueV2(w http.ResponseWriter, r *http.Request, key strin
 		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery, "include_issue_open=true adds the issue's open asks to those of a document: name it in artifact"))
 		return
 	}
-	h.listV2(w, r, held, query.IssueAsksV2Query, list)
+	h.listV2(w, r, held, query.AskPageV2Query, list)
 }
 
-// ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
-func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Owner, query IssueAsksV2Query) {
-	h.listV2(w, r, owner.Held, query, asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))))
+// ListOfDocumentV2 lists the asks on a project's document on /api/v2.
+func (h *Routes) ListOfDocumentV2(w http.ResponseWriter, r *http.Request, id string, held asking.Held, query AskPageV2Query) {
+	h.listV2(w, r, held, query, asks.OfDocument(id, query.State, new(asks.Page(query.PageQuery))))
 }
 
-func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held, query IssueAsksV2Query, list asks.Case) {
+func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held, query AskPageV2Query, list asks.Case) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
