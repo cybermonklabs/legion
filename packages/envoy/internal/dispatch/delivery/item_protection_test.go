@@ -605,26 +605,27 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
+// TestAStoredReadWithACutListKeepsWhatItFinds stores a pull request whose list of commits GitHub cuts off. What its words
+// and its commits lead to counts until a whole read finds none of it, and a later push doesn't bring it back.
 func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 	t.Parallel()
 	const number, cited = 895, "https://github.com/acme/gadgets/issues/60"
 	for _, tc := range []struct {
 		name, title, body, commit string
-		first                     bool
+		first, linked             bool
 	}{
 		{name: "the body", title: "Work", body: "The work follows " + hiddenIssue + ".", commit: "feat: work"},
 		{name: "the title", title: "Work of GDGT-501 after " + hiddenIssue, commit: "feat: work"},
 		{name: "a commit", title: "Work", commit: "feat: work after " + hiddenIssue, first: true},
-		{name: "a citation", title: "Work", body: "Closes " + cited + ".", commit: "feat: work"},
+		{name: "a citation that is linked later", title: "Work", body: "Closes " + cited + ".", commit: "feat: work", linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
-			rig.link(t, hiddenIssue, cited)
-			rig.settle(t)
 			fake := newFakeGitHub(t)
 			credits := "\n\nDispatch: " + rig.own
-			pull, cut := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work" + credits}}, false
+			plain := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work" + credits}}
+			pull, cut := plain, false
 			var listed atomic.Int32
 			fake.handle("GET /repos/acme/gadgets/pulls/895", func(w http.ResponseWriter, _ *http.Request) {
 				payload := firstSourcePullJSON(number, pull)
@@ -638,39 +639,52 @@ func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
 			})
 			client, attributor := fake.newTestClient(), NewAttributor()
-			hides := func(read time.Duration) bool {
+			read := func(after time.Duration) {
 				t.Helper()
-				if err := attributor.RefreshPullRequestHead(rig.ctx, rig.pool, client, nil, nil, gadgetsRepo, number, firstSourceMerged.Add(read)); err != nil {
+				if err := attributor.RefreshPullRequestHead(rig.ctx, rig.pool, client, nil, nil, gadgetsRepo, number, firstSourceMerged.Add(after)); err != nil {
 					t.Fatalf("store the head: %v", err)
 				}
-				use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
-				return slices.Contains(use.TargetProjectKeys, "HIDE")
 			}
-			if !tc.first && hides(time.Hour) {
-				t.Fatalf("the pull request is for readers of HIDE before it names %s", hiddenIssue)
+			requireHidden := func(when string, want bool) {
+				t.Helper()
+				use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+				if got := slices.Contains(use.TargetProjectKeys, "HIDE"); got != want {
+					t.Errorf("%s, the pull request is for readers of HIDE: %t, want %t", when, got, want)
+				}
+				if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); use.Hidden != want {
+					t.Errorf("%s, it is hidden from a reader without HIDE: %t, want %t", when, use.Hidden, want)
+				}
+			}
+			if !tc.first {
+				read(time.Hour)
+				requireHidden("before "+tc.name+" leads to "+hiddenIssue, false)
 			}
 			pull.title, pull.body, cut = tc.title, tc.body, true
 			pull.updated = firstSourceMerged.Add(90 * time.Minute).Format(time.RFC3339)
 			pull.commits = slices.Repeat([]string{tc.commit + credits}, pullRequestCommitsLimit)
 			before := listed.Load()
-			if !hides(2 * time.Hour) {
-				t.Errorf("once %s leads to %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
-			}
+			read(2 * time.Hour)
 			if listed.Load() == before {
 				t.Fatal("the read asked for no commits, and the case needs a list that is cut off")
 			}
+			if tc.linked {
+				requireHidden("before an issue links what it cites", false)
+				rig.link(t, hiddenIssue, cited)
+				rig.settle(t)
+			}
+			requireHidden("once "+tc.name+" leads to "+hiddenIssue+", read with a cut list of commits", true)
 			var credited string
 			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&credited); err != nil || credited != rig.own {
 				t.Errorf("the pull request is credited to %q, %v; want %s, whose key its commits name", credited, err, rig.own)
 			}
-			if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
-				t.Errorf("a reader without HIDE sees it: %+v", use)
-			}
-			pull.title, pull.body, pull.commits, cut = "Work", "", []string{"feat: work" + credits}, false
+
+			pull, cut = plain, false
 			pull.updated = firstSourceMerged.Add(150 * time.Minute).Format(time.RFC3339)
-			if hides(3 * time.Hour) {
-				t.Errorf("a whole read that finds nothing of %s leaves the pull request for readers of HIDE", hiddenIssue)
-			}
+			read(3 * time.Hour)
+			requireHidden("once a whole read finds none of it", false)
+			claimMarkExec(t, rig.pool, `update pull_request_heads set head_sha = repeat('d', 40) where repo = $1 and number = $2`, gadgetsRepo, number)
+			rig.settle(t)
+			requireHidden("after a push that follows the whole read", false)
 		})
 	}
 }
