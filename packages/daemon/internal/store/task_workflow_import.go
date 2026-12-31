@@ -85,8 +85,9 @@ type LegacyTaskRun struct {
 	} `json:"declared_wait"`
 	// Uncounted marks a run that WithUncountedRuns opened: a step the earlier release left running
 	// with no counted start.
-	Uncounted      bool `json:"uncounted,omitempty"`
-	endedAtHandoff bool
+	Uncounted        bool `json:"uncounted,omitempty"`
+	endedAtHandoff   bool
+	passedAtPosition bool
 }
 
 func (r LegacyTaskRun) ID(issue string) string {
@@ -400,7 +401,7 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 	for i := range runs {
 		run := &runs[i]
 		write, found := ended[run.Record.ID]
-		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" ||
+		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" && !run.passedAtPosition ||
 			run.StartedAt == nil || write.StartedAt == nil || run.StartedAt.UnixMicro() != write.StartedAt.UnixMicro() ||
 			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
 			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
@@ -417,6 +418,7 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 			run.PRNumber, run.PRRepo = target.Number, target.Repo
 		}
 		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = write.EndedAt, *write.Result, *write.EndCommit
+		run.passedAtPosition = false
 		run.Record.ReturnTo = write.ReturnedTo
 		run.Record.Session, run.Record.Model, run.Record.Report = legacyText(write.Session), legacyText(write.Model), legacyText(write.Report)
 	}
@@ -749,9 +751,10 @@ type legacyImportStep struct {
 
 // ForImport is the source as the task workflow import reads it, with each of its rules in their fixed
 // order: the runs the earlier release left running uncounted (WithUncountedRuns), the steps it
-// finished with no counted start (WithFinishedUncountedSteps), the heads its phase rows handed off
-// (WithFinishedStepCommits), and the commits its open runs started at (WithLeftRunStarts). The import
-// and each continuation of it read the source the same way.
+// finished with no counted start (WithFinishedUncountedSteps), the pass of each ended step its task
+// went past (WithPassedSteps), the heads its phase rows handed off (WithFinishedStepCommits), and the
+// commits its open runs started at (WithLeftRunStarts). The import and each continuation of it read
+// the source the same way.
 func (s LegacyTaskSource) ForImport(issue string, generation int64, tasks json.RawMessage) (LegacyTaskSource, error) {
 	opened, err := s.WithUncountedRuns(issue, generation, tasks)
 	if err != nil {
@@ -760,7 +763,7 @@ func (s LegacyTaskSource) ForImport(issue string, generation int64, tasks json.R
 	if opened, err = opened.WithFinishedUncountedSteps(issue, generation, tasks); err != nil {
 		return s, err
 	}
-	return opened.WithFinishedStepCommits(generation).WithLeftRunStarts(), nil
+	return opened.WithPassedSteps(generation).WithFinishedStepCommits(generation).WithLeftRunStarts(), nil
 }
 
 // WithUncountedRuns adds the run of each step that the earlier release left running with no counted
@@ -943,6 +946,39 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 		}
 	}
 	return LegacyTaskPhaseReport{}, false
+}
+
+// WithPassedSteps gives the pass to each counted run of a step that ended with no recorded result
+// where four facts hold: its task runs in the run's generation, the task's position is past the
+// run's place, the run ended, and the phase row of the run's role at that place is the one the run
+// wrote (handoffRow). No release kept a run's result in step_starts: a start wrote the run's record,
+// and an end marked the run ended, with the commit it ended at from migration 20261208143936 on. The
+// result went only to Dispatch, in the run's step record. The walk moved a task past a step only
+// when the step passed (workflow's endOf and MoveTask), and only a tester's phase row names a
+// verdict, so the position and the row the run wrote are what the store keeps of the pass.
+// WithEndedReports still takes a step record that the outbox kept for the run as the run's own.
+func (s LegacyTaskSource) WithPassedSteps(generation int64) LegacyTaskSource {
+	var runs []LegacyTaskRun
+	for i, run := range s.Runs {
+		if run.Kind != "step" || run.State != "ended" || !run.Counted() || run.Record.Result != "" || run.Generation != generation ||
+			!slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+				return task.Generation == generation && task.Task == run.Task && task.State == "running" &&
+					task.RunningKind == "step" && task.Position > run.Place
+			}) {
+			continue
+		}
+		if _, found := s.handoffRow(run); !found {
+			continue
+		}
+		if runs == nil {
+			runs = slices.Clone(s.Runs)
+		}
+		runs[i].Record.Result, runs[i].passedAtPosition = "passed", true
+	}
+	if runs != nil {
+		s.Runs = runs
+	}
+	return s
 }
 
 // WithFinishedStepCommits gives each passed run of a step before a running task's position that
