@@ -193,7 +193,10 @@ func TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen(t *testing.T) {
 
 func requireTitleWithin(t *testing.T, handler http.Handler, database *store.Store, meter *testwait.StallMeter, conn *testserver.FakeLiveConn, body json.RawMessage, committed time.Time, key, title, what string) json.RawMessage {
 	t.Helper()
-	delta := conn.Delta(t, "t")
+	delta, sent := conn.DeltaSent(t, "t")
+	if t.Name() == "TestAHubActsWhileAWriteHoldsTheChangeLog" {
+		t.Logf("hub timing %s: commit to send %v, send to receive %v", what, sent.Sub(committed), time.Since(sent))
+	}
 	testwait.OnTimeWithin(t, meter, what+" on the view", committed, hubActsWithin, 0)
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != title {
 		t.Fatalf("after %s the delta's issue_titles = %v, want %s titled %q", what, got, key, title)
@@ -224,7 +227,18 @@ func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 
 	watch := func() (*testserver.HubRig, *testserver.FakeLiveConn, json.RawMessage) {
 		t.Helper()
-		rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), nil)
+		rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), func(hub *core.DeliveryHubForTest) {
+			hook := core.DeliveryHubObserveForTest(hub)
+			record := *hook
+			*hook = func(note core.DeliveryHubNoteForTest) {
+				record(note)
+				what := core.DeliveryHubNoteWhatForTest(&note)
+				switch what {
+				case "event", "events read", "recompute begin", "recompute read", "recompute":
+					t.Logf("hub timing at %s: %s view=%q event=%d", time.Now().UTC().Format(time.RFC3339Nano), what, core.DeliveryHubNoteViewForTest(&note), core.DeliveryHubNoteEventIDForTest(&note))
+				}
+			}
+		})
 		conn, onBoard := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
 		rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 		rig.Hub.Subscribe(onBoard, testserver.SubscribeFrame("b", board))
