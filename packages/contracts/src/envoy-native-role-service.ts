@@ -171,13 +171,18 @@ const VERB_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
 const SENDING_KINDS = ["session", "dispatch", "daemon", "operator"] as const;
 
+function roleWord<T extends string>(r: RecordReader, key: string, words: readonly T[]): T {
+  const value = r.string(key);
+  return words.find((word) => word === value) ?? r.fail(`${key} is none of ${words.join(", ")}`);
+}
+
 function scopeValue(r: RecordReader): CanonicalScope {
-  return { ...readTokenAnswer(r), scope: r.oneOf("scope", ROLE_SCOPE_KINDS) };
+  return { ...readTokenAnswer(r), scope: roleWord(r, "scope", ROLE_SCOPE_KINDS) };
 }
 
 function delegatedValue(r: RecordReader): VerifiedDelegatedCaller {
   r.keys(["kind", "identity", "session", "process", "scope"]);
-  const kind = r.oneOf("kind", SENDING_KINDS);
+  const kind = roleWord(r, "kind", SENDING_KINDS);
   const identity = r.matching("identity", isSubjectToken, "one identity token");
   const session = r.string("session");
   if (kind === "session" ? !isNativeSessionId(session) || session !== identity : session !== "") {
@@ -236,6 +241,7 @@ export function roleScopeMaySend(scope: CanonicalScope): boolean {
  */
 export function listenerContextId(identity: string, ceiling: CanonicalScope): string {
   if (!isSubjectToken(identity)) throw new Error("a listener's identity is not one subject token");
+  encodeRoleRequestAuthority({ ceiling });
   const scope = scopeValue(RecordReader.of("listener ceiling", ceiling));
   return sha256Hex(
     textBytes(
