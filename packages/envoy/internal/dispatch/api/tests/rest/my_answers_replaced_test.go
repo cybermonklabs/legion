@@ -182,9 +182,9 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		if filters != "" {
 			continue
 		}
-		items := make([]displaymodel.MyAnswerItem, len(replaced.Rows))
-		for index := range replaced.Rows {
-			items[index] = replaced.Rows[index].MyAnswerItem
+		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
+		for index, row := range replaced.Rows {
+			items[index] = displaymodel.MyAnswerV2(row)
 		}
 		want = httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))

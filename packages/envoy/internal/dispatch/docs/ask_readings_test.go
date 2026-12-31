@@ -1432,8 +1432,9 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
 		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
-		appended, err := service.events.Append(ctx, tx, documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
-			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID)))
+		resolved := documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
+			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID))
+		appended, err := service.events.Append(ctx, tx, resolved)
 		if err != nil {
 			return err
 		}

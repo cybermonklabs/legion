@@ -22,12 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -55,6 +58,22 @@ func replyBlockIn(t *testing.T, doc any, id, blockID string) (string, map[string
 			posts[0].Path, apitest.AbbreviateValue(posts[0].Object["reply_block"]), blockID)
 	}
 	return apitest.PointerJoin(posts[0].Path, "reply_block"), block
+}
+
+func answerAtCut(t *testing.T, handler http.Handler, target string, cut asof.Cut, trees bool) (response *httptest.ResponseRecorder, doc any, absent []string) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, testserver.WithAsOf(t, target, cut), nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	if trees {
+		request.Header.Set(texttrees.Header, "1")
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	apitest.RequireTaken(t, "GET "+target+" as of the cut", response, http.StatusOK)
+	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+		t.Fatalf("GET %s as of the cut: %s is %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
+	}
+	return response, apitest.DecodeAsOfAnswer(t, target, response), apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
 func requireAskPartsNow(t *testing.T, handler http.Handler, id string) {
@@ -1319,7 +1338,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 // list, the issue read's open asks and the inbox), and so does each of its events in the issue's
 // event log, whose payloads the read fills with the present parts. So is the text of the block of
 // a reply to one of its parts, whether the block is removed and, with display trees, the text's
-// tree. The present read gives each ask's parts (requireAskPartsNow). No write changed a wording
+// tree. The present read gives each ask's parts. No write changed a wording
 // with no event, so each ask's read gives its wording.
 func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	t.Parallel()
@@ -1336,7 +1355,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			}
 			body["options"] = labels
 		}
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
+		return apitest.DecodeBody[displaymodel.AskMentionResponse](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, issue+"/asks", body)).ID
 	}
 	withOptions := open("Which day do we ship?", "Monday", "Tuesday")
 	questionOnly := open("Do we ship this week?")
@@ -1352,8 +1371,26 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	}
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Monday"}}, "alice")
 	world.Settle(t)
+	partIDs := func(ask displaymodel.ShapedAsk) []string {
+		var ids []string
+		for _, option := range ask.Options {
+			ids = append(ids, option.ID)
+		}
+		if ask.Answer != nil {
+			ids = append(ids, ask.Answer.ID)
+		}
+		return ids
+	}
+	readAsk := func(t *testing.T, response *httptest.ResponseRecorder) askroutes.AskRead {
+		t.Helper()
+		return apitest.DecodeBody[askroutes.AskRead](t, response)
+	}
 	for _, id := range all {
-		requireAskPartsNow(t, handler, id)
+		present := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
+		apitest.RequireTaken(t, "GET the ask "+id+" at the present", present, http.StatusOK)
+		if ask := readAsk(t, present).Ask; ask.ID != id || ask.Revision < 1 || slices.Contains(partIDs(ask), "") {
+			t.Fatalf("the present read of ask %s does not show its revision and each part id: %+v", id, ask)
+		}
 	}
 	cut := takeCut()
 
@@ -1369,18 +1406,70 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		}
 		requireNamedAbsent(t, place, object, absent, members...)
 	}
-	for _, read := range []struct{ name, target string }{
-		{"the issue's asks", issue + "/asks"},
-		{"the issue's own read", issue},
-		{"the inbox", "/api/v1/inbox"},
-		{"the issue's events", issue + "/events"},
-		{"the ask with options", "/api/v1/asks/" + withOptions},
-		{"the ask with no option", "/api/v1/asks/" + questionOnly},
-		{"the ask answered before the cut", "/api/v1/asks/" + answered},
+	oneAsk := func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedAsk {
+		return []displaymodel.ShapedAsk{readAsk(t, response).Ask}
+	}
+	for _, read := range []struct {
+		name, target string
+		asks         func(*testing.T, *httptest.ResponseRecorder) []displaymodel.ShapedAsk
+	}{
+		{"the issue's asks", issue + "/asks", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[[]displaymodel.IssueAskRow](t, response) {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the issue's own read", issue, func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[core.IssueDetailForTest](t, response).OpenAsks {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the inbox", "/api/v1/inbox", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, response) {
+				asks = append(asks, row.ShapedAsk)
+			}
+			return asks
+		}},
+		{"the issue's events", issue + "/events", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
+			for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
+				if !strings.HasPrefix(event.Type, "ask.") {
+					continue
+				}
+				payload, err := json.Marshal(event.Payload)
+				if err != nil {
+					t.Fatalf("encode the payload of event %d: %v", event.ID, err)
+				}
+				stored := apitest.DecodeAnswer[model.AskEventPayload](t, payload)
+				ask := displaymodel.ShapedAsk{Ask: stored.Ask}
+				for _, option := range stored.Options {
+					ask.Options = append(ask.Options, displaymodel.AskOptionRead{AskOption: option})
+				}
+				if stored.Answer != nil {
+					ask.Answer = &displaymodel.AskAnswerWithTree{AskAnswer: *stored.Answer}
+				}
+				asks = append(asks, ask)
+			}
+			return asks
+		}},
+		{"the ask with options", "/api/v1/asks/" + withOptions, oneAsk},
+		{"the ask with no option", "/api/v1/asks/" + questionOnly, oneAsk},
+		{"the ask answered before the cut", "/api/v1/asks/" + answered, oneAsk},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			doc, absent := world.ReadAt(t, read.target, cut)
+			response, doc, absent := answerAtCut(t, handler, read.target, cut, false)
 			objects := apitest.AskObjects(doc)
+			typed := read.asks(t, response)
+			for _, ask := range typed {
+				if ask.Revision != 0 || slices.ContainsFunc(partIDs(ask), func(id string) bool { return id != "" }) {
+					t.Errorf("ask %s at the cut reads revision %d and the part ids %q, want none of them", ask.ID, ask.Revision, partIDs(ask))
+				}
+			}
+			for _, id := range all {
+				if held := slices.ContainsFunc(typed, func(ask displaymodel.ShapedAsk) bool { return ask.ID == id }); held != (len(objects[id]) > 0) {
+					t.Errorf("the answer at the cut holds ask %s: %t in its declared type, and %d times in its text", id, held, len(objects[id]))
+				}
+			}
 			if id, alone := strings.CutPrefix(read.target, "/api/v1/asks/"); alone {
 				if len(objects[id]) != 1 || objects[id][0].Object["question"] == "" {
 					t.Fatalf("the read of ask %s at the cut holds it %d times: %s", id, len(objects[id]), apitest.AbbreviateValue(doc))
@@ -1401,7 +1490,21 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		})
 	}
 
+	typedAskEvents := func() []int64 {
+		t.Helper()
+		target := testserver.WithAsOf(t, issue+"/events", cut)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+		var ids []int64
+		for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, response) {
+			if strings.HasPrefix(event.Type, "ask.") && string(model.StoredPayloadMembers(event.Payload)["id"]) == strconv.Quote(answered) {
+				ids = append(ids, event.ID)
+			}
+		}
+		return ids
+	}
 	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	typedAt := typedAskEvents()
 	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
 		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
 	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
@@ -1411,6 +1514,9 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
 		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
 	}
+	if typed := typedAskEvents(); len(typedAt) == 0 || !slices.Equal(typed, typedAt) {
+		t.Fatalf("the answered ask's events at the cut are %v once they do not decode, want %v as before, and at least one", typed, typedAt)
+	}
 	for _, ask := range apitest.AskObjects(undecoded)[answered] {
 		requireParts(t, ask.Path, ask.Object, absent)
 		if count, given := ask.Object["referenced_by_count"]; given {
@@ -1418,15 +1524,23 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		}
 	}
 
-	for _, read := range []struct{ name, target string }{
-		{"reply blocks in the issue's comments", issue + "/comments"},
-		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions},
-		{"reply blocks in the ask with no option", "/api/v1/asks/" + questionOnly},
-		{"reply blocks in the ask answered before the cut", "/api/v1/asks/" + answered},
+	askReplies := func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedComment {
+		return readAsk(t, response).Replies
+	}
+	for _, read := range []struct {
+		name, target string
+		comments     func(*testing.T, *httptest.ResponseRecorder) []displaymodel.ShapedComment
+	}{
+		{"reply blocks in the issue's comments", issue + "/comments", func(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ShapedComment {
+			return apitest.DecodeBody[[]displaymodel.ShapedComment](t, response)
+		}},
+		{"reply blocks in the ask with options", "/api/v1/asks/" + withOptions, askReplies},
+		{"reply blocks in the ask with no option", "/api/v1/asks/" + questionOnly, askReplies},
+		{"reply blocks in the ask answered before the cut", "/api/v1/asks/" + answered, askReplies},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			doc, absent := world.ReadAt(t, read.target, cut)
-			treesDoc, treesAbsent := world.ReadTreesAt(t, read.target, cut)
+			response, doc, absent := answerAtCut(t, handler, read.target, cut, false)
+			treesResponse, treesDoc, treesAbsent := answerAtCut(t, handler, read.target, cut, true)
 			alone := strings.HasPrefix(read.target, "/api/v1/asks/")
 			for _, id := range all {
 				reply := replies[id]
@@ -1437,6 +1551,16 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 				requireNamedAbsent(t, place, block, absent, "text", "removed")
 				treesPlace, treesBlock := replyBlockIn(t, treesDoc, reply, parts[id])
 				requireNamedAbsent(t, treesPlace, treesBlock, treesAbsent, "text", "removed", "text_tree")
+				for _, comments := range [][]displaymodel.ShapedComment{read.comments(t, response), read.comments(t, treesResponse)} {
+					index := slices.IndexFunc(comments, func(comment displaymodel.ShapedComment) bool { return comment.ID == reply })
+					if index < 0 {
+						t.Fatalf("the declared type of the answer at the cut holds no reply %s", reply)
+					}
+					if block := comments[index].ReplyBlock; block == nil || block.BlockID != parts[id] || block.Node == "" ||
+						block.Text != "" || block.Removed || len(block.TextTree) != 0 {
+						t.Errorf("the reply %s at the cut reads the block %+v, want %s with its node and no text", reply, block, parts[id])
+					}
+				}
 			}
 		})
 	}

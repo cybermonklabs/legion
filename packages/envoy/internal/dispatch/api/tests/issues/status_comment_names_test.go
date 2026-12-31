@@ -391,11 +391,11 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, input, "", ""), login))
 			}
 			before := len(stand.Requests())
-			response := as(http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
+			response := as(http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
 			apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
 			id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
 			testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
-				read := as(http.MethodGet, "/api/v1/definitions/"+id, nil)
+				read := as(http.MethodGet, "/api/v2/definitions/"+id, nil)
 				apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
 				defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
 				return defined, defined.State != core.DefinitionDefiningForTest
@@ -449,13 +449,13 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 	token := apitest.MintListingToken(t, rig.Handler, apitest.AccessFull, "a token for one project", []string{apitest.PrivateTestProject})
 	finished := func(id string) core.DefinitionReadForTest {
 		return testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
-			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+id, nil, token, "")
+			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+id, nil, token, "")
 			apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
 			defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
 			return defined, defined.State != core.DefinitionDefiningForTest
 		})
 	}
-	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
+	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
 	apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
 	finished(id)
