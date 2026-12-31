@@ -117,44 +117,24 @@ func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
 // or 0: a later close or status move away from the active status it set outdates it.
 func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (int64, error) {
 	var reopen int64
-	for after < through {
-		start := after
-		page, err := read(ctx, issue, after)
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" && event.Type != "issue.closed" {
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return 0, err
+			return fmt.Errorf("decode Dispatch event %d of %s: %w", event.ID, issue, err)
 		}
-		for _, raw := range page.Events {
-			if after == through {
-				break
-			}
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return 0, err
-			}
-			if event.ID <= 0 || event.IssueKey != issue {
-				return 0, fmt.Errorf("Dispatch returned event %d of %s while reading the history of %s", event.ID, event.IssueKey, issue)
-			}
-			if event.Seq != after+1 {
-				return 0, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-			}
-			after = event.Seq
-			if event.Type != "issue.updated" && event.Type != "issue.closed" {
-				continue
-			}
-			payload, err := taskLifecyclePayloadOf(event)
-			if err != nil {
-				return 0, fmt.Errorf("decode Dispatch event %d of %s: %w", event.ID, issue, err)
-			}
-			switch {
-			case ancestorReopenOf(event, payload):
-				reopen = event.Seq
-			case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !dispatch.ActiveStatus(payload.Status):
-				reopen = 0
-			}
+		switch {
+		case ancestorReopenOf(event, payload):
+			reopen = event.Seq
+		case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !dispatch.ActiveStatus(payload.Status):
+			reopen = 0
 		}
-		if after < through && (!page.More || page.Last != after || after == start) {
-			return 0, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
-		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return reopen, nil
 }

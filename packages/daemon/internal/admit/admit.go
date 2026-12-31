@@ -1152,7 +1152,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
-	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
+	if stored != nil && !listedAncestorReopen(*stored, summary) && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
 	}
@@ -1184,6 +1184,11 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		}
 	}
 	return outcome, nil
+}
+
+func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.AncestorReopened() && stored.Parent == nil && stored.Readmittable() &&
+		stored.StoppedBy == "" && stored.Behind(summary.AncestorReopenSeq)
 }
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
@@ -1289,17 +1294,14 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
-	if summary.AncestorReopened() && stored.Readmittable() && stored.StoppedBy == "" && stored.Behind(summary.Seq) {
+	if listedAncestorReopen(*stored, summary) {
 		reopened := *stored
 		reopened.ClosedOnChecksAt = nil
-		if err := a.readmit(ctx, tx, reopened, observed{
+		return a.readmit(ctx, tx, reopened, observed{
 			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 			Status: summary.Status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq,
 			ReadmittedSeq: summary.AncestorReopenSeq, ActiveReopen: true,
-		}, false); err != nil {
-			return err
-		}
-		return a.reenterOwedChildren(ctx, tx, stored.Key)
+		}, false)
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
@@ -1534,22 +1536,6 @@ const unprovenObservationLine = "admission: an event re-admits no issue whose mo
 func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, observation intake.DispatchIssue) error {
 	a.logOnCommit(ctx, unprovenObservationLine, "issue", stored.Key, "seq", observation.Seq, "recorded", stored.LastDispatchSeq)
 	a.engine.RereadOnCommit(ctx, stored.Key)
-	return nil
-}
-
-func (a *Admission) reenterOwedChildren(ctx context.Context, tx pgx.Tx, root string) error {
-	members, err := a.store.TreeIssues(ctx, tx, root)
-	if err != nil {
-		return fmt.Errorf("read the members of reopened %s: %w", root, err)
-	}
-	for _, member := range members {
-		if member.Key == root || member.Phase != phase.Done || member.DispatchStatus != "todo" || member.StoppedBy != "" {
-			continue
-		}
-		if err := a.engine.ReenterChild(ctx, tx, member, workflow.RecordedFact(member)); err != nil {
-			return fmt.Errorf("re-enter %s in reopened %s: %w", member.Key, root, err)
-		}
-	}
 	return nil
 }
 
