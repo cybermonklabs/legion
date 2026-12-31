@@ -26,11 +26,11 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"the test model answers no request"}}`))
 	}))
 	defer server.Close()
-	model := CheckedModel(agentloop.Model{
+	model := agentloop.Model{
 		Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: server.URL,
 			Token: func(context.Context) (string, error) { return "test-key", nil }},
 		ID: "claude-test", Effort: "off",
-	})
+	}
 	pace := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
 		Deployment: modelpace.Deployment{Kind: "anthropic", Host: "127.0.0.1", Name: "claude-test"}, TokensPerMinute: 1_000_000})
 	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, Pace: pace})

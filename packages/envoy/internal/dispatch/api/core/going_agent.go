@@ -59,6 +59,7 @@ type AgentListener struct {
 	health       atomic.Pointer[agentwire.Health]
 	Plans        bool `json:"-" dispatch:"private"`
 	leases       goingLeases
+	Web          GoingWebReader `json:"-" dispatch:"private"`
 }
 
 func (a *AgentListener) Path() string   { return a.Listener.Addr().String() }

@@ -46,7 +46,8 @@ func (s *server) listenAgentAt(runtime string, plans bool) (*core.AgentListener,
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
-		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots), Plans: plans}
+		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots), Plans: plans,
+		Web: core.NewGoingWebReader()}
 	if plans {
 		a.DecisionTime = goingPlannerDecisionTime
 	}

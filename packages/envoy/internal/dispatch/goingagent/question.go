@@ -88,10 +88,60 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 		return question.Read{}, &agentwire.Error{Code: agentwire.CodeCallFailed,
 			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)}
 	}
+	return w.savedRead(ctx, label, agentwire.ReadTool, arguments, answer)
+}
+
+var outsideUnread = map[string]bool{
+	agentwire.CodeRepositoryUnmapped: true,
+	agentwire.CodeGitHubUnavailable:  true,
+	agentwire.CodeAddressRefused:     true,
+	agentwire.CodeWebFailed:          true,
+	agentwire.CodeSearchUnavailable:  true,
+	agentwire.CodeSearchFailed:       true,
+}
+
+func (w questionWork) Outside(ctx context.Context, label string, read question.OutsideRead) (question.Read, error) {
+	request := w.request(read.Kind)
+	var arguments map[string]string
+	switch read.Kind {
+	case question.OutsideGitHub:
+		request.Path, request.Query = read.Path, read.Query
+		arguments = map[string]string{"path": read.Path, "query": read.Query}
+	case question.OutsideWeb:
+		request.URL = read.URL
+		arguments = map[string]string{"url": read.URL}
+	case question.OutsideWebSearch:
+		request.Query = read.Query
+		arguments = map[string]string{"query": read.Query}
+	default:
+		return question.Read{}, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("%q is no read outside Dispatch", read.Kind)}
+	}
+	saved, err := json.Marshal(arguments)
+	if err != nil {
+		return question.Read{}, err
+	}
+	answer, refusal := w.retried(ctx, request)
+	switch {
+	case refusal != nil && outsideUnread[refusal.Code]:
+		return question.Read{}, question.OutsideUnread{Reason: refusal.Message}
+	case refusal != nil:
+		return question.Read{}, refusal
+	case ctx.Err() != nil:
+		return question.Read{}, ctx.Err()
+	case answer.Cut && len(answer.Body) == 0:
+		return question.Read{}, question.OutsideUnread{Reason: fmt.Sprintf("its answer was longer than the %d bytes the server reads", agentwire.CallBodyLimit)}
+	}
+	if answer.Unsaved {
+		w.unsaved.Store(true)
+	}
+	return w.savedRead(ctx, label, read.Kind, saved, answer)
+}
+
+func (w questionWork) savedRead(ctx context.Context, label, tool string, arguments json.RawMessage, answer agentwire.CallAnswer) (question.Read, error) {
 	if err := w.saveSources(ctx); err != nil {
 		return question.Read{}, err
 	}
-	body, err := agentwire.SavedResultBody(agentwire.ReadTool, arguments, w.step+1, 1, answer.Status, answer.Body, answer.Cut)
+	body, err := agentwire.SavedResultBody(tool, arguments, w.step+1, 1, answer.Status, answer.Body, answer.Cut)
 	if err != nil {
 		return question.Read{}, err
 	}

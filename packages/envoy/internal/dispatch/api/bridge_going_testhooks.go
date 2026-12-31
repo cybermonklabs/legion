@@ -47,6 +47,8 @@ type GoingLineInputForTest = goingLineInput
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
+var GoingReadSourcesForTest = goingReadSources
+
 var GoingRowlessRunsForTest = goingRowlessRuns
 
 var GoingRunIsTheCallersForTest = goingRunIsTheCallers
