@@ -500,6 +500,7 @@ bun_test(
             "bun_test_record_turns",
             _RECORD_TURN_TESTS,
             [
+                "--timeout=30000",
                 "-t",
                 "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
             ],

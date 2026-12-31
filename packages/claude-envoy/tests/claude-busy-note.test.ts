@@ -9,7 +9,7 @@ import type { RecordView } from "@legion/envoy-client/host/records"
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_NOTED_ROW_CLAUDE_VERSION,
@@ -360,7 +360,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     stderr: () => undefined,
   })
   const bodies = new Map<string, string>()
-  const tracked = (work: Promise<unknown>) => {
+  const tracked = (what: string, work: Promise<unknown>) => {
     const state = { done: false, failed: false }
     const ended = work.then(
       () => {
@@ -370,7 +370,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         state.failed = true
       },
     )
-    return { state, settled: ended }
+    return {
+      state,
+      get settled(): Promise<void> {
+        return waitSettled(what, ended)
+      },
+    }
   }
   return {
     asked,
@@ -394,10 +399,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         messageId,
         body: words,
       })
-      return tracked(delivery.enqueue({ subject, raw }, openDelivery))
+      const what = `message ${messageId} to end`
+      return tracked(what, delivery.enqueue({ subject, raw }, openDelivery))
     },
     gap: () =>
       tracked(
+        "the gap's notice to be recorded",
         recordClaudeGap(
           runtime,
           terminalNotifier(session),
@@ -542,7 +549,7 @@ test.each([
     const cut = endsAt(point)
     const first = busyProcess(at, cut)
     first.send(FIRST)
-    await cut.reached
+    await waitSettled("the process to reach its end", cut.reached)
     expect(await at.showing(WORDS)).toHaveLength(written)
     await first.end()
 
@@ -565,7 +572,7 @@ test("of two equal messages, a row whose UUID was not saved goes to the one that
   const first = busyProcess(at, cut)
   first.send(FIRST)
   first.send(SECOND)
-  await cut.reached
+  await waitSettled("the process to reach its end", cut.reached)
   expect(await at.showing(WORDS)).toHaveLength(1)
   await first.end()
 
@@ -585,13 +592,13 @@ test("a message that was never written does not take the row of a later equal on
   const unwritten = endsAt("before the write")
   const first = busyProcess(at, unwritten)
   first.send(FIRST)
-  await unwritten.reached
+  await waitSettled("the process to reach its end", unwritten.reached)
   await first.end()
 
   const unsaved = endsAt("before its UUID is saved")
   const second = busyProcess(at, unsaved)
   second.send(SECOND)
-  await unsaved.reached
+  await waitSettled("the process to reach its end", unsaved.reached)
   expect(await at.showing(WORDS)).toHaveLength(1)
   await second.end()
 
@@ -870,7 +877,7 @@ test("a card to a busy terminal is saved as handed over before its write, and is
       return await store()
     },
   })
-  await running.card("the migration is approved")
+  await waitSettled("the card to end", running.card("the migration is approved"))
   expect(handedOver).toEqual(["card"])
   expect(await at.showing("the migration is approved")).toHaveLength(1)
   expect(running.asked).toEqual([])
@@ -887,18 +894,18 @@ test.each([
     const cut = endsAt(point)
     const first = busyProcess(at, cut)
     void first.card("the migration is approved").catch(() => undefined)
-    await cut.reached
+    await waitSettled("the process to reach its end", cut.reached)
     await first.end()
 
     const second = await restarted(at)
-    await second.card("the migration is approved")
-    await second.card("the release is out", "later")
+    await waitSettled("the card to end", second.card("the migration is approved"))
+    await waitSettled("the card to end", second.card("the release is out", "later"))
     expect((await at.showing("the migration is approved")).map(saysRepeat)).toEqual([isRepeat])
     expect((await at.showing("the release is out")).map(saysRepeat)).toEqual([false])
     await second.end()
 
     const third = await restarted(at)
-    await third.card("the migration is approved")
+    await waitSettled("the card to end", third.card("the migration is approved"))
     expect(third.appends()).toBe(0)
   },
 )
@@ -935,7 +942,7 @@ test.each([
     expect(await at.showing(words)).toHaveLength(2)
     running.writer.turnStarted("next")
     running.request()
-    await sent
+    await waitSettled("the message to end", sent)
     expect(running.read).toEqual([started])
     expect(await running.outcomes()).toEqual(["conversation"])
   },
@@ -966,7 +973,7 @@ test.each([
     await running.writer.promptEnters()
     running.writer.turnStarted("next")
     running.request()
-    await sent
+    await waitSettled("the message to end", sent)
     expect(running.read).toEqual([...running.known])
     expect(await running.outcomes()).toEqual(["conversation"])
     expect(await at.showing(words)).toHaveLength(1)
@@ -1150,7 +1157,7 @@ test.each([
   const later = first.card(CARD_WORDS)
   await until("the later card's row", () => first.known.length === 2)
   first.request()
-  await later
+  await waitSettled("the later card to end", later)
   expect(sent.state.done).toBe(true)
   await first.end()
 
@@ -1197,7 +1204,7 @@ test("a message that waits for the running turn is not handled before its row, a
   const sent = running.send(FIRST)
   await until("the message to wait for the turn", () => running.prompts.length === 1)
   expect(running.prompts[0]?.text).toBe(WORDS)
-  await running.card("the migration is approved")
+  await waitSettled("the card to end", running.card("the migration is approved"))
   await settled()
   expect(sent.state).toEqual({ done: false, failed: false })
   expect(await running.outcomes()).toEqual(["conversation"])
@@ -1507,7 +1514,7 @@ test("a saved card whose line a kill took away shows once at the next start, bef
 
   const next = await restarted(at)
   await next.delivery.showOwed()
-  await next.card("words of newer mail", "newer")
+  await waitSettled("the card to end", next.card("words of newer mail", "newer"))
   await until("both saved cards", async () => (await next.owed()).length === 0)
   const rows = await at.showing("words of")
   expect(rows.map((row) => [/words of (.*)/.exec(row.text)?.[1], saysRepeat(row)])).toEqual([
@@ -1530,7 +1537,7 @@ test("a saved card that comes again joins the one that waits", async () => {
   await until("two answers", () => answered.size === 2)
   const again = running.card("words of peer-card-0", "peer-card-0")
   running.request()
-  await again
+  await waitSettled("the card that comes again to end", again)
   expect(running.appends()).toBe(CARDS.length)
   expect(await at.showing("words of peer-card-0")).toHaveLength(1)
 })
