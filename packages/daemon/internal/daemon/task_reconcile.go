@@ -2062,8 +2062,12 @@ func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, rev
 
 var errTaskRosterOfferRefused = errors.New("the reconcile queue held two reconciles of the issue")
 
+func (q *taskIssueQueue) reconciles(issue string) bool {
+	return claim.KeyOfProject(q.work.dispatchProject, issue) || q.tracksOutsideIssue(issue)
+}
+
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
-	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {
+	if !q.reconciles(hint.Issue) {
 		return fmt.Errorf("cannot reconcile issue %q for project %s", hint.Issue, q.work.dispatchProject)
 	}
 	var stopped <-chan struct{}
