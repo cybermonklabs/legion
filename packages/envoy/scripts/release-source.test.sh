@@ -33,6 +33,7 @@ cat >tools/bun <<'SH'
 #!/usr/bin/env bash
 [[ $1 == install ]] || exit 0
 printf '%s\n' "$*" >>"$CALLS/install"
+mkdir -p "$BUN_INSTALL_CACHE_DIR"
 [[ ! -e node_modules ]] || { echo 'a failed try left its node_modules' >&2; exit 9; }
 mkdir -p node_modules/package && echo code >node_modules/package/index.js
 if (($(wc -l <"$CALLS/install") <= ${INSTALL_STUCK:-0})); then
@@ -46,7 +47,9 @@ SH
 cat >tools/module-proxy.sh <<'SH'
 #!/usr/bin/env bash
 echo "$5 $6 $(cat "$3/go.sum")" >>"$CALLS/modules"
+ls "$3/.." | tr '\n' ' ' >"$CALLS/work-at-modules"
 echo 'a sum that go wrote' >>"$3/go.sum"
+[[ ! -e $4/module.zip ]] || { echo 'a failed try left its goproxy' >&2; exit 9; }
 mkdir -p "$4" && echo module >"$4/module.zip"
 (($(wc -l <"$CALLS/modules") > ${MODULES_FAILS:-0}))
 SH
@@ -75,6 +78,7 @@ check "goproxy holds the modules" "$(is "$(<out/goproxy/module.zip)" module)"
 check "each module try reads the commit's own sums" "$(is "$(sort -u calls/modules)" "dispatch_release_source released release")"
 check "pi-shared is left out unless asked for" "$(contains "$(<calls/install)" '!./packages/pi-shared')"
 check "the work directory is gone" "$([ ! -e out.work ] && echo true || echo false)"
+check "the Go modules step finds no Git copy and no Bun cache" "$(is "$(<calls/work-at-modules)" "bin home src tmp ")"
 
 run 1200 "$release" True
 check "a release with pi-shared installs it" "$(is "$status $(grep -c pi-shared calls/install)" "0 0")"
@@ -98,30 +102,8 @@ run 1200 "$old"
 check "a commit older than the floor is refused" "$(is "$status $(contains "$log" 'is older than the floor')" "1 true")"
 check "a refused commit installs nothing" "$([ ! -e calls/install ] && echo true || echo false)"
 
-mkdir -p registry/{parent,optional}/package
-bun -e '
-const { platform, arch } = process;
-const write = (name, more) => Bun.write(`registry/${name}/package/package.json`, JSON.stringify({ name, version: "1.0.0", ...more }));
-await write("parent", { optionalDependencies: { optional: "1.0.0" } });
-await write("optional", { os: [platform], cpu: [arch] });'
-for name in parent optional; do tar -czf "registry/$name.tgz" -C "registry/$name" package; done
-cat >registry/serve.mjs <<'JS'
-import { existsSync, readFileSync } from "node:fs";
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch(request) {
-    const name = new URL(request.url).pathname.slice(1);
-    if (name === "optional.tgz" && existsSync("down")) return new Response("", { status: 503 });
-    if (name.endsWith(".tgz")) return new Response(Bun.file(name));
-    const manifest = JSON.parse(readFileSync(`${name}/package/package.json`, "utf8"));
-    const dist = { tarball: `${server.url}${name}.tgz` };
-    return Response.json({ name, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { ...manifest, dist } } });
-  },
-});
-await Bun.write("url", String(server.url));
-JS
-(cd registry && exec bun serve.mjs) &
+mkdir registry
+(cd registry && exec bun "$root/bazel/bun/testdata/registry.mjs") &
 server=$!
 trap 'kill "$server"; rm -rf -- "$work"' EXIT
 until [ -s registry/url ]; do kill -0 "$server" || exit 1; /bin/sleep 0.1; done

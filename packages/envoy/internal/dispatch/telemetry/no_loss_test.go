@@ -18,7 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -279,9 +279,7 @@ func insertingServer(t *testing.T, store *telemetrytest.Store, running []string)
 	t.Helper()
 	newest, at := "", ""
 	for _, server := range running {
-		if err := store.ServerClient(t, server, telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-			t.Fatalf("flush the logs of %s: %v", server, err)
-		}
+		store.FlushLogsOn(t, server)
 		last := store.QueryOn(t, server, telemetrytest.Admin, "SELECT toString(max(event_time_microseconds)) FROM system.query_log WHERE user = '"+telemetrytest.Connect.User+"' AND query_kind = 'Insert' AND type = 'QueryFinish'")
 		if !strings.HasPrefix(last, "1970-") && last > at {
 			newest, at = server, last
@@ -309,11 +307,57 @@ type durableState struct {
 
 func readDurable(t *testing.T, store *telemetrytest.Store) durableState {
 	t.Helper()
+	info := durableInfo(t, store)
+	return durableState{floor: info.AckFloor.Stream, delivered: info.Delivered.Consumer, pending: int(info.NumPending), ackPending: info.NumAckPending}
+}
+
+func durableInfo(t *testing.T, store *telemetrytest.Store) *nats.ConsumerInfo {
+	t.Helper()
 	info, err := store.JS.ConsumerInfo(testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable)
 	if err != nil {
 		t.Fatalf("read durable %s: %v", testnatsstream.NotificationsDurable, err)
 	}
-	return durableState{floor: info.AckFloor.Stream, delivered: info.Delivered.Consumer, pending: int(info.NumPending), ackPending: info.NumAckPending}
+	return info
+}
+
+const (
+	shippedAckWait = 60 * time.Second
+	redeliveryWait = 5 * time.Second
+)
+
+func requireAckWait(t *testing.T, store *telemetrytest.Store, p phase, want time.Duration) nats.ConsumerConfig {
+	t.Helper()
+	config := durableInfo(t, store).Config
+	if config.AckWait != want {
+		t.Fatalf("%s: the durable %s, which the shipped reader binds, waits %s for an acknowledgement, want %s", p.name, testnatsstream.NotificationsDurable, config.AckWait, want)
+	}
+	return config
+}
+
+func shortenAckWait(t *testing.T, store *telemetrytest.Store, p phase) (restore func()) {
+	t.Helper()
+	if declared := testnatsstream.NotificationsDurableConfig().AckWait; declared != shippedAckWait {
+		t.Fatalf("%s: internal/bus's ClickHouseDurableConfig declares an acknowledgement wait of %s for %s, want the shipped %s", p.name, declared, testnatsstream.NotificationsDurable, shippedAckWait)
+	}
+	shipped := requireAckWait(t, store, p, shippedAckWait)
+	update := func(config nats.ConsumerConfig) {
+		t.Helper()
+		info, err := store.JS.UpdateConsumer(testnatsstream.NotificationsStream, &config)
+		if err != nil {
+			t.Fatalf("%s: set the acknowledgement wait of %s to %s: %v", p.name, testnatsstream.NotificationsDurable, config.AckWait, err)
+		}
+		if info.Config.AckWait != config.AckWait {
+			t.Fatalf("%s: the durable %s waits %s for an acknowledgement after its update to %s", p.name, testnatsstream.NotificationsDurable, info.Config.AckWait, config.AckWait)
+		}
+		t.Logf("%s: the durable %s, which the shipped reader binds, waits %s for an acknowledgement; it ships with %s", p.name, testnatsstream.NotificationsDurable, config.AckWait, shippedAckWait)
+	}
+	short := shipped
+	short.AckWait = redeliveryWait
+	update(short)
+	return func() {
+		t.Helper()
+		update(shipped)
+	}
 }
 
 func seqList(keys []uint64) string {
@@ -428,6 +472,7 @@ func TestNoLoss(t *testing.T) {
 	barrier.Remove(t)
 
 	barrier = killed.holdInsert(t, store, killReaderAt)
+	publishing := time.Now()
 	killed.publishRange(t, store, startServerAt+1, killReaderAt)
 	readerHeld := barrier.Await(t, kills.deadline)
 	logHeld(t, "the reader's kill", readerHeld)
@@ -437,8 +482,13 @@ func TestNoLoss(t *testing.T) {
 	barrier.Open(t, readerHeld.Server)
 	t.Logf("k-no-loss: the insert %s, its reader killed, ended on %s as its query log says: %q", readerHeld.QueryID, readerHeld.Server, barrier.Ended(t, readerHeld, kills.deadline))
 	killed.publishRange(t, store, killReaderAt+1, startReaderAt)
+	restore := shortenAckWait(t, store, kills)
 	store.StartReader(t)
 	kills.awaitRetry(t, barrier, readerHeld)
+	t.Logf("k-no-loss: the %d messages of the held insert %s came back %s after their publish began; the shipped %s acknowledgement wait brings them back no sooner", len(readerHeld.Keys), readerHeld.QueryID, time.Since(publishing).Round(time.Millisecond), shippedAckWait)
+	requireAckWait(t, store, kills, redeliveryWait)
+	restore()
+	requireAckWait(t, store, kills, shippedAckWait)
 	for _, server := range servers {
 		took, held := kills.await(t, store, killed, server, startReaderAt, time.Now())
 		t.Logf("k-no-loss: after the reader's kill %s held seq 1 to %d whole %s after the new reader's start: %s", server, startReaderAt, took, held.describe(startReaderAt))
@@ -564,11 +614,15 @@ func TestNoLossControls(t *testing.T) {
 	store.KillReader(t)
 
 	drain := newPhase(t, "control: the shipped reader drains both controls", controlBudget)
+	restore := shortenAckWait(t, store, drain)
 	store.StartReader(t)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, up, batch.n, time.Now())
 		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took, held.describe(batch.n))
 	}
+	requireAckWait(t, store, drain, redeliveryWait)
+	restore()
+	requireAckWait(t, store, drain, shippedAckWait)
 	store.StartServer(t, down)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, down, batch.n, time.Now())
@@ -759,7 +813,7 @@ func TestNoLossCICases(t *testing.T) {
 		if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.SourceEventID == "" || envelope.DedupeKey == "" {
 			t.Fatalf("%s: the message is no envelope of a delivery (%v): %s", what, err, message.Data)
 		}
-		sent := ciMessage{what: what, subject: message.Subject, msgID: bus.ForwardMsgID(envelope.DedupeKey, message.Subject),
+		sent := ciMessage{what: what, subject: message.Subject, msgID: envoybustest.ForwardMsgID(envelope.DedupeKey, message.Subject),
 			delivery: envelope.SourceEventID, eventID: envelope.EventID, md5: md5Hex(message.Data)}
 		ack, err := store.JS.Publish(message.Subject, message.Data, nats.MsgId(sent.msgID))
 		if err != nil {

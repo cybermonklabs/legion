@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -225,7 +226,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	t.Run("control: both caches hold the sender, and the window has ended", func(t *testing.T) {
 		register(t, cached)
 		record(t, cached)
-		stamp := senderStamp(ended, fake, registry, sessions, cached)
+		stamp := senderStamp(rig.authorizedContext(ended), fake, registry, sessions, cached)
 		if stamp == nil || stamp.Machine != "interest-machine" || stamp.Title != title {
 			t.Fatalf("stamp of %s is %+v, want the cached record's machine and the cached entry's title", cached, stamp)
 		}
@@ -255,7 +256,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	t.Run("case: the interest read does not answer within the window", func(t *testing.T) {
 		register(t, interestUnanswered)
 		uncachedInterest(t, interestUnanswered)
-		stamp := senderStamp(ended, fake, registry, sessions, interestUnanswered)
+		stamp := senderStamp(rig.authorizedContext(ended), fake, registry, sessions, interestUnanswered)
 		if stamp == nil || stamp.Machine != entry.MachineID || stamp.Title != title {
 			t.Fatalf("stamp of %s is %+v, want the cached entry's machine and title", interestUnanswered, stamp)
 		}
@@ -265,7 +266,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	t.Run("case: the title read does not answer within the window", func(t *testing.T) {
 		record(t, titleUnanswered)
 		uncachedEntry(t, titleUnanswered)
-		stamp := senderStamp(ended, fake, registry, sessions, titleUnanswered)
+		stamp := senderStamp(rig.authorizedContext(ended), fake, registry, sessions, titleUnanswered)
 		if stamp == nil || stamp.Machine != "interest-machine" || stamp.Title != "" {
 			t.Fatalf("stamp of %s is %+v, want the cached record's machine and no title", titleUnanswered, stamp)
 		}
@@ -304,9 +305,16 @@ func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption)
 	return stampRig{registry: registry, sessions: sessions, interests: interests}
 }
 
+func (r stampRig) authorizedContext(ctx context.Context) context.Context {
+	request := httptest.NewRequest("POST", "/v1/messages/publish", nil).WithContext(ctx)
+	return authorizeMailRequest(request, &listenerDeps{
+		registry: r.registry, sessions: r.sessions, privateProjects: listedCopy(),
+	}).Context()
+}
+
 func (r stampRig) startStamp(t *testing.T, clk clock.Clock, sender string) <-chan *contracts.EnvelopeSender {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx := r.authorizedContext(testwait.Context(t))
 	answered := make(chan *contracts.EnvelopeSender, 1)
 	go func() {
 		if stamp := senderStamp(ctx, clk, r.registry, r.sessions, sender); !testwait.PastGiveUp(ctx) {

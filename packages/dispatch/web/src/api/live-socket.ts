@@ -58,6 +58,8 @@ const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   INVALID_QUERY: 400,
 };
 
+const HIDDEN_CODES: ReadonlySet<string> = new Set(["NOT_FOUND", "PROJECT_NOT_FOUND"]);
+
 const BUILD_RETIRED: LiveError = {
   type: "error",
   code: "BUILD_RETIRED",
@@ -129,6 +131,7 @@ export interface LiveSocket {
   subscribe(queryKey: QueryKey, view: DeliveryLiveView): Promise<DeliveryLiveBody>;
   subscribeEvents(handlers: EventsHandlers): () => void;
   subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
+  resubscribeHidden(): void;
   state(): LiveSocketState;
   eventsUp(): boolean;
   onState(listener: (state: LiveSocketState) => void): () => void;
@@ -149,6 +152,7 @@ interface DeliverySubscription {
   readonly view: DeliveryLiveView;
   seq: string | null;
   revs: DeliveryLiveRevs | null;
+  refusal: string | null;
   pending: PendingLoad | null;
 }
 
@@ -224,7 +228,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null
+        return sub.seq !== null && sub.revs !== null && sub.refusal === null
           ? {
               type: "subscribe",
               sub: sub.id,
@@ -283,6 +287,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (sub === undefined) return;
     sub.seq = frame.seq;
     sub.revs = frame.revs;
+    sub.refusal = null;
     queryClient.setQueryData(sub.queryKey, frame.body);
     sub.pending?.resolve(frame.body);
     sub.pending = null;
@@ -301,6 +306,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     );
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
+    sub.refusal = null;
   };
 
   const onAgent = (frame: LiveAgentFrame, receivedAt: number, roundTrip: SocketRoundTrip) => {
@@ -330,16 +336,18 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
+    sub.refusal = frame.code;
     const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
       code: frame.code,
       error: frame.message,
     });
+    const query = cache.find({ exact: true, queryKey: sub.queryKey });
+    if (HIDDEN_CODES.has(frame.code)) query?.setState({ ...query.state, data: undefined });
     if (sub.pending !== null) {
       sub.pending.reject(failure);
       sub.pending = null;
       return;
     }
-    const query = cache.find({ exact: true, queryKey: sub.queryKey });
     query?.setState({
       ...query.state,
       error: failure,
@@ -638,6 +646,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: DeliverySubscription = {
         kind: "delivery",
+        refusal: null,
         hash,
         id: newId(),
         pending,
@@ -667,6 +676,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const sub: AgentSubscription = { kind: "agent", id: newId(), sessionId, handlers };
       add(sub);
       return () => remove(sub, true);
+    },
+    resubscribeHidden() {
+      for (const sub of subs.values()) {
+        if (sub.kind === "delivery" && sub.refusal !== null && HIDDEN_CODES.has(sub.refusal)) {
+          sendSubscribe(sub);
+        }
+      }
     },
     state: () => current,
     eventsUp() {

@@ -67,7 +67,7 @@ func TestTheLadderRecordsABaselineItNeverRuns(t *testing.T) {
 	t.Parallel()
 	set := failingBaselineSet(t)
 	if err := openEmptyTestStore(t).migrate(context.Background(), set); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("control: the runner on an empty version table answered %v, want the baseline's division by zero (SQLSTATE 22012), so a ladder that ran it would fail", err)
+		t.Fatalf("control: the runner on an empty version table answered %v, want the baseline's division by zero (SQLSTATE %s), so a ladder that ran it would fail", err, pgerrcode.DivisionByZero)
 	}
 	baseline := pgmigrate.Checksum(set["migrations/0003_baseline.up.sql"].Data)
 	admin := adminDatabaseURL(t)

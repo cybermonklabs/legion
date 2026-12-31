@@ -1,34 +1,6 @@
 -- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:3e7e7c2151e244b64be95c58f3f2f98280efb4dfd82b3c020df516f26fc1d7fd
 -- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:616b669746f2a7397ec1c011378686590a67c381c1b02ef7cad1f7df6afeb93a
--- Block schema 16 reads and creates a task's optional duration, skills and
--- repository documents. While processes at 15 and 16 run together, fleet admission
--- makes every document editor read-only on every process; editing resumes once every
--- process runs 16. After a rollback to 15, a page loaded at 16 stays read-only until
--- reloaded, and a reload does not lift 15's refusal of newer content.
--- This release writes neither plan_role nor check/ci_repo; each is created from 17.
--- The server installs the schema from these nodes, not from blocks.json.
---
--- Only migrations write type nodes. The eight supertags keep every field left by
--- 20261201193844_graph_supertags_version_15 and, on ask, waits_on_person from
--- 20261203111020_graph_supertags_ask_waits_on_person. All eight move to version 16.
--- The new attribute nodes follow plan_task/merges at positions 6, 7 and 8: size of kind
--- minutes, and skills and docs of kind string[], each read and created from 16.
--- TestThePlanTaskBumpInstallsFromTheStore (cmd/dispatch/supertag_nodes_test.go) runs this file and
--- the migrations after it over a backfilled store of the release before, and holds the schema
--- they install to blocks.json.
---
--- Every statement is a literal write: each update names a primary key, and every
--- node and tuple is a literal row, so the migration reads no table.
--- It requires 20261203111020_graph_supertags_ask_waits_on_person to be applied first.
---
--- Locks are ROW EXCLUSIVE on graph_nodes and graph_tuples, and row locks on the
--- nine updated nodes. No request writes a type node, and reads are not blocked.
--- The runner applies this file once in one transaction; the type-node triggers
--- announce the change at commit. A manual second run fails at the new nodes'
--- primary keys and rolls back. Roll back the image alone: an older build installs
--- the newer store at its own version and refuses documents with unknown elements
--- as DOC_NEWER_CONTENT. Returning to this image finds the migration recorded.
-
+-- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:c125ca3386513a93278957231fd30135cd52029c517900b11b90951714abf111
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/size', 'attribute', 'project', 'live',
         '{"kind": "minutes", "since": 16, "creatable_since": 16, "name": "size", "store_name": "size", "position": 6}'::jsonb,

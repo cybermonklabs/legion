@@ -33,7 +33,7 @@ import {
   Supervisor,
   watchOutput,
 } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { stackDatabaseName as databaseName, migratedDatabaseName, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -41,7 +41,6 @@ export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 
-const databaseName = "dispatch_e2e";
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 const connectionsArgs = ["run", "./internal/dispatch/store/cmd/connections"];
 const superuserReserved = 3;
@@ -89,6 +88,7 @@ const settings = [
   "full_page_writes=off",
   "synchronous_commit=off",
   "shared_buffers=64MB",
+  "dynamic_shared_memory_type=mmap",
   "jit=off",
   "max_parallel_workers_per_gather=0",
   "wal_level=minimal",
@@ -587,7 +587,16 @@ function binariesProvider(
       await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
       const url = socketUrl("postgres", databaseName, templateDir);
       await seed(admin, url, signal);
-      await prepare?.(url);
+      if (prepare !== undefined) {
+        await prepare(url);
+        await sqlAt(
+          admin,
+          [
+            `create database ${migratedDatabaseName} template ${databaseName} allow_connections false`,
+          ],
+          signal
+        );
+      }
     } catch (error) {
       await stop().catch(() => {});
       throw error;

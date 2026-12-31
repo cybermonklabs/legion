@@ -6,7 +6,7 @@ import { type WriteRecipientRow, writeRecipientsRow } from "../dispatch-write-ro
 import { printableLine } from "../runner-log";
 import type { DispatchToolResult, ExecuteDispatchToolInput, ResolvedArtifact } from "./context";
 
-export function documentTopic(artifact: Artifact): OwnerTopic {
+export function documentTopic(artifact: Pick<Artifact, "project" | "slug">): OwnerTopic {
   return documentTopicOf(artifact.project, artifact.slug);
 }
 
@@ -31,7 +31,9 @@ export async function followsAsk(
   const subscribe = ownerSubscribeLine(owner, await subscriptions?.());
   return `You follow this ask: its answer and replies reach you directly.${subscribe === null ? "" : ` ${subscribe}`}`;
 }
-export function documentResultDetails(artifact: Artifact): Record<string, unknown> {
+export function documentResultDetails(
+  artifact: Pick<Artifact, "id" | "project" | "slug">
+): Record<string, unknown> {
   return {
     project: artifact.project,
     artifact: artifact.id,
@@ -53,7 +55,7 @@ export function writeResultDetails(
 export async function askOwnerDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
-  artifact?: Artifact
+  artifact?: Pick<Artifact, "id" | "project" | "slug">
 ) {
   if (ask.issue_key !== null) {
     return { issue: ask.issue_key, ask: ask.id };
@@ -83,11 +85,11 @@ export async function ownerOfComment(
 export async function commentOwnerResult(
   client: DispatchClient,
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,
-  artifact?: Artifact
+  artifact?: Pick<Artifact, "id" | "project" | "slug">
 ): Promise<{ readonly label: string; readonly details: Record<string, unknown> }> {
-  const owner: CommentOwner =
+  const owner =
     artifact !== undefined && comment.issue_key === null
-      ? { kind: "document", artifact }
+      ? { kind: "document" as const, artifact }
       : await ownerOfComment(client, comment);
   switch (owner.kind) {
     case "issue":
@@ -105,7 +107,7 @@ export async function commentOwnerResult(
 export async function followedAskDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
-  artifact?: Artifact
+  artifact?: Pick<Artifact, "id" | "project" | "slug">
 ) {
   return { ...(await askOwnerDetails(client, ask, artifact)), follows: { ask: ask.id } };
 }

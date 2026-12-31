@@ -9,18 +9,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,15 +69,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	role := legionclaim.RoleToken("infra", "INFRA-301", "planner")
 	control := legionclaim.RoleToken("infra", "INFRA-302", "planner")
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), d.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, d.client)
 	issuer := newClusterIssuer(t)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "listener")))
@@ -308,7 +300,8 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
 		rig := newHourRig(t)
-		const role = "hour-delivery-told"
+		const role = "legion-tt-tt-1-implementer"
+		noControllerCopy := rig.watchExpiryController("tt")
 		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
@@ -337,6 +330,8 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		if lines := rig.lines(expiryNoticeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 || lines[0]["kept_by"] != keptByListener {
 			t.Fatalf("the notice lines are %v, want one naming kept_by %s", lines, keptByListener)
 		}
+		rig.checkNoLateExpiryDelivery(role, "ses_hour_dispatch_dropped_late_holder")
+		noControllerCopy()
 	})
 
 	t.Run("b a copy no walk reached until its hour had ended more than an hour before is told to Dispatch all the same", func(t *testing.T) {
@@ -494,7 +489,7 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	t.Parallel()
 	const role = "delivery-claimed-role"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 7, Time: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "evt_delivery", Source: "dispatch", SourceEventID: bus.DispatchPostEventID(deliveredPost),
 		DedupeKey: bus.PublishDedupePrefix + "claimed", Payload: `{"delivery":{"mode":"steer"}}`,
@@ -514,30 +509,30 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		holder    string
 		cursor    bus.KeptRoleCursor
 		at        time.Duration
-		reason    deadLetterReason
+		reason    rolenotice.Reason
 		forwarded bool
 		reported  bool
 		claim     string
 	}{
-		{"a copy no walk claimed, read after its hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, deadLetterExpired, false, true, "expired"},
-		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, deadLetterExpired, true, true, "expired_unconfirmed"},
-		{"a delivery mode claim taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode"}, 3 * time.Hour, deadLetterDeliveryMode, false, false, "delivery_mode"},
-		{"a delivery mode claim of a forwarded copy taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode_unconfirmed"}, 3 * time.Hour, deadLetterDeliveryMode, true, false, "delivery_mode_unconfirmed"},
-		{"a copy no walk claimed, read inside its hour for a holder that does not take its delivery mode", refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, deadLetterDeliveryMode, false, true, "delivery_mode"},
-		{"a forward's claim taken over inside the hour for a holder that does not take its delivery mode", refuser, forward, 30 * time.Minute, deadLetterDeliveryMode, true, true, "delivery_mode_unconfirmed"},
+		{"a copy no walk claimed, read after its hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, rolenotice.Expired, false, true, "expired"},
+		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, rolenotice.Expired, true, true, "expired_unconfirmed"},
+		{"a delivery mode claim taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode"}, 3 * time.Hour, rolenotice.DeliveryMode, false, false, "delivery_mode"},
+		{"a delivery mode claim of a forwarded copy taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode_unconfirmed"}, 3 * time.Hour, rolenotice.DeliveryMode, true, false, "delivery_mode_unconfirmed"},
+		{"a copy no walk claimed, read inside its hour for a holder that does not take its delivery mode", refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, rolenotice.DeliveryMode, false, true, "delivery_mode"},
+		{"a forward's claim taken over inside the hour for a holder that does not take its delivery mode", refuser, forward, 30 * time.Minute, rolenotice.DeliveryMode, true, true, "delivery_mode_unconfirmed"},
 	} {
 		first := judged(tc.holder, tc.cursor, tc.at)
-		if first.step != keptCopyExpiryNotice || first.drop.reason != tc.reason || first.drop.forwarded != tc.forwarded || (first.report != nil) != tc.reported {
+		if first.step != keptCopyExpiryNotice || first.drop.Reason != tc.reason || first.drop.Forwarded != tc.forwarded || (first.report != nil) != tc.reported {
 			t.Fatalf("%s: judged %+v, want a notice for %s with forwarded %t and a report: %t", tc.name, first, tc.reason, tc.forwarded, tc.reported)
 		}
-		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: first.drop.claimReason()}
+		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: claimReason(first.drop)}
 		if claimed.DeadLetter != tc.claim {
 			t.Fatalf("%s: the notice's claim names %q, want %q", tc.name, claimed.DeadLetter, tc.claim)
 		}
 		for _, at := range []time.Duration{59 * time.Minute, 3 * time.Hour} {
 			again := judged("", claimed, at)
-			if again.step != keptCopyExpiryNotice || again.drop.reason != tc.reason || again.drop.forwarded != tc.forwarded ||
-				again.drop.claimReason() != tc.claim || (again.report != nil) != (tc.reason == deadLetterExpired) {
+			if again.step != keptCopyExpiryNotice || again.drop.Reason != tc.reason || again.drop.Forwarded != tc.forwarded ||
+				claimReason(again.drop) != tc.claim || (again.report != nil) != (tc.reason == rolenotice.Expired) {
 				t.Fatalf("%s: its claim taken over by a clock %s after the keep is judged %+v, want a notice for %s with forwarded %t under the claim %q, reported only for an expired copy",
 					tc.name, at, again, tc.reason, tc.forwarded, tc.claim)
 			}
@@ -547,84 +542,127 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 
 func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	rows := []struct {
 		name      string
 		role      string
 		claimed   bool
 		failure   error
 		forwarded bool
+		confirmed bool
 	}{
-		{"a forward's claim taken over, whose forward then fails", "released-forward-taken-over", true, errors.New("nats: connection closed"), true},
-		{"a first forward that may have stored the copy", "released-forward-unacknowledged", false, fmt.Errorf("forward the copy: %w", bus.ErrUnacknowledged), true},
-		{"control: a first forward that stored nothing", "released-forward-unsent", false, errors.New("nats: connection closed"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
-			const holder = "ses_released_forward_holder"
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, bus.PublishDedupePrefix+tc.role)
-			item.Source, item.SourceEventID = "dispatch", bus.DispatchPostEventID(deliveredPost)
-			if kind := bus.ClassifyKeptCopy(item); kind != bus.KeptCopyDispatchDelivery {
-				t.Fatalf("the copy is kind %d, want a copy of Dispatch's delivery of a post", kind)
-			}
-			kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{})
-			if err != nil {
-				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
-			}
-			ctx := testwait.Context(t)
-			if tc.claimed {
-				claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, kept.sequence))
-				if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(tc.role), claim, 0); err != nil {
-					t.Fatalf("write the forward's claim an ended walk left: %v", err)
+		{"a forward's claim taken over, whose forward then fails", "released-forward-taken-over", true, bus.ErrReconnecting, true, false},
+		{"a first forward whose answer did not come in time", "released-forward-late", false, bus.ErrForwardNotStored, true, false},
+		{"a first forward lost with its connection after it was sent", "released-forward-lost", false, fmt.Errorf("bus: request: %w", bus.ErrRequestLostWithConnection), true, false},
+		{"a first forward whose answer did not come in time, and a next one that is confirmed", "released-forward-confirmed", false, bus.ErrForwardNotStored, true, true},
+		{"control: a first forward that never left", "released-forward-unsent", false, bus.ErrReconnecting, false, false},
+		{"control: a first forward that the grant denied", "released-forward-denied", false, bus.ErrPublishDenied, false, false},
+		{"control: a first forward that the stream refused", "released-forward-refused", false,
+			fmt.Errorf("%w: %w", bus.ErrForwardNotStored, &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}), false, false},
+	}
+	for _, sender := range []string{"dispatch", "session"} {
+		for _, tc := range rows {
+			tc.role += "-" + sender
+			t.Run(sender+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				harness := newListenerDeliveryHarness(t)
+				const holder = "ses_released_forward_holder"
+				item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, bus.PublishDedupePrefix+tc.role)
+				want := bus.KeptCopySession
+				item.SourceSession = "ses_released_forward_sender"
+				if sender == "dispatch" {
+					want = bus.KeptCopyDispatchDelivery
+					item.Source, item.SourceEventID, item.SourceSession = "dispatch", bus.DispatchPostEventID(deliveredPost), ""
 				}
-			}
-			claimRoleWith(t, harness, holder, tc.role, liveRoleActEntry)
-			walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
-				t.Helper()
-				lane := keptLane{role: tc.role}
-				head, err := readKeptLaneHead(ctx, harness.client, lane)
-				if err != nil || !head.left {
-					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
+				if kind := bus.ClassifyKeptCopy(item); kind != want {
+					t.Fatalf("the copy is kind %d, want %d, a copy that %s answers for", kind, want, sender)
 				}
-				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) }, reportsInline)
-				return err
-			}
+				kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{})
+				if err != nil {
+					t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
+				}
+				ctx := testwait.Context(t)
+				if tc.claimed {
+					claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, kept.sequence))
+					if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(tc.role), claim, 0); err != nil {
+						t.Fatalf("write the forward's claim an ended walk left: %v", err)
+					}
+				}
+				claimRoleWith(t, harness, holder, tc.role, liveRoleActEntry)
+				walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
+					t.Helper()
+					lane := keptLane{role: tc.role}
+					head, err := readKeptLaneHead(ctx, harness.client, lane)
+					if err != nil || !head.left {
+						t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
+					}
+					_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) }, reportsInline)
+					return err
+				}
 
-			failing := harness.config
-			failing.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.failure })
-			if err := walk(failing, holder, bus.KeptRoleClaimWindow+time.Minute); !errors.Is(err, tc.failure) {
-				t.Fatalf("the walk whose forward failed ended with %v, want the forward's failure %v", err, tc.failure)
-			}
-			released, err := harness.client.ReadKeptRoleCursor(ctx, tc.role)
-			if err != nil {
-				t.Fatalf("read role %s's drain cursor: %v", tc.role, err)
-			}
-			want := bus.KeptRoleCursor{}
-			if tc.forwarded {
-				want.ForwardUnconfirmed = kept.sequence
-			}
-			if released.Cursor != want {
-				t.Fatalf("the walk's release left the drain cursor %+v, want %+v: nothing claimed, and the copy named as one whose forward may have reached the holder exactly when the stream may hold that forward",
-					released.Cursor, want)
-			}
+				failing := harness.config
+				failing.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.failure })
+				if err := walk(failing, holder, bus.KeptRoleClaimWindow+time.Minute); !errors.Is(err, tc.failure) {
+					t.Fatalf("the walk whose forward failed ended with %v, want the forward's failure %v", err, tc.failure)
+				}
+				released, err := harness.client.ReadKeptRoleCursor(ctx, tc.role)
+				if err != nil {
+					t.Fatalf("read role %s's drain cursor: %v", tc.role, err)
+				}
+				wantCursor := bus.KeptRoleCursor{}
+				if tc.forwarded {
+					wantCursor.ForwardUnconfirmed = kept.sequence
+				}
+				if released.Cursor != wantCursor {
+					t.Errorf("the walk's release left the drain cursor %+v, want %+v: nothing claimed, and the copy named as one whose forward may have reached the holder exactly when the stream may hold that forward",
+						released.Cursor, wantCursor)
+				}
 
-			var notices []bus.KeptCopyExpiry
-			ending := harness.config
-			ending.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
-				t.Error("a walk after the copy's hour forwarded it")
-				return nil
+				if tc.confirmed {
+					confirming := harness.config
+					confirming.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return nil })
+					if err := walk(confirming, holder, 0); err != nil {
+						t.Fatalf("the walk whose forward is confirmed: %v", err)
+					}
+					if head, err := readKeptLaneHead(ctx, harness.client, keptLane{role: tc.role}); err != nil || head.left {
+						t.Fatalf("after the confirmed forward the lane's head is %+v, %v; want nothing left that a letter or a notice could end", head, err)
+					}
+					return
+				}
+
+				var notices []bus.KeptCopyExpiry
+				ending := harness.config
+				ending.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+					t.Error("a walk after the copy's hour forwarded it")
+					return nil
+				})
+				ending.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+					notices = append(notices, notice)
+					return harness.client.PublishKeptCopyExpiry(ctx, notice)
+				}
+				var letters []string
+				ending.publishDeadLetter = func(_ context.Context, _ string, letter contracts.Envelope, _ string) error {
+					letters = append(letters, letter.Payload)
+					return nil
+				}
+				if err := walk(ending, "", roleKeepWindow+time.Minute); err != nil {
+					t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())
+				}
+				if sender == "session" {
+					says := hourExpiryExplained
+					if tc.forwarded {
+						says = "The message may have reached that session."
+					}
+					newKey := "To send the message again, send it as a new message with a new key."
+					if len(letters) != 1 || len(notices) != 0 || !strings.Contains(letters[0], says) || !strings.Contains(letters[0], newKey) {
+						t.Fatalf("the walk after the copy's hour sent the letters %q and the notices %+v, want one letter that says %q and %q", letters, notices, says, newKey)
+					}
+					return
+				}
+				if len(notices) != 1 || notices[0].Sequence != kept.sequence || notices[0].ForwardUnconfirmed != tc.forwarded {
+					t.Fatalf("the walk after the copy's hour stored the notices %+v, want the one of the copy at %d with forward_unconfirmed %t",
+						notices, kept.sequence, tc.forwarded)
+				}
 			})
-			ending.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
-				notices = append(notices, notice)
-				return harness.client.PublishKeptCopyExpiry(ctx, notice)
-			}
-			if err := walk(ending, "", roleKeepWindow+time.Minute); err != nil {
-				t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())
-			}
-			if len(notices) != 1 || notices[0].Sequence != kept.sequence || notices[0].ForwardUnconfirmed != tc.forwarded {
-				t.Fatalf("the walk after the copy's hour stored the notices %+v, want the one of the copy at %d with forward_unconfirmed %t",
-					notices, kept.sequence, tc.forwarded)
-			}
-		})
+		}
 	}
 }

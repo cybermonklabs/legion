@@ -1,0 +1,14 @@
+# nats-level-cut-ended-totals: ended totals use only the census one-minute retention window.
+# package: ./infra/census/
+# must fail: TestLoginLevelStartKeepsAnOldEndBeyondTheCensusGuard
+--- a/packages/envoy/infra/census/login.go
++++ b/packages/envoy/infra/census/login.go
+@@ -168,7 +168,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	since := now.Add(-stockLookback)
++	since := now.Add(-time.Minute)
+ 	type key struct {
+ 		kind  string
+ 		level int

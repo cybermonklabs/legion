@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,6 +141,15 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil {
 		return err
 	}
+	generation, err := strconv.ParseUint(agent["LEGION_GENERATION"], 10, 64)
+	if err != nil || generation == 0 {
+		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
+	}
+	overlays := agent["PI_CONFIG_FILES"]
+	staged, found := strings.CutPrefix(overlays, operatorOverlays+":")
+	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
+		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
+	}
 	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
@@ -150,6 +160,7 @@ func (r *liveRig) checkPodBaseline() error {
 	for name, value := range r.pod.Env {
 		want[name] = value
 	}
+	want["PI_CONFIG_FILES"] = overlays
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if agent[name] != want[name] {
 			return fmt.Errorf("the agent (pid %s) has %s=%q, want %q", pid, name, agent[name], want[name])
@@ -172,10 +183,10 @@ func (r *liveRig) checkPodBaseline() error {
 		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
-	if shim["PI_CONFIG_FILES"] != operatorOverlays {
-		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want the operator's %q alone", shimPid, shim["PI_CONFIG_FILES"], operatorOverlays)
+	if shim["PI_CONFIG_FILES"] != overlays {
+		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want %q", shimPid, shim["PI_CONFIG_FILES"], overlays)
 	}
-	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s, the operator's alone", shimPid, shim["PI_CONFIG_FILES"])
+	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s", shimPid, overlays)
 	const read = `set -e
 export SETTING=$2
 repo=$(mktemp -d)
@@ -186,23 +197,39 @@ OVERLAYS=$(tr '\0' '\n' <"/proc/$1/environ" | sed -n 's/^PI_CONFIG_FILES=//p')
 [ "$3" != operator ] || OVERLAYS="$OVERLAYS:$repo/operator.yml"
 export OVERLAYS
 cd "$repo"
-xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SETTING" --json' agent-env <"/proc/$1/environ"`
+if xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SETTING" --json' agent-env <"/proc/$1/environ" 2>"$repo/stderr"; then
+  exit 0
+fi
+case $(cat "$repo/stderr") in
+*"Unknown setting: $SETTING"*) echo '{"unknown": true}' ;;
+*) cat "$repo/stderr" >&2; exit 1 ;;
+esac`
 	for _, tc := range []struct {
 		setting, overlays string
 		want              any
+		builtIn           string
 	}{
-		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
-		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
+		{"eval.autoBackground.enabled", "agent", true, "it backgrounds a slow eval cell with no setting"},
+		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact", ""},
+		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact", ""},
 	} {
 		out, err := r.exec(root, "sh", "-c", read, "read-setting", pid, tc.setting, tc.overlays)
 		if err != nil {
 			return err
 		}
 		var setting struct {
-			Value any `json:"value"`
+			Value   any  `json:"value"`
+			Unknown bool `json:"unknown"`
 		}
 		if err := json.Unmarshal([]byte(out), &setting); err != nil {
 			return fmt.Errorf("omp config get %s printed %q: %w", tc.setting, out, err)
+		}
+		if setting.Unknown {
+			if tc.builtIn == "" {
+				return fmt.Errorf("the agent's Oh My Pi refuses %s as an unknown setting", tc.setting)
+			}
+			note("operator", "omp config get %s --json, the agent's environment: this Oh My Pi registers no such setting, and %s", tc.setting, tc.builtIn)
+			continue
 		}
 		note("operator", "omp config get %s --json, the agent's environment (overlays: the %s's), a repository setting it: %s", tc.setting, tc.overlays, out)
 		if setting.Value != tc.want {

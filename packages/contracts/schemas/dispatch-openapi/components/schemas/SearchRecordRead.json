@@ -12,6 +12,18 @@
     "client": {
       "type": "string"
     },
+    "degraded": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "degraded_cause": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "embed_us": {
       "type": [
         "null",
@@ -141,6 +153,8 @@
     "broadened",
     "shape",
     "fallback_reason",
+    "degraded",
+    "degraded_cause",
     "embedder",
     "text_version",
     "steps",

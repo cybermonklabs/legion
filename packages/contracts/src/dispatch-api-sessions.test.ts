@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 
 import noAnswer from "../fixtures/agent-interrupt-no-answer.json";
-import { AgentInterruptNoAnswerResponseSchema } from "./dispatch-api";
+import {
+  AgentInterruptNoAnswerResponseSchema,
+  SubscriptionRemovedEventPayloadSchema,
+  WrittenSubscriptionRemovedEventPayloadSchema,
+} from "./dispatch-api";
 import { readAgentInterruptNoAnswerCause } from "./dispatch-api-constants";
 
 const expectedFixtureCauses: Readonly<
@@ -58,6 +62,7 @@ const projectionCases: readonly {
   { name: "undefined error", value: { ...noAnswerResponse, error: undefined }, cause: undefined },
   { name: "null error", value: { ...noAnswerResponse, error: null }, cause: undefined },
   { name: "numeric error", value: { ...noAnswerResponse, error: 0 }, cause: undefined },
+  { name: "positive numeric error", value: { ...noAnswerResponse, error: 1 }, cause: undefined },
   { name: "boolean error", value: { ...noAnswerResponse, error: false }, cause: undefined },
   { name: "object error", value: { ...noAnswerResponse, error: {} }, cause: undefined },
   { name: "array error", value: { ...noAnswerResponse, error: [] }, cause: undefined },
@@ -101,6 +106,11 @@ const projectionCases: readonly {
   { name: "array", value: [], cause: undefined },
   { name: "array containing a response", value: [noAnswerResponse], cause: undefined },
   {
+    name: "array containing a response",
+    value: [{ ...noAnswerResponse, cause: "unreadable" }],
+    cause: undefined,
+  },
+  {
     name: "array with attached response fields",
     value: Object.assign([], noAnswerResponse),
     cause: undefined,
@@ -114,3 +124,31 @@ for (const { name, value, cause } of projectionCases) {
     expect(result.success ? result.data.cause : undefined).toBe(cause);
   });
 }
+
+test("subscription.removed payload schemas preserve reported when present and allow its omission", () => {
+  const base = {
+    session_id: "ses_target",
+    by: { kind: "session" as const, id: "ses_target" },
+    topics: ["notifications.dispatch.issue.DSP-1.>"],
+    request_event_id: 42,
+  };
+
+  const writtenReported = WrittenSubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: true,
+  });
+  expect(writtenReported.reported).toBe(true);
+
+  const tolerantReported = SubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: true,
+  });
+  expect(tolerantReported.reported).toBe(true);
+
+  const tolerantFalse = SubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: false,
+  });
+  expect(tolerantFalse.reported).toBe(false);
+  expect(SubscriptionRemovedEventPayloadSchema.parse(base).reported).toBeUndefined();
+});

@@ -405,6 +405,32 @@ func TestRenderKeepsAsterisksAndUnderscoresThatWouldPair(t *testing.T) {
 	}
 }
 
+func TestTheReadBackFailsARenderingThatLosesALinkedImagesLink(t *testing.T) {
+	t.Parallel()
+	nodes := []*Node{
+		{Type: "text", Text: "see "},
+		{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Null[string](), Link: Some("https://u.com"), LinkTitle: Some("lt")}}},
+	}
+	signature := inlineSignature(nodes)
+	readers := func(written string) int {
+		return readsBackUnder([]byte(written), "", nil, signature)
+	}
+	const kept = `see [![x](i.png)](https://u.com "lt")`
+	if got := readers(kept); got != readBackReaderCount {
+		t.Fatalf("%q reads back under %d readers, want all %d", kept, got, readBackReaderCount)
+	}
+	for name, written := range map[string]string{
+		"the link removed":                    "see ![x](i.png)",
+		"the link title removed":              "see [![x](i.png)](https://u.com)",
+		"the link title moved onto the image": `see [![x](i.png "lt")](https://u.com)`,
+		"another address":                     `see [![x](i.png)](https://v.com "lt")`,
+	} {
+		if got := readers(written); got != 0 {
+			t.Errorf("%s: %q reads back under %d readers, want none", name, written, got)
+		}
+	}
+}
+
 func TestRenderKeepsImageAltText(t *testing.T) {
 	t.Parallel()
 	image := func(alt string) *Node {

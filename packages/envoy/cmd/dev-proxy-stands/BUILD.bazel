@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dev-proxy-stands",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxy",
@@ -35,6 +36,7 @@ go_test(
     size = "small",
     srcs = [
         "anthropic_test.go",
+        "enroll_test.go",
         "load_test.go",
         "main_test.go",
     ],

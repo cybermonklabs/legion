@@ -191,10 +191,16 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	)
 }
 
+func runtimeDirLines(dir string) string {
+	return "mkdir -p -m 700 -- " + shellprefix.Literal(dir) + "\n" +
+		"chmod 00700 -- " + shellprefix.Literal(dir) + "\n"
+}
+
 func startScript(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, lockWait int) string {
 	script := "set -eu\n"
 	if claudeDir != "" {
 		script += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
+		script += runtimeDirLines(claudeRuntimeDir)
 		script += claudeCodeBlock(stateHome, generation, lockWait)
 	}
 	if plugins != nil {

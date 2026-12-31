@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -81,7 +83,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 		t.Fatal("the retired document's room closed with no recheck, so this test would prove nothing")
 	}
 
-	service.recheckRemovedRooms(ctx)
+	rereadRooms(t, service)
 	if roomResident(service, artifactID) {
 		t.Fatalf("after the recheck the service still holds the rooms %v, want the retired document %s's room closed", service.ResidentRooms(), artifactID)
 	}

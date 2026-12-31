@@ -1,0 +1,3 @@
+v1 v2 PLAN_OTHER_ISSUE 409, v1 PLAN_OTHER_ISSUE 409	409	application/json	{}	{"code":"PLAN_OTHER_ISSUE","error":"m"}
+v2 problem v2 PLAN_OTHER_ISSUE 409, v1 PLAN_OTHER_ISSUE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#plan_other_issue","title":"Conflict","status":409,"detail":"m","code":"PLAN_OTHER_ISSUE","error":"m"}
+v2 v2 PLAN_OTHER_ISSUE 409, v1 PLAN_OTHER_ISSUE 409	409	application/json	{}	{"code":"PLAN_OTHER_ISSUE","error":"m"}

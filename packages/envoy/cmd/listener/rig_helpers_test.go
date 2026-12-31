@@ -94,7 +94,7 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 	t.Helper()
 	last := "no call was answered"
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
-		status, body, gaveUp := callListenerInWait(t, p.port, http.MethodGet, "/v1/sessions", "")
+		status, body, gaveUp := p.listInWait(t, "/v1/sessions")
 		if gaveUp != nil {
 			return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
 		}

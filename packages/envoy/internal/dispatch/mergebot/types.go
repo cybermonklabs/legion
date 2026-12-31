@@ -21,11 +21,12 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in. Drain is the handover out of land: it records no
-// group, starts no staging and merges nothing; it reads each pending stack merge until GitHub
-// resolves it, posts merge-bot failure on each head where a success of the bot's stands and did
-// not merge, and writes the journal's drained row once a read of each such head shows none
-// standing.
+// holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
+// drain id of its own (drain:<id>): it records no group, starts no staging and merges nothing; it reads
+// each pending merge call until it settles, posts merge-bot failure on each head where a success
+// of the bot's stands and did not merge, keeps the success of each head that merged, and writes
+// the journal's drained row with its drain id once no call is pending and a read of each such head
+// shows none standing.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
@@ -86,6 +87,7 @@ type WindowVerdict struct {
 	Fact          string
 	Trunk         string
 	DefaultBranch string
+	Named         []int
 }
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
@@ -122,6 +124,8 @@ type Member struct {
 // head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
 // row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
 // unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
+// NamesKnown says that the row's text names no pull request but Behind. It is false where Check copies
+// a name that others chose, and in a row that an older build recorded.
 type LeftOut struct {
 	Number       int
 	Head         string
@@ -131,6 +135,7 @@ type LeftOut struct {
 	Behind       int
 	Fact         string
 	OwnReadiness string
+	NamesKnown   bool
 }
 
 // OwnReadinessReady means Ready found no reason to exclude the layer on its own.
@@ -160,8 +165,10 @@ const (
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
 	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
 	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
-	LeftOutFromFork                  LeftOutReason = "from_fork"
-	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
+	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
+	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
+	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
+	LeftOutDispatchClaimUnknownIssue = LeftOutReason(mergewindow.BotRefusesUnknownIssue)
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
@@ -170,9 +177,11 @@ const (
 	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
-	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
-	// unknown, not published, or published by a daemon older than the verdict. A gate read that
-	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
+	// issue's design is not ready, whatever checks the base's ruleset requires. An issue whose work
+	// runs as tasks is ready once its work has started and any required first approval exists. Any
+	// other issue is ready while its design gate reads open, and not while it reads closed, unknown,
+	// not published, or published by a daemon older than the verdict. A read that fails leaves the
+	// issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -403,6 +412,8 @@ type RetryPair struct {
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
 // not departure rows, and carry Detail rather than a failed Test.
+// Named is each other pull request that Test, Log and Detail may name: nil where that is not
+// known, and empty where they name none.
 type StagingLeft struct {
 	Repo         string
 	Staging      uuid.UUID
@@ -416,6 +427,7 @@ type StagingLeft struct {
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time
+	Named        []int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

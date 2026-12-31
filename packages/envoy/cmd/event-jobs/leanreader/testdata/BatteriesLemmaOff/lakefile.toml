@@ -1,0 +1,8 @@
+name = "fixture"
+
+[[lean_lib]]
+name = "Witness"
+
+[[require]]
+name = "batteries"
+path = "../batteries"

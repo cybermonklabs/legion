@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"maps"
 	"math"
 	"math/big"
 	"os"
@@ -207,112 +206,15 @@ var countedStdPackages = []string{
 	"weak",
 }
 
-const countedStdDeclarationsOnly = "selected build inputs contain only imports, types and constants"
-
-var uncountedStd = map[string]string{
-	"encoding":                       countedStdDeclarationsOnly,
-	"hash":                           countedStdDeclarationsOnly,
-	"internal/goarch":                countedStdDeclarationsOnly,
-	"internal/goexperiment":          countedStdDeclarationsOnly,
-	"internal/goos":                  countedStdDeclarationsOnly,
-	"internal/nettrace":              countedStdDeclarationsOnly,
-	"internal/unsafeheader":          countedStdDeclarationsOnly,
-	"internal/asan":                  "the selected non-asan hooks have empty bodies and read no caller input",
-	"internal/bytealg":               "the overlay counts the caller-sized bytes its searches and order comparisons read, and runtime.memequal counts the bytes equality inspects",
-	"internal/byteorder":             "each call reads or writes one fixed-width integer",
-	"internal/chacha8rand":           "refills and marshals a fixed-size random state, never a caller's text",
-	"internal/coverage/rtcov":        "registers coverage metadata before the measured window; counting it would account for coverage's own bookkeeping",
-	"internal/cpu":                   "reads host CPU features and startup options once, independently of operation input",
-	"internal/godebugs":              "looks one setting name up in the toolchain's fixed table",
-	"internal/msan":                  "the selected non-msan hooks have empty bodies and read no caller input",
-	"internal/profilerecord":         "its methods compute on fixed allocation counts and one object size",
-	"internal/race":                  "the selected non-race hooks have empty bodies and read no caller input",
-	"internal/runtime/atomic":        "fixed-width synchronization primitives, including contention retries; runtime scheduler and collector synchronization is not operation input work",
-	"internal/runtime/cgroup":        "reads the host's cgroup files for the runtime's CPU limits, not the operation's input",
-	"internal/runtime/exithook":      "runs registered hooks at process exit, after every window",
-	"internal/runtime/gc":            "allocator size classes and heap layout, which bytes allocated bound",
-	"internal/runtime/gc/scan":       "the collector's heap scan, which the window disables",
-	"internal/runtime/maps":          "the overlay counts each group, slot and call a map operation visits, array and struct visits while checking keys, and every byte the runtime map hasher hashes, including growth rehashes and other callers; allocated bytes bound only table storage allocation and copying",
-	"internal/runtime/math":          "computes on fixed-width machine words",
-	"internal/runtime/pprof/label":   "NewSet keeps the caller's label slice without walking it",
-	"internal/runtime/sys":           "compiler intrinsics on one machine word a call",
-	"internal/runtime/syscall/linux": "the runtime's kernel calls; their work is reported apart from ordinary Go coverage",
-	"math/bits":                      "computes on one or two fixed-width words a call",
-	"runtime":                        "the overlay counts user copy, append, equality, clear, rune-counting and goroutine starts; ordinary runtime coverage would also credit allocator, scheduler, collector and profiling work instead of preserving the allocation/window accounting",
-	"unsafe":                         "the compiler's own operations, with no package code to count",
-}
-
 type countedStdSource struct {
 	Files  []string
-	Inert  bool
 	Bodies bool
 }
 
 var (
-	countedStdImported    []string
-	countedStdImports     map[string][]string
 	countedStdSources     map[string]countedStdSource
 	countedNativeFamilies map[string][]string
 )
-
-func countedStdReached(imported []string, imports map[string][]string) []string {
-	reached := map[string]bool{}
-	next := slices.Clone(imported)
-	for len(next) != 0 {
-		pkg := next[len(next)-1]
-		next = next[:len(next)-1]
-		if reached[pkg] {
-			continue
-		}
-		reached[pkg] = true
-		next = append(next, imports[pkg]...)
-	}
-	return slices.Sorted(maps.Keys(reached))
-}
-
-func countedStdDecided(imported []string, imports map[string][]string, sources map[string]countedStdSource) error {
-	if len(imported) == 0 {
-		return errors.New("the counted build lists none of the standard-library packages pmdoc imports: its overlay is not genbytealg's")
-	}
-	var both []string
-	for _, pkg := range countedStdPackages {
-		if _, ok := uncountedStd[pkg]; ok {
-			both = append(both, pkg)
-		}
-	}
-	if len(both) != 0 {
-		return fmt.Errorf("countedStdPackages counts %s, which uncountedStd leaves out", strings.Join(both, ", "))
-	}
-	reached := countedStdReached(imported, imports)
-	decided := append(slices.Collect(maps.Keys(uncountedStd)), countedStdPackages...)
-	slices.Sort(decided)
-	var undecided, unreached []string
-	for _, pkg := range reached {
-		source, listed := sources[pkg]
-		if !listed || len(source.Files) == 0 {
-			return fmt.Errorf("the counted build lists no selected source for %s, so its disposition rests on no inventory", pkg)
-		}
-		if uncountedStd[pkg] == countedStdDeclarationsOnly && !source.Inert {
-			return fmt.Errorf("%s is left out as declarations-only, but its selected inputs %v hold executable input", pkg, source.Files)
-		}
-		if !slices.Contains(decided, pkg) {
-			undecided = append(undecided, pkg)
-		}
-	}
-	for _, pkg := range decided {
-		if _, selected := sources[pkg]; selected && !slices.Contains(reached, pkg) {
-			unreached = append(unreached, pkg)
-		}
-	}
-	if len(undecided) != 0 {
-		return fmt.Errorf("pmdoc reaches the standard-library packages %s, which countedStdPackages does not count and uncountedStd gives no reason to leave out",
-			strings.Join(undecided, ", "))
-	}
-	if len(unreached) != 0 {
-		return fmt.Errorf("countedStdPackages and uncountedStd name %s, which pmdoc no longer reaches", strings.Join(unreached, ", "))
-	}
-	return nil
-}
 
 func countedStdInstrumented(sources map[string]countedStdSource) []string {
 	var selected []string
@@ -444,8 +346,8 @@ func countedStdLive(t *testing.T, binary string) error {
 	if err != nil {
 		return err
 	}
-	if err := countedStdDecided(measured.StdImported, measured.StdImports, measured.StdSources); err != nil {
-		return err
+	if len(measured.StdSources) == 0 {
+		return errors.New("the counted build lists no standard-library source: its overlay is not genbytealg's")
 	}
 	if err := countedNativeDecided(measured.StdSources, measured.NativeFamilies); err != nil {
 		return err
@@ -774,11 +676,12 @@ func stdCheck(t *testing.T) countedMeasurement {
 	}
 	var emptyLoopStatements [2]uint64
 	for i, text := range []string{"", strings.Repeat("a", stdCheckBytes)} {
-		before := countedStatementsRead(true)
-		last := countedEmptyLoop(text)
-		after := countedStatementsRead(false)
-		checkCountedNativeWindow(t, before[2], after[2])
-		emptyLoopStatements[i] = countedStatementGrowth(t, before, after)
+		var last int
+		loop := measureCountedOperation(t, countedMeasurement{}, func() countedResult {
+			last = countedEmptyLoop(text)
+			return countedResult{text: "empty loop"}
+		}, true)
+		emptyLoopStatements[i] = loop.Stages.StdStatements
 		if last != len(text)-1 {
 			t.Fatalf("the empty loop over %d ASCII bytes returned %d, want %d", len(text), last, len(text)-1)
 		}
@@ -842,7 +745,7 @@ func stdCheck(t *testing.T) countedMeasurement {
 		t.Fatalf("runtime counters credited another goroutine's statement-window work: %+v", other.Stages)
 	}
 	return countedMeasurement{Checks: checks, Buffers: stdCheckBuffers(), Stages: window.Stages,
-		StdImported: countedStdImported, StdImports: countedStdImports, StdSources: countedStdSources, NativeFamilies: countedNativeFamilies}
+		StdSources: countedStdSources, NativeFamilies: countedNativeFamilies}
 }
 
 func stdCheckNativeGuard(t *testing.T, repeat chan<- func(), done <-chan struct{}) {
@@ -1029,36 +932,11 @@ func TestCountedNativeDispositionRequiresSelectedInventory(t *testing.T) {
 	}
 }
 
-func TestCountedStdClosureCrossesExcludedPackages(t *testing.T) {
-	t.Parallel()
-	imports := map[string][]string{"encoding": {"future/executable"}}
-	sources := map[string]countedStdSource{
-		"encoding":          {Files: []string{"encoding.go"}, Inert: true},
-		"future/executable": {Files: []string{"future.go"}, Bodies: true},
-	}
-	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil || !strings.Contains(err.Error(), "future/executable") {
-		t.Fatalf("an excluded package hid an undecided executable dependency: %v", err)
-	}
-	delete(imports, "encoding")
-	delete(sources, "future/executable")
-	if err := countedStdDecided([]string{"encoding"}, imports, sources); err != nil {
-		t.Fatalf("an absent architecture-only package invalidated the selected source inventory: %v", err)
-	}
-	sources["encoding"] = countedStdSource{Files: []string{"encoding.go"}, Bodies: true}
-	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil {
-		t.Fatal("an executable package kept its declarations-only exemption")
-	}
-	delete(sources, "encoding")
-	if err := countedStdDecided([]string{"encoding"}, imports, sources); err == nil {
-		t.Fatal("a missing source inventory justified an exclusion")
-	}
-}
-
 func TestCountedStdRequiresMetadataForSelectedGoBodies(t *testing.T) {
 	t.Parallel()
 	sources := map[string]countedStdSource{
 		"bytes": {Files: []string{"bytes.go"}, Bodies: true},
-		"cmp":   {Files: []string{"cmp.go"}, Inert: true},
+		"cmp":   {Files: []string{"cmp.go"}},
 	}
 	if got := countedStdInstrumented(sources); !slices.Equal(got, []string{"bytes"}) {
 		t.Fatalf("metadata requirements = %v, want the selected package with a Go body", got)

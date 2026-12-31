@@ -131,7 +131,7 @@ func checkWindowPayloadDeadline(t *testing.T, request bool) {
 		if request {
 			return payloadWindowImmediate(t, w.Request(subject, item, RequestOptions{MsgID: everySendMsgID, Timeout: heldBound}))
 		}
-		return payloadWindowImmediate(t, w.PublishStoredAsync(subject, item, everySendMsgID))
+		return payloadWindowImmediate(t, w.PublishStoredAsync(subject, item, everySendMsgID, nil))
 	}
 
 	live := client.WindowUntil(func() time.Time { return deadline }).(*window)

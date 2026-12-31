@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -55,7 +57,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(consumers.Close)
 	conn := consumers.client.Connection()
 
-	relay.Arm(1)
+	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, err := consumers.Info(ctx, session)
 		return err
@@ -63,34 +65,6 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	testnats.AwaitSent(t, relay, 1, "a consumer info", answers)
 	awaitFlushedSinceDrop(t, relay)
 	relay.RequireLostAtTheDrop(t, "a consumer info", conn, answers, ErrRequestLostWithConnection)
-}
-
-func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
-	t.Helper()
-	client, err := Connect([]string{relay.URL()}, options...)
-	if err != nil {
-		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
-	return client, js
-}
-
-func requireCallbacksPastAHeldLine(t *testing.T, relay *testnats.UnansweredRelay, client *Client) {
-	t.Helper()
-	relay.Cut()
-	testwait.Until(t, "the client's disconnect callback to mark it down while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, !up
-	})
-	relay.Restore()
-	testwait.Until(t, "the client's reconnect callback to mark it up again while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, up
-	})
 }
 
 type heldReconnectLine struct {
@@ -944,7 +918,7 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			}
 			flushConn(t, "the responder's subscription", responder)
 			clk := clocktest.New(time.Now())
-			client := sharedServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+			client := testServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 			type ownRequest struct{}
 			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
 			defer end()
@@ -1086,6 +1060,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				flushConn(t, "the core responder", owner.Connection())
 				return func(t *testing.T, client *Client) int {
 					reachedServer(t, client, owner)
+					done := make(chan struct{})
+					if err := owner.Connection().Barrier(func() { close(done) }); err != nil {
+						t.Fatalf("queue the core request observation barrier: %v", err)
+					}
+					testwait.Receive(t, "queued core request observations to finish", done)
 					return int(taken.Load())
 				}
 			},
