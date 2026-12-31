@@ -1324,8 +1324,9 @@ fn bytes_read(read: &str) -> Option<(usize, u64)> {
     Some((count.parse().ok()?, u64::from_str_radix(digest, 16).ok()?))
 }
 
-/// The content of the file at this path, as the engine names it, where the file still begins with what the compile read of it.
-/// `None` where it begins with something else now.
+/// The content of the file at this path, as the engine names it, where the file still holds what the compile read of it, all of
+/// it: bytes after those that it read can have come since, and the compile did not get them. `None` where it holds something else
+/// now, or more.
 ///
 /// The content comes from the same read that is compared. A compile names such a file only when it ended, so nobody looked at it
 /// before, and somebody who has it mapped can change it in between and leave its time as it was.
@@ -1334,7 +1335,7 @@ fn content_as_read(path: &str, (count, digest): (usize, u64)) -> Option<String> 
     let mut of = |object: Object| match object {
         Object::File(path) => {
             let bytes = std::fs::read(path)?;
-            is_as_read = bytes.get(..count).is_some_and(|bytes| fnv1a(bytes) == digest);
+            is_as_read = bytes.len() == count && fnv1a(&bytes) == digest;
             Ok(sha256(&bytes))
         }
         list => list.digest(),
