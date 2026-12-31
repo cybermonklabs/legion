@@ -1390,6 +1390,13 @@ func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, i
 	return stored, id
 }
 
+func (b *liveDispatch) standingReport(issue, run string) (report.Receipt, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receipt := b.reportReceipts[b.latestReports["/api/v2/issues/"+issue+"/runs/"+run]]
+	return receipt, receipt.ID != "" && (receipt.Status == report.Accepted || receipt.Status == report.Applied)
+}
+
 func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
 	b.t.Helper()
 	b.mu.Lock()
