@@ -186,11 +186,9 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if !strings.Contains(line, accesslog.Message) {
 			continue
 		}
-		fields := openDocsParseLogfmt(line)
-		if isJSONLine(line) {
-			if fields, err = jsonFields(line); err != nil {
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
-			}
+		fields, err := looseLineFields(line)
+		if err != nil {
+			return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
 		if fields["msg"] != accesslog.Message {
 			continue
