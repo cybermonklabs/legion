@@ -450,22 +450,21 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	// candidate-migrated schema}.
 	outcomes := func(replies [4]int, counts ...[2]int) string {
 		messages := []struct {
-			line    int
-			message string
-		}{{435, read}, {442, lost}, {542, landed}, {546, dropped}, {549, closed}}
+			name, message string
+		}{{"read-committed", read}, {"unread", lost}, {"watched-committed", landed}, {"watched-aborted", dropped}, {"watched-closed", closed}}
 		var all [5][2]int
 		copy(all[:], counts)
 		var lines strings.Builder
 		var total [2]int
 		for i, message := range messages {
-			fmt.Fprintf(&lines, "%s store commit outcome records of commit.go:%d, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
-				record, message.line, message.message, all[i][0], all[i][1])
+			fmt.Fprintf(&lines, "%s store commit outcome records of kind %s, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
+				record, message.name, message.message, all[i][0], all[i][1])
 			total[0] += all[i][0]
 			total[1] += all[i][1]
 		}
 		return fmt.Sprintf("%s store commit outcome records, whose text holds the transaction id and depends on timing: %d on the untouched schema, %d on the candidate-migrated schema\n",
 			record, total[0], total[1]) + lines.String() +
-			fmt.Sprintf("%s lost commit replies, C proved committed (commit.go:435 and :542) and U unresolved (commit.go:442 less :542 and :546): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
+			fmt.Sprintf("%s lost commit replies, C proved committed (read-committed and watched-committed) and U unresolved (unread less watched-committed and watched-aborted): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
 				record, replies[0], replies[1], replies[2], replies[3])
 	}
 	lostDiffer := func(untouched, migrated [2]int, untouchedLines, migratedLines []string) string {
@@ -480,7 +479,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return message
 	}
 	inconsistent := func(counts [4]int, lines ...string) string {
-		message := fmt.Sprintf("%s lost commit reply records are inconsistent on the untouched schema: %d of commit.go:442 but %d of commit.go:542, %d of commit.go:546 and %d of commit.go:549",
+		message := fmt.Sprintf("%s lost commit reply records are inconsistent on the untouched schema: %d unread but %d watched-committed, %d watched-aborted and %d watched-closed",
 			record, counts[0], counts[1], counts[2], counts[3])
 		for _, line := range slices.Sorted(slices.Values(lines)) {
 			message += "\non the untouched schema: " + line
