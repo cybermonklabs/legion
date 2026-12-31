@@ -513,6 +513,49 @@ describe("what the agent reads on native", () => {
     expect(world.read).toEqual(["This program cannot read message m-9. Its sender was told."]);
   });
 
+  test("a role's message that nobody can read is told once, also after a restart", async () => {
+    const world = new World();
+    const process = await world.start();
+    const first = ["copy-2", "copy-2", "copy-3"].map((copy) => process.giveUnreadable(ROLE, copy));
+    await world.settle();
+    expect(first.map((key) => process.answerTo(key))).toEqual([
+      "handled",
+      "handled-before",
+      "handled",
+    ]);
+    const next = await world.start();
+    const again = next.giveUnreadable(ROLE, "copy-2");
+    await world.settle();
+    expect(next.answerTo(again)).toBe("handled-before");
+    expect(world.read).toEqual([
+      "This program cannot read message copy-2 to role deployer. Its sender was told.",
+      "This program cannot read message copy-3 to role deployer. Its sender was told.",
+    ]);
+  });
+
+  test.each([
+    ["before", "handled"],
+    ["after", "handled-before"],
+  ] as const)(
+    "a kill %s the save of a role's message that nobody can read answers nothing, and the next start tells it once",
+    async (when, word) => {
+      const world = new World();
+      const process = await world.start();
+      world.kill = { at: world.writes + 1, when };
+      const key = process.giveUnreadable(ROLE, "copy-2");
+      await world.settle();
+      expect(process.isAlive).toBe(false);
+      expect(process.answerTo(key)).toBeUndefined();
+      const next = await world.start();
+      const again = next.giveUnreadable(ROLE, "copy-2");
+      await world.settle();
+      expect(next.answerTo(again)).toBe(word);
+      expect(world.read).toEqual([
+        "This program cannot read message copy-2 to role deployer. Its sender was told.",
+      ]);
+    }
+  );
+
   test("a gap that a further loss joined is told again, from the earlier time of the two", async () => {
     const world = new World();
     const process = await world.start();
@@ -798,9 +841,6 @@ describe("what the agent reads on native", () => {
       { kind: "held" },
       { kind: "newer", mail, format: 4 },
       { kind: "newer", mail, format: 4 },
-      { kind: "unreadable", copy: "copy-2" },
-      { kind: "unreadable", copy: "copy-2" },
-      { kind: "unreadable", copy: "copy-3" },
       { kind: "lost", holder: "other-c" },
     ];
     for (const notice of notices) {
@@ -811,8 +851,6 @@ describe("what the agent reads on native", () => {
       roleWords(ROLE, { kind: "pending" }),
       "This session holds role deployer.",
       "This program cannot read message copy-1 to role deployer: it has format 4. It waits for a newer program. Update this program.",
-      "This program cannot read message copy-2 to role deployer. Its sender was told.",
-      "This program cannot read message copy-3 to role deployer. Its sender was told.",
       "This session no longer holds role deployer. Session other-c holds it now.",
     ]);
   });
@@ -1011,24 +1049,26 @@ describe("what the agent reads of a role's silence", () => {
     ],
     ["lost", { kind: "lost" }, ["This session no longer holds role deployer."]],
   ] as const)(
-    "a silent role that is claimed again is told a whole wait after the claim, and no end before it is %s",
+    "a silent role that is claimed again is told by its next silence alone, and no end before it is %s",
     async (_end, end, words) => {
       const world = new World();
       const { mail } = await world.start();
       mail.host.tell(ROLE, { kind: "silent", since: T0 });
       await world.pass(MINUTE);
       mail.releaseRole(ROLE);
-      await world.pass(10_000);
+      mail.host.tell(ROLE, { kind: "answers" });
       mail.claimRole(ROLE);
+      await world.pass(2 * MINUTE);
+      mail.host.tell(ROLE, { kind: "silent", since: T0 + HOUR });
       await world.pass(WAIT - 1);
       expect(world.read).toEqual([]);
       await world.pass(1);
-      const told = silentTo("deployer", NOON);
+      const told = silentTo("deployer", ONE);
       expect(world.read).toEqual([told]);
 
       mail.host.tell(ROLE, { kind: "answers" });
       await world.pass(2 * MINUTE);
-      mail.host.tell(ROLE, { kind: "silent", since: T0 + HOUR });
+      mail.host.tell(ROLE, { kind: "silent", since: T0 + 2 * HOUR });
       await world.pass(2 * MINUTE);
       mail.host.tell(ROLE, { kind: "answers" });
       await world.settle();
@@ -1057,7 +1097,7 @@ describe("what the agent reads of a role's silence", () => {
     expect(world.read).toEqual([silentTo("deployer", NOON)]);
   });
 
-  test("a role that falls silent after it was given up is told only once it is claimed again", async () => {
+  test("a silence that began after a role was given up is told neither then nor after a new claim", async () => {
     const world = new World();
     const { mail } = await world.start();
     mail.releaseRole(ROLE);
@@ -1070,9 +1110,28 @@ describe("what the agent reads of a role's silence", () => {
     await world.pass(2 * MINUTE);
     expect(world.read).toEqual([SILENCE, AGAIN]);
     mail.claimRole(ROLE);
-    await world.pass(WAIT);
-    expect(world.read).toEqual([SILENCE, AGAIN, silentTo("deployer", ONE)]);
+    mail.host.tell(ROLE, { kind: "held" });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual([SILENCE, AGAIN]);
   });
+
+  test.each([
+    ["was lost", { kind: "lost" }],
+    ["was refused", { kind: "not-allowed" }],
+  ] as const)(
+    "a silence that began after a role %s is not told once the role is claimed again and held",
+    async (_how, end) => {
+      const world = new World();
+      const { mail } = await world.start();
+      mail.host.tell(ROLE, end);
+      mail.host.tell(ROLE, { kind: "silent", since: T0 });
+      await world.pass(MINUTE);
+      mail.claimRole(ROLE);
+      mail.host.tell(ROLE, { kind: "held" });
+      await world.pass(2 * MINUTE);
+      expect(world.read).toEqual([roleWords(ROLE, end), roleWords(ROLE, { kind: "held" })]);
+    }
+  );
 
   test("a silence that still waits when the host closes is not told", async () => {
     const world = new World();

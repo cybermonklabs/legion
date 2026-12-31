@@ -99,6 +99,7 @@ import {
   silentWords,
   startOf,
   statusWords,
+  unreadableRoleWords,
   unreadableWords,
 } from "./session-mail-words";
 
@@ -1317,9 +1318,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (given.kind === "unreadable") {
       await before;
       await checked;
-      const id = `unreadable:${given.messageId}`;
-      if ((await view()).native.noticeIds.has(id)) return "handled-before";
-      await owe({ notices: [{ id, text: unreadableWords(given) }] });
+      const notice =
+        "role" in given
+          ? {
+              id: `role-unreadable:${given.copy}`,
+              text: unreadableRoleWords(given.role, given.copy),
+            }
+          : { id: `unreadable:${given.messageId}`, text: unreadableWords(given) };
+      if ((await view()).native.noticeIds.has(notice.id)) return "handled-before";
+      await owe({ notices: [notice] });
       return "handled";
     }
     const told = await lineOf(given, before, admit);
@@ -1427,8 +1434,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
   const silentRoles = new Map<string, RoleSilence>();
   const givenUpRoles = new Map<string, "released" | "claimed" | "answered">();
+  const lostRoles = new Set<string>();
   const awaitRole = (key: string, waiting: RoleSilence): void => {
-    if (waiting.isTold || isSilent() || givenUpRoles.get(key) === "released") return;
+    if (waiting.isTold || isSilent()) return;
     waiting.cancel = clock.setTimer(ROLE_SILENCE_WAIT_MS, () => {
       waiting.isTold = true;
       note(silentWords(waiting.since, waiting.role));
@@ -1532,8 +1540,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const key = roleKey(role);
       switch (notice.kind) {
         case "silent": {
+          const claim = givenUpRoles.get(key);
+          if (claim === "released") return;
           if (!heldRoles.has(key) && !openClaims.has(key)) openClaims.set(key, "unanswered");
-          const isTold = givenUpRoles.get(key) === "answered";
+          const isTold = claim === "answered";
           if (isTold) givenUpRoles.set(key, "claimed");
           const waiting: RoleSilence = { role: role.role, since: notice.since, isTold };
           silentRoles.set(key, waiting);
@@ -1547,6 +1557,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           return;
         case "held":
           heldRoles.add(key);
+          lostRoles.delete(key);
           if (openClaims.delete(key)) noteRole(key, roleWords(role, notice));
           if (endClaim(key)) note(movingWords(role.role));
           return;
@@ -1556,13 +1567,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           return noteRole(key, roleWords(role, notice));
         case "newer":
           return oweLine(`newer:${notice.mail.copy}`, roleWords(role, notice));
-        case "unreadable":
-          return oweLine(`role-unreadable:${notice.copy}`, roleWords(role, notice));
         case "lost":
         case "not-allowed":
           if (heldRoles.delete(key) && notice.kind === "lost" && notice.holder === undefined)
             openClaims.set(key, "unanswered");
           else openClaims.delete(key);
+          lostRoles.add(key);
           endClaim(key);
           endRoleSilence(key);
           putOff((mail) => mail.role !== undefined && roleKey(mail.role) === key);
@@ -1716,17 +1726,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       givenUpRoles.set(key, "released");
       heldRoles.delete(key);
       openClaims.delete(key);
-      const ended = silentRoles.get(key);
-      if (ended === undefined) return;
-      ended.cancel?.();
-      ended.isTold = false;
+      endRoleSilence(key);
     },
     claimRole(role) {
       const key = roleKey(role);
-      if (givenUpRoles.get(key) !== "released") return;
-      givenUpRoles.set(key, "claimed");
-      const waiting = silentRoles.get(key);
-      if (waiting !== undefined) awaitRole(key, waiting);
+      if (lostRoles.delete(key)) endRoleSilence(key);
+      if (givenUpRoles.get(key) === "released") givenUpRoles.set(key, "claimed");
     },
     stop() {
       const all = [...open].flatMap((entry) =>

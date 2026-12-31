@@ -470,6 +470,13 @@ export class Process {
     return key;
   }
 
+  giveUnreadable(role: RoleName, copy: string): object {
+    const key = {};
+    const answer = (word: HostWord): void => this.#answer(key, word);
+    void this.mail.host.give({ kind: "unreadable", copy, role, answer });
+    return key;
+  }
+
   giveRoleGap(role: RoleName, at: number): object {
     const key = {};
     void this.mail.host.give({
