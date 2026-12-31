@@ -230,8 +230,12 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		r.notice(stopOutside, ownerRoot, issue(t, r.pool, ownerRoot).LastDispatchSeq+1)
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
-		r.backlog(ownerChild)
-		r.stoppedBy("after the walk of the stop of "+ownerChild, stopOutside, ownerChild, before)
+		seq := r.backlog(ownerChild)
+		// The walk cannot order its source's event against the descendant's
+		// own readmission. Dispatch's notice orders the two in that log.
+		r.unchanged("after the walk of the stop of "+ownerChild, stopOutside, before)
+		r.notice(stopOutside, ownerChild, seq)
+		r.stoppedBy("after the notice of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})
 	t.Run("a person's stop whose event does not show its own move applies with no claim", func(t *testing.T) {
 		t.Parallel()

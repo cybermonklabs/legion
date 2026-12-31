@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -130,11 +129,6 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 // and returns its fact.
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
-	return d.moveWithRole(t, key, changed, by, "", change)
-}
-
-func (d *backlogStopDispatch) moveWithRole(t *testing.T, key, changed string, by dispatch.Actor, role claim.Role, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
-	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -152,9 +146,6 @@ func (d *backlogStopDispatch) moveWithRole(t *testing.T, key, changed string, by
 	}
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
 		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
-	if role != "" {
-		payload["status_role"] = string(role)
-	}
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
 	}
@@ -860,102 +851,4 @@ func (r *backlogStopRig) listStoppedTodo(t *testing.T, key string, revision int6
 	if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("held-todo-listing-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
 		t.Fatalf("apply admission after listing %d: %v", pass+1, err)
 	}
-}
-
-func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoRoot(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		child bool
-	}{
-		{name: "LEGION-2", child: true},
-		{name: "LEGION-1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newBacklogStopRig(t, false)
-			root, key := backlogStopRoot, backlogStopRoot
-			if tc.child {
-				key = "CAPTURE-972"
-				rig.w.dispatch = &listedStopDescendants{rig.client}
-				rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{
-					Key: key, Parent: &root, ResolvedRepo: "acme/widgets", Title: key, Rank: "C", Status: "in_progress", LastSeq: 1,
-				})
-				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{
-					Key: key, Tree: root, Parent: &root, Project: rig.w.dispatchProject, Title: key, Rank: "C",
-					Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-					LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				})
-			}
-			backlog := rig.client.move(t, root, "status", backlogStopPerson, backlogStopTo("backlog"))
-			rig.receive(t, backlog)
-			stopped := readIssue(t, rig.w.pool, key)
-			if stopped == nil || stopped.StoppedBy != root || stopped.Phase != phase.Done {
-				t.Fatalf("%s after the backlog of %s = %+v; want its run stopped by %s", key, root, stopped, root)
-			}
-
-			if tc.child {
-				// Dispatch commits a descendant's notice in its own log before
-				// the controller can move that issue back to todo.
-				rig.client.mu.Lock()
-				at := slices.IndexFunc(rig.client.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
-				rig.client.listed[at].LastSeq++
-				seq := rig.client.listed[at].LastSeq
-				rig.client.logs[key] = append(rig.client.logs[key], issueEvent(key, seq, intake.StopReachedEventType, backlogStopPerson,
-					map[string]any{"by": root, "by_seq": backlog.Seq, "cause": "backlog"}))
-				rig.client.mu.Unlock()
-			}
-			move := rig.client.moveWithRole(t, key, "status", nativeReadmitController, claim.RoleController, backlogStopTo("todo"))
-			ready := make(chan struct{})
-			rig.w.taskIssues.ready = ready
-			rig.listStoppedTodo(t, key, move.Seq, 0)
-			held := readIssue(t, rig.w.pool, key)
-			if held.StoppedBy != root || held.Generation != stopped.Generation || held.Phase != stopped.Phase {
-				t.Fatalf("listing the controller's todo moved %s from %+v to %+v; want its stopped run kept", key, stopped, held)
-			}
-			if tc.child {
-				if held.DispatchStatus != stopped.DispatchStatus || held.LastDispatchSeq != stopped.LastDispatchSeq {
-					t.Fatalf("the child's listing spent its todo at %d: status %s at %d, want %s at %d until its event",
-						move.Seq, held.DispatchStatus, held.LastDispatchSeq, stopped.DispatchStatus, stopped.LastDispatchSeq)
-				}
-			} else if held.DispatchStatus != "todo" || held.LastDispatchSeq != move.Seq {
-				t.Fatalf("the root's listing left Dispatch showing %s at %d, want todo at %d with the stop kept",
-					held.DispatchStatus, held.LastDispatchSeq, move.Seq)
-			}
-
-			if err := rig.w.taskIssues.reconcile(t.Context(), nativeLifecycleHint(key, move.Seq)); err != nil {
-				t.Fatalf("deliver the controller's todo: %v", err)
-			}
-			once := readIssue(t, rig.w.pool, key)
-			starts := listedTodoStarts(t, rig.w.pool, key)
-			close(ready)
-			rig.settle(t)
-			rig.receive(t, move)
-			got := readIssue(t, rig.w.pool, key)
-			if !tc.child {
-				if got.StoppedBy != root || got.Generation != stopped.Generation {
-					t.Fatalf("the controller's todo left the root at generation %d stopped by %q; want its stop kept at generation %d",
-						got.Generation, got.StoppedBy, stopped.Generation)
-				}
-				return
-			}
-			if once.StoppedBy != "" || once.DispatchStatus != "todo" || once.LastDispatchSeq != move.Seq {
-				t.Fatalf("the controller's todo at the child's listed sequence %d left %+v; want the event applied with no stop", move.Seq, once)
-			}
-			if got.StoppedBy != "" || got.Generation != once.Generation || got.Phase != once.Phase || listedTodoStarts(t, rig.w.pool, key) != starts {
-				t.Fatalf("after the controller's todo was delivered again, %s = %+v; want it resumed once as %+v, with %d starts",
-					key, got, once, starts)
-			}
-		})
-	}
-}
-
-type listedStopDescendants struct{ *backlogStopDispatch }
-
-func (d *listedStopDescendants) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
-	listed, err := d.ListIssues(ctx, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	return childrenIn(listed, parent), nil
 }

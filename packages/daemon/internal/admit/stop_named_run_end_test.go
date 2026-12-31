@@ -106,6 +106,34 @@ func (r *ownerRig) admitReadChild(key string) {
 	}
 }
 
+func (r *ownerRig) approveStopRootDesign() {
+	r.t.Helper()
+	for _, step := range []struct {
+		id   string
+		fact intake.Fact
+	}{
+		{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
+		{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
+	} {
+		if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "api", step.id, step.fact, r.engine, r.admission); err != nil || result.Refusal != nil {
+			r.t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
+		}
+	}
+	settleOwedPasses(r.t, r.pool, r.admission)
+}
+
+// Admission grants the slot and asks the issue worker to read the selected work.
+// Check the first-phase candidate before starting the positional workflow this
+// fixture uses to exercise claim writes and flow-run history.
+func (r *ownerRig) startStopPlanning(key string) {
+	r.t.Helper()
+	entry, found := lineEntryOf(r.t, r.pool, key)
+	if !found || entry.Kind != record.LineFirstPhase || !entry.Holds {
+		r.t.Fatalf("%s after admission = %+v (present %t), want a first-phase candidate with a slot", key, entry, found)
+	}
+	startFirstPhase(r.t, r.pool, r.engine, r.admission, key)
+}
+
 // A stop of a running child that names the child ends the child's own flow run, and after the
 // child's own todo the admission starts a new flow run for it. While the stopped run's row stays
 // open, the admission's OpenFlowRun inserts nothing, and the resumed child carries the stopped run.
@@ -140,18 +168,8 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerRoot, "backlog", true)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
-			for _, step := range []struct {
-				id   string
-				fact intake.Fact
-			}{
-				{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
-				{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
-			} {
-				if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-					t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
-				}
-			}
-			settleOwedPasses(t, rig.pool, rig.admission)
+			rig.approveStopRootDesign()
+			rig.startStopPlanning(ownerRoot)
 			if root := issue(t, rig.pool, ownerRoot); root.Phase != phase.Planning {
 				t.Fatalf("premise: %s once its gate opened stands at %s, want planning", ownerRoot, root.Phase)
 			}
@@ -163,6 +181,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerChild, "todo", false)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			rig.admitReadChild(ownerChild)
+			rig.startStopPlanning(ownerChild)
 			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning ||
 				!holdsSlot(t, rig.pool, ownerChild) {
 				t.Fatalf("premise: %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 2",
