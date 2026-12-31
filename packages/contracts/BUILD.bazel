@@ -257,6 +257,7 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
+        "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
@@ -818,6 +819,7 @@ exports_files(
         "schemas/daemon-state/state.schema.json",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
     ],
 )
