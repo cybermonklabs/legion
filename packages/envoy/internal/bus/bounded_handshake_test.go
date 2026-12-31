@@ -249,7 +249,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "SubOKForTest", read: func() bool { return client.subscriptionOK(jetStreamSubscription) }},
+		{what: "SubOKForTest", read: func() bool { return streamSubscriptionOK(client) }},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))
@@ -544,4 +544,11 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 
 	releaseUntilConnected(t, hold, conn)
 	untilSubscriptions(t, conn, before, "the request's inbox to be gone once the hold was released")
+}
+
+func streamSubscriptionOK(c *Client) bool {
+	connOK := c.connOpen()
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	return connOK && subscriptionOK(&c.streamSubscription)
 }
