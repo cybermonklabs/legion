@@ -51,6 +51,11 @@ impl Scratch {
         Self(dir)
     }
 
+    /// The one that another process left there, which goes with this one.
+    pub fn at(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+
     pub fn path(&self, path: &str) -> PathBuf {
         self.0.join("project").join(path)
     }
