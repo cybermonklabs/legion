@@ -40,6 +40,8 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -752,6 +754,7 @@ export class HeldSends {
     let wire: WriteRequest | undefined;
     let takesPlaceOf: number | undefined;
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
+    let unseen: Unseen | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
       if (prior !== undefined) {
@@ -768,6 +771,9 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      if (request.sendKey !== held.request.sendKey && unedited(held.request, request)) {
+        unseen = unseenUnderANewKey(held.refusal);
+      }
       if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
@@ -800,6 +806,7 @@ export class HeldSends {
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
+        unseen,
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined

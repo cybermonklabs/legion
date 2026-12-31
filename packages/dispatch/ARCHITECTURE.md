@@ -47,6 +47,7 @@ Each concern goes through one module (paths under `web/src/`):
   `writeUnderKey` asks both and keeps the result with the write, and `refusalFrom` in `write-storage.ts` asks `isKeyOfAnotherRequest` again for a refusal that it reads back, since an earlier build kept no such result.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
+  A composer's Retry under a new key starts a new write, which takes that fact from the one it replaces while the words are the same.
   The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and the refusal in a composer and in the New message dialog read it through `endedWithoutVerdict` too.
   The box at the foot of the issue page reads it through `mayStandUnderAnotherKey`, since its words for a stopped send promise one copy only for a Retry under the same key.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.

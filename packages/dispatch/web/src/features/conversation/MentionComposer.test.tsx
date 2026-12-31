@@ -4282,6 +4282,28 @@ test.each(KEY_TAKEN_SENDS)(
   }
 );
 
+test("a comment whose key was taken still says that it may stand after its Retry is refused, until its words change", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(422, { code: "KEY_REUSED", error: KEY_TAKEN }))
+    .mockRejectedValue(commentRefused);
+  const { view } = renderComposer();
+  try {
+    await user.type(screen.getByLabelText("Comment"), "Agreed");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(`Couldn't send — ${KEY_TAKEN}. ${COMMENT_MAY_STAND}`);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}. ${COMMENT_MAY_STAND}`);
+    await user.type(screen.getByLabelText("Comment"), ", with a change");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    expect(createComment).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 test("an edit goes under no key, so a 422 that lost its code says only that it was refused", async () => {
   const user = userEvent.setup();
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
