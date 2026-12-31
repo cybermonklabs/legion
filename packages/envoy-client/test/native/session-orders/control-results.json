@@ -2142,6 +2142,14 @@
       "status": "found",
       "statement": "receipts: a gap that the host has saved does not go at once",
       "order": "mail is answered → the host handles the oldest → receipt is answered with a lower place → the host handles the oldest"
+    },
+    {
+      "id": "283",
+      "depth": 9,
+      "start": "idle",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "the mailboxes are restored → heartbeat is answered → mail is answered → receipt is answered → the host handles the oldest → receipt is answered → the connection breaks → the host ends the session → a connection stands"
     }
   ]
 }
