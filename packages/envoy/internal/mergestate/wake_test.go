@@ -580,13 +580,16 @@ func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
 	}()
 
 	var writes Writes
-	log := slog.New(slog.DiscardHandler)
+	log := slog.New(slog.NewTextHandler(t.Output(), nil))
 	attached := writes.Changed()
 	workers.Go(func() { WatchWrites(ctx, client, log, writes.Wrote) })
 	testwait.Receive(t, "the merge-state watch to attach", attached)
 
 	bucket := &countingBucket{Bucket: &Bound{Client: client, Log: log}, counts: pullKeys}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, Log: log, Wake: writes.Changed}
+	reader := &Reader{Bucket: func() (Bucket, error) {
+		log.Info("merge state probe: pass started")
+		return bucket, nil
+	}, Log: log, Wake: writes.Changed}
 	var shared loadShared
 	dead := func() bool { return false }
 	workers.Go(func() {
@@ -603,6 +606,7 @@ func TestAnIdleReaderGivesUpTheHoldWhenItLosesNATS(t *testing.T) {
 
 	changed := client.ConnectionChanged()
 	cutAt := time.Now()
+	log.Info("merge state probe: cutting the holder's connection")
 	proxy.Cut()
 	t.Cleanup(proxy.Restore)
 	testwait.Receive(t, "the holder's bus client to report the cut connection", changed)
