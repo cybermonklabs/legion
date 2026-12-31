@@ -2411,6 +2411,14 @@ func holdsMachineTask(p *Delivery) bool {
 	return p != nil && p.TaskLaunch == nil && !p.Relaunch()
 }
 
+// unboundToTree reports whether the claim is bound to no epoch of its tree's lifecycle, though its launches need
+// one: a task-only process, whose claim the task roster admitted itself, or a claim whose issue moved to another
+// tree. The lifecycle's launch check refuses such a claim (Store.CheckLaunch); its admission binds it
+// (Store.AdmitClaim). A controller's claim needs no epoch.
+func (c Claim) unboundToTree() bool {
+	return c.TreeEpoch == 0 && !claim.IsController(c.Role, c.Issue, c.Tree)
+}
+
 // askedTaskStart is a launch an exact task claim was asked for (an operator's retry, a start row's retry) and asked
 // the task roster for instead (askTaskStart), kept until the roster's pass answers it (AnswerTaskStart).
 type askedTaskStart struct {

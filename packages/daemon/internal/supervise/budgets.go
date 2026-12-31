@@ -479,6 +479,15 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	} else if last {
 		m.recordEnd(ctx, endRetired, "", false, false, false)
 	} else {
+		// A retirement is a stop, and the start after it is checked as any relaunch is. A claim its tree's lifecycle
+		// never bound (a task-only process) is first admitted to that lifecycle, as an operator's retry admits it, so
+		// the check reads a bound claim; a closing tree refuses the admission as it refuses a bound claim's check
+		// (bindToTree).
+		if m.claim.unboundToTree() {
+			if err := m.bindToTree(ctx); err != nil {
+				return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
+			}
+		}
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
