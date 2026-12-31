@@ -244,7 +244,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
 			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
-			return false, nil
+			if !hasHalf {
+				return false, nil
+			}
+			if err := skipHalf(selected, split, half, drops); err != nil {
+				return false, err
+			}
+			continue
 		}
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
@@ -515,14 +521,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		// A member whose checks the window has not read waits until stagingChecksUnreadBound from the
-		// end of the run, then leaves as not ready on those checks.
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, checksUnreadWaitOver(s, dbNow))
-		// A staging that waits for the window (its push holds a recorded wait) keeps waiting while
-		// the bot holds no evaluation of the window's current input: the window has not published
-		// it, so the bot can judge no readiness, and the window's delay counts against no member.
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, dbNow)
 		if pending || !judged && !push.WaitedAt.IsZero() {
-			return false, b.waitAtConclusion(ctx, s, push, dbNow)
+			b.recordWaitAtConclusion(ctx, s, push, dbNow)
+			return false, errPeerReadPending
 		}
 		if !judged {
 			return false, nil

@@ -18,27 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciHeldCause is the cause a held head's unread checks carry in these tests: after CI messages
-// were lost without a trace, the merge window reads the checks of each open head as unread until
-// Dispatch has proved that head's commit (INFRA-7179's c-ci-held (7)).
 const ciHeldCause = "CI messages were lost until 08:00Z. Dispatch is reading this commit again from GitHub. No push is needed."
 
-// checksUnreadBound is the decided bound of the bot's wait for checks the window has not read at a
-// member's head, counted from the end of the staging's run, at its conclusion and at its landing.
 const checksUnreadBound = 30 * time.Minute
 
-// holdEveryHeadsChecks makes the rig's window read the checks of every open head as unread, as the
-// merge window does after a loss of CI messages without a trace (holdChecksOf).
 func holdEveryHeadsChecks(r *stagingRig) (lift func()) {
 	return holdChecksOf(r)
 }
 
-// holdChecksOf makes the rig's window read the checks of each pull request that numbers names, or
-// of every open head where numbers names none, as unread, as the merge window does after a loss
-// of CI messages without a trace: each such pull request's checks are unread at its head, the
-// window admits none of them, and each such head's verdict is Not judged on those checks. The
-// window reads every other pull request as before. lift ends the hold: the window reads those
-// checks again, as before it.
 func holdChecksOf(r *stagingRig, numbers ...int) (lift func()) {
 	before := r.readiness
 	held := r.readiness
@@ -66,9 +53,6 @@ func holdChecksOf(r *stagingRig, numbers ...int) (lift func()) {
 	return func() { r.readiness = before }
 }
 
-// requireStagingWaits fails t unless the staging started is still the one in flight, with the same
-// members at the same heads, no verdict, no split, no departure, one push and no cancel: the bot
-// neither ended, split nor retested the group, and sent no member back.
 func requireStagingWaits(t *testing.T, step string, pool *store.Pool, got, started mergebot.Staging, all []mergebot.Staging) {
 	t.Helper()
 	if got.ID != started.ID || got.Verdict != "" || !got.EndedAt.IsZero() || len(got.Halves) != 0 || len(got.Pushes) != 1 ||
@@ -84,8 +68,6 @@ func requireStagingWaits(t *testing.T, step string, pool *store.Pool, got, start
 	}
 }
 
-// stagingDepartures is the number of each pull request that left staging id, by its recorded
-// departure.
 func stagingDepartures(t *testing.T, pool *store.Pool, repo string, id uuid.UUID) []int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select number from merge_bot_staging_left where repo=$1 and staging=$2 order by number`, repo, id)
@@ -141,11 +123,6 @@ func requireLandingWaits(t *testing.T, r *stagingRig, g *landingGitHub, passed m
 	}
 }
 
-// ageStagingRunEnd sets the end of staging id's run to ago before the database's clock: the
-// completion of each of its pushes' runs that has one, and the pass of a staging that passed
-// (tested_at), the end of a Build Service run, whose push records no completion. The bot's
-// recorded waits for the window stay as they are: the bound for unread checks counts from the end
-// of the run alone.
 func ageStagingRunEnd(t *testing.T, pool *store.Pool, id uuid.UUID, ago time.Duration) {
 	t.Helper()
 	for _, q := range []string{
@@ -158,9 +135,6 @@ func ageStagingRunEnd(t *testing.T, pool *store.Pool, id uuid.UUID, ago time.Dur
 	}
 }
 
-// ageStagingWait moves both the completion of staging id's pushes and the bot's latest recorded
-// wait for the merge window past the staging stall bound, as 30 minutes of failed reads after that
-// wait do.
 func ageStagingWait(t *testing.T, pool *store.Pool, id uuid.UUID) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=completed_at-$2::bigint*interval '1 microsecond',
@@ -170,10 +144,6 @@ func ageStagingWait(t *testing.T, pool *store.Pool, id uuid.UUID) {
 	}
 }
 
-// startNewWindowPass records the input of a window pass that has not yet published its
-// evaluation, as the window does at the start of each pass: until the bot reads that evaluation,
-// its latest one no longer matches the window's input, so it can judge no readiness. end puts back
-// the input the bot's evaluation matches.
 func startNewWindowPass(t *testing.T, pool *store.Pool, repo string) (end func()) {
 	t.Helper()
 	set := func(pending string) {
@@ -585,9 +555,6 @@ func TestTheMergeBotKeepsAPassedRunWhileTheMergeWindowReadsNoHeadsChecks(t *test
 	}
 }
 
-// requireNoFailureNorCooldown fails t unless member number of staging ended left it with nothing
-// on its record that keeps it out of a later group: no exclusion of its head, as a failure of its
-// own gives, and no cooldown, for the staging's members or for the member alone.
 func requireNoFailureNorCooldown(t *testing.T, r *stagingRig, ended mergebot.Staging, number int) {
 	t.Helper()
 	i := slices.IndexFunc(ended.Members, func(m mergebot.Member) bool { return m.Number == number })
@@ -611,7 +578,6 @@ func requireNoFailureNorCooldown(t *testing.T, r *stagingRig, ended mergebot.Sta
 	}
 }
 
-// latestStaging is the staging of the rig's day that started last.
 func latestStaging(t *testing.T, r *stagingRig) mergebot.Staging {
 	t.Helper()
 	all := r.all(t)

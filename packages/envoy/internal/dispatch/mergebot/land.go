@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 var errPeerReadPending = errors.New("the window is waiting for facts that decide admission")
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) (checks []GroupTargetCheck, named []int, err error) {
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
 	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
 	if idx < 0 {
 		return nil, []int{}, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
@@ -20,7 +21,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head {
 		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
 	}
-	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, nil)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, nil, now)
 	switch {
 	case errors.Is(err, errPeerReadPending):
 		return nil, nil, err

@@ -430,15 +430,21 @@ of the half starts and no member of it leaves until the window reads those check
 holds no staging and no other pull request: the bot passes over it and stages the latest group,
 whose ready members include the half's. So the 30-minute bound on the wait for unread checks at a
 run's conclusion and at a landing does not apply to it.
+Where a half selects exactly the members of the staging the bot last tested at the same base
+under the same tester, as when the window then reads the waiting member's checks as failed or
+that member gets a new head, those members already have their result at this base: the bot
+consumes the half, with the departure of each member its selection left out, and goes on to the
+latest group.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
 When the bot consumes a half, each member that the half's selection or a fresh read of its head
 left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
 departure is no exclusion. The bot writes it in the same transaction as the consume: the start of
-the half's staging, the consume of a half emptied by eligibility, or the retirement of an obsolete
-half. A half that stays pending records nothing. One case is the fallback to the latest group's
-members after unreadable heads. Its members are judged again when the half is consumed.
+the half's staging, the consume of a half emptied by eligibility or of a half whose members it
+tested last, or the retirement of an obsolete half. A half that stays pending records nothing.
+One case is the fallback to the latest group's members after unreadable heads. Its members are
+judged again when the half is consumed.
 
 The departure's test names the cause. It is one of these:
 
@@ -554,10 +560,12 @@ start another merge. The staging report keeps the original records for historica
 
 Before judging a concluded non-incomplete run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-or the window's recorded input has moved past that evaluation, the verdict waits; the stall
-bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input is not ready. Once the evaluation matches it, a failed read of a member's
-issue facts, or a fact that is read and fails, is not ready.
+or the window's recorded input has moved past that evaluation, the verdict waits. The stall
+bounds still apply, except to a staging that already waits for the window at that conclusion,
+as the stall budget below says. Outside-cancel recovery runs before this read and can restart the
+same staging without waiting for a judgement. A failed read of that input is not ready. Once the
+evaluation matches it, a failed read of a member's issue facts, or a fact that is read and fails,
+is not ready, except for a member whose checks the window has not read, as below.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -576,13 +584,16 @@ Past it, each member whose checks the window still has not read leaves as `not_r
 `fact_not_read: checks`, with no failure and no cooldown, and the others go on as for any member
 read not ready; the member rejoins a group once the window reads its checks. The wait exists to
 save a finished run: after 30 minutes it has cost the others as much as a new run without that
-member, and the window proves a head again in 10 to 15 minutes as a rule (INFRA-7179). Before it
-waits on unread checks, the bot reads the member's issue: a design gate that is not open, an
-acceptance that has not passed, or a `before_merge` check that has not passed where no applicable
-check rests on CI ends its wait at once, since no read of the checks can make it ready. A check
-that rests on CI can read as failed or unread for the same lost CI messages, and an issue the bot
-cannot read is no failure, so the member waits for those with its checks. A required check that
-the window read and found missing or failed is not ready.
+member, and the window proves a head again in 10 to 15 minutes as a rule. Before it waits on
+unread checks, the bot reads the member's issue: a design gate that is not open, an acceptance
+that has not passed, or a `before_merge` check that has not passed and does not rest on CI ends
+its wait at once, since no read of the checks can make it ready. A check that rests on CI can
+read as failed or unread for the same lost CI messages, an answer for a head that the issue's
+gate has not stored yet is no answer for this head, and an issue the bot cannot read is no
+failure, so the member waits for those with its checks. The bot does not wait either for a
+member that the window holds at its head (for a ready pull request of higher rank, a conflict
+with the default branch, the queue cap or a lower layer of its stack). A required check that the
+window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -690,7 +701,7 @@ wait for unread checks ends instead at its own 30-minute bound from the run's co
 first step past it that judges readiness (see "Failure, retry and cause-finding"). A read of the
 run that fails after the wait still has the budget less the time since the
 last record (under 3 minutes plus one step) before the staging stalls, and reads that fail for
-30 minutes after the last recorded wait end the staging `stalled`, as before. A staging that has
+30 minutes after the last recorded wait end the staging `stalled`. A staging that has
 recorded no wait keeps the 30-minute budget from its completion while the window publishes no
 evaluation.
 
@@ -784,12 +795,12 @@ each unit not merged yet it:
    records no failure while it waits. Checks read at an older head are unread, not a moved head.
    The wait for unread checks has the bound it has at the run's conclusion: **30 minutes** from the
    end of the staging's run (for a Build Service staging, which stores no completion on its push,
-   the pass the bot recorded). Past it, a member whose checks the window still has not read stops
-   the landing as a member read not ready on `fact_not_read: checks` (see "Stops and the
+   the pass the bot recorded). Past it, each member whose checks the window still has not read
+   stops the landing as a member read not ready on `fact_not_read: checks` (see "Stops and the
    `merge-bot` failure"); its departure is no exclusion and gives no cooldown, and the other
    members are staged again without it. While the bot waits on a member's unread checks, it ends
-   the wait at once on an issue fact read and failed, as at the conclusion, and an issue read that
-   fails or stays unread waits with the checks.
+   the wait at once on an issue fact read and failed, or on the window's hold of that member, as
+   at the conclusion, and an issue read that fails or stays unread waits with the checks.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
@@ -913,8 +924,8 @@ The bot records the reason, waits while GitHub still runs a stack merge of the l
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
-another base, or a member no longer ready), that member leaves with a `not_ready` departure told
-on its issue. Each failure names why the pull request did not merge, and says that it waits to be
+or another base), that member leaves with a `not_ready` departure told on its issue, and where
+members are no longer ready, each of them leaves so. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
 
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or

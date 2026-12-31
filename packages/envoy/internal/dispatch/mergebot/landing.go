@@ -37,7 +37,7 @@ type landing struct {
 	reads     LandReads
 	writes    LandWrites
 	s         Staging
-	now       time.Time // the database's clock at the read of s
+	now       time.Time
 	merged    map[string]bool
 	restReady bool
 }
@@ -418,23 +418,26 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		membersToCheck = rest
 	}
 	wait := false
+	refused := ""
 	targets := make([]memberGroupTargets, 0, len(membersToCheck))
 	for _, m := range membersToCheck {
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m)
-		// A member whose checks the window has not read waits until stagingChecksUnreadBound from the
-		// end of the staging's run, then leaves as not ready on those checks.
-		if errors.Is(err, errChecksUnread) && checksUnreadWaitOver(l.s, l.now) {
-			fact, _ := readinessFact(notRead(LeftOutFactChecks))
-			return false, "", l.failFor(ctx, m, fmt.Sprintf("member #%d is not ready: %s", m.Number, fact), []int{})
-		}
-		if errors.Is(err, errPeerReadPending) {
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, l.now)
+		switch {
+		case errors.Is(err, errPeerReadPending):
 			wait = true
-			continue
+		case err != nil:
+			if err := l.depart(ctx, m, err.Error(), named); err != nil {
+				return false, "", err
+			}
+			if refused == "" {
+				refused = err.Error()
+			}
+		default:
+			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
-		if err != nil {
-			return false, "", l.failFor(ctx, m, err.Error(), named)
-		}
-		targets = append(targets, memberGroupTargets{member: m, checks: checks})
+	}
+	if refused != "" {
+		return false, "", l.fail(ctx, refused)
 	}
 	if wait {
 		return false, "", nil
@@ -1180,15 +1183,19 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string, named []int) error {
+	if err := l.depart(ctx, member, reason, named); err != nil {
+		return err
+	}
+	return l.fail(ctx, reason)
+}
+
+func (l *landing) depart(ctx context.Context, member Member, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	if left.IssueKey == "" {
 		left.IssueKey = l.b.issueKeyOf(l.s.Repo, member.Number)
 	}
-	if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-		return err
-	}
-	return l.fail(ctx, reason)
+	return l.store.RecordLandingDeparture(ctx, left)
 }
 
 func (b *Bot) issueKeyOf(repo string, number int) string {

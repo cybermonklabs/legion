@@ -40,8 +40,6 @@ type StagingStore interface {
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
-	// RecordStagingWait stamps a wait at the conclusion of push n's completed run for a fact the
-	// merge window still owes, from which the run's verdict budget counts again.
 	RecordStagingWait(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)

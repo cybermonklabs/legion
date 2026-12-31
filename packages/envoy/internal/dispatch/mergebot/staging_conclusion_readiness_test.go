@@ -70,9 +70,6 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.step(t)
 			st := r.first(t)
 			if kind == "unreadable_checks" {
-				// Checks the window has not read at the member's head are a fact it still owes, as
-				// after a loss of CI messages: the staging waits for that read, and keeps its run
-				// and its members, and then judges them at the read.
 				if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != 0 {
 					t.Fatalf("checks unread at the conclusion ended the staging or sent a member back: %+v; %s", st, r.logs.String())
 				}

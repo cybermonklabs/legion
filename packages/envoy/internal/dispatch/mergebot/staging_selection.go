@@ -71,8 +71,6 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	return out
 }
 
-// checksUnreadIn reports whether group omits m, at m's head, because the window has not read its
-// checks there.
 func checksUnreadIn(group Group, m Member) bool {
 	if _, known := memberNumber(group.Members, m.Number); known {
 		return false
