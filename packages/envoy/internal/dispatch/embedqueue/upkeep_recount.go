@@ -33,16 +33,12 @@ func lockCounts(ctx context.Context, tx pgx.Tx) error {
 
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	left := deadline.Sub(c.Now())
-	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+coverageRollbackTimeout)
+	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+store.AbortedStatementBound)
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + setup})
 	if err != nil {
 		return fmt.Errorf("begin and bound the statements and the idle time: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if locked {
 		if err := lockCounts(ctx, tx); err != nil {
 			return err
@@ -235,11 +231,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	if err != nil {
 		return measured, err
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, upkeep.LockInputs+` nowait`); err != nil {
 		return measured, err
 	}

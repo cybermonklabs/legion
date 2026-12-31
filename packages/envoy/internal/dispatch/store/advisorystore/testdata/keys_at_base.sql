@@ -507,6 +507,12 @@ select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
+-- bcd5cc64 internal/dispatch/store/owed_indexes.go:31,228, the try of the owed index build's key
+select pg_try_advisory_lock(0x4F57454449445842) \g /dev/null
+\echo '# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:228)'
+select 'owed-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
 -- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
 -- expansion of the pending rows
 begin;

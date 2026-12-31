@@ -38,6 +38,8 @@ class Healthy(http.server.BaseHTTPRequestHandler):
 
 
 root = Path(__file__).parent
+if sys.argv[1:2] == ["load-card-corpus"]:
+    sys.exit("the corpus names an issue twice")
 probing = sys.argv[1:] == ["settings"]
 (root / ("probed" if probing else "served")).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
 if probing:
@@ -54,7 +56,9 @@ server.serve_forever()
 PSQL = """\
 #!/bin/sh
 : >"${0%/*}/queried"
-exit 1
+[ -e "${0%/*}/accessor" ] || exit 1
+printf '%s\n' "$*" >>"${0%/*}/statements"
+case "$*" in *to_regprocedure*) echo true ;; esac
 """
 
 
@@ -80,7 +84,7 @@ def listing(*names):
 
 
 class SuppliedBinaryTest(unittest.TestCase):
-    def launch(self, operation, settings_answer, *options):
+    def launch(self, operation, settings_answer, *options, accessor=False):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         scratch = Path(directory.name)
@@ -90,6 +94,8 @@ class SuppliedBinaryTest(unittest.TestCase):
             program.chmod(0o755)
         (scratch / "answer").write_text(json.dumps(settings_answer), encoding="utf-8")
         (scratch / "items.jsonl").touch()
+        if accessor:
+            (scratch / "accessor").touch()
         questions = scratch / "questions.tsv"
         questions.write_text(
             "kind\tproject\twords\twhere\nfact\tACME\twhich build is live\tdispatch://ACME-1\n",
@@ -160,6 +166,9 @@ class SuppliedBinaryTest(unittest.TestCase):
             probed=environment("probed"),
             queried=(scratch / "queried").exists(),
             served=environment("served"),
+            statements=(scratch / "statements").read_text(encoding="utf-8").splitlines()
+            if accessor
+            else [],
             stdout=done.stdout,
         )
 
@@ -239,6 +248,16 @@ class SuppliedBinaryTest(unittest.TestCase):
                     self.assert_refused(
                         self.launch(operation, failed), failed["stderr"].strip()
                     )
+
+    def test_a_load_that_fails_takes_its_own_schema_out_of_the_database(self):
+        launched = self.launch(
+            "load", answer(stdout=listing(EMBEDDER_OFF)), accessor=True
+        )
+        self.assertEqual(launched.code, 2, launched.output)
+        self.assertIn("the corpus could not be loaded", launched.stdout)
+        _, prepared, removed = launched.statements
+        self.assertIn("hand_written_rows.sql", prepared)
+        self.assertIn("drop schema by_hand cascade", removed)
 
     def test_a_running_server_is_asked_without_a_look_at_the_binary(self):
         asked = []

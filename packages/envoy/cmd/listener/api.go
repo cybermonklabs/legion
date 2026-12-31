@@ -3504,7 +3504,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		})
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
+				refusals.writeError(w, r, refusedRegistrationNotProven, http.StatusForbidden, err.Error())
 				return
 			}
 			if errors.Is(err, errSessionEntryUnread) {
@@ -4187,7 +4187,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+		ctx, cancel := unsubscribeContext(r, d.clk(), body.Topics)
 		defer cancel()
 		hidden, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, body.SessionID)
 		if err != nil {

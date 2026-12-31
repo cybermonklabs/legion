@@ -184,7 +184,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		notes := apitest.UploadDocument(t, handler, owner, "Launch notes", "# Notes\n").Artifact
 		design := apitest.UploadDocument(t, handler, owner, "Design notes", "# Design\n").Artifact
 		picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
-		longName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest+1)
+		longName := strings.Repeat("a", core.MaxNewArtifactNameBytesForTest+1)
 
 		for _, refused := range []struct {
 			what, artifactID, name, code string
@@ -229,7 +229,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				what: "a name past what a name may hold", artifactID: notes.ID, name: longName,
 				code: "INVALID_ARTIFACT", status: http.StatusBadRequest,
 				sentence: fmt.Sprintf("artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-					len(longName), core.MaxNewArtifactKeyBytesForTest),
+					len(longName), core.MaxNewArtifactNameBytesForTest),
 			},
 		} {
 			before := readArtifact(t, handler, refused.artifactID)

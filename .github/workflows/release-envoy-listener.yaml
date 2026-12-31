@@ -286,11 +286,15 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
-          stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-          if [ "$stored" != "$DIGEST" ]; then
-            printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
-            exit 1
-          fi
+          for attempt in {1..12}; do
+            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+            if [ "$stored" = "$DIGEST" ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then sleep 5; fi
+          done
+          printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
+          exit 1
       - name: Advance the previous-release test pin
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:

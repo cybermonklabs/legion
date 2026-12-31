@@ -65,6 +65,9 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session", "Mirabelle notes", `"priority_from":"` + world.outage + `"`}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{`"key":"` + world.outage + `"`, "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"no such session"})
+	for view, body := range listed.bodies {
+		requireAllOf(t, "the listed member's "+view, body, []string{`"last_event_at":"`})
+	}
 	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+12, []string{
 		"bilby suite: 1 of 1, last in " + outsiderRunURL(7103),
 		"degu suite: 1 of 1, last in " + outsiderRunURL(7106),
@@ -172,6 +175,23 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 			}
 		})
 	}
+}
+
+func TestAReaderWhoSeesEveryProjectKeepsTheEventTimeWhileTheirAccessIsReadAgain(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	checks := pauseNotes(world.hub.Hub)
+	listed, _ := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	listed.takeWhatWasSent(t)
+
+	check := checks.At(testserver.NoteIs("access check begin"))
+	world.makeVault(t, model.ProjectPrivate)
+	check.Wait(t, "of the check that VAULT's change owes")
+	apitest.SeedExec(t, world.rig.Database, "a GitHub event, and no error any more", `update delivery_settings set last_error = null, last_event_at = now()`)
+	listed.takeUntil(t, "freshness without the error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
+	requireAllOf(t, "the listed member's freshness without the error", listed.taken[len(listed.taken)-1].sent, []string{`"last_event_at":"`, `"last_error":null`})
+	check.proceed()
 }
 
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
