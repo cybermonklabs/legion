@@ -224,7 +224,10 @@ No production database, pod or session is used.
 `bash scripts/host-records-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl`, `bun`, `git` and `timeout` commands, with no Docker.
 It keeps the real teardown helper of `lib/kind-sandbox.sh`.
 Bazel runs it as `//scripts:host_records_pod_kind_test`.
-The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
+The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
+An interrupted call's deadline is the stand-in's 30 seconds.
+A cleanup after a signal starts at once when the first command it runs under a deadline starts within 5 seconds of the signal, as the stand-in `timeout` records it;
+the run must also end within 20 seconds of the signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
 The test checks that:
 
 - the image preflight makes six reads for both hosts, three for Oh My Pi and four for Claude Code, each of the image ID with `--cpus 1 --memory 512m` and a 120-second deadline;
@@ -233,7 +236,7 @@ The test checks that:
 
 - a hung read or pull ends at its deadline;
 
-- a TERM to the script's process ID alone, or to its process group, during an image read exits 143 within 10 seconds, removes the reader container by its exact name and proves it gone by an exact-name listing, and leaves no captured output file;
+- a TERM to the script's process ID alone, or to its process group, during an image read exits 143, starts the cleanup at once, removes the reader container by its exact name and proves it gone by an exact-name listing, and leaves no captured output file;
 
 - a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, leaves no captured output file, gives `kind load docker-image` 1800 seconds, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
 
@@ -244,8 +247,8 @@ The test checks that:
 - a kind delete that removes the cluster and then hangs past its deadline fails the run and names the cluster, the delete and its deadline, and PostgreSQL is still removed;
   kind no longer lists the cluster, so the deletion's own status is what fails the run;
 
-- a TERM to the process group during the PostgreSQL start exits 143 within 10 seconds, not at the start's deadline, and leaves no container, cluster or work directory;
+- a TERM to the process group during the PostgreSQL start exits 143, starts the cleanup at once, not at the start's deadline, and leaves no container, cluster or work directory;
 
-- a TERM to the script's process ID alone during the PostgreSQL start, or during the read of its port, whose output is captured, exits 143 within 10 seconds and leaves no container, cluster, captured output file or work directory;
+- a TERM to the script's process ID alone during the PostgreSQL start, or during the read of its port, whose output is captured, exits 143, starts the cleanup at once and leaves no container, cluster, captured output file or work directory;
 
 - TERM during the relay, and a second TERM during the cleanup, leave no container, cluster or work directory.

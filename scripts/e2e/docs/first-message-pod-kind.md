@@ -104,6 +104,7 @@ The test checks that:
 
 - a `/dev` probe whose own child ignores TERM ends the run soon after its deadline, and a TERM to the script's process ID alone during that probe exits 143 and starts the cleanup at once;
   in both, the call's whole process group is killed, that child included, and no container or captured output file is left;
+  the run ends within 20 seconds of its start, well before the child's own 60 seconds would end it;
 
 - a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
 

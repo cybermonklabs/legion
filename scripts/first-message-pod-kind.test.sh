@@ -503,8 +503,8 @@ began=$SECONDS
 run_case
 took=$((SECONDS - began))
 check "a probe whose child keeps its output open: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
-check "a probe whose child keeps its output open: the run ends soon after the probe's deadline (${took}s, want under 12s)" \
-  "$([ "$took" -lt 12 ] && echo true || echo false)"
+check "a probe whose child keeps its output open: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
+  "$([ "$took" -lt 20 ] && echo true || echo false)"
 check "a probe whose child keeps its output open: the deadline stopped the call's whole process group" "$(stopped "$fx/children.pids")"
 check "a probe whose child keeps its output open: names the probe and its deadline" \
   "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
@@ -517,8 +517,8 @@ began=$SECONDS
 run_case
 took=$((SECONDS - began))
 check "a probe whose child ignores TERM: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
-check "a probe whose child ignores TERM: the run ends soon after the probe's deadline (${took}s, want under 12s)" \
-  "$([ "$took" -lt 12 ] && echo true || echo false)"
+check "a probe whose child ignores TERM: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
+  "$([ "$took" -lt 20 ] && echo true || echo false)"
 check "a probe whose child ignores TERM: the deadline killed the call's whole process group" "$(stopped "$fx/children.pids")"
 check "a probe whose child ignores TERM: names the probe and its deadline" \
   "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"

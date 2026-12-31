@@ -187,6 +187,7 @@ fi
 asked=$1
 shift
 { printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
+{ printf '%s|%s|' "$(date +%s%3N)" "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/started.log"
 printf '%s|%s|%s\n' "${foreground:-none}" "$ends" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
@@ -478,6 +479,23 @@ check "hung kind load: the cluster is deleted" "$(empty_dir "$fx/clusters")"
 check "hung kind load: no container remains" "$(empty_dir "$fx/containers")"
 check "hung kind load: the work directory is gone" "$(no_work_dir)"
 
+cleanup_timing() {
+  local what=$1 at rest first=''
+  if [ -s "$fx/started.log" ]; then
+    while IFS='|' read -r at rest; do
+      if [ "$at" -ge "$sent_ms" ]; then
+        first=$((at - sent_ms))
+        break
+      fi
+    done <"$fx/started.log"
+  fi
+  if [ -z "$first" ]; then echo "UNKNOWN: no bounded call started after the signal in $fx/started.log"; fi
+  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the signal, want under 5000ms)" \
+    "$([ -n "$first" ] && [ "$first" -lt 5000 ] && echo true || echo false)"
+  check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
+    "$([ "$took" -lt 20 ] && echo true || echo false)"
+}
+
 setup term-pg
 echo hang >"$fx/fault.pg"
 start --host pi
@@ -488,12 +506,12 @@ until [ "$(lines "$fx/docker.log" '|run -d --name host-records-pg-')" -gt 0 ] ||
 done
 sleep 0.5
 sent=$SECONDS
+sent_ms=$(date +%s%3N)
 kill -TERM -- "-$pid" 2>/dev/null || true
 finish
 took=$((SECONDS - sent))
 check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
-check "TERM during the PostgreSQL start: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
-  "$([ "$took" -lt 10 ] && echo true || echo false)"
+cleanup_timing "TERM during the PostgreSQL start"
 check "TERM during the PostgreSQL start: no container remains" "$(empty_dir "$fx/containers")"
 check "TERM during the PostgreSQL start: the cluster is deleted" "$(empty_dir "$fx/clusters")"
 check "TERM during the PostgreSQL start: the work directory is gone" "$(no_work_dir)"
@@ -536,12 +554,12 @@ for during in pg port; do
   done
   sleep 0.5
   sent=$SECONDS
+  sent_ms=$(date +%s%3N)
   kill -TERM "$pid" 2>/dev/null || true
   finish
   took=$((SECONDS - sent))
   check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
-  check "TERM to the PID alone during $what: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
-    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  cleanup_timing "TERM to the PID alone during $what"
   check "TERM to the PID alone during $what: no container remains" "$(empty_dir "$fx/containers")"
   check "TERM to the PID alone during $what: the cluster is deleted" "$(empty_dir "$fx/clusters")"
   check "TERM to the PID alone during $what: no captured output file is left" "$(no_capture_file)"
@@ -560,6 +578,7 @@ for target in pid group; do
   done
   sleep 0.5
   sent=$SECONDS
+  sent_ms=$(date +%s%3N)
   case $target in
     pid) kill -TERM "$pid" 2>/dev/null || true ;;
     group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
@@ -567,8 +586,7 @@ for target in pid group; do
   finish
   took=$((SECONDS - sent))
   check "TERM to the $target during an image read: exits 143" "$(is "$status" 143)"
-  check "TERM to the $target during an image read: cleanup starts at once, not at the read's deadline (${took}s, want under 10s)" \
-    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  cleanup_timing "TERM to the $target during an image read"
   check "TERM to the $target during an image read: the reader container is removed" "$(empty_dir "$fx/containers")"
   check "TERM to the $target during an image read: its removal was proven by an exact-name listing" \
     "$(is "$(lines "$fx/docker.log" '^60|ps -aq --no-trunc --filter name=^/host-records-read-[0-9]*\$$')" 1)"
