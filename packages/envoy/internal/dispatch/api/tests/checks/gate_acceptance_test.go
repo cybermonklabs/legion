@@ -199,7 +199,7 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	write := func(path string, body map[string]any) {
 		t.Helper()
 		body["actor"] = apitest.DaemonSessionOf("INFRA")
-		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+issue+path, token, body))
+		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+path, token, body))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("INFRA daemon writes %s on %s: HTTP %d, %s", path, issue, resp.Code, resp.Body.String())
 		}
@@ -321,7 +321,7 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, false)
 	id := passOwnerAcceptance(t, r, "")
 	requireAcceptanceReadiness(t, r, head, false)
-	apitest.PutCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
+	apitest.PutCommitsOK(t, r.handler, "/api/v2", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
@@ -340,14 +340,14 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	hers := func(started time.Time, result string) {
 		t.Helper()
 		id := uuid.NewString()
-		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id, map[string]any{
+		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
 			"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
 			"started_at": started, "result": result, "ended_at": started.Add(time.Minute),
 		}, "alice")
 		if written.Code != http.StatusOK {
 			t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 		}
-		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id+"/commit-set",
+		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id+"/commit-set",
 			map[string]any{"end_commit": head}, "alice")
 		if commits.Code != http.StatusOK {
 			t.Fatalf("alice's accepted head: status=%d body=%s, want 200", commits.Code, commits.Body.String())
