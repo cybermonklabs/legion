@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -108,6 +110,78 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	}
 	if want := keyFillShrinks + keyFillRowTries; attempts != want {
 		t.Fatalf("unfit fill tried %d batches, want %d: 64,32,16,8,4,2,1 blocks, then as many rows, once each but the one row %d times", attempts, want, keyFillRowTries)
+	}
+}
+
+// Each loop first runs for a caller that stays, which gets the report of the row and shows how many tries that takes. Then
+// the caller leaves while a statement of the last try runs.
+//
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestAFillWhoseCallerLeavesInTheLastTryOfARowReportsNoRow(t *testing.T) {
+	for _, loop := range []struct {
+		name string
+		run  func(context.Context, *Store, aroundBatch) error
+	}{
+		{"the blocks of a table", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.walkBlocks(ctx, blockWalk{over: "projects", around: around})
+		}},
+		{"the pages of followers", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.fillFollowers(ctx, keyFill{table: "messages", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
+		}},
+		{"the entries of a session", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.PlaceSessions(ctx, []string{"a session"}, around, nil)
+		}},
+	} {
+		t.Run(loop.name, func(t *testing.T) {
+			database := openTestStore(t)
+			fillClock(t, database)
+			tries := 0
+			if err := loop.run(t.Context(), database, func(context.Context, func() (bool, error)) (bool, error) {
+				tries++
+				return false, errKeyFillOutOfTime
+			}); err == nil || !strings.Contains(err.Error(), "one row of") {
+				t.Fatalf("a fill of which no try finishes answered %v after %d tries, want a report of its row", err, tries)
+			}
+			const marker = "the last try of a fill"
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				left := tries
+				return loop.run(ctx, database, func(ctx context.Context, _ func() (bool, error)) (bool, error) {
+					if left--; left != 0 {
+						return false, errKeyFillOutOfTime
+					}
+					_, err := database.Pool.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 60)
+					if !cancelRequested(err) {
+						t.Errorf("the statement answered %v, want the 57014 of a cancel request, or this test shows nothing", err)
+					}
+					return false, err
+				})
+			})
+			awaitRunning(t, database.Pool, marker, false, 1, request)
+			request.End()
+			if err := request.Answer(t, "the fill"); !errors.Is(err, context.Canceled) {
+				t.Errorf("a fill whose caller left in its last try answered %v, want the caller's cancel", err)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestARowsOwnFillIsNotTriedAgainForACallerThatLeft(t *testing.T) {
+	database := openTestStore(t)
+	const marker = "the fill of one row"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		return database.fillOne(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local transaction_timeout = 0; set local statement_timeout = 0`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 60)
+			return err
+		})
+	})
+	awaitRunning(t, database.Pool, marker, false, 1, request)
+	request.End()
+	if err := request.Answer(t, "the fill"); !cancelRequested(err) {
+		t.Errorf("the fill of a row whose caller left answered %v, want the cancel of its first try", err)
 	}
 }
 
