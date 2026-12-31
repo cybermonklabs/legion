@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-const owedReportTimeout = 10 * time.Second
+const owedReportTimeout = 30 * time.Second
 
 func usedCeiling(limit int) int {
 	return limit/100*CIRepairUsedCeiling + limit%100*CIRepairUsedCeiling/100
@@ -982,13 +982,14 @@ const unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_check
 			and prior.context = u.context and prior.attempt = u.attempt
 			and prior.claimed_through > 0 and prior.claimed_through >= u.raw_seq)`
 
-const owedObjects = `select split_part(u.repo, '/', 1), min(u.repo),
-	count(distinct (u.repo, u.kind, u.object_id, u.context, u.attempt, case when u.kind = 'status' then u.head_sha else '' end))
-	from ci_loss_recovery l join ci_receipt_uncovered u
-		on u.stream_epoch = l.stream_epoch and u.raw_seq between l.first_seq and l.last_seq
-	where l.phase in ('waiting', 'ready') and u.raw_stream = $1
-		and ` + unclaimedReceipt + `
-	group by 1 order by 1`
+const owedObjects = `select o.account, min(o.repo), count(*) from (
+		select distinct split_part(u.repo, '/', 1) as account, u.repo, u.kind, u.object_id, u.context, u.attempt,
+			case when u.kind = 'status' then u.head_sha else '' end as head
+		from ci_loss_recovery l join ci_receipt_uncovered u
+			on u.stream_epoch = l.stream_epoch and u.raw_seq between l.first_seq and l.last_seq
+		where l.phase in ('waiting', 'ready') and u.raw_stream = $1
+			and ` + unclaimedReceipt + `
+	) o group by o.account order by o.account`
 
 func (s *RepairStep) reportOwed(ctx context.Context, p *repairPass) {
 	if errors.Is(ctx.Err(), context.Canceled) {

@@ -952,6 +952,66 @@ func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
 	}
 }
 
+// The count of what an installation owes counts an object once, however many receipts it has. A status
+// is another object at each head, and a run at each attempt. The count is that of the form before it,
+// a count of distinct rows that PostgreSQL could answer only by a sort.
+func TestTheOwedCountCountsEachObjectOnce(t *testing.T) {
+	t.Parallel()
+	const countedBySort = `select split_part(u.repo, '/', 1), min(u.repo),
+	count(distinct (u.repo, u.kind, u.object_id, u.context, u.attempt, case when u.kind = 'status' then u.head_sha else '' end))
+	from ci_loss_recovery l join ci_receipt_uncovered u
+		on u.stream_epoch = l.stream_epoch and u.raw_seq between l.first_seq and l.last_seq
+	where l.phase in ('waiting', 'ready') and u.raw_stream = $1
+		and ` + unclaimedReceipt + `
+	group by 1 order by 1`
+	type owed struct {
+		account, repo string
+		objects       int
+	}
+	receipts := []struct {
+		repo, sha, kind string
+		id              int64
+		context         string
+		attempt         int
+		claimed         bool
+	}{
+		{repo: "widgets/app", sha: headSHA(1), kind: contracts.GithubCheckRun, id: 1},
+		{repo: "widgets/app", sha: headSHA(1), kind: contracts.GithubCheckRun, id: 2, claimed: true},
+		{repo: "acme/tools", sha: headSHA(1), kind: contracts.GithubCheckRun, id: 1},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubCheckRun, id: 1},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubCheckRun, id: 1},
+		{repo: "acme/app", sha: headSHA(2), kind: contracts.GithubCheckRun, id: 1},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubCheckSuite, id: 1},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubStatusKind, context: "ci/a"},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubStatusKind, context: "ci/a"},
+		{repo: "acme/app", sha: headSHA(2), kind: contracts.GithubStatusKind, context: "ci/a"},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubWorkflowRun, id: 5, attempt: 1},
+		{repo: "acme/app", sha: headSHA(1), kind: contracts.GithubWorkflowRun, id: 5, attempt: 2},
+	}
+	rig := newNeedsRig(t)
+	rig.loseCopies(len(receipts))
+	for i, r := range receipts {
+		claimedThrough := 0
+		if r.claimed {
+			claimedThrough = i + 1
+		}
+		rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, receipt_seq, raw_stream, claimed_through)
+			values ($1, 1, $2, $3, $4, $5, $6, 'owed-' || $7::bigint, $8, $7::bigint, $9, $7::bigint, $10, $11)`,
+			r.repo, r.sha, r.kind, r.id, r.context, r.attempt, i+1, rig.epoch, mins(15), cievidence.CopiesStream, claimedThrough)
+	}
+	want := []owed{{"acme", "acme/app", 7}, {"widgets", "widgets/app", 1}}
+	for name, query := range map[string]string{"the count": owedObjects, "the count by a sort": countedBySort} {
+		got, err := collect(t.Context(), rig.pool, query, func(o *owed) []any { return []any{&o.account, &o.repo, &o.objects} }, cievidence.CopiesStream)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s answers %v, want %v", name, got, want)
+		}
+	}
+}
+
 // A pass of CIRepairReadsPerPass reads for each of two installations ends inside the reconcile's deadline, against a
 // fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250, a 20
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
