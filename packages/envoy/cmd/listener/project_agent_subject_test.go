@@ -204,7 +204,9 @@ func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 	const role = relaySocketProject + ".project-agent"
 	forward := func(t *testing.T, project string) contracts.Envelope {
-		return formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")), contracts.RoleTopicPrefix+role, ""))
+		item := formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")), contracts.RoleTopicPrefix+role, ""))
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		return item.ForBroker()
 	}
 	send := func(t *testing.T, project, topic string) contracts.Envelope {
 		event := apiEvent(project+"-1", "comment.created", comment(project+"-1", "Please look."))

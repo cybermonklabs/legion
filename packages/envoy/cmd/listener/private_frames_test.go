@@ -364,9 +364,9 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 				}
 				return item.EventID
 			}
-			dispatched := stored(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, ""))
-			person := stored(sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+payloadSession)),
-				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
+			dispatched := stored(deliberateFrame(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, "")))
+			person := stored(deliberateFrame(t, sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+payloadSession)),
+				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")))
 			marker, _ := rig.storeEvent(t, infraEvent)
 			want := []string{published.EventID, dispatched, person, marker.EventID}
 			if row.withheld {
@@ -505,9 +505,9 @@ func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t
 				return item.EventID
 			}
 			private := store("notifications.dispatch.agent.PRIV."+privIntruder,
-				routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", privIntruder), ""))
-			person := store("notifications.dispatch.agent._."+privIntruder, withTopic(t, sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+privIntruder)),
-				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, privIntruder)))
+				deliberateFrame(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", privIntruder), "")))
+			person := store("notifications.dispatch.agent._."+privIntruder, deliberateFrame(t, withTopic(t, sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+privIntruder)),
+				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, privIntruder))))
 			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
 			want := []string{private, person, marker.EventID}
 			if row.withheld {

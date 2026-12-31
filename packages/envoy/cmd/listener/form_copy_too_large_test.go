@@ -136,7 +136,10 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 		letters, notices, unspoken int
 	}{
 		{name: "from a session", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letters: 1},
-		{name: "from Dispatch", from: func(item *contracts.Envelope) { item.Source = "dispatch" }, notices: 1},
+		{name: "from Dispatch", from: func(item *contracts.Envelope) {
+			item.Source, item.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+			*item = item.ForBroker()
+		}, notices: 1},
 		{name: "from no session", from: func(*contracts.Envelope) {}, unspoken: 1},
 		{name: "whose dead letter failed once", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letterFails: true, letters: 1},
 		{name: "behind a late frame that cannot be copied", from: func(item *contracts.Envelope) { item.SourceSession = sender }, late: true, letters: 1},
