@@ -994,6 +994,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		if m.namespaced {
+			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
+		}
 		cause = errors.Join(cause, m.endScope(command.Generation))
 		login.Close()
 		keeper.close()
