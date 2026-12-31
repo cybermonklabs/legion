@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -229,22 +229,22 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			for _, row := range []struct {
 				name  string
-				gates []api.IssueDesignGateInputForTest
+				gates []issues.IssueDesignGateInputForTest
 				warn  bool
 			}{
-				{"later invalid step", []api.IssueDesignGateInputForTest{
+				{"later invalid step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
 				}, true},
-				{"later duplicate step", []api.IssueDesignGateInputForTest{
+				{"later duplicate step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
 				}, true},
-				{"later missing document", []api.IssueDesignGateInputForTest{
+				{"later missing document", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
 				}, true},
-				{"invalid step before warning", []api.IssueDesignGateInputForTest{
+				{"invalid step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
 				}, false},
-				{"duplicate step before warning", []api.IssueDesignGateInputForTest{
+				{"duplicate step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
 				}, false},
 			} {
@@ -364,41 +364,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				})
 			}
-			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
-			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
-			for _, values := range []map[string]string{texts, lists} {
-				for field, value := range values {
-					t.Run("settings "+field, func(t *testing.T) {
-						for _, sent := range identifierForms(value) {
-							body := map[string]any{"deploy_repo": "acme/widgets"}
-							for key, text := range texts {
-								body[key] = text
-							}
-							for key, text := range lists {
-								body[key] = []string{text}
-							}
-							if _, list := lists[field]; list {
-								body[field] = []string{sent}
-							} else {
-								body[field] = sent
-							}
-							response := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
-							if strings.HasSuffix(field, "_workflow_path") && sent != value {
-								apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
-								continue
-							}
-							apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
-							want := sent
-							if field == "production_job_names" || strings.HasSuffix(field, "_name") {
-								want = strings.TrimSpace(sent)
-							}
-							if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
-								t.Errorf("%s = %q, want %q", field, got, want)
-							}
-						}
-					})
-				}
-			}
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
@@ -422,6 +387,41 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				}
 			})
 		})
+	}
+	texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+	lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
+	for _, values := range []map[string]string{texts, lists} {
+		for field, value := range values {
+			t.Run("settings "+field, func(t *testing.T) {
+				for _, sent := range identifierForms(value) {
+					body := map[string]any{"deploy_repo": "acme/widgets"}
+					for key, text := range texts {
+						body[key] = text
+					}
+					for key, text := range lists {
+						body[key] = []string{text}
+					}
+					if _, list := lists[field]; list {
+						body[field] = []string{sent}
+					} else {
+						body[field] = sent
+					}
+					response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", body, "alice")
+					if strings.HasSuffix(field, "_workflow_path") && sent != value {
+						apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+						continue
+					}
+					apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
+					want := sent
+					if field == "production_job_names" || strings.HasSuffix(field, "_name") {
+						want = strings.TrimSpace(sent)
+					}
+					if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
+						t.Errorf("%s = %q, want %q", field, got, want)
+					}
+				}
+			})
+		}
 	}
 	for _, field := range []string{"dismissed", "pinned_items"} {
 		t.Run(field, func(t *testing.T) {

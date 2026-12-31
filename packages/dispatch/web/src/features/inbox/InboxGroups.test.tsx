@@ -24,7 +24,6 @@ function drawGroup({
         held,
         onShowMore: (key) => shown.push(key),
         onToggleFold: () => undefined,
-        renderRow: () => null,
         rows: [],
       })}
     </ul>

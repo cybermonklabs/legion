@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
-import { requestNumber, wholeRequestLine } from "./dispatch-request-line";
+import { wholeNumber } from "./dispatch-log-line";
+import { wholeRequestLine } from "./dispatch-request-line";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
@@ -893,7 +894,7 @@ export function oldPluginRefusals(
     const probe =
       typeof request?.path === "string" &&
       histories.includes(request.path) &&
-      requestNumber(request.status) === 409;
+      wholeNumber(request.status) === 409;
     if (!probe || excused === 0) return true;
     excused--;
     return false;

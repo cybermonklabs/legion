@@ -151,7 +151,7 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 				fleetProcess(t, service, p.version, p.creatable, p.age)
 			}
 			token := c.query.Get("schema_version")
-			socket, authenticated := admission(t, server.URL, artifactID, c.query, token)
+			socket, authenticated := admission(t, service, server.URL, artifactID, c.query, token)
 			if socket || authenticated != c.writable {
 				t.Errorf("a page presenting %v and token %q is admitted writable=%t by its socket, want false, and writable=%t by its token, want %t",
 					c.query, token, socket, authenticated, c.writable)
@@ -168,7 +168,7 @@ func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close the document's issue: %v", err)
 	}
-	if socket, authenticated := admission(t, server.URL, artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()), strconv.Itoa(pmdoc.SchemaVersion())); socket || authenticated {
+	if socket, authenticated := admission(t, service, server.URL, artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()), strconv.Itoa(pmdoc.SchemaVersion())); socket || authenticated {
 		t.Errorf("a current page on a closed issue is admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
 	}
 }
@@ -229,7 +229,7 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	requireRecheckCounts(t, service, "after the pass that closed the older page's socket", 1, 1)
 
 	requireRevokedClose(t, older, "the older page's socket")
-	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
+	if socket, authenticated := admission(t, service, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
 		t.Errorf("the older page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
 	}
 	if !probeWritable(t, current, artifactID) {
@@ -260,7 +260,7 @@ func TestAdmissionRecheckKeepsAPageBuiltBeforeLinkedImagesOnceThisBuildJoins(t *
 	if !probeWritable(t, base, artifactID) {
 		t.Error("the page built before linked images no longer applies its updates after the re-check")
 	}
-	if socket, authenticated := admission(t, server.URL, artifactID, basePage, basePage.Get("schema_version")); socket || !authenticated {
+	if socket, authenticated := admission(t, service, server.URL, artifactID, basePage, basePage.Get("schema_version")); socket || !authenticated {
 		t.Errorf("a page built before linked images that connects beside this build is admitted writable=%t by its socket, want false, and writable=%t by its token, want true", socket, authenticated)
 	}
 
@@ -381,11 +381,73 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	requireRecheckCounts(t, service, "after the pass that closed the newer page's socket", 1, 1)
 
 	requireRevokedClose(t, newer, "the newer page's socket")
-	if socket, authenticated := admission(t, server.URL, artifactID, newerPage, newerPage.Get("schema_version")); socket || authenticated {
+	if socket, authenticated := admission(t, service, server.URL, artifactID, newerPage, newerPage.Get("schema_version")); socket || authenticated {
 		t.Errorf("the newer page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
 	}
 	if !probeWritable(t, current, artifactID) {
 		t.Error("the current page's socket no longer applies its updates after the re-check")
+	}
+}
+
+// A page that connects while a process that cannot read what it creates is live is held read-only,
+// and nothing on its connection says when that process has gone. So the pass that finds the page
+// admitted closes the socket, and the page connects again and writes. It closes no socket that is
+// read-only for another reason: its reconnect would be answered the same, and every pass after it
+// would close it again.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+func TestAdmissionRecheckClosesASocketThatOnlyTheFleetHeldReadOnly(t *testing.T) {
+	person := PersonCaller("alice")
+	for _, row := range []struct {
+		name        string
+		caller      SocketCaller
+		closedIssue bool
+		above       int
+		closed      int64
+	}{
+		{name: "a page that the fleet admits by now", caller: person, closed: 1},
+		{name: "a page that the fleet still does not admit", caller: person, above: 1},
+		{name: "a person who may only read", caller: SocketCaller{Actor: person.Actor, ReadOnly: true}},
+		{name: "an agent", caller: SocketCaller{Actor: model.Actor{Kind: "session", ID: "reader", Proven: true}}},
+		{name: "a person on a closed issue", caller: person, closedIssue: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID, _ := newAdmissionServer(t, false)
+			server := handedCallerServer(t, service, row.caller)
+			if row.closedIssue {
+				if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
+					t.Fatalf("close the document's issue: %v", err)
+				}
+			}
+			fleetProcess(t, service, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable, 0)
+			query := page(pmdoc.SchemaVersion()+row.above, pmdoc.SchemaCreatable()+row.above)
+			token := query.Get("schema_version")
+			connection := mustDialPage(t, server.URL, artifactID, query)
+			if tokenWritable(t, connection, artifactID, token) {
+				t.Fatal("the page is writable beside a live process that cannot read what it creates")
+			}
+			recheck := func(when string, passes, closed int64) {
+				t.Helper()
+				if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+					t.Fatalf("%s: re-check the sockets' admission: %v", when, err)
+				}
+				requireRecheckCounts(t, service, when, passes, closed)
+			}
+			recheck("while the older process is live", 1, 0)
+
+			if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes`); err != nil {
+				t.Fatalf("stop the older build's process: %v", err)
+			}
+			recheck("once the older process has gone", 2, row.closed)
+			if row.closed > 0 {
+				requireRevokedClose(t, connection, "the socket that only the fleet held read-only")
+				connection = mustDialPage(t, server.URL, artifactID, query)
+			}
+			if writable := tokenWritable(t, connection, artifactID, token); writable != (row.closed > 0) {
+				t.Errorf("after the older process has gone the page is writable=%t, want %t", writable, row.closed > 0)
+			}
+			recheck("on the pass after that", 3, row.closed)
+		})
 	}
 }
 
@@ -483,7 +545,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	testcleanup.Add(t, restore)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	service, artifactID := newTestService(t)
-	service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
+	closeFrameTimeout := socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
+	service.srv.CloseFrameTimeout = closeFrameTimeout
 	seedServiceText(t, service, artifactID, sizedMarkdown(size))
 	server := newRecordingServer(t, service)
 
@@ -502,8 +565,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	if len(revoked) != 1 || revoked[0].key.room != artifactID {
 		t.Fatalf("the re-check revoked %d sockets, want the page's alone", len(revoked))
 	}
-	testwait.Span(t, revokedPageReadsAfter,
-		"a close that does not wait for the frame in flight cuts it at a moment of ygo's own: no state the test reads shows that close coming, synctest.Wait cannot hold the real sockets and ygo goroutines it would run on, and no later step of the test's brings it on, so the frame is held this long for such a close to come")
+	waitForTheRevokedCloseToQueue(t, serverConn, stall.write)
 	serverConn.releaseReturn()
 
 	documentFrames := 0
@@ -513,8 +575,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		if err != nil {
 			var closed *gws.CloseError
 			if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits for until the test's give-up, and the page began taking %v after the revoke",
-					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, revokedPageReadsAfter)
+				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits for until the test's give-up",
+					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode)
 			}
 			break
 		}
@@ -523,6 +585,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		}
 	}
 	writes, _ := serverConn.record()
+	requireTheRevokedCloseWaitedUntil(t, writes, revokedAt.Add(closeFrameTimeout))
 	inFlight := stall.write
 	before, err := readServerStream(streamOf(writes[:inFlight]))
 	if err != nil {

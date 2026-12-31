@@ -77,7 +77,7 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 					}
 					return nil
 				}
-				r.tuning.beforeCommit.Store(&failOnce)
+				setBeforeCommit(t, r.tuning, &failOnce)
 			}
 			heldSeq := r.publishDelivery(ciTestKind, "held-1", `{}`)
 			var last uint64
@@ -210,7 +210,7 @@ func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
 		counts := &heldCalls{}
 		var r *ciRig
 		r = newCIRig(t, holdingRegistry("held-1", counts, func(h cievents.HeldMessage) {
-			testwait.Span(t, 500*time.Millisecond, "the held work's length is the fact under test: no state of the intake shows the work running, only its acknowledgement after it")
+			testwait.Span(t, 500*time.Millisecond, "the work has to last: a stop that does not wait for it, or whose budget cuts it short, returns before its row is written")
 			if _, err := r.pool.Exec(context.Background(), `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at)
 				values ('held-1', 0, $1, now())`, int64(h.StreamSeq)); err != nil {
 				t.Errorf("the held work's write: %v", err)

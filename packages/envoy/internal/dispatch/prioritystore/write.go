@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
-	if err := writeNodes(ctx, tx, nodes); err != nil {
-		return err
-	}
-	return appendTuples(ctx, tx, tuples)
-}
-
 func Create(ctx context.Context, tx pgx.Tx, id string, values Attributes, actor model.Actor, at time.Time) error {
 	attributes, err := json.Marshal(values)
 	if err != nil {
@@ -137,31 +130,6 @@ func valueTuple(id, attribute, value string, actor model.Actor, at time.Time) Tu
 	}
 }
 
-func writeNodes(ctx context.Context, tx pgx.Tx, nodes []Node) error {
-	if len(nodes) == 0 {
-		return nil
-	}
-	args, err := nodeParams(nodes)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into priority_nodes (`+nodeColumns+`)
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-			$6::jsonb[], $7::timestamptz[], $8::jsonb[], $9::bigint[])
-		order by 1, 2
-		on conflict (kind, id) do update set
-			supertag = excluded.supertag,
-			visibility = excluded.visibility,
-			state = excluded.state,
-			attributes = excluded.attributes,
-			source_event = excluded.source_event
-	`, args...); err != nil {
-		return fmt.Errorf("write priority nodes: %w", err)
-	}
-	return nil
-}
-
 func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
 	if len(tuples) == 0 {
 		return nil
@@ -178,38 +146,6 @@ func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
 		return fmt.Errorf("append priority tuples: %w", err)
 	}
 	return nil
-}
-
-func nodeParams(nodes []Node) ([]any, error) {
-	kinds := make([]string, len(nodes))
-	ids := make([]string, len(nodes))
-	supertags := make([]string, len(nodes))
-	visibilities := make([]string, len(nodes))
-	states := make([]string, len(nodes))
-	attributes := make([][]byte, len(nodes))
-	madeAt := make([]time.Time, len(nodes))
-	madeBy := make([][]byte, len(nodes))
-	events := make([]int64, len(nodes))
-	for index, node := range nodes {
-		kinds[index] = node.Kind
-		ids[index] = node.ID
-		supertags[index] = node.Supertag
-		visibilities[index] = node.Visibility
-		states[index] = node.State
-		encoded, err := json.Marshal(node.Attributes)
-		if err != nil {
-			return nil, fmt.Errorf("encode the attributes of priority %s: %w", node.ID, err)
-		}
-		attributes[index] = encoded
-		madeAt[index] = node.MadeAt
-		writer, err := json.Marshal(node.MadeBy)
-		if err != nil {
-			return nil, fmt.Errorf("encode the writer of priority %s: %w", node.ID, err)
-		}
-		madeBy[index] = writer
-		events[index] = node.SourceEvent
-	}
-	return []any{kinds, ids, supertags, visibilities, states, attributes, madeAt, madeBy, events}, nil
 }
 
 func tupleParams(tuples []Tuple) ([]any, error) {

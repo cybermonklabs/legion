@@ -21,6 +21,15 @@ func dropImageLinks(tree *Node) (links int) {
 	return links
 }
 
+// DropNewImageLinks takes the link off each picture in written, and answers how many, where this build
+// does not create one yet and held, the document that written goes into, holds none. A write that
+// kept it would be refused.
+func DropNewImageLinks(written, held *Node) (links int) {
+	budget := WriteBudget{}
+	dropNewImageLinks([]*Node{written}, held, &budget)
+	return budget.droppedImageLinks
+}
+
 func dropNewImageLinks(written []*Node, held *Node, budget *WriteBudget) {
 	made := &Node{Children: written}
 	if createsElement(imageLinkElement) || ImageLinks(made) == 0 || ImageLinks(held) > 0 {

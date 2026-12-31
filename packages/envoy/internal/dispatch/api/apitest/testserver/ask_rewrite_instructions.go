@@ -14,17 +14,17 @@ import (
 
 func (rig *RewriteRig) RewriteWith(id string, body any) *httptest.ResponseRecorder {
 	rig.T.Helper()
-	return apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/instructed-rewrites", body, "alice")
+	return apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/instructed-rewrites", body, "alice")
 }
 
 func (rig *RewriteRig) RewriteWithout(id string) *httptest.ResponseRecorder {
 	rig.T.Helper()
-	return apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+	return apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
 }
 
-func (rig *RewriteRig) RewriteUnsized(id, version string) *httptest.ResponseRecorder {
+func (rig *RewriteRig) RewriteUnsized(id string) *httptest.ResponseRecorder {
 	rig.T.Helper()
-	request := apitest.RawDispatchRequest(http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites", "", "alice")
+	request := apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/instructed-rewrites", "", "alice")
 	request.Body = io.NopCloser(strings.NewReader(""))
 	request.ContentLength = -1
 	request.TransferEncoding = []string{"chunked"}

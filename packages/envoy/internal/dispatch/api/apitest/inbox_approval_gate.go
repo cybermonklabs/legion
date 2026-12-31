@@ -36,14 +36,25 @@ func GateRows(t *testing.T, response *httptest.ResponseRecorder, target string) 
 	switch {
 	case strings.HasPrefix(target, "/api/v1/inbox"):
 		return DecodeBody[[]GateReadRow](t, response)
+	case strings.HasPrefix(target, "/api/v2/me/inbox"):
+		var asks []GateReadRow
+		for _, item := range DecodeBody[struct {
+			Items []struct {
+				Ask *GateReadRow `json:"ask"`
+			} `json:"items"`
+		}](t, response).Items {
+			if item.Ask != nil {
+				asks = append(asks, *item.Ask)
+			}
+		}
+		return asks
 	case strings.HasPrefix(target, "/api/v2/me/threads"):
 		return DecodeBody[struct {
 			Items []GateReadRow `json:"items"`
 		}](t, response).Items
 	default:
-		return DecodeBody[struct {
-			Rows []GateReadRow `json:"rows"`
-		}](t, response).Rows
+		t.Fatalf("GateRows does not know where %s holds its rows", target)
+		return nil
 	}
 }
 

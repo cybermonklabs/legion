@@ -3,11 +3,14 @@
 package testserver
 
 import (
+	"crypto/ecdsa"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -31,12 +34,20 @@ func LiveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
 type BrokerCaller struct {
 	Caller *ciphertokentest.Caller
 	Jkt    string
+	key    *ecdsa.PrivateKey
 }
 
 func NewBrokerCaller(t *testing.T) *BrokerCaller {
 	t.Helper()
-	caller := ciphertokentest.NewCaller(t)
-	return &BrokerCaller{Caller: caller, Jkt: caller.JKT()}
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("mint the caller's key: %v", err)
+	}
+	caller := ciphertokentest.NewCallerWith(t, key)
+	if *apitest.SideBySideRecord != "" {
+		apitest.KeepSideBySideKey(key)
+	}
+	return &BrokerCaller{Caller: caller, Jkt: caller.JKT(), key: key}
 }
 
 func (c *BrokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {
@@ -66,6 +77,7 @@ type BrokerTokenRig struct {
 	Database *store.Store
 	Broker   *ciphertokentest.StubBroker
 	Served   *api.ServerForTest
+	wire     *apitest.CapabilityWire
 }
 
 func NewBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *BrokerTokenRig {
@@ -82,6 +94,21 @@ func NewBrokerTokenRigOn(t *testing.T, serving TestServerOptions, options ...fun
 	serving.BrokerTokens = apitest.StubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	return &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+}
+
+// AgentOf gives the requests of an agent that acts for person, with a token of the secrets broker that
+// lists projects: the form of token an agent's session holds.
+func (r *BrokerTokenRig) AgentOf(t *testing.T, person string, projects ...string) func(method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	token := "an-agent-of-" + person + "-for-" + strings.Join(projects, "-") + "-" + caller.Jkt
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Projects = person, projects
+	r.Broker.Says(token, answer)
+	return func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.Serve(caller.Presenting(t, method, path, token, body))
+	}
 }
 
 func (r *BrokerTokenRig) Serve(request *http.Request) *httptest.ResponseRecorder {

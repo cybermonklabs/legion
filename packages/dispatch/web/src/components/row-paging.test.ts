@@ -139,6 +139,7 @@ class Spec {
           this.inFlightByPress = false;
         } else if (event.cursor !== this.cursor) {
           this.pressed = undefined;
+          this.asked.delete(`${this.attempt}:${this.cursor}`);
         }
         this.cursor = event.cursor;
         this.drawn = event.drawn;
@@ -509,6 +510,38 @@ test("the review's case: a write that leaves one page makes that page's cursor a
     { cursor: "50", drawn: true, of: "A", query: "idle", replaced: true, type: "observed" },
   ];
   expect(requestsOf(events)).toEqual(["50", "50"]);
+  expect(judge(reducer, events)).toBeUndefined();
+});
+
+for (const by of ["the end of the list", "a press"] as const) {
+  test(`a cursor that live events bring back after the list moved on is read again by ${by}`, () => {
+    const events: PagingEvent[] = [
+      { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+      { cursor: "201", id: 1, of: "A", outcome: "landed", type: "settled" },
+      { cursor: "1", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
+      {
+        cursor: "201",
+        drawn: by === "the end of the list",
+        of: "A",
+        query: "idle",
+        replaced: false,
+        type: "observed",
+      },
+      ...(by === "a press" ? [{ type: "show-more" } as const] : []),
+    ];
+    expect(requestsOf(events)).toEqual(["201", "201"]);
+    expect(judge(reducer, events)).toBeUndefined();
+  });
+}
+
+test("a page that lands before its new cursor is seen is not read a second time", () => {
+  const events: PagingEvent[] = [
+    { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+    { cursor: "201", id: 1, of: "A", outcome: "landed", type: "settled" },
+    { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+    { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+  ];
+  expect(requestsOf(events)).toEqual(["201", "1"]);
   expect(judge(reducer, events)).toBeUndefined();
 });
 

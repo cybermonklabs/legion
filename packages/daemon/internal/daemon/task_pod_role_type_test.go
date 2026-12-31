@@ -31,11 +31,9 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	}
 	builder := specs{
 		stateDir: t.TempDir(), project: project, runtimeName: "kubernetes", prompts: composer, models: []string{model},
-		repositoryRoles: func(_ context.Context, repo ghrepo.Repository, ref string) ([]stepplan.PlanRole, error) {
-			if repo != repository || ref != "main" {
-				t.Fatalf("the task's role came from %s at %s", repo, ref)
-			}
-			return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeTesting, Model: model, Prompt: "Check the original work."}}, nil
+		repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+			t.Fatal("an outside task's pod preparation reread the cached role listing")
+			return nil, nil
 		},
 	}
 	prepared := 0
@@ -43,6 +41,7 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
 		Definition: dispatch.WorkflowTask{Role: string(role)}, Placement: report.Placement{Repository: repository.String()},
 		Snapshot: dispatch.WorkflowSnapshot{Issue: source}, Outside: true, WorkerIssue: issue, DefaultBranch: "main", PodUID: "task-pod",
+		RepositoryRole: &stepplan.PlanRole{Name: string(role), Type: stepplan.TypeTesting, Model: model, Prompt: "Check the original work."},
 		PreparePod: func(_ context.Context, loc runtime.Locator, roleType string) error {
 			prepared++
 			if roleType != "testing" || loc.Claim != worker || loc.Sandbox.PodUID != "task-pod" || loc.Sandbox.Generation != 3 {

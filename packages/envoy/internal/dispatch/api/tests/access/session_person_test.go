@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -253,8 +254,9 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		{"a follow of an ask in /api/v2", http.MethodPut, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
 		{"an unfollow of an ask in /api/v2", http.MethodDelete, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread", http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
+		{"a follow of a comment thread in /api/v2", http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
 		{"a request to remove an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
-		{"a request to remove a document subscription", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
+		{"a request to remove a document subscription", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 	} {
 		before, calls := testserver.ReadAskFollowers(t, handler, asked), unsubscribed()
 		apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token, "+change.what+" of alice's session",
@@ -376,15 +378,16 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, context.WithoutCancel(t.Context()), proof)
 	}()
 	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
-		var waiting bool
-		if err := p.rig.Database.Pool.QueryRow(t.Context(), `
-			select exists (select 1 from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
-				and query like '%dispatch-session-tie%')
-		`).Scan(&waiting); err != nil {
+		select {
+		case err := <-tied:
+			t.Fatalf("the proof answered %v before it queued behind alice's lock", err)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
 			t.Fatalf("read whether the proof waits: %v", err)
 		}
-		return waiting
+		return waiting > 0
 	})
 	records.Forget()
 	if err := holder.Rollback(t.Context()); err != nil {

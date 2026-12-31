@@ -379,7 +379,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	cited := address(ask)
 	lists := []string{
 		"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/inbox", "/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/asks",
+		"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
 	}
 	k.Settle()
 	k.requireAsLive([]string{ask}, lists, "after the ask opened")
@@ -515,7 +515,7 @@ func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
 	testserver.AwaitSettledDocuments(t, k.database)
 	lists := []string{
 		"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/inbox", "/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/asks",
+		"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
 	}
 	asks := []string{ask}
 	k.Settle()

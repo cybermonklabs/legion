@@ -14,7 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -374,7 +373,7 @@ func TestANoticeIsTakenWhereNoMessageUpToItsCopyReads(t *testing.T) {
 		unread   error
 	}{
 		{name: "the copy left after the damaged oldest message", sequence: left},
-		{name: "the copy is the damaged oldest message", sequence: oldest, unread: bus.ErrUnreadableSubject},
+		{name: "the copy is the damaged oldest message", sequence: oldest, unread: envoybustest.ErrUnreadableSubject},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -425,7 +424,7 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 	for _, laneHolds := range []string{"nothing", "a later copy"} {
 		if laneHolds != "nothing" {
 			publish(envoybustest.KeptRoleSubject(role))
-			publish(bus.KeptRoleForSubject(2*time.Hour, role))
+			publish(envoybustest.KeptRoleForSubject(2*time.Hour, role))
 		}
 		look("a sequence below the stream's first", aged, true)
 		look("a message of another subject", other, false)

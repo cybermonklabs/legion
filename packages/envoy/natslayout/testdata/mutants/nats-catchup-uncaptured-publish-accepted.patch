@@ -7,7 +7,6 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/publish-another-stream-captures
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/requests-with-no-subjects
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/publish-with-no-capture-added
-# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_CATCHUP_REQUESTS
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_MAILBOXES
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-captures-added/ENVOY_NOTIFICATIONS
 --- a/packages/envoy/natslayout/catchup.go
@@ -16,8 +15,8 @@
  			}
  			continue
  		}
--		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
-+		if target.durable != "" {
+-		if !slices.ContainsFunc(captures[target], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
++		if false {
  			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)
  		}
  	}
