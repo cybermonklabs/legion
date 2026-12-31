@@ -312,9 +312,9 @@ func (u UnsentReports) Keeps(podUID string) string {
 	return ""
 }
 
-const FrozenPodEnd = "its launcher no longer answered the readiness probe of its node, so the daemon replaced the pod"
+const FrozenPodEnd = "its launcher no longer answered, so the daemon replaced the pod"
 
-var ErrFrozenPodHolds = errors.New("a frozen pod of the issue holds this start back")
+var ErrFrozenPodHolds = errors.New("the issue's pod does not answer and holds this start back")
 
 type FrozenPodHolds struct {
 	Namespace, Sandbox, PodUID, Node, Mark string
@@ -337,6 +337,7 @@ func (e *FrozenPodHolds) Is(target error) bool { return target == ErrFrozenPodHo
 type FrozenPodReplacer interface {
 	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again *FrozenPodHolds, err error)
 	FrozenAgainSettled(ctx context.Context, issue, podUID string) error
+	LauncherMissed(ctx context.Context, issue string, loc Locator) bool
 }
 
 type LaunchSessionNamer interface {

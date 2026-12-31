@@ -113,7 +113,7 @@ func (f *frozenPods) stopAgents(ctx context.Context, issue, podUID string) ([]cl
 		if !supervise.HoldsRole(c.State) || c.Unstarted() || runsInAnotherPod(c, podUID) {
 			continue
 		}
-		if !c.StopHolds() {
+		if !c.HeldForAPerson() {
 			m, release, found, err := f.supervisor.MachineOf(ctx, c.Token)
 			if err != nil {
 				return nil, fmt.Errorf("take the machine of %s: %w", c.Token, err)
@@ -233,7 +233,7 @@ func frozenPodAgainNotice(issue string, holds runtime.FrozenPodHolds, held []cla
 		starts[i] = "legion claims retry --claim " + string(token)
 	}
 	return fmt.Sprintf("The pod of %[1]s stopped answering for the second time within 6 hours. The daemon ended it (UID %[2]s, node %[3]s). "+
-		"It does not start the agents of %[1]s again by itself, and a message or an event of the issue does not start them either. The agents keep their tasks and their conversations.\n\n"+
+		"It does not start the agents of %[1]s again by itself, and a message, a new task, an event of the issue or a command of the controller does not start them either. The agents keep their tasks and their conversations.\n\n"+
 		"What to do: a person has to look at why the pods of this issue stop answering. After that, start each agent:\n\n```\n%[4]s\n```",
 		issue, holds.PodUID, holds.Node, strings.Join(starts, "\n"))
 }

@@ -49,7 +49,7 @@ func TestARelaunchRecordsThatItsPodWasFrozen(t *testing.T) {
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Resume", 1)
-	h.wantEnded(EndedWork{At: at, Cause: endFrozen, Displaced: true, Generation: replaced, Turn: true, TaskTurn: true, Reported: true})
+	h.wantEnded(EndedWork{At: at, Cause: endFrozen, Displaced: true, Generation: replaced, Turn: true, TaskTurn: true})
 	h.wantEndedLine(endFrozen)
 }
 
@@ -72,14 +72,33 @@ func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
 			if hold == "" {
 				return
 			}
-			if err := h.handle(RequestRetry{Claim: h.token, Row: max(h.claim().LastStartRow, 1)}); !errors.Is(err, ErrStopHolds) {
-				t.Fatalf("a start written before the stop answered %v, want ErrStopHolds", err)
+			later := h.claim().LastStartRow + 1000
+			if err := h.handle(RequestRetry{Claim: h.token, Row: later}); !errors.Is(err, ErrStopHolds) {
+				t.Fatalf("a start the workflow wrote after the stop answered %v, want ErrStopHolds", err)
 			}
+			if err := h.m.LiftStopBefore(h.ctx, later+1); !errors.Is(err, ErrStopHolds) {
+				t.Fatalf("a task given after the stop answered %v, want ErrStopHolds", err)
+			}
+			for _, by := range []Asker{AskedByController, AskedByDaemon} {
+				if err := h.m.LiftHold(h.ctx, by); !errors.As(err, new(*RefusedError)) {
+					t.Fatalf("the hold answered the %s with %v, want it refused", by, err)
+				}
+			}
+			h.must(RequestStop{Claim: h.token, By: AskedByController})
 			h.wantState(StateQueued)
-			h.must(RequestRetry{Claim: h.token})
+			if !h.claim().HeldForAPerson() {
+				t.Fatal("a stop of the controller took the hold off")
+			}
+			if err := h.m.LiftHold(h.ctx, AskedByOperator); err != nil {
+				t.Fatal(err)
+			}
+			if c := h.claim(); c.HeldForAPerson() || !c.StopHolds() {
+				t.Fatalf("a person's request left the stop at row %d, want an ordinary stop", c.StoppedStartRow)
+			}
+			h.must(RequestRetry{Claim: h.token, Row: later + 2})
 			h.wantState(StateLaunching)
 			if h.claim().StopHolds() {
-				t.Fatal("a person's retry left the stop of the daemon in place")
+				t.Fatal("the start a person asked for left the stop in place")
 			}
 		})
 	}

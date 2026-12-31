@@ -22,6 +22,7 @@ const (
 
 	frozenAgainWithin = 6 * time.Hour
 	frozenEndDue      = 10 * time.Minute
+	launcherMissedDue = 5 * time.Minute
 
 	deletionByPodGC        = "DeletionByPodGC"
 	deletionByTaintManager = "DeletionByTaintManager"
@@ -208,17 +209,50 @@ func (r *Runtime) endFrozenPod(ctx context.Context, issue string, s *sandbox, po
 	return ended, nil
 }
 
-func (r *Runtime) endPodThatNeverAnswered(ctx context.Context, issue string, s *sandbox, uid types.UID) {
-	pod := r.storedPod(s.Name)
-	if !ownedBy(pod, s.UID) || pod.UID != uid || !unanswered(pod) || r.launcherStarting(pod) {
-		return
-	}
+func (r *Runtime) endPodAfterFailedTries(ctx context.Context, issue string, s *sandbox, pod *corev1.Pod) {
 	ending, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
 	if _, err := r.endFrozenPod(ending, issue, s, pod); err != nil {
-		r.log.Warn("sandbox runtime: end a pod whose launcher never answered; the next start tries again",
-			"issue", issue, "sandbox", s.Name, "pod", uid, "error", err)
+		r.log.Warn("sandbox runtime: end a pod whose launcher does not answer; the next try ends it",
+			"issue", issue, "sandbox", s.Name, "pod", pod.UID, "error", err)
 	}
+}
+
+func (r *Runtime) startMissedLauncher(ctx context.Context, issue string, s *sandbox, uid types.UID, kept, taskPod bool) (waits bool) {
+	pod := r.storedPod(s.Name)
+	if ctx.Err() != nil || !ownedBy(pod, s.UID) || pod.UID != uid {
+		return false
+	}
+	if unanswered(pod) {
+		if !taskPod && !r.launcherStarting(pod) {
+			r.endPodAfterFailedTries(ctx, issue, s, pod)
+		}
+		return frozen(pod)
+	}
+	missed, row := r.launchers.Missed(string(uid), r.now())
+	if missed && kept && row >= launcherMissedDue {
+		r.endPodAfterFailedTries(ctx, issue, s, pod)
+	}
+	return missed && kept
+}
+
+func (r *Runtime) LauncherMissed(ctx context.Context, issue string, loc runtime.Locator) bool {
+	s, err := r.storedSandbox(loc.Sandbox.Name)
+	if err != nil || s == nil || s.mode() == modeSuspended || ctx.Err() != nil {
+		return false
+	}
+	pod := r.storedPod(s.Name)
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		return false
+	}
+	missed, row := r.launchers.Missed(loc.Sandbox.PodUID, r.now())
+	if missed && row >= launcherMissedDue {
+		if release, free := r.tryLockPod(s.Name); free {
+			defer release()
+			r.endPodAfterFailedTries(ctx, issue, s, pod)
+		}
+	}
+	return missed
 }
 
 func (r *Runtime) FrozenAgainSettled(ctx context.Context, issue, podUID string) error {

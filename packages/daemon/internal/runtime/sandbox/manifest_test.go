@@ -2153,9 +2153,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			var unset []string
+			unset := []string{"LEGION_LAUNCHER_PROBE_ADDRESS"}
 			if agentSecrets.ExchangeAudience == "" {
-				unset = []string{"DISPATCH_URL"}
+				unset = append(unset, "DISPATCH_URL")
 			}
 			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})

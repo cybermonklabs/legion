@@ -234,3 +234,71 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 		t.Fatalf("the request cancelled after 50ms ended after %s, want it cut at the cancel, well before %s (writeBound is %s)", took, bound, writeBound)
 	}
 }
+
+func TestTheFailedTriesAtAPodAddUpOnlyWhileJustItsLaunchersAreAway(t *testing.T) {
+	t.Parallel()
+	const (
+		pod       = "pod-away"
+		elsewhere = claim.Token("legion-legion-legion-209-tester")
+		third     = claim.Token("legion-legion-legion-210-tester")
+	)
+	for _, tc := range []struct {
+		name string
+		run  func(connect func(token claim.Token, pod string) *Session, tries func(minute int, missed bool, row time.Duration))
+	}{
+		{"no launcher of it connects", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			connect(elsewhere, "pod-2")
+			tries(0, true, 0)
+			tries(3, true, 3*time.Minute)
+			tries(6, true, 6*time.Minute)
+		}},
+		{"a launcher of it connects and is lost between two tries", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			connect(elsewhere, "pod-2")
+			tries(0, true, 0)
+			connect(workerToken, pod).Close()
+			tries(6, true, 0)
+			tries(8, true, 2*time.Minute)
+		}},
+		{"a launcher of it is connected", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			connect(elsewhere, "pod-2")
+			connect(workerToken, pod)
+			tries(0, false, 0)
+			tries(6, false, 0)
+		}},
+		{"no other launcher is connected", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			tries(0, false, 0)
+			tries(6, false, 0)
+			connect(elsewhere, "pod-2")
+			tries(7, true, 0)
+			tries(12, true, 5*time.Minute)
+		}},
+		{"the other launcher was away in between", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			other := connect(elsewhere, "pod-2")
+			tries(0, true, 0)
+			other.Close()
+			connect(elsewhere, "pod-2")
+			tries(6, true, 0)
+		}},
+		{"one of two others stayed connected", func(connect func(claim.Token, string) *Session, tries func(int, bool, time.Duration)) {
+			first := connect(elsewhere, "pod-2")
+			connect(third, "pod-3")
+			tries(0, true, 0)
+			first.Close()
+			tries(6, true, 6*time.Minute)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			launchers := testLaunchers()
+			began := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+			tc.run(func(token claim.Token, pod string) *Session {
+				return launchers.Accept(token, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: string(token)})
+			}, func(minute int, missed bool, row time.Duration) {
+				t.Helper()
+				if got, length := launchers.Missed(pod, began.Add(time.Duration(minute)*time.Minute)); got != missed || length != row {
+					t.Fatalf("the try at minute %d = %t after %s, want %t after %s", minute, got, length, missed, row)
+				}
+			})
+		})
+	}
+}

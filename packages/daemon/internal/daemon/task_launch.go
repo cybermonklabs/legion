@@ -746,6 +746,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	sessionOwed := readyProcess && launch.Session == ""
+	if replacer, ok := sup.deps.Runtime.(runtime.FrozenPodReplacer); ok && sessionOwed && processByCommand && w.taskIssues != nil &&
+		replacer.LauncherMissed(ctx, issue, *c.Locator) {
+		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		return nil
+	}
 	attachRecoverySession := false
 	resumesImport := launch.Session != "" && launch.ProcessGeneration == 0 && c.Session == launch.Session &&
 		c.State == supervise.StateQueued && c.Locator == nil

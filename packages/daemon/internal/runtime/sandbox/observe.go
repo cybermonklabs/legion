@@ -123,7 +123,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		why := "to launch another role there"
 		if frozenPodMarked(v.sandbox, loc) || endedPod(v.sandbox, loc) == runtime.FrozenPodEnd {
-			obs.PodEnd, why = runtime.FrozenPodEnd, "because its launcher no longer answered the readiness probe"
+			obs.PodEnd, why = runtime.FrozenPodEnd, "because its launcher no longer answered"
 		}
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s %s", loc.Sandbox.PodUID, why)
 	}

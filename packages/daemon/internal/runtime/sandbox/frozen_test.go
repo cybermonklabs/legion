@@ -8,7 +8,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -392,5 +394,86 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", s.mode(), s.Annotations, !tc.answers)
 			}
 		})
+	}
+}
+
+func (g *rig) elsewhere() *launcherconn.Session {
+	return g.r.launchers.Accept("legion-legion-legion-209-tester", "LEGION-209", time.Time{},
+		shimwire.LauncherHello{LauncherID: "elsewhere", PodUID: "uid-elsewhere"})
+}
+
+func TestAPodThatOnlyTheDaemonDoesNotReachIsReplacedAfterFiveMinutesOfTries(t *testing.T) {
+	t.Parallel()
+	for name, try := range map[string]func(*testing.T, *rig, runtime.Locator, *runtime.SpawnSpec){
+		"a task for an idle agent": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.SpawnSpec) {
+			if !g.r.LauncherMissed(g.ctx, testTree, loc) {
+				t.Fatal("the task went to a launcher that is not connected")
+			}
+		},
+		"a stop": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.SpawnSpec) {
+			if err := g.r.Stop(g.ctx, loc); err == nil {
+				t.Fatal("a stop without a launcher succeeded")
+			}
+		},
+		"a start": func(t *testing.T, g *rig, loc runtime.Locator, spec *runtime.SpawnSpec) {
+			*spec = nextGeneration(*spec, spec.Generation+1)
+			resumed := *spec
+			resumed.ResumeSessionFile = resumeSession
+			if _, err := g.r.Resume(g.ctx, &loc, resumed); !errors.Is(err, runtime.ErrFrozenPodHolds) {
+				t.Fatalf("a start without a launcher = %v, want one that waits without a charge", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
+			g.suspendDelay.Store(int64(time.Hour))
+			spec := workerSpec(t)
+			loc := g.spawn(spec)
+			name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID
+			g.elsewhere()
+			launcherSessionOf(g, spec.Claim).Close()
+			for _, after := range []time.Duration{0, launcherMissedDue - time.Second} {
+				g.advance(after)
+				try(t, g, loc, &spec)
+				if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[frozenPodAnnotation] != "" {
+					t.Fatalf("%s after the first failed try the Sandbox is %s with %v, want it running and unmarked", after, s.mode(), s.Annotations)
+				}
+			}
+			g.advance(time.Second)
+			try(t, g, loc, &spec)
+			if s := g.sandbox(name); s.mode() != modeSuspended || s.Annotations[frozenPodAnnotation] != uid {
+				t.Fatalf("after five minutes of failed tries the Sandbox is %s with %v, want it suspended over pod %s", s.mode(), s.Annotations, uid)
+			}
+			g.eventually("the agent of the replaced pod to be seen as displaced", func() bool {
+				obs := g.observed(loc)
+				return obs.Kind == runtime.Gone && obs.Displaced && obs.PodEnd == runtime.FrozenPodEnd
+			})
+			if err := g.r.Stop(g.ctx, loc); err != nil {
+				t.Errorf("a stop of an agent whose pod the daemon ended = %v, want it done", err)
+			}
+		})
+	}
+}
+
+func TestAPodIsNotReplacedWhileNoOtherLauncherIsConnected(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	launcherSessionOf(g, spec.Claim).Close()
+	for range 3 {
+		if g.r.LauncherMissed(g.ctx, testTree, loc) {
+			t.Fatal("a try counts although no other launcher is connected")
+		}
+		g.advance(launcherMissedDue)
+	}
+	resumed := nextGeneration(spec, spec.Generation+1)
+	resumed.ResumeSessionFile = resumeSession
+	if _, err := g.r.Resume(g.ctx, &loc, resumed); err == nil || errors.Is(err, runtime.ErrFrozenPodHolds) {
+		t.Fatalf("a start = %v, want it to fail as before", err)
+	}
+	if s := g.sandbox(loc.Sandbox.Name); s.mode() != modeRunning || s.Annotations[frozenPodAnnotation] != "" {
+		t.Fatalf("the Sandbox is %s with %v, want it running and unmarked", s.mode(), s.Annotations)
 	}
 }

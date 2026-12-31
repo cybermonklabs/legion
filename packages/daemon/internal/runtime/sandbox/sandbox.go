@@ -862,7 +862,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 		return nil
 	}
 	pod := r.storedPod(loc.Sandbox.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) {
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) || frozenPodMarked(s, loc) {
 		r.forgetIf(loc)
 		return nil
 	}
@@ -885,6 +885,9 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+		if issue, ofIssue := loc.Claim.IssueKey(); ofIssue {
+			r.LauncherMissed(ctx, issue, loc)
+		}
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)

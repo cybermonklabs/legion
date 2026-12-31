@@ -577,8 +577,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
-		if !taskPod && ctx.Err() == nil {
-			r.endPodThatNeverAnswered(ctx, spec.Issue, s, pod.UID)
+		if r.startMissedLauncher(ctx, spec.Issue, s, pod.UID, !replace, taskPod) {
+			err = errors.Join(err, runtime.ErrFrozenPodHolds)
 		}
 		return fail("wait for its role launcher", err)
 	}
