@@ -41,8 +41,21 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	until    time.Time
+	admitted model.Actor
+}
+
+func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
+	k.mu.Lock()
+	k.admitted, k.until = actor, until
+	k.mu.Unlock()
+}
+
+func (k *BrokerSocketKept) Admitted() model.Actor {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.admitted
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -109,11 +122,11 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
 
+	actor := BrokerSessionActor(caller)
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Set(keptUntil)
+		kept.Admit(actor, keptUntil)
 	}
 
-	actor := BrokerSessionActor(caller)
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
@@ -189,7 +202,8 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      caller.Projects,
+			Projects:      append([]string(nil), caller.Projects...),
+			LostProjects:  lostEveryProject(caller),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
