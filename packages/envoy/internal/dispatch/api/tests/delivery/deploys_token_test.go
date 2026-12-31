@@ -136,12 +136,12 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
 
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
@@ -258,7 +258,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	if route == nil {
 		t.Fatal("POST /api/v2/deploys is not mounted")
 	}
-	contract, checksRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/me/capability-checks")
+	contract, checksRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/me/capability-checks")
 	countRows := func() int {
 		t.Helper()
 		var count int

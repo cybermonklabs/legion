@@ -267,7 +267,7 @@ func cloneActor(actor *model.Actor) *model.Actor {
 	return new(*actor)
 }
 
-func (capture authorCapture) withoutInflight(actor *model.Actor) authorCapture {
+func (capture authorCapture) withoutInflight(write *liveWrite, actor *model.Actor) authorCapture {
 	authors := make(map[string]model.Actor, len(capture.rAuthors)+1)
 	for _, author := range capture.rAuthors {
 		mergeAuthor(authors, author)
@@ -276,7 +276,7 @@ func (capture authorCapture) withoutInflight(actor *model.Actor) authorCapture {
 		mergeAuthor(authors, *actor)
 	}
 	capture.authors, capture.inflight = authors, nil
-	capture.latest = latestEditSource(nil, nil, capture.durable)
+	capture.latest = latestEditSource(nil, write, capture.durable)
 	return capture
 }
 

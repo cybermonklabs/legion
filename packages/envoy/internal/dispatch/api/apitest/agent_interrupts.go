@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 )
 
+const OtherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
+
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
 func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {

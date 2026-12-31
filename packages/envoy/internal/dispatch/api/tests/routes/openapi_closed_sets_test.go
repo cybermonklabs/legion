@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -227,7 +228,7 @@ func TestAStateWriteTakesEachStateOfItsSet(t *testing.T) {
 		want := slices.DeleteFunc(slices.Clone(write.states), func(state string) bool { return slices.Contains(write.never, state) })
 		want = append(want, write.also...)
 		slices.Sort(want)
-		if arms := slices.Sorted(maps.Keys(testserver.TableRoute(t, write.route).Body.Arms)); !slices.Equal(arms, want) {
+		if arms := slices.Sorted(maps.Keys(apptest.TableRoute(t, write.route).Body.Arms)); !slices.Equal(arms, want) {
 			t.Errorf("%s takes the states %v, want %v: every state of the set but %v, and the changes %v", write.route, arms, want, write.never, write.also)
 		}
 	}

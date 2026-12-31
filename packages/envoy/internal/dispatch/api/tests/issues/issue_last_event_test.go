@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -469,7 +470,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				stated := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 					map[string]any{"state": "done", "reason": "The work is complete."}, "alice")
 				requireIssueStateAnswer(t, stated, issue.Key, "done")
-				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PUT /api/v2/issues/{key}/state"), stated)
+				testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "PUT /api/v2/issues/{key}/state"), stated)
 				var types []string
 				var newest int64
 				if err := database.Pool.QueryRow(ctx, `

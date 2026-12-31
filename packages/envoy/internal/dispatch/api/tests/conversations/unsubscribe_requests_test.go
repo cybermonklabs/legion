@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,8 +100,8 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 		SessionID: "ses_other", By: user, Topics: []string{issueTopic},
 	}, base.Add(15*time.Minute))
 
-	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
-	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
+	contract, listRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := apptest.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET unsubscribe-requests: status=%d body=%s", response.Code, response.Body.String())
@@ -322,8 +323,8 @@ func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
 		SessionID: apitest.BrokerTestSession, By: user, Topics: []string{docTopic},
 	}, base.Add(2*time.Minute))
 
-	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
-	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
+	contract, listRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := apptest.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	reportOne := func(id int64) {
 		t.Helper()
 		resp := rig.Serve(caller.Presenting(t, http.MethodPut,
@@ -537,7 +538,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	if stillOpen.Code != http.StatusOK {
 		t.Fatalf("owner GET after refusals: status=%d body=%s", stillOpen.Code, stillOpen.Body.String())
 	}
-	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), stillOpen)
+	testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), stillOpen)
 	if page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, stillOpen); page.Total != 1 || page.Items[0].EventID != fmt.Sprintf("dispatch-%d", req.ID) {
 		t.Fatalf("request did not stay open after refusals: %+v", page)
 	}
@@ -571,8 +572,8 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 		SessionID: apitest.BrokerTestSession, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(privateFixture.Issue, ">")},
 	}, base.Add(2*time.Minute))
 
-	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
-	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
+	contract, listRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := apptest.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	list := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET unsubscribe-requests with project-named token: status=%d body=%s", list.Code, list.Body.String())
@@ -636,7 +637,7 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 		fmt.Sprintf("dispatch-%d", r2.ID),
 		fmt.Sprintf("dispatch-%d", r3.ID),
 	}
-	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	contract, listRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
 	var seen []string
 	for offset := 0; offset < len(wantIDs); offset++ {
 		path := fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests?limit=1&offset=%d", apitest.BrokerTestSession, offset)

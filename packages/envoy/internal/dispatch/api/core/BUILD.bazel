@@ -22,6 +22,7 @@ go_library(
     name = "core",
     srcs = [
         "agent_artifacts.go",
+        "agent_interrupts.go",
         "agent_pods.go",
         "agent_stream.go",
         "agent_tokens.go",

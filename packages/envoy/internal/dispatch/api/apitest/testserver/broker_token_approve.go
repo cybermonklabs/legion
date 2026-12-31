@@ -14,12 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func NamesApprove(route core.ApiRouteForTest) bool {
+	return slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
+		return slices.Contains(rule.Scopes, model.ScopeApprove)
+	})
+}
+
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest(served) {
-		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
-			return slices.Contains(rule.Scopes, model.ScopeApprove)
-		}) {
+	for _, route := range ServedRoutes(served) {
+		if NamesApprove(route) {
 			rows = append(rows, route)
 		}
 	}
@@ -64,8 +68,8 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 	return encoded
 }
 
-func NewCredentialRelayRig(t *testing.T) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
+func NewCredentialRelayRig(t *testing.T, register RegisterServer) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register})
 }

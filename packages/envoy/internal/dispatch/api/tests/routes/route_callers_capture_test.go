@@ -52,6 +52,8 @@ const (
 
 const callerResultsRepo = apitest.SpecResultsRepository
 
+var callerResultsSession = fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun)
+
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
@@ -214,7 +216,7 @@ var capturedCallers = []capturedCaller{
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
 			workflowRef := callerResultsRepo + "/" + apitest.SpecResultsWorkflowPath + "@refs/heads/main"
 			return w.says(ciphertoken.Introspection{
-				Active: true, Session: fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun), Person: "alice",
+				Active: true, Session: callerResultsSession, Person: "alice",
 				ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{target.project},
 				Scope: ciphertoken.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
 				ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
