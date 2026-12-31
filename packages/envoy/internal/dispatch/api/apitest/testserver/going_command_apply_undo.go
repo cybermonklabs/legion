@@ -94,7 +94,10 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
+			if r.Context().Done() == nil {
+				r = r.WithContext(ctx)
+			}
+			mux.ServeHTTP(w, r)
 		})
 	}
 	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
