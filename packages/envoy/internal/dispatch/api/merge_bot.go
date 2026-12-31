@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -135,16 +136,16 @@ func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBo
 	return owner + "/" + name, day, true
 }
 
-func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {
+func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		members = append(members, mergeBotMemberV2Of(member, sight))
+		members = append(members, mergeBotMemberV2Of(member, viewer))
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Number, left.Rank, sight),
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
 			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
-		if !sight.hidden[left.Number] {
+		if mergeBotSees(viewer, left.Rank) {
 			answer.Check = left.Check
 		}
 		leftOut = append(leftOut, answer)
@@ -159,18 +160,18 @@ func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV
 	}
 }
 
-func mergeBotMemberV2Of(member mergebot.Member, sight mergeBotSight) mergeBotMemberV2 {
-	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Number, member.Rank, sight)}
+func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {
+	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Rank, viewer)}
 }
 
-func mergeBotRankV2Of(number int, rank mergewindow.DeliveryRank, sight mergeBotSight) mergeBotRankV2 {
-	if sight.hidden[number] {
+func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeBotRankV2 {
+	if !mergeBotSees(viewer, rank) {
 		return mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
 	}
 	return mergeBotRankV2{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
 		Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-		Ranked: mergeBotRankedV2Of(rank, sight.viewer),
+		Ranked: mergeBotRankedV2Of(rank, viewer),
 	}
 }
 
@@ -183,4 +184,11 @@ func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mer
 		return mergeBotRankBaseV2{Issue: b.Issue, Project: b.Project, Board: b.Board, CreatedAt: b.CreatedAt.UTC()}
 	}
 	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
+}
+
+func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
+	if rank.IssueKey == "" && rank.Project == "" {
+		return true
+	}
+	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
