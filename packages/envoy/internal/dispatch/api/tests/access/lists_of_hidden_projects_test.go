@@ -137,7 +137,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-			"/api/v1/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
+			"/api/v2/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
 	})
 	atSignIn := func(login string) listReader {
 		return listReader{name: login + " at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
