@@ -1377,7 +1377,7 @@ only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=off` (or
 `"inbound": "off"`) the session receives no messages here, because Envoy's own program beside the
-agent delivers them, and its other tools work. With `ENVOY_INBOUND=listener` (or
+agent delivers them and claims its role. Its other tools work. With `ENVOY_INBOUND=listener` (or
 `"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
 listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
 own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the

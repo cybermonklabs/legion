@@ -3362,6 +3362,7 @@ it("a Legion role whose messages Envoy's own program delivers keeps its tools, a
       [
         { name: "envoy_sessions", arguments: {} },
         { name: "envoy_subscribe", arguments: { topics: ["notifications.team.legion.all"] } },
+        { name: "envoy_role_set", arguments: { role: "reviewer" } },
       ],
       "claude",
       ["/bin/sh", "-c", "trap 'echo the agent was ended >&2' TERM; \"$@\"", "agent"],
@@ -3372,6 +3373,9 @@ it("a Legion role whose messages Envoy's own program delivers keeps its tools, a
     expect(responses.get(4)?.["result"]).toEqual({ content: [{ type: "text", text: "[]" }] })
     expect(JSON.stringify(responses.get(5)?.["result"])).toContain(
       "inbound messages are off for this session: ENVOY_INBOUND is off",
+    )
+    expect(JSON.stringify(responses.get(6)?.["result"])).toContain(
+      "role reviewer is not claimed here: ENVOY_INBOUND is off",
     )
     expect(stderr).not.toContain("the agent was ended")
     expect(stderr).not.toContain("stopping the pane")

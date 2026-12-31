@@ -67,6 +67,7 @@ type Conversation struct {
 	at      moment
 	runs    bool // a turn runs, as far as this connection said
 	forks   bool // the agent copies its conversation for a side question
+	worked  bool // a turn ran since the first join
 	// closed is until when no message goes to the launcher, because it takes none.
 	closed  time.Time
 	session string
@@ -113,17 +114,27 @@ func NewConversation(dial func(context.Context) (io.ReadWriteCloser, error), log
 }
 
 // Session waits for the first join, and answers the ID of the agent's session.
-func (c *Conversation) Session(ctx context.Context) (string, error) {
+func (c *Conversation) Session(ctx context.Context) (session string, err error) {
+	err = c.await(ctx, func() bool { session = c.session; return session != "" })
+	return session, err
+}
+
+// FirstTurn waits until the agent begins a turn, or is in one when this program joins.
+func (c *Conversation) FirstTurn(ctx context.Context) error {
+	return c.await(ctx, func() bool { return c.worked })
+}
+
+func (c *Conversation) await(ctx context.Context, there func() bool) error {
 	for {
 		c.mu.Lock()
-		session, wake := c.session, c.changed
+		done, wake := there(), c.changed
 		c.mu.Unlock()
-		if session != "" {
-			return session, nil
+		if done {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		case <-wake:
 		}
 	}
@@ -270,10 +281,14 @@ func (c *Conversation) Forks() bool {
 const keySources = legionacp.Namespace + "/sources"
 
 func (c *Conversation) began(meta acp.Meta) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if stated, err := json.Marshal(meta[keySources]); err == nil && string(stated) != "null" {
-		c.mu.Lock()
-		defer c.mu.Unlock()
 		c.sources = stated
+	}
+	if meta[legionacp.KeyTurn] != nil {
+		c.worked = true
+		c.change()
 	}
 }
 
@@ -525,7 +540,7 @@ func (h *handler) Update(u acpclient.Update) {
 		}
 	case legionacp.UpdateTurnStarted:
 		h.c.at.turns++
-		h.c.runs = true
+		h.c.runs, h.c.worked = true, true
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:

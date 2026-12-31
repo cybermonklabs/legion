@@ -5,7 +5,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
-import { EnvoyApiError, type EnvoyClient, type SetRoleResult } from "@legion/envoy-client/transport"
+import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
@@ -113,8 +113,6 @@ function isFile(file: string): Promise<boolean> {
 
 export const ROLE_CLAIM_RETRY_MS = 10_000
 
-const REGISTRATION_RETRY_MS = 1_000
-
 export const ROLE_CLAIM_WAIT_MS = SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS
 
 export interface LegionClaim {
@@ -135,8 +133,8 @@ export function startLegionClaim(deps: {
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
-  /** Envoy's program beside the agent registers the session, so a claim can come before that. */
-  readonly programRegisters?: boolean
+  /** Envoy's program beside the agent claims the role. A second claim takes it from that program. */
+  readonly programClaims?: boolean
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv
@@ -178,39 +176,19 @@ export function startLegionClaim(deps: {
         capability = registered
       },
       claimRole: async (role, replaces) => {
+        if (deps.programClaims === true) return
         const deadline = Date.now() + roleWaitMs
         let waited = false
-        let unregistered = false
         for (;;) {
-          let claimed: SetRoleResult
-          try {
-            claimed = await deps.client.setRole({
-              sessionID,
-              role,
-              soft: true,
-              retryUnansweredConditionally: true,
-              retryState,
-              clientInstanceID: deps.clientInstanceID,
-              ...(replaces ? { previousSessionID: replaces } : {}),
-            })
-          } catch (error) {
-            const early =
-              deps.programRegisters === true &&
-              error instanceof EnvoyApiError &&
-              error.details.status === 404 &&
-              Date.now() < deadline
-            if (!early) throw error
-            if (!unregistered) {
-              unregistered = true
-              deps.log(
-                `Envoy's program has not registered this session yet; asking for role ${role} again until it has, for up to ${roleWaitMs} ms`,
-              )
-            }
-            await delay(Math.min(REGISTRATION_RETRY_MS, roleRetryMs), undefined, {
-              signal: deps.signal,
-            })
-            continue
-          }
+          const claimed = await deps.client.setRole({
+            sessionID,
+            role,
+            soft: true,
+            retryUnansweredConditionally: true,
+            retryState,
+            clientInstanceID: deps.clientInstanceID,
+            ...(replaces ? { previousSessionID: replaces } : {}),
+          })
           if (claimed.claimed) {
             logRoleClaimWarnings(deps.log, role, sessionID, claimed.warnings)
             break

@@ -444,7 +444,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: env})
 	}
 	if r.runsEnvoyProgram() {
-		order.Beside = [][]string{{envoyProgram}}
+		order.Beside = [][]string{{envoyProgram, "-role", string(l.spec.Claim)}}
 	}
 	return &order
 }

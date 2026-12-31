@@ -99,7 +99,7 @@ func TestEnvoysProgramRunsBesideTheAgentAndItsPluginReceivesNothing(t *testing.T
 			var beside [][]string
 			inbound, socket := "", ""
 			if envoy {
-				beside, inbound = [][]string{{envoyProgram}}, "off"
+				beside, inbound = [][]string{{envoyProgram, "-role", string(spec.Claim)}}, "off"
 				socket = roleStateHome(slot) + "/agent/beside/envoy.sock"
 			}
 			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {

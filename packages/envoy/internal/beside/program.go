@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -49,6 +50,8 @@ type Settings struct {
 	DispatchURL string
 	Title       string
 	Dir         string
+	// Role is the one that Legion gave this agent. Empty: the agent can take one itself.
+	Role string
 	// StateDir keeps what must outlive the program. Empty keeps nothing.
 	StateDir string
 	Version  string
@@ -57,8 +60,20 @@ type Settings struct {
 	Log   *slog.Logger
 }
 
+// firstTurnWait is how long the role from Legion waits for the agent's first turn. A message that was kept for
+// the role would else take that turn, before the agent's task.
+const firstTurnWait = 30 * time.Second
+
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
+	if s.Role != "" {
+		// The listener lists a role by this key.
+		name, err := contracts.RoleClaimOf(s.Role)
+		if err != nil {
+			return fmt.Errorf("the role %q from Legion: %w", s.Role, err)
+		}
+		s.Role = name.Key
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -134,6 +149,16 @@ func Run(ctx context.Context, s Settings) error {
 			s.Log.Error("Dispatch cannot view the agent", "error", err)
 		}
 	}()
+	if s.Role != "" {
+		l.early.Store(true)
+		go func() {
+			first, stop := context.WithTimeout(ctx, firstTurnWait)
+			defer stop()
+			_ = conversation.FirstTurn(first)
+			l.early.Store(false)
+			l.again()
+		}()
+	}
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
@@ -176,16 +201,14 @@ type link struct {
 	put     func(Message, func(refused string))
 	changed chan struct{}
 
+	// early: the agent's first turn has not begun, and the role from Legion waits for it.
+	early atomic.Bool
+
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
-	// given is the role from Legion. It is not on the disk: with the agent's programs, whoever claimed it
-	// starts again too, and must find it free.
-	given claimed
-	// missing is since when nobody has that role.
-	missing time.Time
-	mu      sync.Mutex
-	asked   asked
-	trouble error
+	mu       sync.Mutex
+	asked    asked
+	trouble  error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -240,7 +263,7 @@ func (l *link) register(ctx context.Context) error {
 		return err
 	}
 	// Without an answer about a role, the session is registered all the same: it can send and receive.
-	if err := l.keepRoles(ctx, own); err != nil {
+	if err := l.keepRole(ctx, own); err != nil {
 		return fmt.Errorf("the session's role: %w", err)
 	}
 	return nil

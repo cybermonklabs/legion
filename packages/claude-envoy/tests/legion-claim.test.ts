@@ -709,20 +709,15 @@ test("a claim under this session's own id that is never granted stops the pane o
 })
 
 // If this test fails because it is brittle, delete it.
-test.each([
-  { program: true, misses: 2, stops: 0 },
-  { program: true, misses: Number.POSITIVE_INFINITY, stops: 1 },
-  { program: false, misses: 2, stops: 1 },
-])("a claim before the session's registration: %p", async ({ program, misses, stops }) => {
+test.each([true, false])("a role that Envoy's program claims: %p", async (programClaims) => {
   const registered = await daemonFixture("register.json")
-  const { fetch } = daemonAnswering((path) =>
+  const { fetch, posted } = daemonAnswering((path) =>
     path.endsWith("/claims/register")
       ? Response.json(registered)
       : new Response(null, { status: 204 }),
   )
-  let asked = 0
+  const roles: string[] = []
   let stopped = 0
-  const remembered: string[] = []
   const claim = startLegionClaim({
     pane: {
       daemonUrl: "http://daemon.test",
@@ -737,36 +732,29 @@ test.each([
       fetch,
     }),
     clientInstanceID: INSTANCE,
-    client: createEnvoyClient({
-      baseUrl: "http://listener.test",
-      fetch: async () => {
-        asked += 1
-        return asked <= misses
-          ? Response.json({ error: "session is not registered" }, { status: 404 })
-          : Response.json({ session_id: SESSION, machine_id: "m", dir: "/w", topics: [] })
+    client: {
+      setRole: async ({ role }) => {
+        roles.push(role)
+        return { claimed: false, holder: "x" }
       },
-    }),
-    programRegisters: program,
-    session: {
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      onRoleRegained: () => undefined,
     },
+    programClaims,
+    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => {
       stopped += 1
     },
-    roleRetryMs: 5,
-    roleWaitMs: 200,
     onFirstTurn: firstTurnNow,
   })
   await claim.claimed
 
-  expect(stopped).toBe(stops)
-  expect(remembered).toEqual(stops === 0 ? [String(registered["claimToken"])] : [])
-  if (!program) expect(asked).toBe(1)
+  expect(posted.map(({ path }) => path)).toEqual([
+    "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
+  ])
+  expect(roles).toEqual(programClaims ? [] : [String(registered["claimToken"])])
+  expect(stopped).toBe(programClaims ? 0 : 1)
 })
 
 // If this test fails because it is brittle, delete it.
