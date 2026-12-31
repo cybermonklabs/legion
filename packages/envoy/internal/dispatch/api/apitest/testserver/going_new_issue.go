@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,12 +71,12 @@ func (w CommandWitness) RouteOf(t *testing.T, key string) string {
 	return route
 }
 
-func (w CommandWitness) Ends(t *testing.T, path string) api.GoingRunWithPlanForTest {
+func (w CommandWitness) Ends(t *testing.T, path string) apiMoveGoing.GoingRunWithPlanForTest {
 	t.Helper()
-	return testwait.Until(t, "the run to end", func() (api.GoingRunWithPlanForTest, bool) {
+	return testwait.Until(t, "the run to end", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		return run, run.State == "done" || run.State == "failed" || run.State == "stopped"
 	})
 }

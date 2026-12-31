@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -27,8 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going:    goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading"},
 		Handler:  (&server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
-		Query:       issueDecisionsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
+		Query:       apiissues.IssueDecisionsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
 		Refusals:    core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}

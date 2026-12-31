@@ -18,15 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read is one reading of a run: its draft and whether it is done.
 type read struct {
 	draft string
 	done  bool
 }
 
-// served is a stream Serve answers on a test server of its own: Source answers reads in turn, and
-// the last of them from then on; every poll of the fake ends as it is armed. served answers the
-// frames the stream sent, each `<event> <data>`, and whether Serve returned.
 func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan struct{}) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
@@ -59,7 +55,6 @@ func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan 
 	return frames(t, response), returned
 }
 
-// frames are the event stream's frames to its end, each `<event> <data>`.
 func frames(t *testing.T, response *http.Response) []string {
 	t.Helper()
 	var (
@@ -156,10 +151,12 @@ func (w unwrapOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // client that takes a draft past the stream's bound gets the end from a read of its own: one that
 // fails sends none.
 //
-// Controls: a stream that flushes its header with its first frame sends the draft that was read
-// before the wait, as does one that finds no Flush on a writer that has Unwrap alone, which a
-// request that asks for a websocket's upgrade gets; and one that sends the end of the bound with the
-// draft of the same read sends it here.
+// Controls, each a stream that sends more here:
+//   - one that flushes its header with its first frame sends the draft it read before the wait;
+//   - one that looks for Flush on the writer itself does so too where the writer has Unwrap alone,
+//     as the writer of a request that asks for a websocket's upgrade has;
+//   - one that sends the end of the bound after the draft of the same read sends that end, which no
+//     read of its own permitted.
 func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
 	t.Parallel()
 	const draft, end = "event: draft\ndata: {\"body\":\"Ship\"}\n\n", "event: end\ndata: {}\n\n"

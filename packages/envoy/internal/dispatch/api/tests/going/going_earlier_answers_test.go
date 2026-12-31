@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -310,7 +311,7 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptWithoutTheProjectItsReaderNeverSa
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "which work is under no priority", Line: "ask"})
+	testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "which work is under no priority", Line: "ask"})
 	agent, listener := testserver.AgentOf(w.Server, ctx)
 	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
 	if refusal != nil || claim.Run == nil {

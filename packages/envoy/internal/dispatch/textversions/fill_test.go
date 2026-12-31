@@ -847,9 +847,9 @@ func holderText(holder uuid.UUID) string {
 var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
+	unpaced := func(context.Context, time.Duration) error { return nil }
+	fill := NewFiller(database.Pool, horizon, clock.Real(), unpaced, database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill
 }
 

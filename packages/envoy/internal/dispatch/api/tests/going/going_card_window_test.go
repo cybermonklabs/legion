@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,8 +45,8 @@ func TestShortCardAcceptsAnAnswerAfterThirtyOneSeconds(t *testing.T) {
 	if err := call.Ctx.Err(); err != nil {
 		t.Fatalf("card stopped before the model answered at 31 seconds: %v", err)
 	}
-	if got := run.EndsAt.Sub(run.CreatedAt); got != api.GoingRunLeaseForTest {
-		t.Errorf("the card's recorded lease = %v, want %v, which its server renews while it works", got, api.GoingRunLeaseForTest)
+	if got := run.EndsAt.Sub(run.CreatedAt); got != apiMoveGoing.GoingRunLeaseForTest {
+		t.Errorf("the card's recorded lease = %v, want %v, which its server renews while it works", got, apiMoveGoing.GoingRunLeaseForTest)
 	}
 	call.Reply <- struct{}{}
 	requireWindowFrame(t, rig, run.ID, "The ferry left.")
@@ -96,7 +96,7 @@ func TestAShortCardKeepsItsLeaseWhileItWorks(t *testing.T) {
 			}
 			held := time.Now().Add(3*lease + lease/2)
 			testwait.Eventually(t, "the card held for three and a half terms of its lease", func() bool { return time.Now().After(held) })
-			if err := api.SweepGoingRequestsForTest(t.Context(), db.Pool, nil); err != nil {
+			if err := apiMoveGoing.SweepGoingRequestsForTest(t.Context(), db.Pool, nil); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 			var live, leased bool

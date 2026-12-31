@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -43,7 +44,7 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
 				"", testserver.AgentWrites(writer))
-			path := w.Ask(t, api.GoingRunInputForTest{Words: tc.words, Line: "do"})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: tc.words, Line: "do"})
 			w.Reaches(t, path, "waiting")
 			if w.Replies(t, path) == "" {
 				t.Fatal("the run waits for its approval with no answer before it")
@@ -83,7 +84,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			t.Parallel()
 			ctx, w := t.Context(), testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
-			path := w.Ask(t, api.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
 			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 			agent, listener := testserver.AgentOf(w.Server, ctx)
 			claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})

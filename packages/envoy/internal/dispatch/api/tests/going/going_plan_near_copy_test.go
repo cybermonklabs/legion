@@ -3,14 +3,13 @@
 package going_test
 
 import (
-	"sync"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"sync"
+	"testing"
 )
 
 func TestCommandBarFilesLikeTitlesOfOnePlanWhenASchemaInstallOvertakesEachCreate(t *testing.T) {
@@ -41,7 +40,7 @@ func TestCommandBarFilesLikeTitlesOfOnePlanWhenASchemaInstallOvertakesEachCreate
 	}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}},
 		`{"issues":[{"title":"CSV export: quote comma-containing fields in parser"},{"title":"CSV export: quote comma-containing fields in writer"},{"title":"Dashboard: slow first load"}]}`)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "file these for " + apitest.CommandWitnessProject, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file these for " + apitest.CommandWitnessProject, Line: "do"})
 	w.Approve(t, path)
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	var issues int

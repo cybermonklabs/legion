@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -239,7 +240,7 @@ func TestAKeyedDefineWhoseIdleSessionWasEndedRunsAgain(t *testing.T) {
 	stalling := http.NewServeMux()
 	testserver.RegisterJoined(t, stalling, deps)
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-idle")
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-idle")
 	}
 	if stalled := send(stalling); !reached() || stalled.Code < 500 || apitest.Replayed(stalled) {
 		t.Fatalf("the Define whose session was ended (%t): status=%d body=%s, want a 5xx", reached(), stalled.Code, stalled.Body.String())
@@ -568,7 +569,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
-			api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil}, false)
+			going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil}, false)
 		return err
 	})
 	hold.Release()
@@ -615,7 +616,7 @@ func TestAPlanReviewWhoseCommitOutlastsItsLimitIsUnknown(t *testing.T) {
 	const limit = 3 * time.Second
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, person, signIn,
-			api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
+			going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
 		return err
 	})
 	answer := httptest.NewRecorder()
@@ -676,7 +677,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		gate.Arm(isCommit, atItsCommit)
 	})
 	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
-		api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
+		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
 	var unknown *core.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)

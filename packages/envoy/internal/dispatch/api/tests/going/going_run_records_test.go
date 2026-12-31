@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,7 +58,7 @@ func TestEachPeriodOfARunSavesWhatItSpent(t *testing.T) {
 	api.ServerDepsForTest(w.Server).ChangeWriter = prose
 	testserver.RunPlanner(t, w.Server)
 
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
 	id := apitest.RunIDOf(path)
 	parked := w.Reaches(t, path, "waiting")
 
@@ -92,7 +94,7 @@ func TestEachPeriodOfARunSavesWhatItSpent(t *testing.T) {
 	// A run that fails saves its period too.
 	first := decisions.Load()
 	prose.fault.Store(true)
-	failing := w.Ask(t, api.GoingRunInputForTest{Words: "file a second beacon test for " + apitest.CommandWitnessProject, Line: "do"})
+	failing := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a second beacon test for " + apitest.CommandWitnessProject, Line: "do"})
 	w.Reaches(t, failing, "failed")
 	failed := testserver.RunUsedOf(t, w, apitest.RunIDOf(failing))
 	if failed.WorkingMS <= 0 || failed.ModelMS <= 0 || failed.ToolMS <= 0 {
@@ -115,17 +117,17 @@ func TestAFastRunPlansPastTheTimeAFastRunOnceHad(t *testing.T) {
 		Picks: map[string]string{"status:" + issue: "done"}})
 	api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do", Level: "fast"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do", Level: "fast"})
 	id := apitest.RunIDOf(path)
 	apitest.SeedExec(t, w.Db, "an earlier period that worked longer than a fast run's old whole budget",
 		`update going_runs set budget_used = budget_used || jsonb_build_object('working_ms', 120000, 'calls', 1)
 		where id = $1::uuid`, id)
 	testserver.RunPlanner(t, w.Server)
 
-	run := testwait.Until(t, "the fast run to leave the queue", func() (api.GoingRunWithPlanForTest, bool) {
+	run := testwait.Until(t, "the fast run to leave the queue", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		return run, run.State != "queued" && run.State != "working"
 	})
 	if run.State != "waiting" || run.Plan == nil {

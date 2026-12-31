@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +29,7 @@ type ClaimedQuestion struct {
 
 func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) ClaimedQuestion {
 	t.Helper()
-	StartBarRun(t, as, api.GoingRunInputForTest{Words: words, Line: "ask"})
+	StartBarRun(t, as, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "ask"})
 	agent, listener := AgentOf(w.Server, t.Context())
 	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
 	if refusal != nil || claim.Run == nil {
