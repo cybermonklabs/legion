@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
+import { holdModal } from "@legion/design/ui";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import type { RefusalOutcome } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -6,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -378,6 +380,62 @@ test("the region at the head of the page stands while a document does or a hold 
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   });
   expect(regionsOfThePage(), "after a hold in which no key was held").toEqual([]);
+});
+
+async function thePageRests(): Promise<void> {
+  for (let frame = 0; frame < 12; frame += 1) await act(nextFrame);
+}
+
+async function comesBackUnderADialog(dialog: HTMLElement) {
+  const { fake, placed } = await documentWithCursor();
+  await act(async () => fake.refuse());
+  const button = document.body.appendChild(dialog).appendChild(document.createElement("button"));
+  act(() => button.focus());
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  await placed();
+  await thePageRests();
+  expect(fake.editors[1]?.returnedCursors, "while the dialog is open").toEqual([]);
+  return fake;
+}
+
+test("the cursor comes back as a dialog of the page closes, after the dialog has given the focus back, and no key is lost", async () => {
+  const layer = document.createElement("div");
+  layer.setAttribute("aria-modal", "true");
+  const release = holdModal(layer);
+  const other = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => other.remove());
+  const fake = await comesBackUnderADialog(layer);
+  await act(async () => {
+    release();
+    layer.remove();
+    requestAnimationFrame(() => other.focus());
+  });
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
+  expect(document.activeElement).toBe(fake.editors[1]?.root ?? null);
+  expect(line().textContent, "no key was held").toBe("");
+});
+
+test("the cursor comes back as a dialog of the browser closes, and not while another dialog is open", async () => {
+  const picture = document.createElement("dialog");
+  picture.setAttribute("open", "");
+  const fake = await comesBackUnderADialog(picture);
+  const layer = document.body.appendChild(document.createElement("div"));
+  const release = holdModal(layer);
+  const closes = async (dialog: HTMLElement) => {
+    await act(async () => {
+      dialog.removeAttribute("open");
+      dialog.dispatchEvent(new Event("close"));
+      dialog.remove();
+    });
+    await thePageRests();
+  };
+  await closes(picture);
+  expect(fake.editors[1]?.returnedCursors, "while the other is open").toEqual([]);
+  release();
+  layer.remove();
+  await waitFor(() => expect(fake.editors[1]?.returnedCursors).toHaveLength(1));
 });
 
 test("a document that stands again takes the line back from the head of the page", async () => {

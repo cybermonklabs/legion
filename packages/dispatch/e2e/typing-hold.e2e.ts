@@ -984,10 +984,7 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
 });
 
-// SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
-test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
-  page,
-}) => {
+async function openPictureReadOnly(page: Page): Promise<Opened & { readonly large: Locator }> {
   await createProject({ key: "PICS", name: "Pictures" });
   const { key: holder } = await createIssue({ project: "PICS", title: "The picture's issue" });
   await uploadIssueFile(holder, {
@@ -995,15 +992,29 @@ test("a picture that a person opens from a document that turned read-only closes
     contentType: "image/png",
     name: "plan.png",
   });
-  const { artifactId, key, transport } = await openWithCaret(
+  const opened = await openWithCaret(
     page,
     `Last line.\n\n![Plan](dispatch://${holder}/artifact/plan-png@v1)\n`
   );
-  await admitReadOnly(page, transport);
-  const before = await issueValues(key);
+  await admitReadOnly(page, opened.transport);
   await documentEditor(page).getByRole("img", { name: "Plan" }).click();
   const large = page.getByRole("dialog", { name: "Plan" });
   await expect(large).toBeVisible();
+  return { ...opened, large };
+}
+
+async function takeTextAgain(page: Page, transport: DocumentTransport): Promise<void> {
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await transport.sever();
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+}
+
+// SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
+test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  const { artifactId, key, large } = await openPictureReadOnly(page);
+  const before = await issueValues(key);
   await page.keyboard.press("2");
   await page.keyboard.press("Escape");
   await expect(large).toHaveCount(0);
@@ -1013,6 +1024,18 @@ test("a picture that a person opens from a document that turned read-only closes
   });
   expect(await issueValues(key), "a digit over the open picture").toEqual(before);
   await expectLine(page, lineWords.closed);
+});
+
+// SLOW(>=2s): a picture is uploaded, and the document's connection ends twice.
+test("the cursor is back once the person has closed the picture over a document that takes text again", async ({
+  page,
+}) => {
+  const { artifactId, large, transport } = await openPictureReadOnly(page);
+  await takeTextAgain(page, transport);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
 });
 
 async function openCommentedReadOnly(page: Page): Promise<Opened> {
@@ -1047,23 +1070,26 @@ test("the comments sheet that a highlight opens on a narrow screen closes with E
 });
 
 // SLOW(>=2s): a comment stands beside the text, and the document's connection ends twice.
-test("a document that takes text again leaves the cursor in the reply box of the open comments sheet", async ({
+test("a document that takes text again leaves the cursor in the reply box of the open comments sheet, and has it back once that has closed", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 800, width: 900 });
   const { artifactId, transport } = await openCommentedReadOnly(page);
-  const reply = page
-    .getByRole("dialog", { name: "Review panel" })
-    .getByRole("textbox", { name: "Reply" });
+  const sheet = page.getByRole("dialog", { name: "Review panel" });
+  const reply = sheet.getByRole("textbox", { name: "Reply" });
   await expect(reply).toBeFocused();
   await page.keyboard.type("It ");
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
-  await transport.sever();
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await takeTextAgain(page, transport);
   await nextFrames(page);
   await page.keyboard.type("is.");
   await expect(reply).toHaveValue("It is.");
   expect((await getArtifactText(artifactId)).markdown).not.toContain("is.");
+
+  await reply.fill("");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
 });
 
 // SLOW(>=2s): the document's connection closes while the server's answer to a status change is out.

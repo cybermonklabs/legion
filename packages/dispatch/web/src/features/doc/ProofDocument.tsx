@@ -1,5 +1,6 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { innermostModal } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -96,6 +97,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
+import { afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
@@ -1295,11 +1297,15 @@ export function ProofDocument({
     wasClosedRef.current = isClosed;
   }, [isClosed, leaveTheCursor, liveAccess, readmit]);
 
-  useEffect(() => {
-    if (editorHandle === undefined) return;
+  const returnTheCursor = useEffectEvent(() => {
+    if (editorHandle === undefined || innermostModal() !== null) return;
     const cursor = leftCursor(editorHandle.view.dom);
     if (cursor !== undefined) returnToTheCursor(editorHandle, cursor);
   });
+  useEffect(() => {
+    returnTheCursor();
+  });
+  useEffect(() => afterTheLastDialog(() => returnTheCursor()), []);
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
