@@ -590,7 +590,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
 // minted per connection needs it, because tx's connection may have signed in long before (up to
-// the pool's connection lifetime, an hour by default, plus however long the runner's advisory
+// the pool's connection lifetime, plus however long the runner's advisory
 // lock and earlier migrations took), past a token's own life, so its configuration's password
 // cannot sign the watch in.
 //
