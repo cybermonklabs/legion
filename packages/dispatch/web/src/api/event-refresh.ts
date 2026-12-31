@@ -1276,6 +1276,12 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 // reads drop their data, and any answer still in flight, rather than show it until the next read.
 export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
+  { queryKey: ["handoffs"], discardData: true },
+  {
+    queryKey: ["events"],
+    matchesKey: (key) => key.length === 3 && key[2] === "history",
+    discardData: true,
+  },
   {
     queryKey: ["issue"],
     matchesKey: (key) => key.length === 3 && key[2] === "steps",
@@ -1384,16 +1390,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
-          { exact: true, queryKey: pinnedKey },
           ...accessSensitiveReads,
         ];
   }
   if (event.type === "access_group.changed") {
-    return [
-      { queryKey: projectsKey },
-      { exact: true, queryKey: pinnedKey },
-      ...accessSensitiveReads,
-    ];
+    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];

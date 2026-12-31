@@ -622,6 +622,46 @@ func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T)
 	checkNativeStepGrantRevocation(t, false)
 }
 
+func TestIssueStepsKeepNativeRunWhenItsPositionalRecordBecomesPrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, apitest.GraphTask("work"))
+	team := uuid.NewString()
+	run := rig.Take(t, "work", team)
+	const nativeSession = "visible-native-worker"
+	const positionalSession = "private-positional-worker"
+	rig.Confirm(t, run, team, rig.Worker(t, nativeSession))
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	apitest.SeedExec(t, rig.Database, "make the foreign project's records private",
+		`update projects set visibility = 'private' where key = 'HID'`)
+	apitest.WantStatus(t, "store the positional record", rig.Call(t, http.MethodPut, "/steps/"+run, rig.Daemon, map[string]any{
+		"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+		"started_at": apitest.StepStart, "session": positionalSession,
+	}), http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "retain a positional record made by the foreign daemon",
+		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, run)
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/issues/" + rig.Issue.Key + "/steps"
+			for _, test := range []struct{ login, session string }{{"alice", positionalSession}, {"bob", nativeSession}} {
+				response := apitest.WantStatus(t, "read steps as "+test.login, apitest.DispatchRequest(t, rig.Handler,
+					http.MethodGet, path, nil, test.login), http.StatusOK)
+				var records []model.StepRecord
+				if version == "v1" {
+					records = core.StepRecordsOf(apitest.DecodeBody[model.IssueSteps](t, response).Tasks)
+				} else {
+					page := apitest.DecodeBody[core.LogPage[model.StepRecord]](t, response)
+					records = page.Items
+				}
+				if len(records) != 1 || records[0].ID != run || records[0].Session != test.session {
+					t.Errorf("%s should see one run with session %s, got %s", test.login, test.session, response.Body)
+				}
+			}
+		})
+	}
+}
+
 func TestNativeStepsHideLaunchAfterSourceProjectGrantRevocation(t *testing.T) {
 	t.Parallel()
 	checkNativeStepGrantRevocation(t, true)

@@ -166,11 +166,7 @@ test("a group's write rereads question maps, navigation, Finished, and Steps", (
   expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
   const targets = eventRefreshTargets(written, "alice");
   expect(targets.map(shapeOf)).toEqual(
-    expect.arrayContaining([
-      ...everyMap,
-      { exact: false, queryKey: ["projects"], tested: false },
-      { exact: true, queryKey: ["issues", "pinned"], tested: false },
-    ])
+    expect.arrayContaining([...everyMap, { exact: false, queryKey: ["projects"], tested: false }])
   );
   expect(targets.find(({ queryKey }) => queryKey[0] === "project-plans")?.discardData).toBe(true);
   const steps = targets.find(({ queryKey, discardData }) => queryKey[0] === "issue" && discardData);

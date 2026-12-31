@@ -18,7 +18,7 @@ import {
 import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -597,7 +597,6 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
   const reader = await asUser(browser, "bob");
   try {
     const page = await reader.newPage();
-    const pin = await pinFinishedIssue(page, issue);
     const signals: string[] = [];
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -619,7 +618,6 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
         name: `${issue.key} ${issue.title}`,
       })
     ).toBeVisible();
-    await expect(pin).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
 
     const denied: string[] = [];
@@ -648,7 +646,6 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
     await expect(page.getByText("Group work", { exact: true })).toHaveCount(0);
-    await expectRevokedPin(page, issue, pin);
     await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
   } finally {
     await reader.close();
@@ -671,7 +668,6 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
   const reader = await asUser(browser, login);
   try {
     const page = await reader.newPage();
-    const pin = await pinFinishedIssue(page, issue);
     const signals: string[] = [];
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -695,7 +691,6 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
         name: `${issue.key} ${issue.title}`,
       })
     ).toBeVisible();
-    await expect(pin).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
     const denied = page.waitForResponse(
       (response) => new URL(response.url()).pathname === plansPath && response.status() === 404
@@ -712,7 +707,6 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     await expect(heading).toHaveCount(0);
     await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
     await expect(page.getByText("Directly shared work", { exact: true })).toHaveCount(0);
-    await expectRevokedPin(page, issue, pin);
     await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
   } finally {
     await Promise.all([owner.close(), reader.close()]);
@@ -722,25 +716,6 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
 // A reader who loses a project gets no event that names it: the server ends the feed.
 function isAccessSignal(frame: { type: string }): boolean {
   return frame.type === "ended";
-}
-
-async function pinFinishedIssue(page: Page, issue: { key: string; title: string }) {
-  const saved = await page.request.put(`/api/v1/me/issues/${issue.key}/state`, {
-    data: { pinned: true },
-    headers: { Origin: new URL(baseUrl).origin },
-  });
-  expect(saved.status(), await saved.text()).toBe(200);
-  expect(await saved.json()).toMatchObject({ pinned: true });
-  return page.getByRole("complementary", { name: "Navigation" }).getByRole("link", {
-    name: `${issue.key} ${issue.title}`,
-  });
-}
-
-async function expectRevokedPin(page: Page, issue: { key: string; title: string }, pin: Locator) {
-  const response = await page.request.get("/api/v1/issues?pinned=true");
-  expect(response.status()).toBe(200);
-  expect(await response.text()).not.toContain(issue.key);
-  await expect(pin, "Navigation must remove the revoked pinned issue").toHaveCount(0);
 }
 
 async function historicalTask(steps = ["reviewer"]) {

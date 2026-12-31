@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -199,7 +198,7 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 			arguments[1] = []string{}
 			if listing.pinnedBy != "" {
 				oracleArguments = append(oracleArguments, listing.pinnedBy)
-				arguments = append(arguments, listing.pinnedBy, access.VisibilityArgument(*model.ServerViewer))
+				arguments = append(arguments, listing.pinnedBy)
 			}
 			want := mainIssues(t, fixture.database, listing.oracle, oracleArguments)
 			if len(want) < 4 {
@@ -350,9 +349,9 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: sent.Arguments}
 	case apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
-		return apitest.SpeedStatement{Sql: main8d354c25PinnedListing, Arguments: withoutPinVisibility(sent.Arguments)}
+		return apitest.SpeedStatement{Sql: main8d354c25PinnedListing, Arguments: sent.Arguments}
 	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
-		return apitest.SpeedStatement{Sql: main8d354c25PinnedPagedListing, Arguments: withoutPinVisibility(sent.Arguments)}
+		return apitest.SpeedStatement{Sql: main8d354c25PinnedPagedListing, Arguments: sent.Arguments}
 	case apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: priorityListingArguments(t, sent.Arguments)}
 	case apiMoveIssues.PriorityListingTextsAtOffsetForTest(&apiMoveIssues.PriorityListingsForTest):
@@ -360,13 +359,6 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
 	return apitest.SpeedStatement{}
-}
-
-// withoutPinVisibility drops the viewer the pinned listing binds after its login, which main's
-// pinned statement did not take.
-func withoutPinVisibility(arguments []any) []any {
-	visibility := apiMoveIssues.IssueListFiltersParametersForTest + 1
-	return slices.Delete(slices.Clone(arguments), visibility, visibility+1)
 }
 
 func frozenSummaryTargets(row *core.IssueSummaryRowForTest, leading ...any) []any {

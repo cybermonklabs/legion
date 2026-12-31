@@ -2229,8 +2229,6 @@ test("a direct access change refreshes that project's access panel and clears op
   queryClient.setQueryData(otherFinished, { items: [] });
   const otherSteps = ["issue", "OTHER-1", "steps"];
   queryClient.setQueryData(otherSteps, { issue: "OTHER-1", tasks: [] });
-  const pins = ["issues", "pinned"];
-  queryClient.setQueryData(pins, [{ key: "PROJ-1" }]);
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
@@ -2243,7 +2241,6 @@ test("a direct access change refreshes that project's access panel and clears op
   expect(queryClient.getQueryData<{ owner: string }>(changed)).toEqual({
     owner: "previous@example.com",
   });
-  expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2273,8 +2270,6 @@ test("an access group change refreshes Finished reads across projects", () => {
   const steps = [...issue, "steps"];
   queryClient.setQueryData(issue, { key: "OTHER-1" });
   queryClient.setQueryData(steps, { issue: "OTHER-1", tasks: [] });
-  const pins = ["issues", "pinned"];
-  queryClient.setQueryData(pins, [{ key: "OTHER-1" }]);
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["access_group.changed"], "alice"));
   expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(true);
@@ -2285,7 +2280,6 @@ test("an access group change refreshes Finished reads across projects", () => {
     expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
   }
   expect(queryClient.getQueryData<{ key: string }>(issue)).toEqual({ key: "OTHER-1" });
-  expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
 test.each(["access_group.changed", "project.access_changed"] as const)(

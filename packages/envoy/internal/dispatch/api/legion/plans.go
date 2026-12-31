@@ -56,7 +56,7 @@ type finishedIssuesRead struct {
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
 	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -65,6 +65,9 @@ func (s *Server) readProjectFinished(ctx context.Context, project string, window
 		}
 		if _, err := s.LoadProject(ctx, tx, project); err != nil {
 			return err
+		}
+		if core.ViewerHidesRows(ctx) {
+			filter.VisibleProjects = append([]string{}, viewer.Sees...)
 		}
 		read, err = projectFinishedIssues(ctx, tx, project, window, filter)
 		return err

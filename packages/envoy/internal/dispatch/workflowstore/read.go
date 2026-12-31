@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,6 +30,15 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 		return nil, err
 	}
 	return reads[issue], nil
+}
+
+// IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
+func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool) ([]StepRead, error) {
+	read, err := readSteps(ctx, q, []string{issue}, false)
+	if err != nil {
+		return nil, err
+	}
+	return withAttempts(slices.DeleteFunc(read[issue].Steps, func(step Step) bool { return !visible(step.MadeBy) })), nil
 }
 
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
@@ -458,6 +468,17 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	}
 	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
 	standing := `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
+	nativeVisible := `($8::text[] is null or a.team_project in ('', $1) or a.team_project = any($8))`
+	// Positional records name the writer, not a team_project column. Use the same
+	// provenance as DispatchWorkflowActor.HiddenFrom.
+	daemonProject := func(session string) string {
+		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
+	}
+	positionalVisible := `($8::text[] is null or n.made_by->>'kind' <> 'session' or not exists (
+		select from unnest(array[n.made_by->>'project', ` + daemonProject("n.made_by->>'id'") + `,
+			` + daemonProject("n.made_by#>>'{act,session}'") + `]) as named(project)
+		where named.project not in ('', $1) and named.project <> all($8)
+	))`
 	rows, err := q.Query(ctx, `
 		with finished as (
 			select i.key, i.title, i.closed_at
@@ -473,11 +494,12 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 				where `+partOf+` and t.to_id = f.key
 					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+						or (t.from_kind = '`+KindStep+`' and `+positionalVisible+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
 			) or exists (
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+standing+`
 				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
+					and `+nativeVisible+`
 			)
 		), listed as (
 			select k.key, k.title, k.closed_at
@@ -498,12 +520,13 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			from listed l
 			join workflow_tuples t on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
 			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where n.kind = '`+KindPlan+`' or `+positionalVisible+`
 			union all
 			select l.key, '`+projectPlansAttempt+`', a.id::text, null, null, a.started_at, null,
 				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
 				(p.attributes->>'`+AttributeGeneration+`')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
 			from listed l
-			join workflow_task_attempts a on a.issue_key = l.key
+			join workflow_task_attempts a on a.issue_key = l.key and `+nativeVisible+`
 			left join workflow_run_reports r on `+standing+`
 			left join workflow_run_launches reported
 				on reported.issue_key = r.issue_key and reported.run_id = r.run_id and reported.launch = r.launch
@@ -529,7 +552,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
 	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, filter.Offset,
-		report.Event)
+		report.Event, filter.VisibleProjects)
 	if err != nil {
 		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 	}

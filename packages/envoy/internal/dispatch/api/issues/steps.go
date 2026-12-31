@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 
 	"time"
 
@@ -392,9 +393,21 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 			}
 		}
 	}
+	handoffs, err := s.readHandoffSummaries(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, handoff := range handoffs {
+		if handoff.StepSession != nil {
+			sessions = append(sessions, *handoff.StepSession)
+		}
+	}
+	if len(sessions) == 0 {
+		return nil, nil
+	}
 
 	q := s.Deps.Store.Pool
-	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer), key)
+	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -436,9 +449,42 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 	if err != nil {
 		return nil, err
 	}
-	historical = append(historical, readable...)
+	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
 	slices.Sort(historical)
 	return historical, nil
+}
+
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+	source := s.Deps.AgentStream
+	if source == nil || len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var live []string
+	for batch := range slices.Chunk(ids, 8) {
+		if ctx.Err() != nil {
+			break
+		}
+		answers := make([]bool, len(batch))
+		var probes sync.WaitGroup
+		for i, id := range batch {
+			if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
+				continue
+			}
+			probes.Go(func() {
+				_, err := source.Replay(ctx, id)
+				answers[i] = err == nil
+			})
+		}
+		probes.Wait()
+		for i, id := range batch {
+			if answers[i] {
+				live = append(live, id)
+			}
+		}
+	}
+	return live
 }
 
 // sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
@@ -471,9 +517,4 @@ var stepConversationRoots = `
 		where d.session_id = session.id and m.in_reply_to is null
 		  and (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$2") + `)
 	)
-	from (
-		select unnest($1::text[]) as id
-		union
-		select h.step_session from handoffs h
-		where h.issue_key = $3 and h.step_session is not null and ` + access.IssueProjectClause("h.issue_key", "$2") + `
-	) session`
+	from (select distinct id from unnest($1::text[]) session(id)) session`

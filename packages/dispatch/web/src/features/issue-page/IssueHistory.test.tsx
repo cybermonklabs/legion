@@ -42,11 +42,13 @@ import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-na
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { type EventPages, useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
+import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   Comment,
@@ -506,6 +508,11 @@ test("the line of a mention's delivery links its session only if the delivery fo
 
 const FOLLOWING = "default /issues/CORE-1/messages";
 
+interface DrawnHistory {
+  queryClient: QueryClient;
+  unmount: () => void;
+}
+
 function drawHistory(
   item: string | undefined,
   {
@@ -513,6 +520,7 @@ function drawHistory(
     cached,
     container,
     details,
+    eventFeed = false,
     published,
     visitMark = 99999,
     writer,
@@ -521,14 +529,12 @@ function drawHistory(
     cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
+    eventFeed?: boolean;
     published?: PublishedReferences;
     visitMark?: number;
     writer?: HeldWriter;
   } = {}
-): {
-  queryClient: QueryClient;
-  unmount: () => void;
-} {
+): DrawnHistory {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -566,12 +572,18 @@ function drawHistory(
   const { unmount } = render(
     <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
+        {eventFeed ? <HistoryEventFeed /> : null}
         {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? {} : { container }
   );
   return { queryClient, unmount };
+}
+
+function HistoryEventFeed(): null {
+  useEventFeed();
+  return null;
 }
 
 interface HeldWriter {
@@ -3316,6 +3328,134 @@ describe("the history is the issue's one timeline", () => {
       fetches.mockRestore();
       restoreReads();
     }
+  });
+
+  test("an access revocation removes private handoff identities from open History and its event cache", async () => {
+    await onFakeClock(async () => {
+      setSystemTime(NOON);
+      const project = "PRIV";
+      const step = "omp:private-handoff-step";
+      const author = {
+        id: "private-handoff-author",
+        kind: "session",
+        origin: { session_title: "Private handoff author" },
+        project,
+      } as const;
+      const direct = { ...listedHandoff("direct", 10), author };
+      const daemon = {
+        ...listedHandoff("daemon", 20),
+        author: { id: "legion-daemon:CORE", kind: "session", proven: true } as const,
+      };
+      const recorded: DispatchEvent = {
+        ...claim(2),
+        actor: author,
+        payload: { handoff_id: direct.id, phase: direct.phase, version: direct.version },
+        project: "CORE",
+        type: "handoff.recorded",
+      };
+      const publicEvent = claim(1);
+      const hidden = { id: "dispatch", kind: "system" } as const;
+      const freshHandoffs = Promise.withResolvers<HandoffSummary[]>();
+      const freshEvents = Promise.withResolvers<DispatchEvent[]>();
+      let revoked = false;
+      handoffsRead().mockImplementation(async () =>
+        revoked ? freshHandoffs.promise : [direct, { ...daemon, step_session: step }]
+      );
+      stepsRead().mockImplementation(async () => ({
+        ...stepsOf([]),
+        conversation_sessions: revoked ? [] : [step],
+      }));
+      const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+        if (options?.after !== undefined) return [];
+        return revoked ? freshEvents.promise : [recorded, publicEvent];
+      });
+      const sockets = installFakeLiveSockets();
+      const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+      let drawn: DrawnHistory | undefined;
+      try {
+        drawn = drawHistory(undefined, { eventFeed: true });
+        const client = drawn.queryClient;
+        const identities = () => ({
+          authorIsDrawn: screen.queryByText(author.origin.session_title) !== null,
+          stepIsDrawn: document.querySelector(`[data-handoff-step-session="${step}"]`) !== null,
+          authorIsInEventLog:
+            client
+              .getQueryData<EventPages>(HISTORY_LOG)
+              ?.pages.some((page) => page.some((event) => event.actor.id === author.id)) === true,
+          identityIsInHandoffs:
+            client
+              .getQueryData<HandoffSummary[]>(handoffsQuery(KEY).queryKey)
+              ?.some((row) => row.author.id === author.id || row.step_session === step) === true,
+        });
+        await tick(25, 5);
+        expect(identities()).toEqual({
+          authorIsDrawn: true,
+          stepIsDrawn: true,
+          authorIsInEventLog: true,
+          identityIsInHandoffs: true,
+        });
+        expect(document.querySelector(`[data-handoff-step-session="${step}"] a`)).toHaveAttribute(
+          "href",
+          "/agents/omp%3Aprivate-handoff-step/live"
+        );
+
+        const socket = sockets.latest();
+        act(() => socket.open());
+        const { sub } = socket.subscribed("events");
+        const accessChanged: DispatchEvent = {
+          actor: { id: "alice", kind: "user" },
+          created_at: recorded.created_at,
+          id: 3,
+          issue_key: null,
+          notify: false,
+          payload: { change: "person_removed", project, visibility: "private" },
+          project,
+          seq: 0,
+          type: "project.access_changed",
+        };
+        revoked = true;
+        act(() => {
+          socket.receive({ replay_complete: true, since: "2", sub, type: "events_start" });
+          socket.receive({ event: accessChanged, id: "3", sub, type: "event" });
+        });
+        await tick(1);
+        const duringRefresh = identities();
+
+        await tick(MIN_REFETCH_INTERVAL_MS + 200);
+        await act(async () => {
+          freshHandoffs.resolve([{ ...direct, author: hidden }, daemon]);
+          freshEvents.resolve([{ ...recorded, actor: hidden }, publicEvent]);
+        });
+        await tick(1);
+        const concealed = {
+          authorIsDrawn: false,
+          stepIsDrawn: false,
+          authorIsInEventLog: false,
+          identityIsInHandoffs: false,
+        };
+        expect({ duringRefresh, afterRefresh: identities() }).toEqual({
+          duringRefresh: concealed,
+          afterRefresh: concealed,
+        });
+        expect(handoffEntryOf(direct.id)).toHaveTextContent("recorded the implement handoff");
+        expect(handoffEntryOf(daemon.id)).toHaveTextContent("recorded the implement handoff");
+        expect(
+          client
+            .getQueryData<EventPages>(HISTORY_LOG)
+            ?.pages.flat()
+            .map((event) => event.actor.id)
+        ).toEqual(["dispatch", publicEvent.actor.id]);
+      } finally {
+        if (drawn !== undefined) {
+          drawn.unmount();
+          liveSocketFor(drawn.queryClient).close();
+          drawn.queryClient.clear();
+        }
+        sockets.restore();
+        bodies.mockRestore();
+        restoreReads();
+      }
+    });
   });
 
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
