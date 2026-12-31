@@ -42,6 +42,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -2709,8 +2710,11 @@ for (const edited of [true, false]) {
       await afterFrameAndTasks();
       expect(answer).toHaveBeenCalledTimes(2);
       expect(answerDraft(open.id)).toBe(edited ? typed : "");
-      if (edited) expect(scope.getByTestId("ask-unsent-answer")).toHaveTextContent(typed);
-      else expect(scope.queryByTestId("ask-unsent-answer")).toBeNull();
+      if (edited) {
+        const unsent = scope.getByTestId("ask-unsent-answer");
+        expect(unsent).toHaveTextContent(typed);
+        expect(unsent).toHaveTextContent(ASK_CARD_WORDS.unsent_after_answer);
+      } else expect(scope.queryByTestId("ask-unsent-answer")).toBeNull();
     } finally {
       drawn.view.unmount();
     }

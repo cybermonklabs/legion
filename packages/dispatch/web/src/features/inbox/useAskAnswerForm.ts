@@ -196,6 +196,7 @@ export interface AskAnswerForm {
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsettled: string | undefined;
+  readonly unsentAfterAnswer: boolean;
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
   readonly versionHold: string | null;
@@ -1020,6 +1021,8 @@ export function useAskAnswerForm({
     toggleOther,
     threadQuery,
     unsettled: inInbox ? inboxHold?.unsettled : undefined,
+    unsentAfterAnswer:
+      completed?.answer != null && (justAnswered !== null || completed.answer.user === viewer),
     unsentAnswer,
     upload,
     versionHold: shown.versionHold,

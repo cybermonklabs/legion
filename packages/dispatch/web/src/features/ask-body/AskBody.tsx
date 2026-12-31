@@ -359,6 +359,7 @@ export function AskBody({
     toggleOther,
     submitGuard,
     threadQuery,
+    unsentAfterAnswer,
     unsentAnswer,
     upload,
     versionHold,
@@ -860,7 +861,9 @@ export function AskBody({
             className="mt-3"
             testId="ask-unsent-answer"
             text={unsentAnswer}
-            why={ASK_CARD_WORDS.unsent_answer}
+            why={
+              unsentAfterAnswer ? ASK_CARD_WORDS.unsent_after_answer : ASK_CARD_WORDS.unsent_answer
+            }
           />
         )}
         {answerFailure !== null ? (
