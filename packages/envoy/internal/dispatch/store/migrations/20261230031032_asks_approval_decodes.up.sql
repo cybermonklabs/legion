@@ -127,6 +127,7 @@ begin
   return null;
 end
 $$;
+revoke execute on function public.asks_refuse_undecodable_approval() from public;
 
 create trigger asks_refuse_undecodable_approval_insert after insert on public.asks
   for each row when (new.kind = 'approval') execute function public.asks_refuse_undecodable_approval();

@@ -2366,9 +2366,8 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 			}
 		})
 	}
-	// An update is judged as an insert is. Each row updates one stored approval ask that decodes, in a
-	// transaction it then rolls back, so each starts from the same row.
-	var stored string
+	// Each update runs in its own rolled-back transaction.
+	var stored, question string
 	if err := store.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question, options, kind, approval)
 		values ('CORE-1', '{"kind":"session","id":"s"}', 'Approve spec.md (version 1)?',
@@ -2377,19 +2376,28 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	`, *withApproved(approvedBy(actor(""), ""))).Scan(&stored); err != nil {
 		t.Fatalf("seed approval ask: %v", err)
 	}
+	if err := store.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, options, kind)
+		values ('CORE-1', '{"kind":"session","id":"s"}', 'Is the spec ready?', '[{"label":"Yes"},{"label":"No"}]', 'question')
+		returning id::text
+	`).Scan(&question); err != nil {
+		t.Fatalf("seed question ask: %v", err)
+	}
 	for _, row := range []struct {
 		name    string
+		id      string
 		setup   string
 		update  string
 		refused bool
 	}{
-		{"an update repeating version under another case as a fraction", "", `update asks set approval = approval || '{"Version":1.5}' where id = $1`, true},
+		{"an update converting a question to an approval ask with a folded key", question, "", `update asks set kind = 'approval', approval = '` + approval + `'::jsonb || '{"Version":1.5}' where id = $1`, true},
+		{"an update repeating version under another case as a fraction", stored, "", `update asks set approval = approval || '{"Version":1.5}' where id = $1`, true},
 		// jsonb compares numbers by value, so this approval equals the stored one as jsonb; only its
 		// text differs.
-		{"an update writing the approved version 1 as 1.0", "", `update asks set approval = jsonb_set(approval, '{approved,version}', '1.0') where id = $1`, true},
+		{"an update writing the approved version 1 as 1.0", stored, "", `update asks set approval = jsonb_set(approval, '{approved,version}', '1.0') where id = $1`, true},
 		// A BEFORE trigger of another column can rewrite the approval, and a trigger whose column list
 		// names kind and approval would not run for this update.
-		{"an update of the question whose BEFORE trigger repeats version under another case", `
+		{"an update of the question whose BEFORE trigger repeats version under another case", stored, `
 			create function public.asks_test_rewrite_approval() returns trigger language plpgsql as $f$
 			begin
 				new.approval := new.approval || '{"Version":1.5}';
@@ -2399,8 +2407,8 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 			create trigger asks_test_rewrite_approval before update of question on public.asks
 				for each row execute function public.asks_test_rewrite_approval();
 		`, `update asks set question = 'Approve spec.md (version 2)?' where id = $1`, true},
-		{"an update of the question alone", "", `update asks set question = 'Approve spec.md (version 2)?' where id = $1`, false},
-		{"an update carrying the approved version", "", `update asks set approval = jsonb_set(approval, '{approved,carries_version}', '1') where id = $1`, false},
+		{"an update of the question alone", stored, "", `update asks set question = 'Approve spec.md (version 2)?' where id = $1`, false},
+		{"an update carrying the approved version", stored, "", `update asks set approval = jsonb_set(approval, '{approved,carries_version}', '1') where id = $1`, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx, err := store.Pool.Begin(ctx)
@@ -2413,7 +2421,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 					t.Fatalf("setup: %v", err)
 				}
 			}
-			_, err = tx.Exec(ctx, row.update, stored)
+			_, err = tx.Exec(ctx, row.update, row.id)
 			if !row.refused {
 				if err != nil {
 					t.Fatalf("update: %v", err)
