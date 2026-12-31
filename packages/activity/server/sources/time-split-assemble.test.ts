@@ -545,8 +545,14 @@ storeTest(
       issued: [3],
       refused: true,
     });
-    // With no older snapshot, one that names an issue is read however early it is dated.
+    // With no older snapshot, one that names an issue is read however early it is dated: before
+    // 1970, and before 1900, the earliest time ClickHouse documents but not the earliest it stores.
     expect(await read([snapshot("", 13 * hours, 4), snapshot("EXA-1", -1 * hours, 3)])).toEqual({
+      issued: [3],
+      refused: true,
+    });
+    const before1900 = Date.UTC(1850, 0, 1);
+    expect(await read([snapshot("", 13 * hours, 4), snapshot("EXA-1", before1900, 3)])).toEqual({
       issued: [3],
       refused: true,
     });

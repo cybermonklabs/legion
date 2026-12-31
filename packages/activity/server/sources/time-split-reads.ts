@@ -50,8 +50,11 @@ function time(ms: number) {
   return `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
 }
 
-/** The earliest time a DateTime64 holds, 1900-01-01T00:00:00Z. */
-const earliestMs = -2_208_988_800_000;
+/**
+ * The smallest time a `DateTime64(3)` column stores: the smallest Int64 millisecond. ClickHouse
+ * stores times before 1900, the earliest it documents, so a bound there would miss them.
+ */
+const earliest = "fromUnixTimestamp64Milli(toInt64(-9223372036854775808), 'UTC')";
 
 /**
  * The admission read's thread count. Each thread holds the snapshot bodies of the granules it reads
@@ -328,10 +331,10 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
     const { view, key, time64, fields, scope } = admissionText(project);
     const until = time(ceilMs(window.toNs));
     const older = `${scope} AND at < ${time(since)}`;
-    // With no older snapshot, the bound is the earliest time a DateTime64 holds: no snapshot is the
+    // With no older snapshot, the bound is the smallest time the column stores: no snapshot is the
     // predecessor, and the check reads every snapshot that names an issue before the window's end,
-    // one dated before 1970 among them.
-    const last = `(SELECT if(count() = 0, ${time(earliestMs)}, max(at)) FROM ${view} WHERE ${older})`;
+    // however early it is dated.
+    const last = `(SELECT if(count() = 0, ${earliest}, max(at)) FROM ${view} WHERE ${older})`;
     const predecessor = `${older} AND at = ${last}`;
     const issued = `project = ${literal(project)} AND issue_key != '' AND kind = 'admission' AND at < ${until}
   AND at >= ${last}`;
