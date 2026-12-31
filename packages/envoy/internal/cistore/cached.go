@@ -27,8 +27,10 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
+	refused          bool
 	owesCensus       bool
 	owesMembership   bool
+	owesFacts        bool
 	owesResult       bool
 	snapshot         [sha256.Size]byte
 }
@@ -39,6 +41,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	runs, loose := observedAndLoose(st, view.runs)
 	gaps := membershipGaps(st, runs, verdictApp)
 	ready := readyWithRuns(st, runs)
+	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -53,12 +56,14 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            ready && len(gaps) == 0,
+		ready:            ready && len(gaps) == 0 && !refused,
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		refused:          refused,
 		owesCensus:       st.Webhook && (!st.RunsWhole || loose) && !st.Overflowed,
 		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
+		owesFacts:        refused && !st.Overflowed && (!st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
 		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
 		snapshot:         snapshot,
 	}

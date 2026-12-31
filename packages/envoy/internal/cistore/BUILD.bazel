@@ -108,6 +108,7 @@ go_test(
         "record_fields_test.go",
         "record_runs_test.go",
         "record_wait_bound_test.go",
+        "refused_event_test.go",
         "render_test.go",
         "report_orders_test.go",
         "reporting_test.go",

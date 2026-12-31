@@ -2823,8 +2823,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when the record holds a check run and
+    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
+    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
     `running` is empty. The listener reads the record from the bucket's stream leader for this
     line; when that read fails, the line is a warning with `record_unread`, the read's error, and
     names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on

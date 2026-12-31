@@ -213,11 +213,7 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	if err != nil {
 		return nil, nil, err
 	}
-	settlement, err := settlementSize(*st)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
+	if err := recordRefusal(key, len(buf)); err != nil {
 		return nil, nil, err
 	}
 	if !exact {
@@ -443,12 +439,12 @@ func encodeOverflowed(st *State) ([]byte, error) {
 	return encodeRecord(st)
 }
 
-func boundsRefusal(key string, record, settlement int) error {
+func recordRefusal(key string, record int) error {
 	if record > maxRecordBytes {
 		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
 			bus.ErrTooLarge, key, record, maxRecordBytes)
 	}
-	return settlementRefusal(key, settlement)
+	return nil
 }
 
 func settlementRefusal(key string, settlement int) error {
@@ -457,14 +453,6 @@ func settlementRefusal(key string, settlement int) error {
 			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
 	}
 	return nil
-}
-
-func settlementSize(st State) (int, error) {
-	env, err := settlementEnvelope(st, time.Now().UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return envelopeSize(env)
 }
 
 func envelopeSize(env contracts.Envelope) (int, error) {

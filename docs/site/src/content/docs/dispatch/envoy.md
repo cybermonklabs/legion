@@ -355,11 +355,19 @@ left.
 A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
 each replaced one. A head with several thousand check runs can pass it while its packed record still
 fits. The listener shortens no settlement to make it fit, so such a head gets none at all, not even
-one that gives each check name's newest run alone. Where the settlement or the packed record would
-pass its bound, or the list takes more than 4 MiB unpacked and so is not packed, the record keeps
-none of the delivery's observation and is marked overflowed; where the mark itself would pass the
-bound, the record also drops its run history, which no reader reads from an
-overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
+one that gives each check name's newest run alone. The listener measures the settlement when it
+publishes it, not when it records a delivery: while one workflow run's start is not recorded yet, no
+run of its jobs' names counts as replaced, so the settlement lists each of them in full. Past the
+bound the listener logs `checks settlement refused` and keeps the refused state's hash in the record
+as `refused_hash`. The record still takes every later delivery, and the listener tries the
+settlement again once the head's current runs, suites or statuses change. While the record lacks a
+workflow run's start or attempt, the listener asks Dispatch to read the head, at the growing pauses
+of a held head.
+
+Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
+not packed, the record keeps none of the delivery's observation and is marked overflowed; where the
+mark itself would pass the bound, the record also drops its run history, which no reader reads from
+an overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
 bytes, to at most 393,234 bytes. The bucket sets no value limit of its own, and the NATS server's
 `max_payload` is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request
 are writes of the record too: one that would take it past its bound marks it overflowed in the same

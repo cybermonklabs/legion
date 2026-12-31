@@ -348,6 +348,11 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
 			r.put(watchedPull, watchH3, stopped)
 		})
+		r.row("a write of an event the listener refused", true, func() {
+			refused := r.state(watchedPull, watchH3)
+			refused.VerifyStopped, refused.VerifyStops, refused.RefusedHash = "", 0, refused.Hash()
+			r.put(watchedPull, watchH3, refused)
+		})
 		r.row("a write of a pull request no issue holds", false, func() {
 			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {

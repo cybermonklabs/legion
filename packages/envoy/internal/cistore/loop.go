@@ -287,8 +287,8 @@ type summarizer struct {
 }
 
 type heldMark struct {
-	snapshot                    [sha256.Size]byte
-	overflowed, legacy, claimed bool
+	snapshot                             [sha256.Size]byte
+	overflowed, refused, legacy, claimed bool
 }
 
 type owedLine struct {
@@ -414,7 +414,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 const heldRunningNamed = 20
 
 func (z *summarizer) oweHeldLocked(key string, r cachedRecord) {
-	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, legacy: r.Schema == 0, claimed: r.Claim != nil}
+	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, refused: r.refused, legacy: r.Schema == 0, claimed: r.Claim != nil}
 	if z.heldLogged[key] == mark {
 		return
 	}
@@ -453,6 +453,7 @@ func (line owedLine) headFields() []slog.Attr {
 		slog.String("sha", line.row.SHA),
 		slog.Uint64("generation", line.row.Generation),
 		slog.Bool("overflowed", line.row.Overflowed),
+		slog.Bool("event_refused", line.mark.refused),
 		slog.Bool("legacy", line.mark.legacy),
 		slog.Bool("claimed", line.mark.claimed),
 	}
@@ -654,8 +655,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		if refused {
 			logger.Error("checks settlement refused",
 				slog.String("error", err.Error()), slog.String("topic", env.Topic), slog.String("sha", state.SHA))
-			if err := store.markOverflowed(key, state.Claim); err != nil {
-				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
+			if err := store.refuseSettlement(key, state.Claim); err != nil {
+				logger.Warn("checks refusal not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
 		}

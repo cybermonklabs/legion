@@ -290,6 +290,7 @@ type State struct {
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
 	SettledRunsHash  string                       `json:"settled_runs_hash,omitempty"`
+	RefusedHash      string                       `json:"refused_hash,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
@@ -2955,7 +2956,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		}
 		var refused error
 		if len(buf) > max(maxRecordBytes, len(entry.Value())) {
-			past := fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, boundsRefusal(key, len(buf), 0))
+			past := fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, recordRefusal(key, len(buf)))
 			var stored State
 			if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 				return State{}, 0, false, err
@@ -3270,15 +3271,13 @@ type windowResult struct {
 	status, conclusion string
 }
 
-func (s *Store) markOverflowed(key string, claim *SettlementClaim) error {
+func (s *Store) refuseSettlement(key string, claim *SettlementClaim) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed {
+		if !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt) {
 			return false, nil
 		}
-		if claim != nil && (state.Generation != claim.Generation || !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt)) {
-			return false, nil
-		}
-		state.Overflowed = true
+		state.RefusedHash, state.Claim = claim.Hash, nil
+		bumpGeneration(state)
 		return true, nil
 	})
 	return err
