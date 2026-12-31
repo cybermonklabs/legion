@@ -196,10 +196,22 @@ export const answerAskDeclines = () =>
     "/api/v1/asks/*/decline"
   );
 
-export const answerArtifactReviews = () =>
+type ReviewBody = Omit<CreateArtifactReviewInput, "version">;
+
+export const answerVersionReviews = () =>
   answerRoute<
-    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
-  >("POST", "/api/v1/artifacts/*/reviews");
+    (id: string, version: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/versions/*/reviews");
+
+export const answerArtifactReviews = () => {
+  const answer = mock(
+    async (_id: string, _input: ReviewBody, _bounds: WriteBounds) => undefined as never
+  ) as Mock<(id: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>>;
+  answerVersionReviews().mockImplementation((id, _version, input, bounds) =>
+    answer(id, input, bounds)
+  );
+  return answer;
+};
 
 export const answerAskSnoozes = () =>
   answerRoute<

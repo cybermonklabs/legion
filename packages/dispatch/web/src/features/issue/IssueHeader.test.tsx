@@ -1072,7 +1072,7 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
   let state: "approved" | "awaiting" = "awaiting";
   const reread = Promise.withResolvers<void>();
   const review = Promise.withResolvers<unknown>();
-  const reviews = answerRoute("POST", "/api/v1/artifacts/*/reviews").mockImplementation(
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/versions/*/reviews").mockImplementation(
     () => review.promise
   );
   function Steps() {

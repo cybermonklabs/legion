@@ -414,7 +414,11 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
       const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        await pressAndRelease(
+          submit,
+          "POST",
+          new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`)
+        );
         if (read === undefined) {
           await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
         } else {

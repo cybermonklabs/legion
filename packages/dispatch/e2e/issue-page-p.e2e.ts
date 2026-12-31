@@ -2645,7 +2645,7 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
 function reviewsSent(page: Page): string[] {
   const sent: string[] = [];
   page.on("request", (request) => {
-    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/reviews$/.exec(
+    const reviewed = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/\d+\/reviews$/.exec(
       new URL(request.url()).pathname
     );
     if (request.method() === "POST" && reviewed !== null) {
@@ -3082,7 +3082,10 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
 
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3131,7 +3134,10 @@ test("an approval that lands after a live update took away the control the reade
     const approve = header.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
-    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    const review = await holdPosts(
+      page,
+      `**/api/v1/artifacts/${seeded.specArtifactId}/versions/*/reviews`
+    );
     await approve.focus();
     await expect(approve).toBeFocused();
     await page.keyboard.press("Enter");
@@ -3267,7 +3273,11 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await approve.focus();
     await expect(approve).toBeFocused();
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(
@@ -3342,7 +3352,11 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await expect(submit).toBeFocused();
 
     reads.hold();
-    const answered = answeredPost(page, `/api/v1/artifacts/${seeded.specArtifactId}/reviews`, 201);
+    const answered = answeredPost(
+      page,
+      `/api/v1/artifacts/${seeded.specArtifactId}/versions/1/reviews`,
+      201
+    );
     await page.keyboard.press("Enter");
     await (await answered).finished();
     expect(

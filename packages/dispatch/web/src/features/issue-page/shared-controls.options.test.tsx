@@ -1998,11 +1998,8 @@ async function sendChangeRequest(
   return { approve, requestChanges };
 }
 
-function reviewVersionMoved(): ApiError {
-  return new ApiError(409, {
-    code: "REVIEW_VERSION_MOVED",
-    error: "The review would record version 3; read it first.",
-  });
+function reviewRefused(): ApiError {
+  return new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" });
 }
 
 test("inside NoTooltips Escape closes the Request changes dialog while its change request is out and leaves the write going", async () => {
@@ -2205,7 +2202,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
           await settleReads();
         }
         expect(dialog.queryByRole("alert")).toBeNull();
-        refuse.at(-1)?.(reviewVersionMoved());
+        refuse.at(-1)?.(reviewRefused());
         const alert = await dialog.findByRole("alert");
         await settleReads();
         expect(alert.textContent).toBe("Could not request changes. Try again.");
@@ -2255,7 +2252,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
       await user.keyboard("{Escape}");
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
       await settleReads();
-      written.reject(reviewVersionMoved());
+      written.reject(reviewRefused());
       await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);

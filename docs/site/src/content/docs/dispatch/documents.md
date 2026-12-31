@@ -321,9 +321,14 @@ with the approval state:
 
 Choose the chip to see the review history. Beside it:
 
-- **Approve** approves the latest version. When the approved version is out of date, the button
-  names the latest one, for example **Approve v13**.
+- **Approve** approves the version your page shows. When the approved version is out of date, the
+  button names that version, for example **Approve v13**.
 - **Request changes** asks you for a reason, which goes back to the agent.
+
+If a new version is saved before Dispatch gets your review, Dispatch records nothing. The page names
+the version to read, and the reason you wrote is kept. Read that version, then choose **Approve** or
+**Request changes** again. The same holds for a **Retry** of a review that Dispatch did not confirm.
+When a request covers several documents, this check is for the document whose header you used.
 
 The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts

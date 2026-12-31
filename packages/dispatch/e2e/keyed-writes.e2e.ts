@@ -14,11 +14,15 @@ import {
   createMessage,
   createProject,
   devSignInPath,
+  editArtifact,
+  getArtifact,
   getAsk,
   getIssue,
   getIssueEvents,
   getMyState,
+  latestVersion,
   patchIssue,
+  requestApproval,
   slowWrites,
   userHeaders,
 } from "./api";
@@ -462,6 +466,71 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     await alice.close();
   }
 });
+
+for (const way of ["its Retry", "a reload"] as const) {
+  test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and names the version to read`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "KW", name: "Keyed writes" });
+    const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A new version" });
+    const spec = issue.primary_artifact_id;
+    await requestApproval(spec, {}, agent);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      page.on("dialog", (dialog) => void dialog.accept());
+      const network = await outage(page, `**/api/v1/artifacts/${spec}/**reviews`, "POST");
+      await page.clock.install();
+      await page.goto(`/issues/${issue.key}`);
+      const title = page.getByTestId("issue-header");
+      const approve = title.getByRole("button", { exact: true, name: "Approve" });
+      await approve.click();
+      await expect(pendingWrites(page)).toBeVisible();
+      if (way === "its Retry") {
+        await page.clock.fastForward(SEND_DEADLINE_MS);
+        await stopTrying(page, "Approval on spec.md").click();
+        await expect(title).toContainText("Dispatch has not confirmed your review");
+      }
+
+      await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+      await expect.poll(() => latestVersion(spec)).toBe(2);
+      const refused = page.waitForResponse(
+        (response) => response.request().method() === "POST" && response.url().endsWith("/reviews")
+      );
+      if (way === "its Retry") {
+        network.end();
+        await title.getByRole("button", { exact: true, name: "Retry" }).click();
+      } else {
+        await page.reload();
+        network.end();
+      }
+      const answer = await refused;
+      expect(answer.url()).toContain(`/artifacts/${spec}/versions/1/reviews`);
+      expect(answer.status()).toBe(409);
+      if (way === "its Retry") {
+        await expect(title.getByRole("alert")).toHaveText(
+          "Nothing was recorded: the review would record version 2 of spec.md, not version 1: read version 2 and review it"
+        );
+        await expect(pendingWrites(page)).toHaveCount(0);
+      } else {
+        await expect(pendingWrites(page)).toContainText(
+          "Not saved because a newer version of the document was saved: Approval on spec.md"
+        );
+      }
+      expect((await getArtifact(spec)).approval).toMatchObject({
+        latest_version: 2,
+        state: "awaiting",
+      });
+
+      await approve.click();
+      await expect
+        .poll(async () => (await getArtifact(spec)).approval)
+        .toMatchObject({ state: "approved", version: 2 });
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // SLOW(>=2s): The first attempt waits inside Dispatch on a Postgres row lock, which is real time
 test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, and the page asks again until it lands once", async ({

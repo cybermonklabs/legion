@@ -413,6 +413,10 @@ export function isSpecFormRefusal(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "SPEC_FORM";
 }
 
+export function isReviewVersionMoved(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === "REVIEW_VERSION_MOVED";
+}
+
 export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
@@ -530,7 +534,10 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
 
-export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
+export type CreateArtifactReviewInput = Body<
+  "/api/v1/artifacts/{id}/versions/{number}/reviews",
+  "post"
+> & { readonly version: number };
 
 export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
 
@@ -601,8 +608,12 @@ export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
 
-export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {
-  return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
+export function createArtifactReviewRequest(
+  id: string,
+  { version, ...input }: CreateArtifactReviewInput
+) {
+  const path = "/api/v1/artifacts/{id}/versions/{number}/reviews";
+  return writeRequest("post", path, { id, number: String(version) }, input);
 }
 
 export function createCommentRequest(
