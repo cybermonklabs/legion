@@ -3,7 +3,9 @@
  *  node, on one line; a press on the ellipsis shows the levels in between */
 
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
+import { pressFaults } from "./design-audits";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const PROJECT = "CRUMBS";
 
@@ -164,5 +166,29 @@ test("tree-crumbs-keys: with eight levels above the node the way back keeps one 
       for (const index of [0, 1, 2]) await expect(level(way, index)).toBeVisible();
       await expect(between, `${size.width} px: three levels above and an ellipsis`).toHaveCount(0);
     });
+  }
+});
+
+// SLOW(>=2s): a chain of six posts and a page load.
+test("tree-crumbs-touch: by touch each step of the opened way back takes a press on 44 px and covers no other step", async ({
+  browser,
+}) => {
+  const key = (await createIssue({ project: PROJECT, title: "Taps on the way back" })).key;
+  const ids = await chain(key, 6);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await openNode(page, ids[5] ?? "");
+    const way = page.getByRole("navigation", { name: "Where this zoom stands" });
+    await way.locator("[data-tree-crumbs-between]").tap();
+    for (const index of [0, 1, 2, 3, 4]) {
+      expect(await pressFaults(level(way, index), "[data-tree-crumb]"), LEVELS[index]).toEqual([]);
+    }
+  } finally {
+    await alice.close();
   }
 });

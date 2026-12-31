@@ -203,6 +203,7 @@ export function SnoozeControl({
       <>
         {status}
         {returnTime}
+        {/* biome-ignore lint/plugin/native-control: its word gives way to the room in the card's head and its clock has a paused form; the design Button always draws its words and has no paused clock */}
         <button
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
