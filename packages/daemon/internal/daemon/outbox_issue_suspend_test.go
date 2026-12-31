@@ -902,7 +902,7 @@ func checkReopenedMembers(t *testing.T) {
 		t.Fatalf("the implementer of session %q at generation %d holds %+v; the launch of attempt %s = %+v, found=%t err=%v; want the launch bound to the resumed process and its session, and its delivery given",
 			held.Session, held.Generation, held.Pending, granted[0], launch, found, err)
 	}
-	if brief := held.Pending.Task; !strings.HasPrefix(brief, "Work on task "+importedTaskKey(definition)+" of "+member.Key+" as implementer.") ||
+	if brief := held.Pending.Task; !strings.HasPrefix(brief, "Work on task default/implementer of "+member.Key+" as implementer.") ||
 		!strings.Contains(brief, "### Task instructions\n\n"+definition.Text) {
 		t.Fatalf("the resumed implementer was given %q, want the brief of attempt %s with its task's text %q", brief, granted[0], definition.Text)
 	}
