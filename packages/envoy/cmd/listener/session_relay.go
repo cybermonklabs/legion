@@ -3251,7 +3251,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.expiryAnsweredLocked(receipt.relay, completed, withheld)
 	}
 	var write *answerWrite
-	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {
+	if reply == bus.RelayReplyDone && m.expiryAnswerCountsLocked(sessionID, completed) {
 		write = m.writeAnswerLocked(sessionID, completed, live)
 	}
 	if !live {
