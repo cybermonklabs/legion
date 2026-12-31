@@ -442,6 +442,16 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			cause:   ErrNoCopiesCompared,
 			leftOut: true,
 		},
+		{
+			name: "a project that other people may read now, and a row of the log lost",
+			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
+				unwatched(t, database, `insert into project_access (project_key, principal_kind, principal, added_by) values ('COP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+				unwatched(t, database, `delete from graph_tuples where seq = (select seq from graph_tuples where from_kind = 'block' and kind = 'state' order by from_id limit 1)`)
+			},
+			want:    "other rows, and graph_tuples holds",
+			cause:   ErrNoCopiesCompared,
+			leftOut: true,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -465,6 +475,101 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			var compared bool
 			if err := database.Pool.QueryRow(t.Context(), `select compared_at is not null from graph_copies_run`).Scan(&compared); err != nil || compared != (c.cause == nil) {
 				t.Errorf("the record says that the run compared the store and found no difference: %v (%v), want %v", compared, err, c.cause == nil)
+			}
+		})
+	}
+}
+
+type refusedStatement func(sql string) bool
+
+func (refuses refusedStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !refuses(data.SQL) {
+		return ctx
+	}
+	refused, cancel := context.WithCancel(ctx)
+	cancel()
+	return refused
+}
+
+func (refusedStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestARunThatCannotCompareReportsItsCommittedBatches(t *testing.T) {
+	t.Parallel()
+	const comparison, record = "begin isolation level repeatable read", "from graph_copies_run"
+	for _, c := range []struct {
+		name    string
+		restart bool
+		refuses func() refusedStatement
+		known   bool
+	}{
+		{
+			name:  "the comparison cannot begin",
+			known: true,
+			refuses: func() refusedStatement {
+				begun := 0
+				return func(sql string) bool {
+					if strings.HasPrefix(sql, comparison) {
+						begun++
+					}
+					return begun == 2
+				}
+			},
+		},
+		{
+			name:  "the comparison cannot read the record",
+			known: true,
+			refuses: func() refusedStatement {
+				begun := 0
+				return func(sql string) bool {
+					if strings.HasPrefix(sql, comparison) {
+						begun++
+					}
+					return begun == 2 && strings.Contains(sql, record)
+				}
+			},
+		},
+		{
+			name:    "a restart cannot read the record",
+			restart: true,
+			refuses: func() refusedStatement {
+				return func(sql string) bool { return strings.Contains(sql, record) }
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			planted := plantCopies(t, database)
+			if c.restart {
+				if _, err := copiesRunOf(t, database).Delete(t.Context()); err != nil {
+					t.Fatalf("the first start: %v", err)
+				}
+			}
+			config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.Tracer = c.refuses()
+			conn, err := pgx.ConnectConfig(t.Context(), config)
+			if err != nil {
+				t.Fatalf("connect the run: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			run := NewCopiesRun(conn, clock.Real(), nil)
+			run.rows = 3
+			report, err := run.Delete(t.Context())
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the run whose statement is refused ends with %v, want that refusal", err)
+			}
+			if !c.known {
+				if report.Goes != nil || report.Batches != 0 {
+					t.Errorf("a run that read no record reports %+v, want no counts", report)
+				}
+				return
+			}
+			requireCopiesReport(t, "the run without a comparison", report, planted)
+			if held, err := readCopiesRun(t.Context(), database.Pool, ""); err != nil || !held.walked || report.Batches != held.batches {
+				t.Errorf("the run reports %d batches, and its record holds %d, all of them done: %v (%v)", report.Batches, held.batches, held.walked, err)
 			}
 		})
 	}

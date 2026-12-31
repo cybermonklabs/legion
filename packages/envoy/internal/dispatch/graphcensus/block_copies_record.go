@@ -66,10 +66,10 @@ func readCopiesRun(ctx context.Context, q store.Queryer, lock string) (run copie
 		select started_at, top_seq, counted, after_id, after_kind, batches, deleted, kept, walked_at is not null
 		from graph_copies_run`+lock).Scan(&run.started, &run.top, &run.counted, &run.place.id, &run.place.kind, &run.batches, &run.deleted, &run.kept, &run.walked)
 	if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-		return run, fmt.Errorf("this database lacks graph_copies_run, so apply this build's migrations first: %w", err)
+		return copiesRecord{}, fmt.Errorf("this database lacks graph_copies_run, so apply this build's migrations first: %w", err)
 	}
 	if err != nil {
-		return run, fmt.Errorf("read the record of the run over the copies: %w", err)
+		return copiesRecord{}, fmt.Errorf("read the record of the run over the copies: %w", err)
 	}
 	return run, nil
 }
@@ -77,7 +77,7 @@ func readCopiesRun(ctx context.Context, q store.Queryer, lock string) (run copie
 func (r *CopiesRun) start(ctx context.Context) (CopiesReport, error) {
 	run, err := readCopiesRun(ctx, r.conn, "")
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = r.keepFirstState(ctx)
+		return CopiesReport{Goes: CopyCounts{}}, r.keepFirstState(ctx)
 	}
 	return run.report(), err
 }
@@ -245,17 +245,17 @@ func (d *sampledDocument) read(ctx context.Context, q store.Queryer, top int64) 
 	return now, causes, readers, written, nil
 }
 
-func (r *CopiesRun) compare(ctx context.Context) (CopiesReport, error) {
+func (r *CopiesRun) compare(ctx context.Context, report CopiesReport) (CopiesReport, error) {
 	tx, err := beginCensus(ctx, r.conn, "graph_tuples")
 	if err != nil {
-		return CopiesReport{}, err
+		return report, err
 	}
 	defer tx.Rollback(ctx)
 	run, err := readCopiesRun(ctx, tx, "")
 	if err != nil {
-		return CopiesReport{}, err
+		return report, err
 	}
-	report := run.report()
+	report = run.report()
 	now, err := countCopies(ctx, tx, run.top)
 	if err != nil {
 		return report, err
@@ -279,12 +279,20 @@ func (r *CopiesRun) compare(ctx context.Context) (CopiesReport, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return report, fmt.Errorf("end the comparison of the copies: %w", err)
 	}
+	var differ, uncompared error
 	if len(differences) > 0 {
-		return report, fmt.Errorf("%w after its last batch: %s", ErrCopiesDiffer, strings.Join(differences, "; "))
+		differ = fmt.Errorf("%w after its last batch: %s", ErrCopiesDiffer, strings.Join(differences, "; "))
 	}
 	if report.LeftOut == report.Sampled && (report.Sampled > 0 || report.deleted() > 0) {
-		return report, fmt.Errorf("%w: each of the %d documents of its sample has changed since the first start; the counts of graph_tuples agree",
-			ErrNoCopiesCompared, report.Sampled)
+		uncompared = fmt.Errorf("%w: each of the %d documents of its sample has changed since the first start", ErrNoCopiesCompared, report.Sampled)
+	}
+	switch {
+	case differ != nil && uncompared != nil:
+		return report, fmt.Errorf("%w; %w", differ, uncompared)
+	case differ != nil:
+		return report, differ
+	case uncompared != nil:
+		return report, fmt.Errorf("%w; the counts of graph_tuples agree", uncompared)
 	}
 	if _, err := r.conn.Exec(ctx, `update graph_copies_run set compared_at = now()`); err != nil {
 		return report, fmt.Errorf("record the comparison of the copies: %w", err)

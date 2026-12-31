@@ -75,5 +75,10 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	execV1(t, database, "lose a row that the run kept", `delete from graph_tuples where from_id = 'COP-1/gone#c' and kind = 'project'`)
 	require("a later comparison", databaseURL, []string{"--delete"}, 1, goes+"deleted, batches: 1\n", "graph-copies: the run found a difference after its last batch: ")
 	execV1(t, database, "take the run's record out", `drop table graph_copies_run`)
-	require("a database without this build's migrations", databaseURL, []string{"--delete"}, 2, "", "apply this build's migrations first")
+	for _, args := range [][]string{nil, {"--delete"}} {
+		require("a database without this build's migrations", databaseURL, args, 2, "", "apply this build's migrations first")
+		if _, stdout, _ := run(databaseURL, args...); stdout != "" {
+			t.Errorf("graph-copies %v prints %q where it could not read the record, want no counts", args, stdout)
+		}
+	}
 }

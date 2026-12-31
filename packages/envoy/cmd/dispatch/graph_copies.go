@@ -53,7 +53,9 @@ func graphCopies(ctx context.Context, args []string, databaseURL string, out, er
 	if !*remove && !report.RunStart.IsZero() {
 		_, _ = fmt.Fprintf(out, "graph-copies: judges the rows up to the first start of --delete, %s, alone\n", report.RunStart.UTC().Format(time.RFC3339))
 	}
-	writeGraphCopies(out, report, outcome)
+	if report.Goes != nil {
+		writeGraphCopies(out, report, outcome)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "graph-copies: %v\n", err)
 		if errors.Is(err, graphcensus.ErrCopiesDiffer) || errors.Is(err, graphcensus.ErrNoCopiesCompared) || errors.Is(err, graphcensus.ErrKeyFillHoldsCopies) {

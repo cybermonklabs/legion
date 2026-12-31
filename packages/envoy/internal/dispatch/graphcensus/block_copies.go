@@ -46,7 +46,8 @@ type KeptCopies struct {
 }
 
 // CopiesReport is what a run found among the project and visibility rows of blocks in graph_tuples. RunStart is the first
-// start of the deletion, whose later rows it does not judge; it is zero where no deletion has begun.
+// start of the deletion, whose later rows it does not judge; it is zero where no deletion has begun. Goes is nil where the
+// record of that start could not be read, so that nothing is known.
 type CopiesReport struct {
 	RunStart time.Time
 	Batches  int64
@@ -91,15 +92,14 @@ func (g copyGroup) document() string {
 
 // Report judges every row, or those up to the first start of Delete once there is one, and changes nothing.
 func (r *CopiesRun) Report(ctx context.Context) (CopiesReport, error) {
-	report := CopiesReport{Goes: CopyCounts{}, Stays: map[string]KeptCopies{}}
 	run, err := readCopiesRun(ctx, r.conn, "")
 	if errors.Is(err, pgx.ErrNoRows) {
 		run.top, err = highestSeq(ctx, r.conn)
 	}
 	if err != nil {
-		return report, err
+		return CopiesReport{}, err
 	}
-	report.RunStart = run.started
+	report := CopiesReport{RunStart: run.started, Goes: CopyCounts{}, Stays: map[string]KeptCopies{}}
 	for place, last := (copyPlace{}), false; !last; {
 		if err := pgx.BeginTxFunc(ctx, r.conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 			if err := boundCopyBatch(ctx, tx); err != nil {
@@ -144,7 +144,7 @@ func (r *CopiesRun) Delete(ctx context.Context) (CopiesReport, error) {
 		}
 		committed = report
 		if last {
-			return r.compare(ctx)
+			return r.compare(ctx, committed)
 		}
 		if err := r.rest(ctx, report, r.clock.Now().Sub(began)); err != nil {
 			return report, err

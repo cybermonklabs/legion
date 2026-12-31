@@ -146,7 +146,7 @@ The orphan sweep leaves a document's block descendants alone because physical re
 A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.
 A block's first write now leaves out each value that its document's node already holds.
 A block that is written together with its document still gets such rows, and so does a block whose value differs from its document's.
-Every read takes a block's project and visibility from its document.
+No read takes a block's project or visibility from these rows.
 `envoy-dispatch graph-copies` finds the rows that are left, and `envoy-dispatch graph-copies --delete` deletes the ones that the log can do without.
 
 A copy goes where its document's rows of the log still give the same value for the same moment: its document's row of the same event, or else its document's last row up to that time.
@@ -172,12 +172,13 @@ The report counts the rows that stay by reason and names one block for each:
 
 A row kept as `written_since_the_start` stays for good, since a run judges each row once.
 Another `--delete` after the last batch only compares.
-A report after the first `--delete` judges only the rows up to that start and says so, so after a finished run it finds no row that would go.
+A report after the first `--delete` judges only the rows up to that start and says so.
+After a finished run it finds no row that would go, with one exception: where a row stayed as `no_document`, `no_document_node` or `no_document_row_by_then`, its document can get its node or its rows afterwards with an earlier time.
+Such a row stays too, since no later run judges it again.
 
 Run it in this order, from the image that the servers run:
 
-1. Roll out the release whose blocks leave out their document's values to every process, and take a backup.
-   Keep this backup until step 5 is done.
+1. Roll out the release whose blocks leave out their document's values to every process.
 
 2. Run `envoy-dispatch graph-copies`.
    It writes nothing.
@@ -187,11 +188,14 @@ Run it in this order, from the image that the servers run:
    It must have ended (`done_at` is set), or it must not have begun (`started_at` is empty) while `key_fill_control.paused` is true.
    The command reads this again in each batch, and stops in any other state.
 
-4. Run `envoy-dispatch graph-copies --delete`.
-   It deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
+4. Take a backup, and directly after it run `envoy-dispatch graph-copies --delete`.
+   Keep the backup until step 5 is done.
+   A copy that a server writes after the backup and before the first batch can be deleted, and the backup does not hold it.
+   The command deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
 
 5. Reconcile its last counts with those of step 2.
-   They may differ only by rows that a server wrote between the two commands.
+   They may differ by rows that a server wrote between the two commands.
+   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start`.
 
 The first start waits for each transaction that has written to `graph_tuples` and is still open.
 It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.
@@ -203,7 +207,8 @@ A later start reads the same documents, so compare some documents with the backu
 
 It exits 0 when it is done, 1 when it found a difference, when it could compare no document or when the key fill stops it, and 2 when it could not run.
 A batch that would delete another set of rows than it had judged is rolled back.
-The counts that it prints are those of its committed batches.
+The counts that it prints are those of its committed batches, also where its last comparison cannot begin.
+Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
 
 ### Backfilling the file text of uploaded files
