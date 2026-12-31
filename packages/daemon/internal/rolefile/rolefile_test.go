@@ -677,6 +677,13 @@ func TestACallOnAPathFollowsNoSymlinkAnywhereInIt(t *testing.T) {
 		{"StatFile", func(dir string) error { _, err := StatFile(filepath.Join(dir, "file")); return err }},
 		{"Remove", func(dir string) error { return Remove(filepath.Join(dir, "file")) }},
 		{"ReadNames", func(dir string) error { _, err := ReadNames(dir); return err }},
+		{"OpenDir", func(dir string) error {
+			opened, err := OpenDir(dir)
+			if err == nil {
+				_ = opened.Close()
+			}
+			return err
+		}},
 		{"MakeDirectories", func(dir string) error { return MakeDirectories(filepath.Join(dir, "made", "below"), 0o700) }},
 	} {
 		for _, at := range []string{"the directory", "a directory above it"} {
@@ -744,6 +751,17 @@ func TestACallOnAPathWorksOnPlainDirectories(t *testing.T) {
 	write(t, filepath.Join(dir, "a-first"), nil)
 	if names, err := ReadNames(dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
 		t.Errorf("ReadNames = %q, %v, want the names in order", names, err)
+	}
+	directory, err := OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	if directory.Name() != dir {
+		t.Errorf("OpenDir gave the name %s, want %s", directory.Name(), dir)
+	}
+	if names, err := ReadNamesAt(int(directory.Fd()), ".", dir); err != nil || !slices.Equal(names, []string{"a-first", "file"}) {
+		t.Errorf("ReadNamesAt = %q, %v, want the names in order", names, err)
 	}
 	if err := Remove(file); err != nil {
 		t.Fatal(err)
