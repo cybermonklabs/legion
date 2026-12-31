@@ -1,3 +1,4 @@
+import { saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
 import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
 import { isUnread } from "./mailbox";
@@ -206,6 +207,7 @@ export function textOf(
         .filter(([call]) => call >= facts.had.since && call > facts.had.last)
         .map(([, name]) => name),
     },
+    leftOut: facts.leftOut.filter(({ at }) => at + PUT_OFF_MS >= now),
     putOff: [...facts.putOff].map(([name, at]) => [name, Math.max(at, now - PUT_OFF_MS)]),
     newestRead: newerThan(facts.newestRead - 1),
     newestListCall: newerThan(facts.newestListCall),
@@ -262,6 +264,7 @@ export function textOf(
       newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
         savedAt > facts.confirming.through ? [topic] : []
       ),
+      again: [...facts.removals.words.keys()].filter((topic) => saysAgain(facts, [topic])).sort(),
     },
     otherNamedAt: facts.otherNamedAt === undefined ? undefined : newerThan(facts.otherNamedAt),
     lacking: {

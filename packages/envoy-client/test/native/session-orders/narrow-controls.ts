@@ -24,8 +24,8 @@ export const NARROW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "split: [...parts, ...state.split]",
-        'split: [...parts.filter((ids) => ids.every((id) => !id.includes("/"))), ...state.split]',
+        "split: [...parts.map((ids) => ({ ids, isApart })), ...state.split]",
+        'split: [...parts.filter((ids) => ids.every((id) => !id.includes("/"))).map((ids) => ({ ids, isApart })), ...state.split]',
       ],
     ],
     expects:
