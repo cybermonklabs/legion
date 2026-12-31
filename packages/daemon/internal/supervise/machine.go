@@ -614,6 +614,9 @@ type Machine struct {
 	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
+	passedTask            string
+	endUnreported         bool
+	endWakes              bool
 	workAdvance           WorkAdvance
 	leaving               *leavingSession
 	restoredDoubt         restoredDoubt
@@ -752,6 +755,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {
+		m.endUnreported = true
+	}
 	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
 		var err error
 		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
@@ -2220,6 +2226,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
 		return m.fenceRequest("ready_for_update", ev.Generation, ev.Session)
+	case NewTriesSpent:
+		if ev.Generation != m.claim.Generation {
+			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
 	case CompactEnded:
 		if !m.ownsCompaction(ev.Generation) {
 			if lost := m.lostCompaction; lost != nil && lost.generation == ev.Generation {
@@ -4567,6 +4578,8 @@ func claimOf(ev Event) claim.Token {
 	case PodSessionTaken:
 		return ev.Claim
 	case SessionConflict:
+		return ev.Claim
+	case NewTriesSpent:
 		return ev.Claim
 	}
 	return ""

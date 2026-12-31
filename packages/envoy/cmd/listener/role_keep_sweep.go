@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -1323,7 +1322,7 @@ func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	outcomes, err := handOverKeptLanes(ctx, cfg, lanes, cfg.now, guard)
 	for _, outcome := range outcomes {
 		handover := outcome.handover
-		if handover.waiting != 0 && roleKeepable(roles.Resolution{State: handover.resolved}) {
+		if handover.waiting != 0 && roleKeepable(role, roles.Resolution{State: handover.resolved}) {
 			waiting = append(waiting, keptLaneWait{lane: outcome.lane, from: handover.waiting})
 		}
 	}
@@ -1406,16 +1405,7 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
-		checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-		if refusal != "" {
-			refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
-			continue
-		}
-		frame, err := checked.RoleFrame()
-		if err != nil {
-			continue
-		}
-		if item := frame.Envelope(); !bus.InvalidKeptIdentity(stored, item, lane.role) &&
+		if item, reaches := readKeptCopy(cfg, stored, lane.role); reaches &&
 			bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, lane.role) {
 			return true, nil
 		}
