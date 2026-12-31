@@ -4630,6 +4630,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         onFirstTurn: (started) => {
           reportFirstTurn = started
         },
+        programRegisters: "off" in envoy.inbound && envoy.inbound.chosen === true,
         replayTaskReports: (sessionID, signal) => {
           if (sessionID === identity.id) {
             void replayPendingTaskReports({
