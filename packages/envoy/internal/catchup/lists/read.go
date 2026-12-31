@@ -158,13 +158,17 @@ func (k *Keeper) readAt(ctx context.Context, c *call, r *reading, seq uint64) (*
 	if got.Info.ID != "" && got.Info.ID != r.Log.Info.ID {
 		return nil, k.failed(r.Session, "the log has another identity", bus.ErrStreamIdentityChanged)
 	}
+	foreign := got.Value.Subject != native.SessionListPrefix+r.Session
+	if foreign && errors.Is(err, bus.ErrBrokenHeader) {
+		err = nil
+	}
 	at := &found{ListBaseRead: mailrules.ListBaseRead{LogID: r.Log.Name, Number: seq, First: got.Info.State.FirstSeq, Leader: true}}
 	inside := seq >= got.Info.State.FirstSeq && seq <= got.Info.State.LastSeq
 	if inside || err == nil {
 		at.NothingForTenMinutes = k.missing.looked(mailrules.LogPosition{LogID: r.Log.Name, LogSeq: seq}, err)
 	}
 	switch {
-	case err == nil && got.Value.Subject != native.SessionListPrefix+r.Session:
+	case err == nil && foreign:
 		at.OtherSubject = true
 	case err == nil:
 		entry, landed, err := forms.Landed(got.Value, r.Log.Name)

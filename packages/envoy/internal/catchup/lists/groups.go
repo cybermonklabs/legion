@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
@@ -36,11 +37,11 @@ func newGroups() groups {
 
 // AwaitGroup waits until both ends of the group of seq, 1,000 numbers of the log, were read in the last minute. The
 // server then has their blocks in memory, so that the condition of a write loads none while other writes wait. For that
-// a number without a message is as good. It ends after SignInWait, or earlier with ctx, whose deadline can hold the wait
-// for a place too.
+// a number without a message is as good, and so is a message with a broken header. It ends after SignInWait, or earlier
+// with ctx, whose deadline can hold the wait for a place too.
 func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
 	return k.groups.await(ctx, k.settings.Clock, seq, func(ctx context.Context, seq uint64) error {
-		if _, err := store.ReadLog(ctx, seq); err != nil && !stores.MissingNumber(err) {
+		if _, err := store.ReadLog(ctx, seq); err != nil && !stores.MissingNumber(err) && !errors.Is(err, bus.ErrBrokenHeader) {
 			return err
 		}
 		return nil

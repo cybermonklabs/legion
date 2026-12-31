@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -149,6 +150,41 @@ func TestTwoChangesOnOneBaseGiveOneStored(t *testing.T) {
 	}
 	require.NotNil(t, stored)
 	require.Equal(t, stored, r.ask(session, native.SessionListStatusChanged, native.SessionListRequest{Base: base}).List)
+}
+
+// Any client can have a message stored whose header nobody can decode, and the log keeps it like any other.
+func TestASessionGoesOnBesideABrokenHeader(t *testing.T) {
+	r := startRig(t)
+	const session, other = "ses_a", "ses_b"
+	foreign := r.putBrokenHeader("notifications.github.acme.web.push", "{}")
+	require.Equal(t, uint64(1), foreign, "a start reads the first number of its thousand")
+	base := r.signIn(session, ownTopic).SessionListBase
+
+	t.Run("a start with one at the first number of its thousand", func(t *testing.T) {
+		got, err := r.try(session, startOn(&base))
+		require.NoError(t, err)
+		require.Equal(t, native.SessionListStatusStored, got.Status)
+	})
+	t.Run("a base that names one of somebody else", func(t *testing.T) {
+		lost := native.SessionListBase{LogID: base.LogID, ListSeq: foreign, Write: ownWrite}
+		got, err := r.try(session, native.SessionListRequest{Base: &lost, Add: []string{otherTopic}})
+		require.NoError(t, err)
+		require.Equal(t, native.SessionListStatusChanged, got.Status)
+		require.NotNil(t, got.Gap)
+		require.Len(t, r.gaps(session), 1)
+	})
+	t.Run("a base that names a list of the session itself", func(t *testing.T) {
+		own := native.SessionListBase{LogID: base.LogID, ListSeq: r.putBrokenHeader(native.SessionListPrefix+other, "{}"), Write: ownWrite}
+		r.plant(other, listentry.List{
+			ContextID: callerOf(t, other, fullScope).ContextID, Scope: textOf(t, fullScope),
+			ListID: newID(), Topics: []string{ownTopic}, TakenOff: map[string][]string{},
+		})
+		_, err := r.try(other, native.SessionListRequest{Base: &own, Add: []string{otherTopic}})
+		var again *lists.TryAgain
+		require.ErrorAs(t, err, &again)
+		require.Equal(t, "a number of the log was not read", again.Why)
+		require.Empty(t, r.gaps(other))
+	})
 }
 
 func TestALostBaseComesWithItsGap(t *testing.T) {

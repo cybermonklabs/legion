@@ -31,7 +31,8 @@ type ListWrite struct {
 	WriteError error
 }
 
-// ReadLog reads only seq from the log. A missing or substituted number proves no deletion.
+// ReadLog reads only seq from the log. A missing or substituted number proves no deletion. A message with a broken
+// header comes together with bus.ErrBrokenHeader.
 func (s *Store) ReadLog(ctx context.Context, seq uint64) (bus.ExactReading, error) {
 	return s.readExact(ctx, bus.Stream, seq)
 }

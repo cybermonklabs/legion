@@ -209,6 +209,14 @@ func (r *rig) lastNumber() uint64 {
 	return info.State.LastSeq
 }
 
+func (r *rig) putBrokenHeader(subject, body string) uint64 {
+	r.t.Helper()
+	before := r.lastNumber()
+	testnats.PublishHeaderBlock(r.t, r.cluster.URLs()[0], "", subject, []byte("NATS/1.0\r\nName value\r\n\r\n"), []byte(body))
+	testwait.Eventually(r.t, "the message is stored", func() bool { return r.lastNumber() > before })
+	return before + 1
+}
+
 func (r *rig) saysCompared() {
 	r.t.Helper()
 	present := r.presentStores()
