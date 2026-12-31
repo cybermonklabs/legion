@@ -24,6 +24,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	const (
 		behind         = "the page's process stores the edit before it takes in the agent's"
 		measuredBefore = "the page's process measures the edit, takes in the agent's, then stores its own"
+		waitingFirst   = "the page's process takes in the agent's edit, then stores the part that waited before the edit as it measured it"
 		settled        = "the page's process measures the edit, takes in the agent's, then a settlement stores its own"
 		measuredAfter  = "the page's process takes in the agent's edit before it measures its own"
 		onItsOwnWrite  = "the page's process takes in the agent's edit and stores its own while a write of its own waits to be published"
@@ -62,14 +63,17 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "a text of which the agent deletes a part is typed again", order: settled, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true, named: true},
 		{name: "a text typed into the agent's waits for it", order: behind, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
 		{name: "a text typed into the agent's waits for it", order: measuredBefore, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
+		{name: "a text typed into the agent's waits for it", order: waitingFirst, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
 		{name: "the page sets a heading's id and list labels by itself", order: behind, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the page sets a heading's id and list labels by itself", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the page sets a heading's id and list labels by itself", order: settled, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: behind, pageRetypes: awaitedID, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: measuredBefore, pageRetypes: awaitedID},
+		{name: "the id that the page sets by itself waits for the agent's heading", order: waitingFirst, pageRetypes: awaitedID, changed: true},
 		{name: "the id that the page replaces by itself waits for the one that it replaces", order: behind, pageRetypes: replacedID, changed: true},
 		{name: "the id that the page replaces by itself waits for the one that it replaces", order: measuredBefore, pageRetypes: replacedID},
+		{name: "the id that the page replaces by itself waits for the one that it replaces", order: waitingFirst, pageRetypes: replacedID, changed: true},
 		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
@@ -136,17 +140,26 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 					testwait.Receive(t, "the page's edit to wait for the agent's", parked)
 				}
 			}
+			storesTheWaitingPart := func() {
+				t.Helper()
+				close(parking)
+				if err := page.parkedAppends.WaitContext(ctx); err != nil {
+					t.Fatalf("wait for the parked edit: %v", err)
+				}
+			}
 			pageStores := func() {
 				t.Helper()
+				if c.order == waitingFirst {
+					storesTheWaitingPart()
+				}
 				gated.release()
 				if waits && c.order == measuredBefore {
 					waitFor(t, roomWait(t), "the page's edit to be stored as it was measured beside the agent's", func() bool { return storedHead() > stored })
 				}
-				close(parking)
-				waitForLandedAppends(t, page, document)
-				if err := page.parkedAppends.WaitContext(ctx); err != nil {
-					t.Fatalf("wait for the parked edit: %v", err)
+				if c.order != waitingFirst {
+					storesTheWaitingPart()
 				}
+				waitForLandedAppends(t, page, document)
 			}
 			pageTakesIn := func() {
 				t.Helper()
@@ -201,14 +214,14 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				pageTypes()
 				pageStores()
 				pageTakesIn()
-			case measuredBefore, settled:
+			case measuredBefore, waitingFirst, settled:
 				pageTypes()
 				if !waits {
 					waitFor(t, roomWait(t), "the page's edit to be measured", func() bool { return gated.waiting.Load() > 0 })
 					agentWrites()
 				}
 				pageTakesIn()
-				if c.order == measuredBefore {
+				if c.order != settled {
 					pageStores()
 				}
 			case measuredAfter:
