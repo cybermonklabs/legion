@@ -24,11 +24,12 @@ import (
 type monitorPorts struct {
 	servers []natscensus.MonitoredServer
 	before  map[string]func(request int, out http.ResponseWriter) bool
+	routes  map[string]string
 }
 
 func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 	t.Helper()
-	p := &monitorPorts{before: map[string]func(int, http.ResponseWriter) bool{}}
+	p := &monitorPorts{before: map[string]func(int, http.ResponseWriter) bool{}, routes: map[string]string{}}
 	for _, name := range names {
 		m, requests := c.member(name), atomic.Int64{}
 		port := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
@@ -41,7 +42,12 @@ func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 			case "/accountz":
 				m.srv.HandleAccountz(out, r)
 			case "/routez":
-				m.srv.HandleRoutez(out, r)
+				text, given := p.routes[name]
+				if !given {
+					m.srv.HandleRoutez(out, r)
+				} else if _, err := io.WriteString(out, text); err != nil {
+					t.Error(err)
+				}
 			default:
 				t.Errorf("a request to %s", r.URL)
 			}
@@ -66,8 +72,9 @@ func (p *monitorPorts) read(t *testing.T) (map[string]natscensus.ServerAccounts,
 }
 
 // The monitoring port gives each server's accounts and what it says of itself as the system account
-// gives them. A server that starts anew or takes another file while it is read says so in After. One
-// that loaded a file and is back on the first is read again.
+// gives them. A server that starts anew or takes another file while it is read says so in After, also
+// where another one still has its route to it from before. One that loaded a file and is back on the first
+// is read again.
 func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 	t.Parallel()
 	config := func(name, file string) string {
@@ -110,6 +117,7 @@ func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 		{"another file and back", map[int]func(){3: func() { take("second") }, last: func() { take("first") }}, "first", true},
 	} {
 		before, start := first(second.name), 0
+		port.routes["n-1"] = fmt.Sprintf(`{"routes":[{"remote_name":%q,"remote_id":%q}]}`, second.name, before.ID)
 		port.before[second.name] = func(request int, _ http.ResponseWriter) bool {
 			if start == 0 {
 				start = request
@@ -132,36 +140,30 @@ func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 	}
 }
 
-// A server of the cluster that nobody asked for is found by the routes of those that were, as the system
-// account finds it by its answer. An answer that lists no routes is refused.
+// A server of the cluster that nobody asked for is found by the routes of those that were, also where one of
+// them alone has a route to it, as the system account finds it by its answer. An answer that does not list
+// the routes is refused.
 func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	port, ids := monitor(t, c), c.ids()
-	requests := 0
-	port.before["n-2"] = func(request int, _ http.ResponseWriter) bool { requests = request; return false }
 	_, err := port.read(t)
 	require.NoError(t, err)
 
-	port.before["n-2"] = func(request int, out http.ResponseWriter) bool {
-		if request != 2*requests {
-			return false
-		}
-		if _, err := io.WriteString(out, "{}"); err != nil {
-			t.Error(err)
-		}
-		return true
-	}
+	port.routes["n-2"] = "{}"
 	read, err := port.read(t)
 	requirePartial(t, err, "n-2")
 	require.ErrorContains(t, err, "/routez")
 	requireHeard(t, ids, read, names...)
 
 	port.servers = port.servers[:2]
-	read, err = port.read(t)
-	requirePartial(t, err, "n-10")
-	require.ErrorContains(t, err, "is no declared server")
-	requireHeard(t, ids, read, names[:2]...)
+	for _, routes := range []map[string]string{{}, {"n-1": `{"routes":[]}`}} {
+		port.routes = routes
+		read, err = port.read(t)
+		requirePartial(t, err, "n-10")
+		require.ErrorContains(t, err, "is no declared server")
+		requireHeard(t, ids, read, names[:2]...)
+	}
 	_, err = readAccounts(t, c, names[:2], natscensus.Seam{})
 	requirePartial(t, err, "n-10")
 	require.ErrorContains(t, err, "is no declared server")

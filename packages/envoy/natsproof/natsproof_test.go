@@ -558,8 +558,9 @@ func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 			defer end()
 			read := hub.Read
 			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
-				defer end()
-				return read(ctx)
+				servers, err := read(ctx)
+				end()
+				return servers, errors.Join(err, ctx.Err())
 			}
 			refused := refusal(t, ctx, hub, false)
 			require.Contains(t, refused, "changed")

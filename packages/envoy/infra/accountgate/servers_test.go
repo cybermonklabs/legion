@@ -528,9 +528,15 @@ func TestAccountGateCompareRunsAfterAWriteThatLeavesTheTemplate(t *testing.T) {
 	s.requireCompared(text)
 }
 
+func podOf(labelled, owner *batchv1.Job) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "example-second", Namespace: labelled.Namespace, Labels: map[string]string{batchv1.ControllerUidLabel: string(labelled.UID)},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, batchv1.SchemeGroupVersion.WithKind("Job"))}}}
+}
+
 // The Job of a deploy that was killed is removed before another one starts. A Job that runs on is waited
 // for, and none is left. Another deploy's change of the hub during the comparison fails this one, and so do a
-// second pod of the Job and an output that is too long to be read whole.
+// second pod of the Job and an output that is too long to be read whole. A pod that has the Job's label and
+// another owner is none of the Job's.
 func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -547,8 +553,7 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	s.requireRefused(text, "changed while")
 	for words, act := range map[string]func(*batchv1.Job, io.Writer){
 		"more than one pod": func(job *batchv1.Job, _ io.Writer) {
-			s.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "example-second", Namespace: job.Namespace, Labels: map[string]string{batchv1.ControllerUidLabel: string(job.UID)},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}}})
+			s.Put(podOf(job, job))
 		},
 		"longer than": func(_ *batchv1.Job, output io.Writer) {
 			_, err := io.WriteString(output, strings.Repeat("example\n", 1<<18))
@@ -564,6 +569,14 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	require.ErrorContains(t, s.ask(another), "input accounts")
 	require.Equal(t, 4, s.Jobs())
 	s.requireCompared(text)
+
+	s.SetProof(natsproof.LayoutKey, "")
+	s.BeforeJob = func(job *batchv1.Job, _ io.Writer) {
+		other := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "example-other", UID: "example-other"}}
+		s.Put(podOf(job, other))
+	}
+	s.requireCompared(text)
+	s.BeforeJob = nil
 
 	s.SetProof(natsproof.LayoutKey, "")
 	s.Refuse("POST", "jobs", accountgatetest.JobNamespace, "", 403)
