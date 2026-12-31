@@ -62,12 +62,13 @@ func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *test
 		began := time.Now().UnixMilli()
 		r.turn("m-1", "Do it.").next()
 		pass(time.Second)
+		went := time.Now().UnixMilli()
 		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
 		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
 		pass(time.Minute)
 		r.dies()
 		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began),
-			message("m-2", "Yes.\n", ana, began+1000), message("m-3", "Yes.", ben, began+1000))
+			message("m-2", "Yes.\n", ana, went), message("m-3", "Yes.", ben, went))
 	})
 }
 
@@ -196,5 +197,23 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 		told("")
 		r.dies()
 		told("saved-report-refused/" + *key)
+	})
+}
+
+func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Minute)
+		went := time.Now().UnixMilli()
+		r.viewAs(ana, "write").prompt("m-2", "Go on.")
+		pass(time.Minute)
+		r.dies()
+		lines := r.view("watch").messages()
+		note := `"": The stop ended your background subagent One` + stopped
+		if len(lines) != 3 || !strings.HasPrefix(lines[1], note) || lines[2] != message("m-2", "Go on.", ana, went) {
+			t.Errorf("after the restart the messages are %q, want the note without a writer and then the message by ana", lines)
+		}
 	})
 }

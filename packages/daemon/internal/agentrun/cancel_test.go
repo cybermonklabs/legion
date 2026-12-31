@@ -31,6 +31,10 @@ func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any,
 	return nil, acp.NewMethodNotFound(method)
 }
 
+type empty struct{ Program }
+
+func (empty) Shows(string, []string) (Shown, error) { return Shown{}, nil }
+
 func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
 	t.Parallel()
 	kept, err := journal.Open(t.TempDir(), time.Now)
@@ -42,7 +46,7 @@ func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
 	}
 	log := slog.New(slog.DiscardHandler)
 	r := &runner{
-		life: t.Context(), log: log, journal: kept, changed: make(chan struct{}), messages: make(map[string]*message), unshown: make(map[string]*turn),
+		life: t.Context(), log: log, program: empty{}, journal: kept, changed: make(chan struct{}), messages: make(map[string]*message), unshown: make(map[string]*turn),
 		settings: Settings{Saved: t.TempDir()},
 		hub:      acphub.New(t.TempDir(), nil, log), commands: map[string]bool{"compact": true},
 	}

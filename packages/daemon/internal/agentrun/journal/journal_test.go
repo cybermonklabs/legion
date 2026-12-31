@@ -306,7 +306,7 @@ func TestOneOfManyTurnsStarts(t *testing.T) {
 			}
 		case !errors.Is(err, ErrTurnOpen):
 			t.Errorf("BeginTurn = %v, want ErrTurnOpen", err)
-		case message != (Message{}):
+		case !reflect.DeepEqual(message, Message{}):
 			t.Errorf("the message of a refused turn is %+v", message)
 		}
 	}

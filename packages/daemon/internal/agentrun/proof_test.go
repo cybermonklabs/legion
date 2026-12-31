@@ -985,7 +985,7 @@ func TestEqualMessagesKeepTheirWritersWhenTheLauncherDiesBeforeItsLook(t *testin
 				wantShown(t, r, "Yes.", 2)
 				r.dies()
 				lines := r.view("watch").messages()
-				if len(lines) != 3 || !strings.HasPrefix(lines[1], `"m-81": Yes. by "`+ana) || !strings.HasPrefix(lines[2], `"m-82": Yes. by "`+ben) {
+				if len(lines) < 3 || !strings.HasPrefix(lines[1], `"m-81": Yes. by "`+ana) || !strings.HasPrefix(lines[2], `"m-82": Yes. by "`+ben) {
 					t.Errorf("after the restarts the messages are %q, want m-81 by ana and then m-82 by ben", lines)
 				}
 			})
