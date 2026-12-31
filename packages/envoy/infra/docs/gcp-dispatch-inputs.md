@@ -154,7 +154,8 @@ hub's NATS auth service. Unset, the app and the listener connect as the NATS use
 `natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
 audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
 `service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed`
-and no grant of the seed, by name or by uid (The pods). Both pods connect as Dispatch
+and no grant of the seed, by name or by uid (`natsSeedGrantsByName`,
+`packages/envoy/infra/gcp/dispatch.go`). Both pods connect as Dispatch
 of machine id `<hostname>`, with the one grant they share as they share the seed
 (`natsgrant.Dispatch`), so the broker that runs the hub's auth service lists both accounts in its
 `BROKER_NATS_SERVICES`, each with `*`:
@@ -670,13 +671,13 @@ Without `roles`, `replicas` sets the app's pod count (1 by default).
 `frontDoorReplicas` and `listenerReplicas` set those workloads' pod counts (2 and 1 by default).
 The component refuses each count below 1 before it registers a resource.
 Each Deployment takes its update strategy from its own count, except when `replaceUnderHold`
-applies to the app or listener (The pods). The front door
+applies to the app or listener (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`). The front door
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener does all of this, and where its deployment meets the last two items
-(dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4 lists items 4 to 7):
+image whose listener does all of this (dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4
+lists items 4 to 7, as its points 1, 4, 2 and 3):
 
 1. It holds a delivery lease (cybermonklabs/legion#2404). A standby pod is then ready and serves
    `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease
@@ -692,23 +693,26 @@ image whose listener does all of this, and where its deployment meets the last t
    "A lost pod's relay pull requests" to `packages/envoy/cmd/listener/README.md`).
 5. A take-over that loses one answer of NATS still delivers within 15 seconds
    (cybermonklabs/legion#17757).
-6. Every pod agrees on which projects are private after the private-projects bucket is lost. The
-   listener counts a missing bucket as unread from its first read only when
-   `ENVOY_STREAMS_OPERATOR_MADE=1` or `ENVOY_DISPATCH_ENDPOINTS=on` is set (`privateProjectsFor`,
-   `cmd/listener/private_projects.go`). Without either, a pod that starts after the loss reads no
-   project as private, and a take-over by that pod relays the frames that the old pod held back.
-7. The guard that keeps a role with its live holder sees every pod's failed renewals. Today each
-   pod counts them in its own memory (`renewalFailures`, `internal/store/role_renewal.go`, read by
-   `roleOwnSessionVerdict`, `cmd/listener/role_holder.go`), so a second process of a session can
-   claim the role at a pod that saw no failure.
+6. Every pod agrees on which projects are private after the private-projects bucket is lost: a
+   listener holds back private frames over a missing bucket from its first read
+   (cybermonklabs/legion#17741). Until then, the listener does so only with `streamsOperatorMade`
+   (below), an input for a hub behind the NATS auth service (`privateProjectsFor`,
+   `packages/envoy/cmd/listener/private_projects.go`). Without it, a pod that starts after the loss
+   reads no project as private, and a take-over by that pod relays the frames that the old pod held
+   back.
+7. The guard that keeps a role with its live holder sees every pod's failed renewals
+   (cybermonklabs/legion#17896). Today each pod counts them in its own memory (`renewalFailures`,
+   `packages/envoy/internal/store/role_renewal.go`, read by `roleOwnSessionVerdict`,
+   `packages/envoy/cmd/listener/role_holder.go`), so a second process of a session can claim the
+   role at a pod that saw no failure.
 
 This repository's listener meets 1, 5 and the first two parts of 3 (#2404, #14818, #16509 and
-#17757). Items 2, 4 and the last part of 3 wait for #17818, #17842 and #17887. Item 6 is a
-setting of the deployment, and this repository does not meet item 7. Until a released envoy
-image meets 1 to 5 and the deployment meets 6 and 7, keep one replica per machine id in
-production. A pod that stops while it restarts a relay can leave that session without messages
-until its next registration (`packages/envoy/cmd/listener/README.md`, "Two builds of the
-listener").
+#17757). The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887,
+4 for #17842, 6 for #17741 and 7 for #17896. Until a released envoy image meets all seven, keep
+one replica per machine id in production. For item 6 alone, a deployment behind the NATS auth
+service may set `streamsOperatorMade` in the meantime. A pod that stops while it restarts a relay
+can leave that session without messages until its next registration
+(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
 A staging deployment may run two pods on an image with the delivery lease, to measure the
 hand-over and the take-over (dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
@@ -719,21 +723,26 @@ again and again (`nats-hub.md`, "The session listener").
 With two or more pods, one is active and the others are Ready standbys when:
 
 - The Deployment rolls with `maxSurge` 1 and `maxUnavailable` 0, so a new pod is Ready before an
-  old one stops. The component gives the listener that strategy above one replica, unless
-  `replaceUnderHold` applies, which recreates every pod at once (The pods).
+  old one stops. The component gives the listener that strategy above one replica
+  (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`), unless `replaceUnderHold`
+  applies, which recreates every pod at once (`heldReplacement`,
+  `packages/envoy/infra/gcp/writer_hold.go`).
 - `listenerPdbMinAvailable` is `listenerReplicas` less 1, so a node drain evicts one pod at a time.
   At `listenerReplicas` the budget refuses every eviction.
 - The pods run on different nodes and spread over two zones or more: every Dispatch pod carries
   pod anti-affinity on `kubernetes.io/hostname` and a spread on `topology.kubernetes.io/zone` with
-  `maxSkew` 1, `minDomains` 2 and `DoNotSchedule` (`dispatchSpread`, `gcp/dispatch_kube.go`).
+  `maxSkew` 1, `minDomains` 2 and `DoNotSchedule` (`dispatchSpread`,
+  `packages/envoy/infra/gcp/dispatch_kube.go`).
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
-  the lease, the hand-back marks, the delivery ledger and, from #17818, the standby marks
-  (`natsgrant.ListenerState`), and the bucket `envoy_last_seen` (`natsgrant.LastSeen`). The
-  envoy-infra release that renders the hub's users gives these grants, not the envoy image
-  (`nats-hub.md`, "Updating a hub"). A pod that starts before its user holds the grant logs
+  the lease, the hand-back marks, the delivery ledger, from #17818 the standby marks, and from
+  #17896 the renewal records (`natsgrant.ListenerState`). It may also read and write every
+  session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`). The hub's renderer gives
+  these grants to a static user, and the NATS auth service gives the same sets to a pod behind it,
+  since both read `natsgrant`; the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`,
+  "Updating a hub"). A pod that starts before its user holds the grant logs
   `listener lease unavailable` once and delivers without a lease until it restarts.
 
-`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
+`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
 The kubelet spends the wait and then the 30 seconds of `envoy-dispatch`'s shutdown inside the one grace period.
 So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
@@ -762,7 +771,7 @@ Its fields:
   An apply that moves an entry from an autoscaler to fixed replicas deletes the autoscaler only after the roll, and the component does not see it.
   To lower such an entry, first lower its autoscaler to the new count in an apply of its own.
 
-`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time: its pods under its update rule (The pods) and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
+`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time: its pods under its update rule (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`) and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
 Rolled, the pods are the new replicas, the `maxSurge` pods, and the old pods still in their grace period, as many as the larger of the replicas and the Deployment's `previousReplicas`.
 The new replicas of an autoscaled Deployment count at the larger of the two as well, because its autoscaler changes only after the roll.
 Recreated, including under `replaceUnderHold`, the pods are one set, as many as the larger of the two counts.
@@ -1231,7 +1240,7 @@ The front door and listener budgets do not change.
 
 Each budget sets `minAvailable` and selects only its own Deployment's `app` label.
 A Deployment with a budget loses the
-`safe-to-evict` annotation (The pods): the budget bounds every voluntary eviction,
+`safe-to-evict` annotation (`dispatchPodAnnotations`, `packages/envoy/infra/gcp/dispatch_kube.go`): the budget bounds every voluntary eviction,
 the cluster autoscaler's scale-down among them, and lets the autoscaler move those pods as far as
 the budget allows. It also makes a drain wait, a manual upgrade, a node repair or an auto-upgrade
 among them, and at its Deployment's replica count it refuses every voluntary eviction. So at one
