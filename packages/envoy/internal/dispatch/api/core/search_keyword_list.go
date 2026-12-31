@@ -160,9 +160,9 @@ var searchKeywordListMiscounted = fmt.Sprintf(`case when octet_length(s.text) >=
                              else false end`, searchKeywordListLongText, searchBM25ProbeName)
 
 type searchKeywordListIndexScan struct {
-	index, text, tests string
-	rows               int
-	unseen             string
+	index, text, query, tests string
+	rows                      int
+	unseen                    string
 }
 
 func (s searchKeywordListIndexScan) limited() string {
@@ -170,29 +170,29 @@ func (s searchKeywordListIndexScan) limited() string {
    from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, bm25_get_current_score() as index_score
            from search_items s
           where %[3]s
-          order by %[2]s <@> to_bm25query($1, %[1]s)
-          limit %[4]d) read)`, store.QuoteLiteral(s.index), s.text, s.tests, s.rows)
+          order by %[2]s <@> to_bm25query(%[5]s, %[1]s)
+          limit %[4]d) read)`, store.QuoteLiteral(s.index), s.text, s.tests, s.rows, s.query)
 }
 
 func (s searchKeywordListIndexScan) settled() string {
 	apart := fmt.Sprintf("(select coalesce(2 * abs(%s) * (1.3 + 0.9 * sum(probe_word.qf)) * ((sum(probe_word.qf) + 10)::float8 / 4194304 + %s), 0) from %s probe_word)",
-		searchBM25TextScoreOf("$1", s.index), s.unseen, searchBM25ProbeName)
+		searchBM25TextScoreOf(s.query, s.index), s.unseen, searchBM25ProbeName)
 	return fmt.Sprintf(`(select read.kind, read.id, read.written_at, read.item, read.name, read.bytes, read.miscounted, read.noted, read.index_score,
         nth_value(case when not (read.miscounted or read.noted) then read.index_score end, %[4]d) over (order by read.miscounted or read.noted, read.index_score rows between unbounded preceding and unbounded following) + %[5]s as unread
    from (select ordered.*, count(*) filter (where not (ordered.miscounted or ordered.noted)) over (order by ordered.index_score range between unbounded preceding and %[5]s preceding) as better
-           from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, %[2]s <@> to_bm25query($1, %[1]s) as index_score
+           from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, %[2]s <@> to_bm25query(%[6]s, %[1]s) as index_score
                    from search_items s
                   where %[3]s
-                  order by %[2]s <@> to_bm25query($1 || '', %[1]s)) ordered) read
-  where read.better < %[4]d)`, store.QuoteLiteral(s.index), s.text, s.tests, s.rows, apart)
+                  order by %[2]s <@> to_bm25query(%[6]s || '', %[1]s)) ordered) read
+  where read.better < %[4]d)`, store.QuoteLiteral(s.index), s.text, s.tests, s.rows, apart, s.query)
 }
 
 const searchKeywordListUncutText = 131072
 
 var searchKeywordListOneText = []string{"comment", "ask", "message"}
 
-func searchKeywordListHeld(kinds ...string) string {
-	held := `s.search @@ ` + searchBM25AnyWord("$1")
+func searchKeywordListHeld(words string, kinds ...string) string {
+	held := `s.search @@ ` + searchBM25AnyWord(words)
 	var oneText []string
 	for _, kind := range kinds {
 		if slices.Contains(searchKeywordListOneText, kind) {
@@ -334,8 +334,8 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	from := searchKeywordListSources{ofKind: true, rows: depths.kindRows, guesses: path == searchBM25Wide, counted: depths.counted}
 	if from.guesses && kinds == 0 {
 		from.ofKind, from.rows = false, depths.rows
-		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, unseen: searchKeywordListUnseen(searchBM25ProbeName),
-			tests: asksWords + searchKeywordListHeld(SearchIndexedKinds[:]...) + filters + " and not " + searchBM25StatusItem(p)}
+		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", query: "$1", rows: depths.scan, unseen: searchKeywordListUnseen(searchBM25ProbeName),
+			tests: asksWords + searchKeywordListHeld("$1", SearchIndexedKinds[:]...) + filters + " and not " + searchBM25StatusItem(p)}
 		from.scans = []string{scan.limited()}
 		if depths.again {
 			from.scans = []string{scan.settled()}
@@ -375,7 +375,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			}
 			complete.kinds = append(complete.kinds, kind)
 			scan := searchKeywordListIndexScan{
-				index: index, text: text, tests: kindTest + " and " + asksWords + searchKeywordListHeld(kind) + kindFilters, rows: depths.kindScan, unseen: unseen,
+				index: index, text: text, query: "$1", tests: kindTest + " and " + asksWords + searchKeywordListHeld("$1", kind) + kindFilters, rows: depths.kindScan, unseen: unseen,
 			}
 			from.scans = append(from.scans, complete.unanswered(kind, scan.settled()))
 		}
@@ -407,7 +407,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			limit = searchTotalCap + 1
 		}
 		whole, projectedCount = " and "+searchKeywordListHoldsAll(projected, limit-1), " + (select count(*) from "+projected+")"
-		ctes = append(ctes, projected+" as materialized "+searchBM25RankProjectedComments(projects, p, searchKeywordListScoreOf(searchBM25ProbeName, searchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index)), limit, searchBM25FiltersOf(projects, p, "", "comment")))
+		ctes = append(ctes, projected+" as materialized "+searchBM25RankProjectedComments(projects, p, "$1", searchKeywordListScoreOf(searchBM25ProbeName, searchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index)), limit, searchBM25FiltersOf(projects, p, "", "comment")))
 	}
 	matched := "null::bigint"
 	switch {
@@ -613,9 +613,22 @@ var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string)
 	return statements
 }()
 
-func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path) (statement string, err error) {
+func (p SearchParameters) keywordListWords(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path) (rare, counted string, err error) {
 	if p.lists != searchOneKeywordList || engine.parts() != searchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
-		return "", nil
+		return "", "", nil
+	}
+	if p.skipsCommon && !engine.unmet {
+		words, err := readSearchWordRows(ctx, tx, p, engine)
+		if err != nil {
+			return "", "", err
+		}
+		if rare = searchRareWords(words); rare != "" {
+			return rare, "", nil
+		}
+		if slices.ContainsFunc(words, func(word searchWordRows) bool { return !word.Unknown && word.Rows > searchTotalCap }) {
+			counted = p.statements().keywordListCounted[p.projectScope()]
+		}
+		return "", counted, nil
 	}
 	statements := searchTotalFilled[p.projectScope()]
 	read := statements[0]
@@ -624,12 +637,12 @@ func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, eng
 	}
 	var filled bool
 	if err := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer)).Scan(&filled); err != nil {
-		return "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
+		return "", "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
 	}
-	if !filled {
-		return "", nil
+	if filled {
+		counted = p.statements().keywordListCounted[p.projectScope()]
 	}
-	return p.statements().keywordListCounted[p.projectScope()], nil
+	return "", counted, nil
 }
 
 type searchKeywordLists uint8
@@ -672,9 +685,12 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
 	depths := searchKeywordListProductionDepths
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
-	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path)
+	rare, counted, err := parameters.keywordListWords(ctx, tx, read.engine, path)
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
+	}
+	if rare != "" {
+		return readKeywordListByRareWords(ctx, tx, parameters, read, rare, arguments, until)
 	}
 	if counted != "" {
 		statement, depths = counted, searchKeywordListCountedDepths
