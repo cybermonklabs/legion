@@ -285,10 +285,24 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
 	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/projects/{key}/rank-order")
+	requireRead := func(what string, keys ...string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the rank order after %s: %d %s", what, response.Code, response.Body.String())
+		}
+		contract.Hold(t, route, response)
+		if read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
+			t.Errorf("after %s, the rank-order read answered %+v, want CORE with keys %v", what, read, keys)
+		}
+	}
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
 	testserver.RequirePublishedOrder(t, handler, database, "the move of "+c+" to todo", "CORE", 1, a, b, c)
+	requireRead("the move of "+c+" to todo", a, b, c)
 	apitest.PatchRankOrderIssue(t, handler, c, map[string]any{"rank": map[string]string{"before": a}})
 	testserver.RequirePublishedOrder(t, handler, database, "the board move of "+c+" above "+a, "CORE", 2, c, a, b)
+	requireRead("the board move of "+c+" above "+a, c, a, b)
 	own := apitest.RecordedProject(t, database, "CORE", map[string]any{"rank_order.keys": []string{c, a, b}})
 	own["rank_order.revision"] = own["rank_revision"]
 	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"project.updated-writer.json", own)
@@ -407,13 +421,13 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 			"rank": map[string]string{"before": anchor},
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
 		}, "alice")
 	}()
@@ -446,11 +460,11 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+b, map[string]any{"status": "backlog"}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+b, map[string]any{"status": "backlog"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(t.Context()); err != nil {
@@ -471,7 +485,7 @@ func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": apitest.BrokerTestProject}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.BrokerTestProject, created.Code, created.Body.String())
 	}
-	issue := apitest.CreatedIssue(t, "file an issue of the order", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.CreatedIssue(t, "file an issue of the order", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "An issue that waits for a slot", "force": true,
 	})).Key
 	apitest.SeedExec(t, rig.Database, "the issue to do", `update issues set status = 'todo' where key = $1`, issue)

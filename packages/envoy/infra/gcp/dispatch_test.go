@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -857,6 +858,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
+		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -886,6 +888,8 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
+		{"a seed as the meaning graph build memory", "meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef(seed) }},
+		{"a seed as the meaning prewarm scope", "meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef(seed) }},
 		{"a seed as the Azure keep-warm interval", "azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(seed)
@@ -2929,6 +2933,9 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 	}
 	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
 	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
+	bound, err := statetoken.Parse(appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"].(string))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"LEGION": "http://legion-legion.legion.svc:13370", "ACME": "https://acme-legion.example"}, bound)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
 	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
 
@@ -3201,6 +3208,31 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Equal(t, "urn:pulumi:s::p::"+dispatchType+"::example-dispatch", r.RPC.GetParent())
 	require.Contains(t, r.RPC.GetProvider(), "pulumi:providers:kubernetes::example-dispatch-kubernetes::")
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
+}
+
+// The Google provider marks the cluster's client key sensitive, which makes its whole masterAuth
+// secret. The kubeconfig takes only the CA certificate from it, so it reaches the provider plain
+// and a preview can read the namespace of each object through the provider.
+func TestDispatchKubernetesProviderTakesAPlainKubeconfigFromASecretMasterAuth(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(args)
+		if args.TypeToken == clusterType {
+			out["masterAuth"] = resource.NewProperty(resource.PropertyMap{
+				"clusterCaCertificate": resource.NewProperty("ZXhhbXBsZS1jYQ=="),
+				"clientKey":            resource.MakeSecret(resource.NewProperty("example-client-key")),
+			})
+		}
+		return id, out
+	}
+	require.NoError(t, runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider))
+	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "example-dispatch-kubernetes").Inputs["kubeconfig"])
+	require.False(t, secret, "the Dispatch provider's kubeconfig is secret")
+	require.Contains(t, value.StringValue(), "certificate-authority-data: ZXhhbXBsZS1jYQ==")
+	require.Contains(t, value.StringValue(), "command: gke-gcloud-auth-plugin")
+	require.NotContains(t, value.StringValue(), "example-client-key")
 }
 
 func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {

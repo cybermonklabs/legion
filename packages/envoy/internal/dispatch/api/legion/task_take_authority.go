@@ -42,14 +42,14 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 		return authority, nil
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
 		return authority, core.ErrReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession, teamAbsentWhenLocked)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return authority, err
 	}
-	repository := core.TaskSourceRepository(workflow, task)
+	repository := workflow.TaskSourceRepository(task)
 	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 	}

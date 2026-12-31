@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -175,7 +175,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
 		}, "alice")
 		message := requireCreatedMessage(t, created)
@@ -198,7 +198,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
 		}
 
-		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "btw"}, "alice")
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
@@ -218,13 +218,13 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 
 	t.Run("a publish that is refused settles failed with both reasons", func(t *testing.T) {
 		listener, _ := sendFindsNoSessionListener(t)
-		refusal := &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
+		refusal := &envoybustest.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20}
 		handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 			EnvoyURL: listener.URL, AgentPublisher: failingAgentPublisher{err: refusal}, Relay: true,
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 		}, "alice")
 		message := requireCreatedMessage(t, created)
@@ -240,12 +240,12 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the bus client: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -253,11 +253,11 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 	subject := contracts.LegacyAgentSubject("ghost")
 	stored := func() (copies uint64, last *natsgo.RawStreamMsg) {
 		t.Helper()
-		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
-		if last, err = js.GetLastMsg(bus.Stream, subject); err != nil {
+		if last, err = js.GetLastMsg(testnatsstream.NotificationsStream, subject); err != nil {
 			t.Fatalf("read the newest copy on %s: %v", subject, err)
 		}
 		return info.State.Subjects[subject], last
@@ -282,7 +282,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 			if err != nil {
 				t.Error(err)
 			}
-			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, bus.StoredMsgID(item), sent.DirectSend, "epoch")
+			ack, err := client.PublishEnrolledDirectSend(r.Context(), item.Topic, item, envoybustest.StoredMsgID(item), sent.DirectSend, "epoch")
 			if err != nil {
 				t.Errorf("store the listener's send: %v", err)
 			}
@@ -300,7 +300,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 			if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
 				t.Errorf("store Dispatch's own copy: %v", err)
 			}
-			return false, bus.ErrUnacknowledged
+			return false, envoybustest.ErrUnacknowledged
 		}),
 	})
 	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "ghost", map[string]any{"body": "Anyone there?", "delivery": "steer"}, "alice"))
@@ -402,7 +402,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 			`).Scan(&messageID); err != nil {
 				t.Errorf("read the attempt the session was handed: %v", err)
 			} else {
-				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Already on it.",
 				})
 			}
@@ -466,7 +466,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: time.Nanosecond, Relay: true,
+		EnvoyURL: listener.URL, Clock: clock.Real(), TakeoverWindow: time.Nanosecond, Relay: true,
 	})
 	answerSend := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, answerSend)
@@ -474,7 +474,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	created := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "The text its author withdraws.", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 	}()
@@ -485,6 +485,13 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	if answer := testwait.Receive(t, "the message's answer once its held send was answered", created); answer.Code != http.StatusCreated {
 		t.Fatalf("the message: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	testserver.AwaitIntentsSettled(t, database, messageID)
+	var backedOff int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+	`, messageID).Scan(&backedOff); err != nil || backedOff != 0 {
+		t.Fatalf("%d tries of the deleted message backed off (%v), want none: its one try is its last", backedOff, err)
 	}
 	if published := publishedBy(t, deps); len(published) != 0 {
 		t.Fatalf("published %d envelopes for a message deleted during its last try, want none: the queued copy "+
@@ -540,7 +547,7 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 
 			var created *httptest.ResponseRecorder
 			testwait.Returns(t, "the message's answer for a role whose holder is gone", func() {
-				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 					"body": "Who is planning?", "target": "role:legion-planner", "delivery": "steer",
 				}, "alice")
 			})
@@ -613,7 +620,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				}
 				observed = append(observed, destination)
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		}
 		outcome, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence)
 		if err != nil || !outcome.Settled {
@@ -664,7 +671,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					t.Errorf("destination = %q, want session", destination)
 				}
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		})
 		if !errors.Is(err, refusal) || observations != 1 || answered != 1 {
 			t.Fatalf("RelayIntent: err=%v observations=%d answered=%d, want settlement refusal and one of each callback", err, observations, answered)
@@ -787,10 +794,10 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() {
+				FenceHooks: model.FenceHooks{OnAnswered: func() {
 					answered++
 					fake.Set(intents[0].DayEnd().Add(time.Minute))
-				},
+				}},
 			}
 			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
@@ -907,7 +914,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				OnDelivered: func(destination string) {
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() { answered++ },
+				FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 			}
 			if _, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence); err != nil {
 				t.Fatalf("%s: RelayIntent: %v", tc.name, err)
@@ -938,7 +945,7 @@ func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) 
 				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					copies <- envelope
 					if len(copies) <= tc.refusals {
-						return false, fmt.Errorf("a queued copy: %w", bus.ErrTooLarge)
+						return false, fmt.Errorf("a queued copy: %w", envoybustest.ErrTooLarge)
 					}
 					return false, nil
 				}),
@@ -1060,7 +1067,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 	publisher := agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
 		calls.Add(1)
 		fake.Set(bound.Add(time.Second))
-		return false, bus.ErrTooLarge
+		return false, envoybustest.ErrTooLarge
 	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: fake, TakeoverWindow: time.Nanosecond, AgentPublisher: publisher,
@@ -1079,7 +1086,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 		t.Errorf("the queue made %d publishes, want only the original before the bound", got)
 	}
 	attempts := testserver.MessageAttempts(t, database, message.ID)
-	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), bus.ErrTooLarge.Error()) {
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(core.DerefForTest(attempts[0].Error), envoybustest.ErrTooLarge.Error()) {
 		t.Errorf("attempts = %+v, want one failed attempt naming its size refusal", attempts)
 	}
 	settled, err := testserver.ReadDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid`, message.ID)

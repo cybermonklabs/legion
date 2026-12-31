@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
@@ -38,10 +39,7 @@ type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
 	Clock clock.Clock
-	// BeforeCommit, when set, runs inside a unit that counted asks, after it wrote their counts
-	// and deleted their marks and before it commits. Production leaves it nil: a test holds a
-	// count there to write or read beside it.
-	BeforeCommit func(asks []string)
+	keptCountHooks
 
 	// manifest is the manifest the worker trusts the triggers under; empty is this build's
 	// (keptCountManifest), and only a test sets another.
@@ -225,8 +223,8 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var mine bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`).Scan(&mine); err != nil {
+	mine, err := advisorystore.TryBacklinkCountsExpansion().Try(ctx, tx)
+	if err != nil {
 		return false, fmt.Errorf("take the expansion of the pending backlink marks: %w", err)
 	}
 	if !mine {
@@ -281,11 +279,13 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	batch := w.countBatchSize()
-	rows, err := tx.Query(ctx, `
+	lock := advisorystore.TryBacklinkCountsMarkedAsks()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
 		select m.target_id from (
 			select distinct target_id from backlink_marks
 			where target_kind = 'ask' and target_id > $2 order by target_id limit $1
-		) m where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`, batch, w.recountAfter)
+		) m where `+try, batch, w.recountAfter).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("read the marked asks: %w", err)
 	}
@@ -331,17 +331,26 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Another process can have filled an ask of the batch since the list was read.
-	rows, err := tx.Query(ctx, `
-		select a from unnest($1::text[]) a
-		where not exists (
+	lock := advisorystore.TryBacklinkCountsAsksToFill()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
+		select a, not exists (
 			select 1 from backlink_counts c
 			where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
 				and (c.definition = $2 or c.counted_at > now() - $3::interval))
-		and pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`, batch, keptAskCountDefinition(), keptCountRoll.String())
+		from (select a from unnest($1::text[]) a offset 0) f where `+try, batch, keptAskCountDefinition(), keptCountRoll.String()).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
-	asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var asks []string
+	var ask string
+	var unfilled bool
+	_, err = pgx.ForEachRow(rows, []any{&ask, &unfilled}, func() error {
+		if unfilled {
+			asks = append(asks, ask)
+		}
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
@@ -438,9 +447,7 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	if _, err := tx.Exec(ctx, `delete from backlink_marks where target_kind = 'ask' and target_id = any($1)`, asks); err != nil {
 		return fmt.Errorf("delete the backlink marks of the counted asks: %w", err)
 	}
-	if w.BeforeCommit != nil {
-		w.BeforeCommit(asks)
-	}
+	w.runBeforeCommit(asks)
 	return nil
 }
 

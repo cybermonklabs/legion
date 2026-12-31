@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/block-links", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/block-links"),
 		Description: "Links from blocks of one document to blocks of another: from=<document ref> and to=<document " +
 			"ref> (dispatch://KEY/spec, dispatch://KEY/artifact/<slug> or dispatch://PROJECT/artifact/<slug>; one " +
@@ -19,9 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_REFERENCE, and one naming a document that does not exist 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getBlockLinksV2,
 		Resource: "block-links", Kind: core.KindCollectionForAPI,
-		Query:       blockLinksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: blockLinksV2{}},
-		Refusals:    core.ListRefusals(core.DocumentMissingRefusal, referenceInvalidRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    blockLinksV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: blockLinksV2{}},
+		Refusals: core.ListRefusals(core.DocumentMissingRefusal, referenceInvalidRefusal),
 	}
 })

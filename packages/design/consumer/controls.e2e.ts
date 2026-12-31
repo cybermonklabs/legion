@@ -5,6 +5,7 @@ import {
   choiceLabel,
   controlTarget,
   expectedRoles,
+  forceColours,
   measureOwnLookTargets,
   measureTargets,
   openControls as open,
@@ -25,6 +26,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
 const WRAPPED_NAME = "observatory/telescope-dome-controller";
+const FILLED_NAME = "33% of the window";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -190,7 +192,7 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row] > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
@@ -273,6 +275,54 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("a checkbox with a hidden label and a press square takes a tap on 44 px, and no room beyond its box", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+    const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
+    expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    const inset = await box.evaluate((face) => {
+      const cell = face.closest("td");
+      if (cell === null) throw new Error("the box stands in no cell");
+      const own = face.getBoundingClientRect();
+      return (
+        own.left -
+        cell.getBoundingClientRect().left -
+        parseFloat(getComputedStyle(cell).paddingLeft)
+      );
+    });
+    expect(inset, "the room beside the box in its cell").toBe(0);
+    await box.tap({ position: { x: 28, y: 28 } });
+    await expect(box).toBeChecked();
+    await box.tap({ position: { x: -14, y: -14 } });
+    await expect(box).not.toBeChecked();
+    await expect(other).not.toBeChecked();
+  });
+
+  for (const width of [1280, 390]) {
+    test(`at ${width} px no press area lies over a neighbour or a scroll box, and over words only its own note, error or group heading by up to 8 px`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
+
+  test("two compact buttons on lines 8 px apart are named as pressed over each other", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="wrapped"]').evaluate((row: HTMLElement) => {
+      row.style.rowGap = "8px";
+    });
+    expect(await targetsKeepOff(page)).toEqual([
+      "Retry and Throw away: their press areas lie over each other",
+    ]);
+  });
+
   test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
     page,
   }) => {
@@ -296,14 +346,80 @@ test.describe("with a touch screen", () => {
     }
   });
 
-  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+  test("a compact and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {
     await open(page, 1280);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    expect(await targetsKeepOff(page)).toEqual([]);
+    const row = page.locator('[data-row="small"]');
+    for (const [name, height] of [
+      ["+3", 28],
+      ["Details", 24],
+    ] as const) {
+      const button = row.getByRole("button", { exact: true, name });
+      const read = await button.evaluate((face) => {
+        face.scrollIntoView({ block: "center" });
+        const box = face.getBoundingClientRect();
+        const target = getComputedStyle(face, "::before");
+        const x = box.left + box.width / 2;
+        const above = box.top + box.height / 2 - Number.parseFloat(target.height) / 2 + 1;
+        return {
+          height: box.height,
+          hits: document.elementFromPoint(x, above) === face,
+          width: Math.max(box.width, Number.parseFloat(target.width)),
+        };
+      });
+      expect(read.height, `${name}'s face`).toBe(height);
+      expect(await targetHeight(button), `${name}'s target height`).toBe(44);
+      expect(read.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+      expect(read.hits, `${name} takes no press above its face`).toBe(true);
+    }
   });
+
+  for (const { found, gap, height, title } of [
+    { found: [], gap: 0, height: 28, title: "a press area 8 px over its own note is allowed" },
+    {
+      found: ['Subject: it lies over the words "Note obscured"'],
+      gap: -21,
+      height: 28,
+      title: "a button over the whole of its own note is reported",
+    },
+    {
+      found: [
+        'Subject: its press area reaches more than 8 px past its face over the words "Note obscured"',
+      ],
+      gap: 0,
+      height: 20,
+      title: "a press area 12 px over its own note is reported",
+    },
+  ]) {
+    test(`at 1280 px ${title}`, async ({ page }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await textButtons(page)
+        .getByRole("button", { name: SHORT_NAME, exact: true })
+        .evaluate(
+          (shared, { gap, height }) => {
+            const button = shared.cloneNode(true) as HTMLButtonElement;
+            button.textContent = "Subject";
+            button.setAttribute("aria-describedby", "planted-note");
+            button.style.height = `${height}px`;
+            const note = document.createElement("p");
+            note.id = "planted-note";
+            note.textContent = "Note obscured";
+            note.style.cssText = `font: 12px/14px sans-serif; margin: ${gap}px 0 0`;
+            const place = document.createElement("div");
+            place.style.cssText = "display: grid; justify-items: start; padding: 40px";
+            place.append(button, note);
+            document.querySelector("main")?.append(place);
+          },
+          { gap, height }
+        );
+      expect(await targetsKeepOff(page)).toEqual(found);
+    });
+  }
 
   for (const [font, target] of TARGET_AT_ROOT_FONT) {
     test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
@@ -324,13 +440,23 @@ test.describe("with a touch screen", () => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
-      const target = await controlTarget(
-        textButtons(page).getByRole("button", { name, exact: true })
-      );
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME, FILLED_NAME]) {
+      const button = textButtons(page).getByRole("button", { name, exact: true });
+      const target = await controlTarget(button);
       expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);
       expect(target.bottom - target.top, `${name} target height`).toBeGreaterThanOrEqual(44);
       expect(target.reached.top, `${name} receives input at the top of its target`).toBe(true);
+      const met = await button.evaluate((element) => {
+        const label = element.firstElementChild;
+        if (label === null) throw new Error("A text button needs its label");
+        const words = label.getBoundingClientRect();
+        const drawn = document.elementFromPoint(
+          words.left + words.width / 2,
+          words.top + words.height / 2
+        );
+        return drawn !== null && label.contains(drawn);
+      });
+      expect(met, `the pointer meets what ${name} draws, not its press area`).toBe(true);
     }
   });
 
@@ -692,6 +818,39 @@ test("a wrapped text button shows its whole label on more lines, beside its sibl
   expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
+test("a link button that wraps stays as wide as its longest word in a row with no room left", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const link = await page
+    .getByRole("button", { name: "Show references", exact: true })
+    .evaluate((button) => {
+      const words = button.firstChild;
+      const before = button.previousElementSibling;
+      const row = button.parentElement;
+      if (!(words instanceof Text) || before === null || row === null) {
+        throw new Error("A link button needs its words, the text before it and a row");
+      }
+      const [first, last] = [...words.data.matchAll(/\S+/gu)].map((word) => {
+        const range = document.createRange();
+        range.setStart(words, word.index);
+        range.setEnd(words, word.index + word[0].length);
+        return { lines: range.getClientRects().length, width: range.getBoundingClientRect().width };
+      });
+      return {
+        first,
+        last,
+        room: row.getBoundingClientRect().right - before.getBoundingClientRect().right,
+        width: button.getBoundingClientRect().width,
+      };
+    });
+  expect(link.room, "the row has room left").toBeLessThanOrEqual(0);
+  expect([link.first?.lines, link.last?.lines], "a word stands on more than one line").toEqual([
+    1, 1,
+  ]);
+  expect(link.width).toBeGreaterThanOrEqual((link.last?.width ?? Number.POSITIVE_INFINITY) - 0.5);
+});
+
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
   page,
 }) => {
@@ -736,6 +895,25 @@ test("a text button takes the rest of its line and cuts a long label with an ell
   }
 });
 
+test("a text button's focus ring is square, or has the corner the button is given", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const drawn: Record<string, { style: string; radius: string }> = {};
+  for (const name of [SHORT_NAME, FILLED_NAME]) {
+    const button = textButtons(page).getByRole("button", { name, exact: true });
+    await focusByKeyboard(page, button);
+    drawn[name] = await button.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { style: style.outlineStyle, radius: style.borderTopLeftRadius };
+    });
+  }
+  expect(drawn).toEqual({
+    [SHORT_NAME]: { style: "solid", radius: "0px" },
+    [FILLED_NAME]: { style: "solid", radius: "8px" },
+  });
+});
+
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({
   page,
 }) => {
@@ -768,18 +946,27 @@ test("the tooltip has its role and description link on hover and on keyboard foc
 
 function renderedContrast(target: Locator, paint: "text" | "border"): Promise<number> {
   return target.evaluate((node, kind) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    const pixel = canvas.getContext("2d");
-    if (pixel === null) throw new Error("No sRGB canvas for contrast measurement");
+    const pixel = new OffscreenCanvas(1, 1).getContext("2d");
+    const layer = new OffscreenCanvas(1, 1).getContext("2d");
+    if (pixel === null || layer === null) {
+      throw new Error("No sRGB canvas for contrast measurement");
+    }
 
-    const luminance = (colours: readonly string[]) => {
-      pixel.clearRect(0, 0, 1, 1);
-      for (const colour of colours) {
-        pixel.fillStyle = colour;
-        pixel.fillRect(0, 0, 1, 1);
+    const style = getComputedStyle(node);
+    const luminance = (behind: readonly string[], own: readonly string[] = []) => {
+      for (const [context, colours] of [
+        [pixel, behind],
+        [layer, own],
+      ] as const) {
+        context.clearRect(0, 0, 1, 1);
+        for (const colour of colours) {
+          context.fillStyle = colour;
+          context.fillRect(0, 0, 1, 1);
+        }
       }
+      pixel.globalAlpha = Number(style.opacity);
+      pixel.drawImage(layer.canvas, 0, 0);
+      pixel.globalAlpha = 1;
       const [r = 0, g = 0, b = 0, alpha] = pixel.getImageData(0, 0, 1, 1).data;
       if (alpha !== 255) throw new Error("Contrast measurement needs an opaque backdrop");
       const linear = (channel: number) => {
@@ -795,10 +982,9 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
       backgrounds.push(getComputedStyle(parent).backgroundColor);
     }
     backgrounds.reverse();
-    const style = getComputedStyle(node);
-    const fill = [...backgrounds, style.backgroundColor];
-    const inside = luminance(fill);
-    if (kind === "text") return contrast(luminance([...fill, style.color]), inside);
+    const fill = style.backgroundColor;
+    const inside = luminance(backgrounds, [fill]);
+    if (kind === "text") return contrast(luminance(backgrounds, [fill, style.color]), inside);
 
     const outside = luminance(backgrounds);
     return Math.min(
@@ -810,7 +996,7 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
         ) {
           return 1;
         }
-        const border = luminance([...fill, style.getPropertyValue(`${property}-color`)]);
+        const border = luminance(backgrounds, [fill, style.getPropertyValue(`${property}-color`)]);
         return Math.min(contrast(border, inside), contrast(border, outside));
       })
     );
@@ -838,6 +1024,13 @@ for (const scheme of SCHEMES) {
     expect(sheet.swatch).not.toBe("rgba(0, 0, 0, 0)");
     expect(sheet.swatch).toBe(sheet.background);
     expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`text contrast of a held compact button in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const held = page.getByRole("button", { exact: true, name: "Unfollowing" });
+    await expect(held).toHaveAttribute("aria-busy", "true");
+    expect(await renderedContrast(held, "text")).toBeGreaterThanOrEqual(3);
   });
 
   test(`attention Count text contrast in ${scheme}`, async ({ page }) => {
@@ -905,12 +1098,6 @@ for (const scheme of SCHEMES) {
     await open(page, 1440, scheme);
     expect(await seriousAxeFindings(page)).toEqual([]);
   });
-}
-
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
 }
 
 test("focus stays visible under forced colours", async ({ page }) => {
@@ -990,6 +1177,31 @@ for (const [width, face] of [
   });
 }
 
+test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const place = page.locator('[data-case="wrapped-small"]');
+  for (const font of [16, 32]) {
+    await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    const past = await place.evaluate((line) => {
+      const button = line.querySelector("button");
+      if (button === null) throw new Error("the small button is not drawn");
+      const drawn = document.createRange();
+      drawn.selectNodeContents(button);
+      const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());
+      if (frame === undefined || box === undefined || words === undefined)
+        throw new Error("no box");
+      const sides = [box.right - frame.right, words.right - box.right, box.left - words.left];
+      return { lines: Math.round(words.height), px: Math.max(0, Math.round(Math.max(...sides))) };
+    });
+    expect(past.lines, `the words stand on one line in a font of ${font} px`).toBeGreaterThan(
+      font * 3
+    );
+    expect(past.px, `px past its place in a font of ${font} px`).toBe(0);
+  }
+});
+
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);
   const wide = await rowItems(page, ROWS);
@@ -1011,4 +1223,21 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
     }
   }
   expect(outside).toEqual([]);
+});
+
+test("the Colour roles page draws each role in the value the package expects, light and dark", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
+          swatch.getAttribute("data-role"),
+          getComputedStyle(swatch).backgroundColor,
+        ])
+      )
+    );
+    expect(drawn, `the roles in ${scheme}`).toEqual(await expectedRoles(page, scheme));
+  }
 });

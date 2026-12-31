@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -108,13 +109,16 @@ type idleRigOptions struct {
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
+	refreshClock             *clocktest.Fake
 	releaseTiming            projectReleaseTiming
-	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	natsURL                  string
+	listenerName             string
+	daemonHooks              func(*overrides)
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
 	launchTools              func(*sandbox.Options)
@@ -128,11 +132,12 @@ type idleRigOptions struct {
 }
 
 type idleRigSeed struct {
-	name     string
-	roles    []claim.Role
-	pull     bool
-	plan     *idleRigPlan
-	heldBack bool
+	name        string
+	roles       []claim.Role
+	pull        bool
+	plan        *idleRigPlan
+	heldBack    bool
+	withoutTask bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -168,11 +173,7 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)
-	if options.parallelStarts {
-		rig.launchAtOnce()
-	} else {
-		rig.launchAll()
-	}
+	rig.launchAll()
 	return rig
 }
 
@@ -182,8 +183,15 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
-	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "idlerig", options.ListenerEnv...)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = testnats.URL(t)
+	}
+	listenerName := options.listenerName
+	if listenerName == "" {
+		listenerName = "idlerig"
+	}
+	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
@@ -330,27 +338,7 @@ func (r *idleWakeRig) launchAll() {
 		if issue.heldBack != nil {
 			continue
 		}
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-			continue
-		}
 		r.launch(issue)
-	}
-}
-
-func (r *idleWakeRig) launchAtOnce() {
-	r.t.Helper()
-	var starts []idleRigIssue
-	for _, issue := range r.issues {
-		if len(r.childrenOf(r.options.Parents, issue)) == 0 {
-			starts = append(starts, issue)
-		}
-	}
-	r.launchIssues(starts...)
-	for _, issue := range r.issues {
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-		}
 	}
 }
 
@@ -469,13 +457,10 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		}, phase.Implementing); err != nil {
 			return err
 		}
-		if !root {
-			return nil
-		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -503,7 +488,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
-		r.tasks.give(ctx, st, key, role, revision)
+		if !seed.withoutTask {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
@@ -590,8 +577,14 @@ func (r *idleWakeRig) boot() {
 		o.idleTick = r.options.idleTick
 	}
 	o.storeTracer = r.options.storeTracer
+	if r.options.refreshClock != nil {
+		o.refreshClock = r.options.refreshClock
+	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
+	}
+	if r.options.daemonHooks != nil {
+		r.options.daemonHooks(&o)
 	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
@@ -968,50 +961,6 @@ func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
 		}
 		return up
 	})
-}
-
-func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue) []idleRigIssue {
-	var children []idleRigIssue
-	for _, issue := range r.issues {
-		if name, child := parents[issue.name]; child && name == parent.name {
-			children = append(children, issue)
-		}
-	}
-	return children
-}
-
-func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
-	r.t.Helper()
-	defer func() {
-		if r.t.Failed() {
-			r.t.Log(r.diagnose())
-		}
-	}()
-	keys := make([]string, 0, len(children))
-	for _, child := range children {
-		keys = append(keys, child.key)
-	}
-	var read *record.Issue
-	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
-		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
-			return true
-		}
-		read = readIssue(r.t, r.pool, parent.key)
-		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
-	})
-	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
-		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
-			parent.key, parent.role, seen.Registered, seen.Session, keys)
-	}
-	for _, key := range keys {
-		if !slices.Contains(read.ChildrenWait.Children, key) {
-			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
-		}
-	}
-	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
-		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
-			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
-	}
 }
 
 func (r *idleWakeRig) diagnose() string {

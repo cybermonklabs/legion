@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent can correct the repository or pull request number in a pending task report under a new request key for the same launch. The Claude Code and Codex report senders tell the architect when a report has waited at least ten minutes for Dispatch to confirm its pull request identity. They record the notice across restarts.
+time: 2026-12-31T01:56:03Z
+custom:
+  Issue: report-pull-correction

@@ -26,7 +26,11 @@ const (
 // that removed revisions up to through and was followed by later writes, nor a message removed
 // from inside the stream: a caller drops what it holds below the stream's first sequence when it
 // attaches (cistore.RecordRevisions does), and an interior removal stays in the watch until the
-// record outlives the MaxAge.
+// record outlives the MaxAge. Nor can it see a stream that went back below through and was written
+// past through again between two of its reads, since no read found the stream short. A loss that
+// a read did find stays found once later writes have grown the stream past through again: a caller
+// reads in full before it resumes again after any gap that Lasting reports
+// (cistore.RecordRevisions does).
 func ResumeFrom(followed, current bus.StreamState, through uint64) (from uint64, gap string) {
 	switch {
 	case followed.Created.IsZero():
@@ -43,4 +47,14 @@ func ResumeFrom(followed, current bus.StreamState, through uint64) (from uint64,
 		return 0, GapMaxAgeGrown
 	}
 	return through + 1, ""
+}
+
+// Lasting reports whether gap, a condition ResumeFrom answered, holds until the watch has read its
+// bucket in full, whatever a later read of the stream shows. Each gap but a grown MaxAge can leave
+// the watch holding a record the stream lost, or missing one it was never handed, and writes after
+// a loss can grow the stream past through again, where ResumeFrom finds no gap. ResumeFrom answers
+// a grown MaxAge only where the stream lost no revision, so a watch that finds the MaxAge back may
+// resume.
+func Lasting(gap string) bool {
+	return gap != "" && gap != GapMaxAgeGrown
 }

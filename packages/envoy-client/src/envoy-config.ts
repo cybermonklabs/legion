@@ -144,7 +144,9 @@ const CheckoutFileSchema = /* @__PURE__ */ lazySchema("CheckoutFileSchema", () =
   })
 );
 
-const SessionSwitchSectionSchema = z.strictObject({ enabled: z.boolean().optional() });
+const SessionSwitchSectionSchema = /* @__PURE__ */ lazySchema("SessionSwitchSectionSchema", () =>
+  z.strictObject({ enabled: z.boolean().optional() })
+);
 
 export type SessionSwitchSetting = { readonly enabled: boolean; readonly error: string | null };
 

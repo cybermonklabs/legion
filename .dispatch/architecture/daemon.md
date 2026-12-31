@@ -20,6 +20,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-client: build
   envoy-listener: build
+  envoy-role-service: runtime
   pi-envoy: build
   pi-legion: build
   pi-shared: build
