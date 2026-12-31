@@ -77,7 +77,7 @@ func (k AskKit) ChargeActing(r *http.Request, session string) error {
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	return k.actThroughSession(r, caller, session)
+	return k.ActThroughSession(r, caller, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {

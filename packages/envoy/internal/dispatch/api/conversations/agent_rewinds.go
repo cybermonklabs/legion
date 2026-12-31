@@ -46,6 +46,9 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
+	if !s.showsAgent(w, r, sessionID, noSettingResponder) {
+		return
+	}
 
 	ctx := core.OutlivingTheClient(r)
 	wait, cancel := clock.WithTimeout(ctx, takeBackWait)
