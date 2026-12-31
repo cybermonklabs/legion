@@ -144,20 +144,6 @@ func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
 
-// runsOn keeps the jobs that run on after their turn in the journal, and never one that ends in its turn.
-func (r *runner) runsOn() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	jobs := running(r.program.Background())
-	if slices.Equal(jobs, r.running) {
-		return
-	}
-	r.running = jobs
-	if r.turn == nil {
-		r.saveRunning()
-	}
-}
-
 func running(jobs []Job) (held []journal.Held) {
 	for _, job := range jobs {
 		state := journal.HeldRuns
@@ -169,6 +155,8 @@ func running(jobs []Job) (held []journal.Held) {
 	return held
 }
 
+// saveRunning puts the jobs that run into the journal. It comes when a turn is over or none runs, and when the program
+// has begun one: a job that starts and ends in one turn is never there.
 func (r *runner) saveRunning() {
 	if err := r.failure(r.journal.Runs(r.running)); err != nil {
 		r.log.Error("the journal does not have the jobs that run, so a restart can lose them unsaid", "jobs", r.running, "error", err)

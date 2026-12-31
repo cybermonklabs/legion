@@ -66,7 +66,8 @@ func (r Request) Text() string {
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
 // Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
 // starts itself right after this one, before it takes another prompt. Subagent says that a subagent
-// still runs: Claude Code then says neither that it is idle, nor that it runs when the next turn begins.
+// still runs: Claude Code then does not say that it is idle, nor that it runs when the next turn begins. That turn
+// begins with the request alone.
 type Outcome struct {
 	Stop     acp.StopReason
 	Error    *acp.RequestError
@@ -118,6 +119,18 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	if turn := served.take("task-notification", nil); turn != nil {
 		turn.run(play)
 	}
+}
+
+// Subagents says that these subagents run now, and no other one.
+func (a *Agent) Subagents(ids ...string) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	tasks := []map[string]any{}
+	for _, id := range ids {
+		tasks = append(tasks, map[string]any{"task_id": id, "task_type": "local_agent", "description": "Look"})
+	}
+	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": tasks})
 }
 
 // Send sends this session/update of the conversation at once, outside the script of a turn.
@@ -434,6 +447,7 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
 		}
+		t.live.raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
 		outcome := play(t)
 		if t.live.ctx.Err() != nil {
 			return

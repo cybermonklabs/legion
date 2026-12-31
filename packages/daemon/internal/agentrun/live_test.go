@@ -216,6 +216,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	free := func() bool { return r.daemon.last().Turn == "" }
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", free)
 	before := len(r.daemon.ends())
+	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
 	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
@@ -278,6 +279,11 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
+	if longest := gap(); longest > 100*time.Millisecond {
+		t.Errorf("for %s the journal had neither a turn nor a job, and then a turn with the result came", longest)
+	} else {
+		t.Logf("the longest time without a turn or a job in the journal, before the last turn: %s", longest)
+	}
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
@@ -434,6 +440,46 @@ func given(t *testing.T, rows []codexRow, output string) []codexRow {
 		}
 	}
 	return got
+}
+
+// longestGap reads the journal's file every few milliseconds until the case is over. It gives the longest time in
+// which the file had neither an open turn nor a job, between two moments when it had one.
+func longestGap(t *testing.T, file string) func() time.Duration {
+	t.Helper()
+	over, longest := make(chan struct{}), make(chan time.Duration)
+	stop := sync.OnceFunc(func() { close(over) })
+	t.Cleanup(stop)
+	go func() {
+		defer close(longest)
+		var last time.Time
+		var most time.Duration
+		for {
+			select {
+			case <-over:
+				longest <- most
+				return
+			case <-t.Context().Done():
+				return
+			case <-time.After(3 * time.Millisecond):
+			}
+			var kept struct {
+				Open *struct{} `json:"open"`
+				Held []any     `json:"held"`
+			}
+			at := time.Now()
+			if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &kept) != nil || kept.Open == nil && len(kept.Held) == 0 {
+				continue
+			}
+			if !last.IsZero() {
+				most = max(most, at.Sub(last))
+			}
+			last = at
+		}
+	}()
+	return func() time.Duration {
+		stop()
+		return <-longest
+	}
 }
 
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {

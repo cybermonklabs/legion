@@ -20,13 +20,22 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
 
+// heard takes what a message of the program says: which jobs run now, and what became of its turns. Both change at
+// once. So where a job runs until the program begins the turn with its result, one of the two is always there.
 func (r *runner) heard(signal Signal) {
-	if !signal.says() {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.deaf {
+	jobs := running(r.program.Background())
+	changed := !slices.Equal(jobs, r.running)
+	r.running = jobs
+	r.apply(signal)
+	if changed && r.free() {
+		r.saveRunning()
+	}
+}
+
+func (r *runner) apply(signal Signal) {
+	if r.deaf || !signal.says() {
 		return
 	}
 	if signal.ofJobs() {
@@ -276,6 +285,7 @@ func (r *runner) saveNext() (more bool, err error) {
 			return false, err
 		}
 		r.queue = r.queue[1:]
+		r.saveRunning() // Only now, so that the journal has the turn before it loses the job whose result began it.
 		return true, nil
 	}
 	t := r.turn

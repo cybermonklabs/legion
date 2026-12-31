@@ -63,6 +63,7 @@ type Claude struct {
 	over    []turn
 	spent   float64
 	jobs    []agentrun.Job
+	unread  []agentrun.Job // those that ended after the agent's last request to the model
 
 	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
 	// nothing. While a subagent runs, a result has no idle of its own.
@@ -95,12 +96,13 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
 }
 
-// Background gives the jobs of Claude Code's own list. When it opens the conversation again, it writes itself
-// which of them did not end, but it starts no turn for that.
+// Background gives the jobs of Claude Code's own list, and each one that left it until the model has its result:
+// Claude Code puts that into its next request, and can say up to three seconds later that it works. When it opens
+// the conversation again, it writes itself which jobs did not end, but it starts no turn for that.
 func (c *Claude) Background() []agentrun.Job {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.jobs
+	return slices.Concat(c.unread, c.jobs)
 }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
@@ -186,6 +188,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
 				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "status"},
 			},
 		},
 	}

@@ -473,7 +473,6 @@ func (h handler) Update(update acpclient.Update) {
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
-	h.runsOn()
 }
 
 // own says whether an update is about the agent itself, and not about a subagent. The runner does not know
@@ -486,7 +485,6 @@ func (h handler) Extension(_ context.Context, method string, params json.RawMess
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.heard(h.program.Extension(method, params))
-	h.runsOn()
 	return nil, acp.NewMethodNotFound(method)
 }
 

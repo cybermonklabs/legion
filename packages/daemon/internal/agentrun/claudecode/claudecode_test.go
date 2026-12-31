@@ -136,6 +136,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				`{"type":"result","subtype":"success"}`,
 				`{"type":"system","subtype":"session_state_changed","state":"running"}`,
 				`{"type":"system","subtype":"api_retry"}`,
+				`{"type":"system","subtype":"status","status":"requesting"}`,
 				`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
 			} {
 				if !passesOn(t, opened.Meta.Claude.Raw, message) {
@@ -172,6 +173,10 @@ func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	}
 }
 
+// requesting is what Claude Code sends right before each request of the agent to the model. The end of a job is in
+// the next one after it.
+const requesting = `{"type":"system","subtype":"status","status":"requesting"}`
+
 func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 	t.Parallel()
 	claude, _ := prepare(t)
@@ -185,8 +190,14 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 	if got := list(command + "," + ofASubagent + "," + ofClaudeCode); len(got) != 1 || got[0].Name != "Sleep (btcmzsq2v)" {
 		t.Errorf("the jobs are %+v, want the command", got)
 	}
-	if got := list(""); len(got) != 0 {
-		t.Errorf("after the end of the last job, the jobs are %+v", got)
+	running := claude.Background()
+	list("")
+	raw(claude, `{"type":"system","subtype":"status","status":"compacting"}`)
+	if got := claude.Background(); len(got) != 1 || got[0].ID != running[0].ID {
+		t.Errorf("the job has ended, and the model does not have its result yet: the jobs are %+v, want %+v", got, running)
+	}
+	if signal := raw(claude, requesting); !signal.Running || len(claude.Background()) != 0 {
+		t.Errorf("with the request that has the result, the program works: %t, and the jobs are %+v", signal.Running, claude.Background())
 	}
 }
 
@@ -209,6 +220,7 @@ func TestEachRunOfASubagentIsAJobOfItsOwn(t *testing.T) {
 			t.Errorf("while the subagent runs, its job changed from %q to %q", first, got)
 		}
 		list("")
+		raw(claude, requesting)
 		if got := list(subagent); got == first {
 			t.Errorf("a further task of the subagent is the job %q again", got)
 		}
@@ -229,8 +241,9 @@ func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
 		messages []string
 		ends     []bool // for each idle, whether it ends the turn that runs
 	}{
-		"in its time":      {[]string{result, idle}, []bool{true}},
-		"in the next turn": {[]string{result, output, idle, output, result, idle}, []bool{false, true}},
+		"in its time":                              {[]string{result, idle}, []bool{true}},
+		"in the next turn":                         {[]string{result, output, idle, output, result, idle}, []bool{false, true}},
+		"after the request of the next turn":       {[]string{result, requesting, idle, output, result, idle}, []bool{false, true}},
 		"in a next turn that never gets a result":  {[]string{result, output, idle, output, idle}, []bool{false, true}},
 		"while a subagent runs, for the next turn": {[]string{subagents, result, output, idle}, []bool{true}},
 	} {
@@ -255,8 +268,11 @@ func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
 func TestMessagesOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	for message, want := range map[string]agentrun.Signal{
-		`{"type":"system","subtype":"session_state_changed","state":"running"}`:                                        {Running: true},
-		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:                                           {Idle: true},
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`: {Running: true},
+		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:    {Idle: true},
+		requesting: {Running: true},
+		`{"type":"system","subtype":"status","status":"compacting"}`:                                                   {},
+		`{"type":"system","subtype":"status","status":null}`:                                                           {},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:          {},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:         {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:       {},

@@ -118,6 +118,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		State   string `json:"state"`
 		Command string `json:"command_uuid"`
 		Status  int    `json:"error_status"`
+		Phase   string `json:"status"`
 		Tasks   []struct {
 			ID          string `json:"task_id"`
 			Description string `json:"description"`
@@ -134,11 +135,14 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	switch {
 	case message.Subtype == "session_state_changed":
 		if message.State == "running" {
-			c.turn = turn{}
+			c.turn, c.unread = turn{}, nil
 		}
 		late := c.owed && c.worked
 		c.owed = false
 		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle" && !late}
+	case message.Subtype == "status" && message.Phase == "requesting": // Only the agent's own requests, not a subagent's.
+		c.unread, c.worked = nil, true
+		return agentrun.Signal{Running: true}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
@@ -158,6 +162,11 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 				job.ID = before[at].ID
 			}
 			c.jobs = append(c.jobs, job)
+		}
+		for _, job := range before {
+			if !slices.ContainsFunc(c.jobs, func(runs agentrun.Job) bool { return runs.ID == job.ID }) {
+				c.unread = append(c.unread, job)
+			}
 		}
 	case message.Type == "result":
 		var ended result
