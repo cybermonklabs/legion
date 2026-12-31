@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -932,6 +933,9 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
+		// A root architect whose issue's task its owner runs, as a plan gives a step to its owner: the move back must
+		// start it once and leave it that task.
+		idleRigSeed{name: "lead", roles: []claim.Role{claim.RoleArchitect}},
 	)
 	legion := buildLegion(t)
 	m := &projectMove{rig: rig}
@@ -1113,6 +1117,71 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	}
 	if !nativeReturned(now) {
 		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
+	}
+	// The root architect that owns its issue's task keeps the task's custody through the move back. The release closed
+	// and reopened the task, so the boot's roster took it again: a new attempt, linked to the first, on the architect.
+	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
+	movedStarts := rig.agents.processStarts()[len(beforeMove):]
+	owners := 0
+	for _, issue := range rig.issues {
+		token := rig.token(issue)
+		first, held := initialLaunches[token]
+		if !held || !claim.IsTreeArchitect(issue.role, issue.key, issue.tree) {
+			continue
+		}
+		owners++
+		forecastStarts := false
+		for _, line := range printed {
+			if line.Token == token {
+				forecastStarts = line.BootStarts && !line.BootStartUnknown
+			}
+		}
+		if !forecastStarts {
+			t.Errorf("the release forecast for the root architect %s that owns its task is %+v, want BootStarts", token, printed)
+		}
+		starts := 0
+		for _, start := range movedStarts {
+			if start.key == idleRigKey(issue.key, string(claim.RoleArchitect)) {
+				starts++
+			}
+		}
+		if starts != 1 {
+			t.Errorf("boot 2 started the root architect %s %d times, want once: %+v", token, starts, movedStarts)
+		}
+		team, teamErr := st.TaskTeamRun(t.Context(), issue.key)
+		launches, err := st.TaskLaunches(t.Context(), issue.key, moveBackTaskKey)
+		snapshot, snapErr := dispatchAPI.WorkflowSnapshot(t.Context(), issue.key)
+		var live []store.SavedTaskLaunch
+		for _, launch := range launches {
+			if launch.TeamRun != first.TeamRun || launch.Claim != token || launch.Session != first.Session {
+				t.Errorf("after the move back the task of %s has the launch %+v, want each launch in team %s on its claim and session %q",
+					token, launch, first.TeamRun, first.Session)
+			}
+			if launch.EndedAt == nil {
+				live = append(live, launch)
+			}
+		}
+		var previous string
+		recorded := false
+		for _, attempt := range snapshot.Attempts {
+			if len(live) == 1 && attempt.ID == live[0].Attempt {
+				previous, recorded = attempt.Previous, attempt.TaskKey == moveBackTaskKey && attempt.TeamRun == first.TeamRun
+			}
+		}
+		var others int
+		otherErr := rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+			where issue = $1 and (task_key <> $2 or team_run <> $3::uuid)`, issue.key, moveBackTaskKey, first.TeamRun).Scan(&others)
+		if teamErr != nil || err != nil || snapErr != nil || otherErr != nil || team != first.TeamRun || len(live) != 1 ||
+			!recorded || previous != first.Attempt || others != 0 {
+			t.Errorf("after the move back the root architect %s holds custody of team %q (%v), launches %+v (%v), %d of them live, a Dispatch attempt for the live launch found %t with previous attempt %q (%v), and %d launches of another task or team (%v); want team %s, one live launch on its claim in an attempt of task %s whose previous attempt is %s, and no other launch",
+				token, team, teamErr, launches, err, len(live), recorded, previous, snapErr, others, otherErr, first.TeamRun, moveBackTaskKey, first.Attempt)
+		} else {
+			t.Logf("after the move back the root architect %s holds task %s of team %s: attempt %s after %s, launch %d live on session %q",
+				token, moveBackTaskKey, team, live[0].Attempt, previous, live[0].Launch, live[0].Session)
+		}
+	}
+	if owners != 1 {
+		t.Errorf("%d root architects held a native task before the release, want the one whose task its owner runs", owners)
 	}
 	if names := rig.second.sandboxNames(); len(names) != 0 {
 		t.Errorf("the second cluster holds %v after the boot, want none", names)
