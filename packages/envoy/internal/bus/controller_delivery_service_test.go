@@ -79,7 +79,7 @@ func TestAnAdmissionReadThatAMemberNeverAnswersIsAnsweredByTheLiveMember(t *test
 	}
 	silent := startSilentAdmissionMember(t, url)
 
-	const requests = 48
+	const requests = 96
 	type outcome struct {
 		state listenerwire.ControllerDeliveryState
 		err   error
@@ -97,10 +97,11 @@ func TestAnAdmissionReadThatAMemberNeverAnswersIsAnsweredByTheLiveMember(t *test
 	sent.Wait()
 
 	var answered, rescued, missed int
-	var slowest time.Duration
+	var slowest, total time.Duration
 	for i, got := range outcomes {
 		session := fmt.Sprintf("ses_admission_%d", i)
 		copies := silent.took(ControllerDeliveryStateOperation, session)
+		total += got.took
 		switch {
 		case got.err == nil:
 			answered++
@@ -113,8 +114,8 @@ func TestAnAdmissionReadThatAMemberNeverAnswersIsAnsweredByTheLiveMember(t *test
 			}
 		case errors.Is(got.err, context.DeadlineExceeded):
 			missed++
-			if copies != 4 {
-				t.Errorf("request %s missed its %s bound after %s with %d copies at the member that never answers; want it sent at 0, 1, 3 and 7 seconds and missed only when that member took all 4",
+			if copies < 11 {
+				t.Errorf("request %s missed its %s bound after %s with %d copies at the member that never answers; want it sent at 0, 0.25 and 0.75 seconds and every second after, and missed only when that member took all 11 or 12",
 					session, storedMessageWait, got.took.Round(time.Millisecond), copies)
 			}
 		default:
@@ -124,8 +125,12 @@ func TestAnAdmissionReadThatAMemberNeverAnswersIsAnsweredByTheLiveMember(t *test
 	if rescued == 0 {
 		t.Errorf("none of the %d answered requests had a copy at the member that never answers: no request was shown answered after it was sent again", answered)
 	}
-	t.Logf("%d requests: %d answered (%d after a copy went to the member that never answers, the slowest in %s), %d missed",
-		requests, answered, rescued, slowest.Round(time.Millisecond), missed)
+	if mean := total / requests; mean >= time.Second {
+		t.Errorf("the %d requests took %s on average to be answered past a member that never answers, want under 1s: each sent again at 0.25 and 0.75 seconds and every second after",
+			requests, mean.Round(time.Millisecond))
+	}
+	t.Logf("%d requests: %d answered (%d after a copy went to the member that never answers, the slowest in %s), %d missed, %s on average",
+		requests, answered, rescued, slowest.Round(time.Millisecond), missed, (total / requests).Round(time.Millisecond))
 }
 
 func TestOnlyAdmissionOperationsWhoseRepeatAnswersAsTheFirstAreSentAgain(t *testing.T) {
@@ -161,12 +166,15 @@ func TestOnlyAdmissionOperationsWhoseRepeatAnswersAsTheFirstAreSentAgain(t *test
 			t.Errorf("%s with no member to answer it ended after %s with %v, want the deadline of its %s bound",
 				operation, took[i].Round(time.Millisecond), failures[i], storedMessageWait)
 		}
-		want := 1
 		if slices.Contains(sentAgain, operation) {
-			want = 4
+			if copies := silent.took(operation, ""); copies < 11 || copies > 12 {
+				t.Errorf("%s was sent %d times within its bound, want 12: at 0, 0.25 and 0.75 seconds and every second to 9.75 seconds, or 11 when the last falls past the bound",
+					operation, copies)
+			}
+			continue
 		}
-		if copies := silent.took(operation, ""); copies != want {
-			t.Errorf("%s was sent %d times within its bound, want %d", operation, copies, want)
+		if copies := silent.took(operation, ""); copies != 1 {
+			t.Errorf("%s was sent %d times within its bound, want 1", operation, copies)
 		}
 	}
 }

@@ -954,10 +954,10 @@ func watchUnowned(conn *nats.Conn) connWatch {
 }
 
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
-	return c.requestConfirmedOnReply(ctx, watch, msg, gated, again, "")
+	return c.requestConfirmedOnReply(ctx, watch, msg, gated, again, 0, "")
 }
 
-func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration, inbox string) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again, most time.Duration, inbox string) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
@@ -979,9 +979,9 @@ func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, m
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
-	for wait := again; ; wait *= 2 {
+	for wait, first := again, true; ; wait, first = resendAfter(wait, most), false {
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
-		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
+		if !first || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				return reply, refused
 			}
@@ -1015,6 +1015,13 @@ func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, m
 		replied = true
 		return reply, nil
 	}
+}
+
+func resendAfter(wait, most time.Duration) time.Duration {
+	if most > 0 {
+		return min(2*wait, most)
+	}
+	return 2 * wait
 }
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
