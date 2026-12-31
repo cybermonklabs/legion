@@ -553,7 +553,7 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 		body   string
 	}{
 		{http.StatusRequestTimeout, `{"code":"REQUEST_TIMEOUT","error":"not taken in time"}`},
-		{http.StatusTooManyRequests, `{"code":"OVERLOADED","error":"later"}`},
+		{http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`},
 		{http.StatusServiceUnavailable, `{"error":"a gateway's page"}`},
 		{http.StatusServiceUnavailable, `{"code":"DATABASE_BUSY","error":"later"}`},
 	} {
