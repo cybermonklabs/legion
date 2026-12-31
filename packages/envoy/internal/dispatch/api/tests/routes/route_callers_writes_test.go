@@ -143,11 +143,7 @@ func callerWrites() map[string]callerRequest {
 
 	add("POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		made := tour.Issue(t)
-		block, sum := tour.Decision(t, made)
-		var document string
-		if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = 'choices.md'`, made.Key).Scan(&document); err != nil {
-			t.Fatalf("read the decisions document of %s: %v", made.Key, err)
-		}
+		document, block, sum := tour.DocumentDecision(t, made)
 		return callerSend{target: "/api/v1/artifacts/" + document + "/blocks/" + block + "/keep", body: map[string]any{"text_sha256": sum}}
 	})
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) callerSend {
