@@ -133,6 +133,7 @@ type call struct {
 
 	kind      string
 	command   string
+	terminal  bool
 	input     toolInput
 	where     toolPlace
 	view      callView

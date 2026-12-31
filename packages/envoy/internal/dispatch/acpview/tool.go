@@ -135,8 +135,8 @@ func (c *call) learnView(u update) {
 		c.where = u.Locations[0]
 	}
 	c.input.Cwd = cmp.Or(u.Meta.Terminal.Cwd, c.input.Cwd)
-	if has("terminal") {
-		c.command = cmp.Or(u.Title, c.title)
+	if c.terminal = c.terminal || has("terminal"); c.terminal && c.input.Command != "" {
+		c.command = cmp.Or(u.Title, c.command)
 	}
 	if code := u.exitCode(); code != nil {
 		c.exitCode = code
