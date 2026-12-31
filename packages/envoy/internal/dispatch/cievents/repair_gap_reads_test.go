@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -110,7 +108,7 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		insertPullRequest(t, rig.pool, 404, closed, "closed")
 		rig.deliver(queued, "ci/old", testStart, mins(10))
 		rig.deliver(closed, "ci/old", testStart, mins(10))
-		rig.deliver(second, "ci/new", testStart, mins(31))
+		rig.deliver(second, "ci/new", mins(31), mins(31))
 		rig.gap(rig.epoch-1, mins(5), false)
 		rig.gap(rig.epoch, mins(30), false)
 		rig.set(firstRead, serverError, needAnswer{status: http.StatusOK, body: statusContextAnswer("")}, githubFailure("ci/old"))
@@ -222,18 +220,8 @@ func (s *lossSeed) receiptsWait() {
 
 func (s *lossSeed) receiptsArrive() {
 	s.t.Helper()
-	sub, err := s.js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	msgs, err := sub.Fetch(1, natsgo.Context(s.t.Context()))
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if err := msgs[0].AckSync(natsgo.Context(s.t.Context())); err != nil {
-		s.t.Fatal(err)
-	}
-	s.exec(`update ci_event_positions set last_applied_seq = $1 where durable = $2`, s.receipts, cievidence.ReceiptsDurable)
+	ackPending(s.t, s.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	s.exec(`update ci_event_positions set last_applied_seq = $1, ledger_checked_seq = $1 where durable = $2`, s.receipts, cievidence.ReceiptsDurable)
 }
 
 func (s *lossSeed) after(minutes int) time.Time {
@@ -347,7 +335,7 @@ func TestAStatusLostWithItsReceiptIsReadOnceAfterAGap(t *testing.T) {
 			if holds {
 				want = append(want, "INFO started 1")
 			} else {
-				s.deliver(s.sha, "ci/lost", s.now, s.after(3))
+				s.deliver(s.sha, "ci/lost", s.after(3), s.after(3))
 				reads = nil
 			}
 			s.wantPass("the pass after the second gap", s.after(5), nil, want)

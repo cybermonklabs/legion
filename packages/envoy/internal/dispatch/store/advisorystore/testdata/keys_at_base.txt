@@ -113,6 +113,8 @@ going-runs|tried|transaction|login=alice|advisory|2142091799|3004485781|1|Exclus
 session-moves|exclusive|transaction|session=fixture-session|advisory|4215476706|3245853277|1|ExclusiveLock
 # captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)
 ci-lane-controls|exclusive|transaction||advisory|0|1748386486|1|ExclusiveLock
+# captured at 27881922 (source: internal/dispatch/cievents/lanestart.go:60, which waits for the key; standalone SQL capture on an isolated database)
+ci-lane-controls|tried|transaction||advisory|0|1748386486|1|ExclusiveLock
 # captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)
 ci-loss|exclusive|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock
 # captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)

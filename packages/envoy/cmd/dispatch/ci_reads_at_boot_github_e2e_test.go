@@ -50,6 +50,8 @@ const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"
 const bootReadsRequired = "ci/required"
 
+const bootReadsRequiredID = 9301
+
 var bootReadsMergeGroupHead = strings.Repeat("e5", 20)
 
 const bootReadsMergeGrouped = "ci/merge-group"

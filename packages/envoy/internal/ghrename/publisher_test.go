@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -52,6 +53,17 @@ func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contrac
 		published(item.Topic, false, false, 0)
 	}
 	return uint64(b.calls), nil
+}
+
+func (b *recordingBus) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, nil); err != nil {
+		return 0, err
+	}
+	return uint64(b.calls), nil
+}
+
+func (b *recordingBus) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+	return bus.NotificationStreamState{}, nil
 }
 
 func (b *recordingBus) topics() []string {

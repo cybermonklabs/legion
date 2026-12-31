@@ -1233,3 +1233,43 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEarlierBuildsVerifiedSettlementStandsBesideAHiddenRun(t *testing.T) {
+	t.Parallel()
+	const record = `{
+		"owner":"acme","repo":"widgets","number":"70","sha":"0123456789abcdef0123456789abcdef01234567","runs_whole":true,"webhook":true,
+		"checks":{"test":{"name":"test","check_run_id":102,"app_id":"15368","suite_id":"502","status":"completed","conclusion":"success","started_at":"2026-12-18T22:00:00Z"}},
+		"runs":{"test":[{"name":"test","check_run_id":101,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"failure","started_at":"2026-12-18T21:00:00Z"}]},
+		"suites":{"501":{"id":"501","app_id":"15368","status":"completed","conclusion":"failure"},"502":{"id":"502","app_id":"15368","status":"completed","conclusion":"success"}},
+		"generation":3,"settled_emitted":true,"settled_hash":"a677e1c5d245c118c7f2838c0c682792d5088f4e1700933ce8d8863c3dd75d1f"
+	}`
+	read := func() cirecord.State {
+		var state cirecord.State
+		if err := json.Unmarshal([]byte(record), &state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	state := read()
+	if state.Hash() == state.SettledHash {
+		t.Fatal("the record hashes as the earlier build hashed it, so its standing does not depend on the earlier snapshot")
+	}
+	if !core.VerifiedCIRecordForTest(&state) {
+		t.Error("the settlement that the earlier build verified lost its standing")
+	}
+	for name, edit := range map[string]func(*cirecord.State){
+		"a changed result": func(st *cirecord.State) {
+			run := st.Checks["test"]
+			run.Conclusion = "failure"
+			st.Checks["test"] = run
+		},
+		"an incomplete run list": func(st *cirecord.State) { st.RunsWhole = false },
+		"an overflowed record":   func(st *cirecord.State) { st.Overflowed = true },
+	} {
+		state := read()
+		edit(&state)
+		if core.VerifiedCIRecordForTest(&state) {
+			t.Errorf("%s kept the earlier verification", name)
+		}
+	}
+}

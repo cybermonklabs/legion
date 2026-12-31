@@ -56,6 +56,7 @@ go_test(
         "heads_batch_test.go",
         "heads_test.go",
         "hooks_test.go",
+        "kept_failure_test.go",
         "listener_order_test.go",
         "listener_rollback_test.go",
         "main_test.go",

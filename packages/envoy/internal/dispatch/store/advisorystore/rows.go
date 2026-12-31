@@ -303,6 +303,7 @@ const (
 	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
+	ciLaneControlsTry             = `select pg_try_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
@@ -782,11 +783,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, sessionMovesSQL}},
 	}
 	CILaneControls = Row{
-		Name: "ci-lane-controls", Key: single(hashName("ci_lane_controls")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The CI lane's controls: an applied control's read of the latest control and its insert of the next generation.",
+		Name: "ci-lane-controls", Key: single(hashName("ci_lane_controls")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The CI lane's controls: an applied control's read of the latest control and its insert of the next generation, and a change of event serving, which reads the latest control and marks it.",
 		Why:           "The deployment has one CI lane, and each control's generation is the latest plus one, so two controls applied at once would read the same latest generation and both write the next.",
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}, {Tried, Transaction, ciLaneControlsTry}},
 	}
 	CILoss = Row{
 		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,

@@ -282,7 +282,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.publishWhole([]map[string]any{run}, suite, workflowRun)
 	run, suite, workflowRun = bootReadsWhole(bootReadsH3, 103, 93, s.base)
 	s.lane.publishWhole([]map[string]any{run}, suite, workflowRun)
-	s.lane.status(bootReadsStatusBody(bootReadsH3, bootReadsRequired, "success", 9301, s.base, bootReadsTrustedSender()))
+	s.lane.status(bootReadsStatusBody(bootReadsH3, bootReadsRequired, "success", bootReadsRequiredID, s.base, bootReadsTrustedSender()))
 	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
 	s.awaitWindowReady("before the gap")
@@ -401,6 +401,11 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
 	s.requireHeldByGap("after an older status and a server error for each", bootReadsGappedAtH1, bootReadsRequiredAtH3)
 	s.requireWindowWaits("after a server error")
+	row, confirmed := s.requiredConfirmed()
+	t.Logf("control: before GitHub answered ci/required, %s", row)
+	if confirmed {
+		t.Fatal("control: the delivered status of ci/required alone counts as confirmed")
+	}
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusOK, bootReadsStatusContextAnswer(bootReadsRequired, "success", s.base, creator))
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "", time.Time{}, nil))
 	s.awaitStatusRead("the answer that names no ci/gapped", bootReadsGappedAtH1, gapped)
@@ -640,6 +645,24 @@ func (s *bootReadsServer) awaitStatusRead(what string, at bootReadsContext, befo
 		return fmt.Sprintf("%s last read at %s, before at %s", at.name, read, before), read.After(before)
 	})
 	return read
+}
+
+func (s *bootReadsServer) requiredConfirmed() (row string, confirmed bool) {
+	s.t.Helper()
+	var id int64
+	var readStatus int
+	var readAt time.Time
+	var proved bool
+	if err := s.database.Pool.QueryRow(context.Background(), `select status_id, read_status, read_at, ci_status_gap_proved_at(s, true) is not distinct from read_at
+		from ci_commit_statuses s where head_sha = $1 and context = $2`, bootReadsH3, bootReadsRequired).Scan(&id, &readStatus, &readAt, &proved); err != nil {
+		s.t.Fatalf("read the record's row of ci/required: %v", err)
+	}
+	answered := slices.ContainsFunc(s.lane.repairs(s.repairFloor), func(answer bootReadsRepair) bool {
+		return answer.read.ObjectName == bootReadsRequired && answer.read.HeadSHA == bootReadsH3 &&
+			answer.read.Status == http.StatusOK && answer.read.ReadAt.Truncate(time.Microsecond).Equal(readAt)
+	})
+	return fmt.Sprintf("ci/required holds status %d, last read at %s with status %d (by a repair's answer of status 200: %t; that read proves the row: %t)",
+		id, readAt, readStatus, answered, proved), id == bootReadsRequiredID && readStatus == http.StatusOK && answered && proved
 }
 
 func (s *bootReadsServer) marked() (status cievidence.Status, held, incomplete bool) {
@@ -911,24 +934,24 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("R1, S's missing run, ci/marked, ci/gapped and ci/required carry the repair's answers", func(t *testing.T) {
+	t.Run("R1, S's missing run, ci/marked and ci/gapped carry the repair's answers", func(t *testing.T) {
 		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
-		required := "status " + bootReadsRequired
-		rows[required] = bootReadsRows(t, s.database.Pool, bootReadsH3)[required]
 		answers := map[string]bootReadsRepair{}
 		for _, answer := range s.lane.repairs(s.repairFloor) {
 			answers[answer.id] = answer
 		}
 		for _, key := range []string{fmt.Sprintf("check_run %d", bootReadsRunR1), fmt.Sprintf("check_run %d", s.short.withheld), "status " + bootReadsMarked,
-			"status " + bootReadsGapped, required} {
-			head := bootReadsH1
-			if key == required {
-				head = bootReadsH3
-			}
+			"status " + bootReadsGapped} {
 			answer, repaired := answers[rows[key].delivery]
-			if !repaired || answer.read.Status != http.StatusOK || answer.read.HeadSHA != head {
-				t.Errorf("%s carries %+v, want a repair's answer of status 200 at %s", key, rows[key], head)
+			if !repaired || answer.read.Status != http.StatusOK || answer.read.HeadSHA != bootReadsH1 {
+				t.Errorf("%s carries %+v, want a repair's answer of status 200 at %s", key, rows[key], bootReadsH1)
 			}
+		}
+	})
+
+	t.Run("ci/required keeps the delivered status, which the repair's answer confirms", func(t *testing.T) {
+		if row, confirmed := s.requiredConfirmed(); !confirmed {
+			t.Errorf("%s; want the delivered status %d, confirmed by a repair's answer of status 200", row, bootReadsRequiredID)
 		}
 	})
 

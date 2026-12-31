@@ -18,13 +18,13 @@ const gapCanGrow = `exists (select 1 from ci_event_gaps g where g.closed_at is n
 const receiptsUnmatched = `exists (select 1 from ci_loss_recovery l where l.phase = 'waiting' and l.stream_epoch = ` + presentEpoch + `)`
 
 var gapReads = `with newest as materialized (
-	select g.id, g.gap_to from ci_event_gaps g where not ` + gapCanGrow + ` order by g.gap_to desc, g.id desc limit 1
+	select g.id, g.gap_to from ci_event_gaps g where g.gap_to = ci_lane_gap_to() and not ` + gapCanGrow + ` order by g.id desc limit 1
 ), held as materialized (
 	select o.repo, o.head_sha, c.context from newest
 	cross join (select distinct lower(h.repo) as repo, h.head_sha from pull_request_heads h where h.state = 'open') o
 	join ci_commit_statuses c on lower(c.repo) = o.repo and c.head_sha = o.head_sha
 	where c.state is not null
-		and coalesce(ci_status_proved_at(c.newer_at, c.status_read_at, true) < newest.gap_to, true)
+		and coalesce(ci_status_gap_proved_at(c, true) < newest.gap_to, true)
 ), owed as materialized (
 	select h.context from held h
 	where exists (select 1 from ci_repair_needs n
@@ -32,7 +32,7 @@ var gapReads = `with newest as materialized (
 				and (n.gave_up_at is null or n.gave_up_at > $1::timestamptz))
 		or exists (select 1 from ci_receipt_debts u
 			join ci_event_positions p on p.durable = $2 and p.worker = 0 and p.stream_epoch = u.stream_epoch
-			where u.repo = h.repo and u.head_sha = h.head_sha and u.kind = 'status' and u.context = h.context
+			where u.repo = h.repo and u.head_sha = h.head_sha and u.kind = 'status' and lower(u.context) = lower(h.context)
 				and u.raw_stream = $3 and ` + uncoveredReceipt + `
 				and (u.raw_seq > p.last_applied_seq
 					or ` + recoveryOwes("$4", "$5") + `))

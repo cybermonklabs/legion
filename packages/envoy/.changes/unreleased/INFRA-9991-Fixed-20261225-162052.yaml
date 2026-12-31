@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch records which CI delivery and object a repair answer covered. The record covers receipt
+  rows in every copy-stream incarnation, so an older receipt stops holding the answered context
+  unread. It keeps the status version the answer proved and leaves other deliveries and newer
+  versions owed. Pruning an answered receipt preserves its settlement across a rolling release.
+  `ci-lane serve` requires the active generation's completed full backfill and a receipt ledger
+  that covers the broker's retained receipts. It reports `UNKNOWN` if there is no receipt evidence.
+  The intake flags an acknowledgement floor that passed an unapplied receipt after retention or
+  purge. A head held behind an unanswered receipt stays incomplete during backfill.
+time: 2026-12-25T16:20:52Z
+custom:
+  Issue: INFRA-9991

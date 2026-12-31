@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -15,6 +16,8 @@ type Bus interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
 	MaxPayload(ctx context.Context) (int64, bool)
 	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
+	PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error)
+	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
 }
 
 type Publisher struct {
@@ -99,6 +102,10 @@ func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
 
+func (p *Publisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	return p.bus.CIStreamInfo(ctx, stream)
+}
+
 func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	if err != nil || contracts.IsGitHubCIReceiptSubject(item.Topic) {
@@ -109,6 +116,10 @@ func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.
 		_, err = p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	}
 	return sequence, err
+}
+
+func (p *Publisher) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	return p.bus.PublishStoredOnceWithin(ctx, item, stream)
 }
 
 // formerTopic is the subject under the repository's former name that a copy of topic also goes to.

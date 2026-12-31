@@ -73,8 +73,9 @@ type execer interface {
 // links that comparison leaves: in a plain condition Postgres may judge every link. It runs where
 // the record's answer at every head may change with no fact of a head. A bind is such a place: the
 // holder before may have acknowledged a settlement with no mark, as a build before these marks
-// does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
-// nothing.
+// does. So are a loss range whose receipt coverage starts or stops clearing the lane gaps it holds,
+// and the first receipt without the receipt_first mark stored under the latest activation. Its cost
+// is one settle of each such issue; a settle that finds a state unchanged publishes nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
 		with named as materialized (

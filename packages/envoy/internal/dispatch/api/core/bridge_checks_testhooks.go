@@ -326,3 +326,5 @@ func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, 
 func PreparedCloseChecksForTest(ctx context.Context, q Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return projectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
 }
+
+var VerifiedCIRecordForTest = verifiedCIRecord

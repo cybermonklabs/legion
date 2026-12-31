@@ -540,6 +540,12 @@ func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")
 }
 
+// TryCILaneControls tries the lock of the CI lane's controls for its transaction, as the start of
+// event serving does, which refuses while another holds it.
+func TryCILaneControls() Take {
+	return take(&CILaneControls, Tried, Transaction, "")
+}
+
 // LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
 // and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {

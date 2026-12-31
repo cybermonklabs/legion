@@ -502,7 +502,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion", MergeWindowAppID: "901"},
 			Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 			BodyBudget: bodybudget.DefaultBodyBudget,
-		}, nil, nil, nil)
+		}, nil, nil, nil, nil)
 		gate := newStartingGate("webhooks", logger)
 		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, func(ctx context.Context, topic string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, topic, renamed.FormerTopic(topic))

@@ -411,12 +411,12 @@ func (rig *needsRig) loseCopies(n int) {
 	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: uint64(n + 1)}); err != nil {
 		rig.t.Fatal(err)
 	}
-	ackCopies(rig.t, rig.js)
-	rig.exec(`update ci_event_positions set last_applied_seq = $1 where durable = $2`, n+1, copyPositionKey(cievidence.CopiesStream))
+	applyCopies(rig.t, rig.step.Publisher.Bus, rig.pool)
 	if _, err := rig.js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{Durable: cievidence.ReceiptsDurable,
 		FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		rig.t.Fatal(err)
 	}
+	storeOneReceipt(rig.t, rig.js)
 	hub := rig.step.Publisher.Bus
 	stream, err := hub.CIStreamInfo(rig.t.Context(), cievidence.ReceiptsStream)
 	if err != nil {
@@ -427,17 +427,22 @@ func (rig *needsRig) loseCopies(n int) {
 		rig.t.Fatal(err)
 	}
 	rig.exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
-			consumer_created) values ($1, 0, $2, 0, $3, $3, $4)`, cievidence.ReceiptsDurable, stream.Epoch, stream.Now, consumer.Created)
+			consumer_created, ledger_from, ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+		values ($1, 0, $2, 1, $3, $3, $4, 0, $2, $4, 1)`, cievidence.ReceiptsDurable, stream.Epoch, stream.Now, consumer.Created)
 	rig.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
 		values ($1, 1, $2::bigint, $2::bigint + 1, $3, $3, 'waiting')`, rig.epoch, n, stream.Now)
 }
 
 func (rig *needsRig) receipt(seq int, sha, kind string, id int64, context string, attempt int) {
 	rig.t.Helper()
+	received := mins(15)
+	if kind == contracts.GithubStatusKind {
+		received = received.Add(-sameSecondWait)
+	}
 	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
 			raw_seq, received_at, receipt_seq, raw_stream)
 		values ($1, $2, $3, $4, $5, $6, $7, 'lost-' || $8::bigint, $9, $8::bigint, $10, $8::bigint, $11)`,
-		testRepo, testRepoID, sha, kind, id, context, attempt, seq, rig.epoch, mins(15), cievidence.CopiesStream)
+		testRepo, testRepoID, sha, kind, id, context, attempt, seq, rig.epoch, received, cievidence.CopiesStream)
 }
 
 func (rig *needsRig) applyWithReceipts() {

@@ -76,13 +76,17 @@ ci_event_positions none repositories
 ci_event_projections none repositories
 ci_head_evidence server repositories
 ci_lane_controls none repositories
+ci_lane_copy_first none repositories
 ci_lane_covers server repositories
 ci_lane_head_holds server repositories
+ci_lane_receipt_first none repositories
 ci_lane_serving open repositories
 ci_loss_interior_scan none repositories
 ci_loss_recovery none repositories
 ci_merged_head_runs link repositories
+ci_receipt_commits none repositories
 ci_receipt_debts server repositories
+ci_receipt_settlements server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
 ci_repair_needs open repositories

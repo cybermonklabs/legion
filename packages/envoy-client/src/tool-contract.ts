@@ -83,7 +83,12 @@ const TOPIC_GUIDE =
   "The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
   "- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
   '`superseded_settlement: "true"` updates an earlier settlement. ' +
-  "Read failing check names and URLs in the event and each latest run in `check_runs`. " +
+  "Read each run by its own ID in `check_run_details`, same-named runs included, with its `group` and `disposition`. " +
+  "`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
+  "Report all passed only if that list is readable, not empty and holds only `current` runs in the `passed` group. " +
+  "If the list is missing, empty or unreadable, the result is unknown. An `unresolved` run makes it incomplete. " +
+  "Keep a run you hold for that commit until a settlement lists its ID or names it in `superseded_run_ids`. " +
+  "`check_runs` and the status groups hold one run per name and can hide a failure. " +
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
   "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +

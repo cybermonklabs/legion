@@ -309,6 +309,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &SessionMoves:
 		return LockSessionMoves(in["session"])
 	case &CILaneControls:
+		if mode == Tried {
+			return TryCILaneControls()
+		}
 		return LockCILaneControls()
 	case &CILoss:
 		switch statement.sql {

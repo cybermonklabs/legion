@@ -498,7 +498,7 @@ func inventoryWebhooks(t *testing.T) {
 			},
 		},
 	}
-	hooks := webhookRoutes(cfg, metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), nil, nil, webhook.WithSlackClock(slackClock))
+	hooks := webhookRoutes(cfg, metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), nil, nil, nil, webhook.WithSlackClock(slackClock))
 	for _, hook := range hooks {
 		row, ok := rows[hook.path]
 		if !ok {

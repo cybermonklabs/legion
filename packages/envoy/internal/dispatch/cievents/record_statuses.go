@@ -15,10 +15,11 @@ const askedIsOpen = `exists (select 1 from (
 const statusesOfHead = `select ` + statusColumns + ` from ci_commit_statuses
 		where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0`
 
-const headStatuses = `select asked.place, status.*, ci_status_proved_at(status.newer_at, status.status_read_at, pull.open)
+const headStatuses = `select asked.place, status.*
 	from ` + eachAsked + ` cross join lateral (select ` + askedIsOpen + ` as open offset 0) pull
 	cross join lateral (
-		` + statusesOfHead + `) status
+		select ` + statusColumns + `, ci_status_gap_proved_at(held, pull.open) from ci_commit_statuses held
+		where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) status
 	order by asked.place, status.context`
 
 type provedStatus struct {
@@ -28,7 +29,7 @@ type provedStatus struct {
 
 func (r *provedStatus) scanTargets() []any { return append(r.statusRow.scanTargets(), &r.provedAt) }
 
-const laneGapRules = `select (select max(gap_to) from ci_event_gaps),
+const laneGapRules = `select ci_lane_gap_to(),
 		` + askedIsOpen + `,
 		exists (select 1 from (
 			select event, first_stored_at from ci_workflow_runs

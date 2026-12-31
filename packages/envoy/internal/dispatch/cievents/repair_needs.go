@@ -30,9 +30,9 @@ func recoveryOwes(wait, answersThrough string) string {
 			and o.stream_epoch = u.stream_epoch and o.raw_stream = u.raw_stream and o.claimed_through >= u.raw_seq))
 	or ` + unclaimedReceipt + `
 	and (exists (select 1 from ci_loss_recovery l where l.stream_epoch = u.stream_epoch
-			and l.phase in ('waiting', 'ready') and u.raw_seq between l.first_seq and l.last_seq)
+			and l.phase in ('waiting', 'ready') and ` + inLossRange("u", "l") + `)
 		or exists (select 1 ` + uncapturedPurgeGaps + ` and g.stream_epoch = u.stream_epoch
-			and u.raw_seq between g.first_seq and g.last_seq)))`
+			and ` + inLossRange("u", "g") + `)))`
 }
 
 type owed struct {

@@ -106,10 +106,11 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 }
 
 type ciCopyAckRecovery struct {
-	name, subject string
-	stored        int
-	followed      bool
-	result        string
+	name, subject          string
+	stored                 int
+	followed               bool
+	result                 string
+	sessionReceiptRetained bool
 }
 
 const copyAckRawTopic = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
@@ -120,11 +121,17 @@ const copyAckReferenceTopic = "notifications.github.scrubbed-login-2.Hello-World
 func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "ci-copy-recovery", time.Hour)
 	for _, row := range []ciCopyAckRecovery{
-		{"raw ack lost", copyAckRawTopic, 0, true, "stored"},
-		{"raw ack lost without session followers", copyAckRawTopic, 0, false, "stored"},
-		{"dispatch receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored"},
-		{"reference ack lost", copyAckReferenceTopic, 1, true, "stored"},
-		{"receipt ack lost", copyRetryReceiptTopic, 2, true, "duplicate"},
+		{"raw ack lost", copyAckRawTopic, 0, true, "stored", false},
+		// The receipt precedes the copy, so the attempt whose copy acknowledgement is lost stored
+		// both. With no follower to write, the retry stores no record the delivery lacked: the
+		// receipt each attempt stores does not make the line stored.
+		{"raw ack lost without session followers", copyAckRawTopic, 0, false, "duplicate", false},
+		{"dispatch receipt ack lost", copyAckDispatchReceiptTopic, 0, true, "stored", false},
+		// With the copy and the session receipt retained, the reference is the one record the retry
+		// stores, so its own result makes the line stored.
+		{"raw ack lost with the session receipt retained", copyAckRawTopic, 0, true, "stored", true},
+		{"reference ack lost", copyAckReferenceTopic, 1, true, "stored", false},
+		{"receipt ack lost", copyRetryReceiptTopic, 2, true, "duplicate", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cutCICopyAck(t, lines, row)
@@ -191,10 +198,16 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		t.Fatalf("without the acknowledgement want %d notification records, got %q", row.stored, rig.notificationSubjects(t))
 	}
 	copies := rig.streamMessages(t, "ENVOY_CI_COPIES")
-	if len(copies) != 1 || copies[0].Subject != copyAckRawTopic {
-		t.Fatalf("without the acknowledgement want one retained raw copy, got %v", copies)
-	}
+	// The receipt is stored before the copy, so an attempt whose receipt acknowledgement is lost
+	// stores no copy, and the first retry stores it.
+	wantCopies := 1
 	if row.subject == copyAckDispatchReceiptTopic {
+		wantCopies = 0
+	}
+	if len(copies) != wantCopies || (wantCopies == 1 && copies[0].Subject != copyAckRawTopic) {
+		t.Fatalf("without the acknowledgement want %d retained raw copies, got %v", wantCopies, copies)
+	}
+	if row.subject == copyAckDispatchReceiptTopic || row.sessionReceiptRetained {
 		receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
 		if len(receipts) != 1 || receipts[0].Subject != copyAckDispatchReceiptTopic {
 			t.Fatalf("without the acknowledgement want one retained Dispatch receipt, got %v", receipts)
@@ -213,21 +226,30 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	retry := GitHubHandler("s", "@legion", "", rig.client, recorder,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	histogramBefore := registry.Text(copyBytesMetric)
-	for _, want := range []string{row.result, "duplicate"} {
+	for attempt, want := range []string{row.result, "duplicate"} {
 		before := len(lines.Entries(t))
 		logged.Reset()
 		if result := serveSigned(retry, "check_run", delivery, body, "", ""); result.Code != http.StatusOK {
 			t.Fatalf("new handler answered HTTP %d: %s", result.Code, result.Body.String())
 		}
 		requireLine(before, want)
+		copyResult := "duplicate"
+		if attempt == 0 && wantCopies == 0 {
+			copyResult = "stored"
+		}
 		publications := linesStarting(logged.String(), "github published ")
 		if len(publications) != 1 || !strings.Contains(publications[0], "topic="+copyAckRawTopic+" ") ||
-			!strings.Contains(publications[0], " result=duplicate resent=false ") {
-			t.Errorf("retry publication logs = %q, want only the duplicate raw copy", publications)
+			!strings.Contains(publications[0], " result="+copyResult+" resent=false ") {
+			t.Errorf("retry publication logs = %q, want only the %s raw copy", publications, copyResult)
 		}
-		if histogramAfter := registry.Text(copyBytesMetric); !bytes.Equal(histogramBefore, histogramAfter) {
+		histogramAfter := registry.Text(copyBytesMetric)
+		switch {
+		case copyResult == "duplicate" && !bytes.Equal(histogramBefore, histogramAfter):
 			t.Errorf("retry added copy-size observations:\nbefore:\n%safter:\n%s", histogramBefore, histogramAfter)
+		case copyResult == "stored" && bytes.Equal(histogramBefore, histogramAfter):
+			t.Errorf("the retry that stored the copy added no copy-size observation:\n%s", histogramAfter)
 		}
+		histogramBefore = histogramAfter
 		stored = rig.notificationMessages(t)
 		var subjects []string
 		for _, message := range stored {
@@ -236,7 +258,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		var wantSubjects []string
 		if row.followed {
 			wantSubjects = []string{copyAckReferenceTopic, copyRetryReceiptTopic}
-			if row.subject == copyAckDispatchReceiptTopic {
+			if row.subject == copyAckDispatchReceiptTopic || row.sessionReceiptRetained {
 				wantSubjects = []string{copyRetryReceiptTopic, copyAckReferenceTopic}
 			}
 		}
@@ -245,8 +267,13 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		}
 		for _, stream := range streams {
 			messages := rig.streamMessages(t, stream)
-			if stream != bus.Stream && len(messages) != 1 {
-				t.Fatalf("after retry want one message on %s, got %d", stream, len(messages))
+			// Each attempt stores one receipt of its own, with no Nats-Msg-Id, before the copy.
+			wantMessages := 1
+			if stream == "ENVOY_CI_RECEIPTS" {
+				wantMessages = attempt + 2
+			}
+			if stream != bus.Stream && len(messages) != wantMessages {
+				t.Fatalf("after retry want %d messages on %s, got %d", wantMessages, stream, len(messages))
 			}
 			for _, original := range retained[stream] {
 				message, err := rig.js.GetMsg(stream, original.Sequence, testnats.MaxWait(t))

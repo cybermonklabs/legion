@@ -236,12 +236,13 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		if counted := check(stall.Add(2*time.Minute), false, 8); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated {
 			t.Fatalf("the changed durable counted %+v, want one gap", counted)
 		}
-		var rows, open int
-		if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where closed_at is null) from ci_event_gaps`).Scan(&rows, &open); err != nil {
+		var rows, open, unmeasured int
+		if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where closed_at is null), count(*) filter (where unmeasured)
+			from ci_event_gaps`).Scan(&rows, &open, &unmeasured); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || open != 1 {
-			t.Fatalf("gap rows = %d, open = %d; want the one open row extended", rows, open)
+		if rows != 1 || open != 1 || unmeasured != 1 {
+			t.Fatalf("gap rows = %d, open = %d, unmeasured = %d; want the stall's one open unmeasured row extended", rows, open, unmeasured)
 		}
 	})
 }

@@ -46,8 +46,8 @@ var laneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func activatedLongAgo(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (1, 'activate', 'test-long-ago', 'test', $1, $2, 0, 'lane-control:1:test-long-ago', '{}')`, laneActivatedAt, testEpoch); err != nil {
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		values (1, 'activate', 'test-long-ago', 'test', $1, $2, 0, 'lane-control:1:test-long-ago', '{}', (select migrated_at from ci_lane_receipt_first) + interval '1 hour')`, laneActivatedAt, testEpoch); err != nil {
 		t.Fatalf("record the lane's activation: %v", err)
 	}
 }

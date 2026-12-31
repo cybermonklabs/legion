@@ -185,18 +185,18 @@ type objectList struct {
 	shows    []receiptDebt
 }
 
-const owedFrom = `from ci_receipt_debts r
+var owedFrom = `from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_stream = $2 and r.repo = $3
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
 		and case when $4::bigint[] is null
-			then exists (select 1 from ci_loss_recovery l where l.id = any($5) and r.raw_seq between l.first_seq and l.last_seq)
+			then exists (select 1 from ci_loss_recovery l where l.id = any($5) and ` + inLossRange("r", "l") + `)
 			else r.raw_seq = any($4) end
 		and exists (select 1 from ci_receipt_uncovered u where
 			(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 			(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))
 		and not exists (select 1 from ci_event_parked x where x.delivery = r.delivery_guid and x.kind = r.kind and x.reason in ('no_handler', 'lock_conflict'))`
 
-const owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+var owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0)
 	` + owedFrom + ` and r.head_sha = $6 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
@@ -225,7 +225,7 @@ const knownAtHead = `select
 const headsOwingNoJob = `select h.repo, h.sha from unnest($1::text[], $2::text[]) h (repo, sha)
 	where not exists (select 1 from ci_receipt_uncovered d where d.repo = h.repo and d.head_sha = h.sha and d.kind = 'workflow_job')`
 
-const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+var owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0),
 		least(r.received_at, (select w.run_started_at from ci_workflow_runs w where w.run_id = r.object_id and w.run_attempt = 1))
 	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $6 and $7
@@ -514,7 +514,7 @@ func (r *installationReads) readerOf(list objectList, more *bool) lanerepair.Gro
 					continue
 				}
 			}
-			if entry != nil && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, entry) {
+			if entry != nil && answersReceipt(o, entry) {
 				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: entry}}
 			}
 		}

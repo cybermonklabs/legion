@@ -1698,6 +1698,18 @@ func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	}
 }
 
+type provedReceipts struct{ epoch, created int64 }
+
+func (p provedReceipts) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+	return envoybustest.NotificationStreamState{Epoch: p.epoch, FirstSeq: 1, LastSeq: 1}, nil
+}
+
+func (p provedReceipts) CIConsumerInfoOn(context.Context, string, string) (envoybustest.CIConsumerState, error) {
+	return envoybustest.CIConsumerState{Exists: true, Created: p.created, AckFloorStreamSeq: 1, Config: natsgo.ConsumerConfig{
+		FilterSubject: cievidence.ReceiptsSubjects, DeliverPolicy: natsgo.DeliverAllPolicy, AckPolicy: natsgo.AckExplicitPolicy,
+	}}, nil
+}
+
 func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithTwoJobs, apitest.CheckStatesRigOptions{})
@@ -1716,7 +1728,16 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	testserver.SettleOwed(t, rig)
 	wantLegacy("before the switch")
 
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	receipts := provedReceipts{epoch: 7, created: 7}
+	rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
+			consumer_created, ledger_from, ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+		values ($1, 0, $2, 1, now(), now(), $3, 0, $2, $3, 1)
+		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, consumer_created = excluded.consumer_created,
+			last_applied_seq = excluded.last_applied_seq,
+			ledger_from = excluded.ledger_from, ack_unproved_at = null, ledger_checked_epoch = excluded.ledger_checked_epoch,
+			ledger_checked_consumer_created = excluded.ledger_checked_consumer_created, ledger_checked_seq = excluded.ledger_checked_seq`,
+		cievidence.ReceiptsDurable, receipts.epoch, receipts.created)
+	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch without a full backfill: %v, want refusal", err)
 	}
 	rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
@@ -1725,7 +1746,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	if err := cievents.RecordFullBackfill(ctx, pool, generation, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
 	}
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("a matching legacy cursor cannot prove the dedicated notification intake's progress: %v", err)
 	}
 	switchTo := func(next int64) {
@@ -1737,7 +1758,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		if err := cievents.RecordFullBackfill(ctx, pool, next, cievidence.NotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
-		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
+		if err := cievents.SetServing(ctx, pool, receipts, next, true); err != nil {
 			t.Fatalf("switch to event evidence for generation %d: %v", next, err)
 		}
 	}
@@ -1746,16 +1767,17 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	wantPublished(t, "after the switch", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest})
 	wantPublished(t, "after the switch", rig, "k4", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 
-	if err := cievents.SetServing(ctx, pool, generation, false); err != nil {
+	if err := cievents.SetServing(ctx, pool, nil, generation, false); err != nil {
 		t.Fatalf("roll back to legacy evidence: %v", err)
 	}
 	testserver.SettleOwed(t, rig)
 	wantLegacy("after rollback")
 
-	rig.Exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}')`,
+	rig.Exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}',
+			(select migrated_at from ci_lane_receipt_first) + interval '1 hour')`,
 		apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour))
-	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+	if err := cievents.SetServing(ctx, pool, receipts, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch using the old generation: %v, want refusal", err)
 	}
 	switchTo(2)
@@ -2865,9 +2887,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
 		rig.awaitSettlement(t, 70, 1)
-		rig.awaitDueMarks(t, rig.Issue, 2)
-		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
-			t.Fatalf("the reconcile's write of #70's run at H5, its suite's completion and its settlement left %d marks of %s, want 2", marks, rig.Issue)
+		rig.awaitDueMarks(t, rig.Issue, 1)
+		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
+			t.Fatalf("the reconcile's one write of #70's run at H5 with its suite's completion, and its settlement, left %d marks of %s, want 1", marks, rig.Issue)
 		}
 		wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH5), settledH5)
 	})
@@ -3220,7 +3242,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: apitest.CiRunCompletedAt})
 		}
 		head := contracts.CIHead{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName, Number: "70", SHA: settledH6}
-		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, runs); !errors.Is(err, envoybustest.ErrTooLarge) {
+		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, cirecord.HeadListing{Runs: runs}); !errors.Is(err, envoybustest.ErrTooLarge) {
 			t.Fatalf("write an oversized batch into the settled record: %v, want ErrTooLarge", err)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6); !st.Overflowed || !st.SettledEmitted {
@@ -3514,9 +3536,9 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	reconciler.Pass(t.Context())
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
-	rig.awaitDueMarks(t, rig.Issue, 3)
-	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 3 {
-		t.Fatalf("the reconcile's write of #70's run at H6, the suite it added, the suite's completion and the settlement left %d marks of %s, want 3", marks, rig.Issue)
+	rig.awaitDueMarks(t, rig.Issue, 2)
+	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
+		t.Fatalf("the reconcile's write of the suite's workflow run, its one write of #70's run at H6 with the suite's completion, and the settlement left %d marks of %s, want 2", marks, rig.Issue)
 	}
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
@@ -4171,22 +4193,31 @@ type markedWriter struct {
 	rig *ciSettlementRig
 }
 
-func (w *markedWriter) marked(write func() (bool, error)) (bool, error) {
+func (w *markedWriter) marked(head contracts.CIHead, write func() (bool, error)) (bool, error) {
 	w.t.Helper()
 	before := dueMarksHeld(w.t, w.rig.Database, w.rig.Issue)
 	changed, err := write()
-	if changed {
+	if changed && !cirecordtest.SettlementReady(w.written(head)) {
 		w.rig.awaitDueMarks(w.t, w.rig.Issue, before+1)
 	}
 	return changed, err
 }
 
-func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
-	return w.marked(func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
+func (w *markedWriter) written(head contracts.CIHead) cirecord.State {
+	w.t.Helper()
+	number, err := strconv.Atoi(head.Number)
+	if err != nil {
+		w.t.Fatalf("read the number of the head %+v: %v", head, err)
+	}
+	return w.rig.Listener.State(head.Owner, head.Repo, number, head.SHA)
 }
 
-func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
-	return w.marked(func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, observations) })
+func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
+}
+
+func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, listing) })
 }
 
 type gatedWriter struct {
@@ -4216,9 +4247,9 @@ func (w *gatedRecordWriter) RecordWorkflowRuns(ctx context.Context, head contrac
 	return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites)
 }
 
-func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
 	w.Hold()
-	return w.Writer.RecordHeadRuns(ctx, head, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
 func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha string) {

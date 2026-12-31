@@ -579,6 +579,11 @@ select pg_advisory_xact_lock(hashtext('ci_lane_controls')) \g /dev/null
 \echo '# captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)'
 select 'ci-lane-controls', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtext('ci_lane_controls')) \g /dev/null
+\echo '# captured at 27881922 (source: internal/dispatch/cievents/lanestart.go:60, which waits for the key; standalone SQL capture on an isolated database)'
+select 'ci-lane-controls', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 
 -- 27881922 internal/dispatch/cievents/repair_receipts.go:193, the lock of one receipt debt
 \set receipt 1:fixture-receipt

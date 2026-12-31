@@ -31,7 +31,7 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 		pending = append(pending, &pendingMutation{
 			suite: suite.SuiteID,
 			mutate: identified(suite.Repository, s.marked(byRead, func(st *State) bool {
-				applied, _ := s.applySuite(st, suite)
+				applied, _ := s.applyListedSuite(st, suite)
 				return applied
 			})),
 		})
@@ -79,7 +79,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 	if err != nil {
 		return boundWrite{}, err
 	}
-	hash, generation := st.Hash(), st.Generation
+	before, generation := s.evidenceOf(st), st.Generation
 	for i, item := range b.pending {
 		if err := ctx.Err(); err != nil {
 			return boundWrite{}, err
@@ -95,17 +95,18 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !one.apply(&st, true, existing) {
 			continue
 		}
-		buf, err := sealRecord(key, &st, existing, hash, generation)
+		s.rearmChangedReport(&st, before)
+		buf, err := sealRecord(key, &st, existing, before.hash, generation)
 		if err == nil {
 			result.buf = buf
 			existing = true
-			hash, generation = st.Hash(), st.Generation
+			before, generation = s.evidenceOf(st), st.Generation
 			continue
 		}
 		if !errors.Is(err, bus.ErrTooLarge) {
 			return boundWrite{}, err
 		}
-		bounded, err := s.atBounds(key, accepted, existing, &one, false)
+		bounded, err := s.atBounds(key, accepted, existing, &one, err, false)
 		if err != nil {
 			return boundWrite{}, err
 		}
@@ -127,8 +128,6 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 				item:    slog.String("context", status), err: bounded.refusedFor,
 			})
 		}
-		result.trimmedSuites += bounded.trimmedSuites
-		result.trimmedRuns += bounded.trimmedRuns
 		result.dropped += bounded.dropped
 		if bounded.droppedFor != nil {
 			result.droppedFor = bounded.droppedFor
@@ -137,10 +136,10 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if err != nil {
 			return boundWrite{}, err
 		}
-		hash, generation = st.Hash(), st.Generation
+		before, generation = s.evidenceOf(st), st.Generation
 	}
 	if overflowed {
-		result.buf, err = encodeOverflowedRecord(st)
+		result.buf, err = encodeOverflowed(&st)
 		if err != nil {
 			return boundWrite{}, err
 		}
