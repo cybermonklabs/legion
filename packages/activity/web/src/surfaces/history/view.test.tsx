@@ -294,7 +294,14 @@ const lines = (elements: Iterable<Element>) =>
 describe("HistoryView", () => {
   test("each summary line shows, in order, and the first line has no standalone 0", () => {
     const history = fixture();
-    expect(history.summary).toHaveLength(3);
+    expect(history.summary).toHaveLength(4);
+    expect(
+      history.summary.filter((line) =>
+        line.startsWith(
+          "The longest a pull request of it stood still while open, with no push and no review:"
+        )
+      )
+    ).toHaveLength(1);
     const { container } = render(<HistoryView history={history} />);
     const summary = within(container).getByRole("region", { name: "What the records show" });
     const shown = lines(summary.querySelectorAll("p"));

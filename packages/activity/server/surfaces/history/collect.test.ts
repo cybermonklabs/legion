@@ -377,6 +377,8 @@ function fakeGitHub(
           mergedAt: pull.state === "MERGED" ? (pull.ended ?? iso(90)) : null,
           closedAt: pull.state === "OPEN" ? null : (pull.ended ?? iso(90)),
           author: { login: "example-author" },
+          headRefName: `branch-${number}`,
+          headRepository: { nameWithOwner: id.split("#")[0] },
           commits,
           timelineItems: timeline,
         },
@@ -731,6 +733,55 @@ describe("readTree: pull requests", () => {
         reason: "Not read: the link does not name a pull request GitHub can be asked for.",
       },
     ]);
+  });
+
+  test("a pull request whose earlier commits GitHub left out has its push times read from the Actions runs of its branch, kept once read after it closed", async () => {
+    const id = "example-org/example-repo#12";
+    const cut = pullOnGitHub("CLOSED");
+    // GitHub lists at most 250 commits of a pull request: it says how many there are.
+    cut.pages = cut.pages.map((page) => ({ ...page, totalCount: 300 }));
+    const records = world({ "EX-1": { pulls: [id] } });
+    // 150 runs, newest first: two for each of 75 pushes.
+    const runs = Array.from({ length: 150 }, (_, i) => ({
+      head_sha: `sha-${Math.floor(i / 2)}`,
+      created_at: iso(200 - i),
+    }));
+    const paths: string[] = [];
+    const rest: GitHubRest = async (path, owner) => {
+      paths.push(`${owner} ${path}`);
+      const match =
+        /^repos\/example-org\/example-repo\/actions\/runs\?branch=branch-12&per_page=100(?:&page=(\d+))?$/.exec(
+          path
+        );
+      if (!match) throw new Error(`Not an Actions runs path: ${path}`);
+      const page = Number(match[1] ?? 1);
+      return { total_count: runs.length, workflow_runs: runs.slice((page - 1) * 100, page * 100) };
+    };
+    const cache = cacheDir();
+    const options = {
+      dispatch: fakeDispatch(records).get,
+      github: fakeGitHub({ [id]: cut }).graphql,
+      rest,
+      cacheDir: cache,
+    };
+    const read = await readTree("EX-1", options);
+    const entry = read.pulls.get(id)?.pushTimes;
+    expect(
+      entry &&
+        "times" in entry && [entry.times.length, entry.complete, entry.times[0], entry.times.at(-1)]
+    ).toEqual([75, true, iso(51), iso(199)]);
+    expect(paths).toEqual([
+      "example-org repos/example-org/example-repo/actions/runs?branch=branch-12&per_page=100",
+      "example-org repos/example-org/example-repo/actions/runs?branch=branch-12&per_page=100&page=2",
+    ]);
+    // Read after it closed: the next read keeps them and does not ask again.
+    const again = await readTree("EX-1", options);
+    expect(paths).toHaveLength(2);
+    expect(again.pulls.get(id)?.pushTimes).toEqual(entry);
+    // With fewer pages allowed than GitHub lists, pushes before the earliest run read are not known.
+    const short = await readTree("EX-1", { ...options, cacheDir: cacheDir(), maxRunPages: 1 });
+    const part = short.pulls.get(id)?.pushTimes;
+    expect(part && "times" in part && [part.times.length, part.complete]).toEqual([50, false]);
   });
 
   test("a pull request GitHub did not return is null with GitHub's words, never left out", async () => {

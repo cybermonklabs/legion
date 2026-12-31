@@ -6,6 +6,7 @@ import {
   parsePull,
   partsLeftOut,
   pullQuery,
+  pullStandstill,
   pullWaits,
   pullWork,
   pushesToRead,
@@ -1085,5 +1086,123 @@ describe("partsLeftOut", () => {
     expect(partsLeftOut(pull({ timelineItems: events([event, null]) }))).toBe("events");
     expect(partsLeftOut(pull({ timelineItems: events([event]) }))).toBeNull();
     expect(partsLeftOut(parsePull("acme/app#7", null, "gone"))).toBeNull();
+  });
+});
+
+describe("pullStandstill", () => {
+  const own = (overrides: Record<string, unknown>) =>
+    pull({ author: { login: "sam" }, ...overrides });
+  const review = (minute: number, state: string, kind = "User") => ({
+    __typename: "PullRequestReview",
+    submittedAt: t(minute),
+    state,
+    author: { login: kind === "Bot" ? "ci-bot" : "avery", __typename: kind },
+  });
+  const events = (nodes: unknown[], hasNextPage = false) => ({
+    pageInfo: { hasNextPage },
+    nodes,
+  });
+
+  test("the longest is from the last review to the next push: a bot account's approval counts, a draft does not end it, nor a code scanner's comment", () => {
+    const found = pullStandstill(
+      own({
+        commits: {
+          totalCount: 2,
+          nodes: [
+            commit("c1", [suite(10, 15, "SUCCESS")]),
+            commit("c2", [suite(200, 205, "SUCCESS")]),
+          ],
+        },
+        timelineItems: events([
+          // Agents' reviews come from bot accounts.
+          review(20, "APPROVED", "Bot"),
+          { __typename: "ConvertToDraftEvent", createdAt: t(30) },
+          review(40, "COMMENTED", "Bot"),
+          review(210, "COMMENTED"),
+        ]),
+      }),
+      ms(300)
+    );
+    expect(found).toEqual({
+      longest: { from: ms(20), to: ms(200), open: false, after: "an approval" },
+      pushesFrom: null,
+    });
+  });
+
+  test("with earlier commits left out, none before the first push read counts, and push times read apart reach them", () => {
+    const record = own({
+      commits: { totalCount: 5, nodes: [commit("c5", [suite(200, 205, "SUCCESS")])] },
+      timelineItems: events([review(20, "APPROVED"), review(210, "COMMENTED")]),
+    });
+    // From the commits alone the approval's 180 minutes are not known: pushes before 200 are not read.
+    expect(pullStandstill(record, ms(300))).toEqual({
+      longest: { from: ms(210), to: ms(300), open: true, after: "a review" },
+      pushesFrom: ms(200),
+    });
+    expect(pullStandstill(record, ms(300), { times: [ms(10), ms(150)], complete: true })).toEqual({
+      longest: { from: ms(20), to: ms(150), open: false, after: "an approval" },
+      pushesFrom: null,
+    });
+    // Runs that do not reach back (GitHub listed more): pushes before the earliest run read are not known.
+    expect(pullStandstill(record, ms(300), { times: [ms(150)], complete: false })).toEqual({
+      longest: { from: ms(210), to: ms(300), open: true, after: "a review" },
+      pushesFrom: ms(150),
+    });
+  });
+
+  test("only the time in which an issue named it counts", () => {
+    const record = own({
+      commits: {
+        totalCount: 2,
+        nodes: [
+          commit("c1", [suite(10, 15, "SUCCESS")]),
+          commit("c2", [suite(200, 205, "SUCCESS")]),
+        ],
+      },
+      timelineItems: events([review(20, "APPROVED")]),
+    });
+    expect(
+      pullStandstill(record, ms(300), null, [{ from: ms(100), to: ms(180) }])?.longest
+    ).toEqual({
+      from: ms(100),
+      to: ms(180),
+      open: false,
+      after: "the issue named it",
+    });
+    expect(pullStandstill(record, ms(300), null, [{ from: ms(250), to: null }])?.longest).toEqual({
+      from: ms(250),
+      to: ms(300),
+      open: true,
+      after: "the issue named it",
+    });
+    expect(pullStandstill(record, ms(300), null, [])?.longest).toBeNull();
+  });
+
+  test("it ends at the merge, and with later events not read none past the last event read counts", () => {
+    const merged = own({
+      mergedAt: t(100),
+      closedAt: t(100),
+      commits: { totalCount: 1, nodes: [commit("c1", [suite(5, 8, "SUCCESS")])] },
+      timelineItems: events([
+        review(20, "APPROVED"),
+        { __typename: "MergedEvent", createdAt: t(100) },
+      ]),
+    });
+    expect(pullStandstill(merged, ms(300))?.longest).toEqual({
+      from: ms(20),
+      to: ms(100),
+      open: false,
+      after: "an approval",
+    });
+    const cut = own({
+      commits: { totalCount: 1, nodes: [commit("c1", [suite(5, 8, "SUCCESS")])] },
+      timelineItems: events([review(20, "APPROVED")], true),
+    });
+    expect(pullStandstill(cut, ms(300))?.longest).toEqual({
+      from: ms(5),
+      to: ms(20),
+      open: false,
+      after: "a push",
+    });
   });
 });

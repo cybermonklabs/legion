@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { trimEvent } from "./collect";
 import { type IssueRecord, issueRecord, type RawIssue } from "./dispatch";
 import { type PullRecord, parsePull } from "./github";
-import { assembleHistory, duration, personName } from "./history";
+import { assembleHistory, duration, personName, readTime } from "./history";
 
 const hour = 3_600_000;
 const t0 = Date.UTC(2026, 0, 1);
@@ -928,6 +928,73 @@ describe("personName", () => {
 });
 
 describe("assembleHistory: pull requests read and not read", () => {
+  test("a pull request that stood still while another's waits hid it is the longest standstill, and pushes GitHub left out are named", () => {
+    const review = (at: number, state: string) => ({
+      __typename: "PullRequestReview",
+      submittedAt: iso(at),
+      state,
+      author: { __typename: "User", login: "avery" },
+    });
+    const push = (oid: string, at: number) => ({
+      commit: { oid, committedDate: iso(at), checkSuites: { nodes: [] } },
+    });
+    const events = (nodes: unknown[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+    const linked = (id: string) => ({ id, linkedAt: h(0), links: [{ from: h(0), to: null }] });
+    const issues = new Map<string, IssueRecord>([
+      [
+        "DEMO-9",
+        issue("DEMO-9", { pulls: ["acme/app#5", "acme/app#6", "acme/app#7"].map(linked) }),
+      ],
+    ]);
+    const pulls = new Map<string, PullRecord>([
+      // Reviewed every 5 hours, so the tree waits on review all the time.
+      [
+        "acme/app#5",
+        pull("acme/app#5", {
+          author: { login: "sam" },
+          commits: { totalCount: 1, nodes: [push("a1", 1)] },
+          timelineItems: events(
+            Array.from({ length: 19 }, (_, i) => review(5 * (i + 1), "COMMENTED"))
+          ),
+        }),
+      ],
+      // Approved at 20 h; nothing until a push at 60 h: 40 hours still, hidden under #5's reviews.
+      [
+        "acme/app#6",
+        pull("acme/app#6", {
+          author: { login: "sam" },
+          commits: { totalCount: 2, nodes: [push("b1", 2), push("b2", 60)] },
+          timelineItems: events([review(20, "APPROVED"), review(62, "APPROVED")]),
+        }),
+      ],
+      // GitHub left out its earlier commits and no runs of its branch were read.
+      [
+        "acme/app#7",
+        pull("acme/app#7", {
+          author: { login: "sam" },
+          commits: { totalCount: 300, nodes: [push("c1", 80)] },
+          timelineItems: events([review(81, "COMMENTED")]),
+        }),
+      ],
+    ]);
+    const history = assembleHistory({ root: "DEMO-9", issues, pulls, now: h(100), workHours: 2 });
+    const fact = history.facts.find((item) => item.id === "standstill");
+    expect(fact && [fact.value, fact.unit, fact.exact, fact.refs.map((r) => r.label)]).toEqual([
+      40,
+      "hours",
+      40 * hour,
+      ["acme/app#6"],
+    ]);
+    expect(history.summary).toContain(
+      `The longest a pull request of it stood still while open, with no push and no review: 40 hours, acme/app#6, from ${readTime(h(20))} to ${readTime(h(60))}, after an approval.`
+    );
+    expect(history.unknowns).toContainEqual({
+      what: `Pushes of acme/app#7 before ${readTime(h(80))}`,
+      reason:
+        "GitHub lists only 1 of its 300 commits, and the Actions runs of its branch were not read; a time it stood still before then is not known.",
+    });
+  });
+
   test("a pull request's waits count from when the issue named it, and one GitHub did not return counts apart, never as 0", () => {
     const issues = new Map<string, IssueRecord>([
       [

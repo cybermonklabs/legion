@@ -6,7 +6,16 @@
  */
 import type { History, HistoryMark, HistoryRow } from "../../../shared/history";
 import type { IssueRecord } from "./dispatch";
-import { notAPull, type PullRecord, pullEnd, pullWaits, pullWork } from "./github";
+import {
+  notAPull,
+  type PullRecord,
+  pullEnd,
+  pullStandstill,
+  pullWaits,
+  pullWork,
+  pushTimesOf,
+  type Standstill,
+} from "./github";
 import {
   type Cause,
   type Interval,
@@ -563,6 +572,58 @@ export function assembleHistory({
     summary.push(`${line[0]?.toUpperCase()}${line.slice(1)}.`);
   }
 
+  // The longest time a pull request of it stood still while open, with no push and no review,
+  // counted only while an issue of the tree named it: a cause the first state that applies can
+  // hide, as other pull requests waited at the same time. Where GitHub left out earlier commits
+  // and the push times of its branch do not reach back, a time before them is not known.
+  const named = new Map<string, { from: number; to: number | null }[]>();
+  for (const item of order)
+    for (const link of item.record.pulls)
+      named.set(link.id, [...(named.get(link.id) ?? []), ...link.links]);
+  const stills = read.flatMap((found) => {
+    const result = pullStandstill(found, now, pushTimesOf(found), named.get(found.id) ?? []);
+    return result ? [{ found, ...result }] : [];
+  });
+  let still: { found: PullRecord; longest: Standstill } | null = null;
+  for (const { found, longest } of stills)
+    if (
+      longest &&
+      (still === null || longest.to - longest.from > still.longest.to - still.longest.from)
+    )
+      still = { found, longest };
+  if (still) {
+    const { found, longest } = still;
+    const ms = longest.to - longest.from;
+    const hours = Math.round(ms / hour);
+    facts.push({
+      id: "standstill",
+      text: "hours the longest-standing pull request of it stood still while open, with no push and no review",
+      value: hours,
+      unit: "hours",
+      exact: ms,
+      refs: [{ label: found.id, href: found.url }],
+    });
+    summary.push(
+      `The longest a pull request of it stood still while open, with no push and no review: ${hours} ${hours === 1 ? "hour" : "hours"}, ${found.id}, from ${readTime(longest.from)} to ${longest.open ? "now" : readTime(longest.to)}, after ${longest.after}.`
+    );
+  }
+  const pushesUnknown = stills.flatMap(({ found, pushesFrom }) => {
+    if (pushesFrom === null || !found.node) return [];
+    const { nodes, totalCount } = found.node.commits;
+    const entry = found.pushTimes;
+    const runs = !entry
+      ? "the Actions runs of its branch were not read"
+      : "error" in entry
+        ? `the Actions runs of its branch could not be read (${entry.error})`
+        : "GitHub lists more Actions runs of its branch than were read";
+    return [
+      {
+        what: `Pushes of ${found.id} before ${readTime(pushesFrom)}`,
+        reason: `GitHub lists only ${nodes.length} of its ${totalCount} commits, and ${runs}; a time it stood still before then is not known.`,
+      },
+    ];
+  });
+
   // The questions and approval requests to the person most of them went to, by how each ended:
   // that person answered it (first or later), an agent answered it for that person, another
   // person answered it, a person closed it without an answer, an agent withdrew it,
@@ -886,6 +947,7 @@ export function assembleHistory({
             ? `GitHub says it is not a pull request (${found.error}); it adds no time to the bars.`
             : `GitHub did not return it (${found.error}); its time shows as not known.`,
         })),
+      ...pushesUnknown,
     ],
   };
 }

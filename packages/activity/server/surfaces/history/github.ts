@@ -26,6 +26,7 @@ const timelineFields = `pageInfo { hasNextPage endCursor }
       ... on PullRequestReview { submittedAt state author { __typename login } }
       ... on MergedEvent { createdAt } ... on ClosedEvent { createdAt } ... on ReopenedEvent { createdAt } }`;
 const fields = `number title url state isDraft createdAt mergedAt closedAt author { login }
+  headRefName headRepository { nameWithOwner }
   commits(last: 100) { ${commitFields} }
   timelineItems(first: 100, ${timelineTypes}) { ${timelineFields} }`;
 
@@ -174,6 +175,9 @@ type PullNode = {
   closedAt: string | null;
   /** Who opened it; null when GitHub names no one, absent in a record read before it was asked. */
   author?: { login: string } | null;
+  /** Its branch, and the repository that holds it (null once that is deleted); absent in a record read before they were asked. */
+  headRefName?: string;
+  headRepository?: { nameWithOwner: string } | null;
   commits: {
     totalCount: number;
     pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
@@ -224,6 +228,13 @@ export type PullRecord = {
    * asked twice. Such a record is not cached, so the next read asks again.
    */
   suitesErrors?: Record<string, string>;
+  /**
+   * When GitHub left out earlier commits: the push times read from the Actions runs of its branch
+   * (each pushed commit's first run), with whether GitHub listed no more; or GitHub's words.
+   */
+  pushTimes?:
+    | { readAt: string; times: string[]; complete: boolean }
+    | { readAt: string; error: string };
 };
 
 export function parsePull(id: string, node: unknown, error: string | null = null): PullRecord {
@@ -766,4 +777,144 @@ export function pullWork(pull: PullRecord): { at: number; ref: Ref }[] {
     if (item.__typename === "PullRequestReview" && item.submittedAt)
       items.push({ at: time(item.submittedAt), ref: ref("review") });
   return items.sort((a, b) => a.at - b.at);
+}
+
+/** A time a pull request stood still while open: no push and no review. */
+export type Standstill = {
+  from: number;
+  to: number;
+  /** True when it still stands still at `to`, the time of the read. */
+  open: boolean;
+  /** What came last before it: a push, an approval, a review, its opening or its reopening. */
+  after: string;
+};
+
+/** Push times read apart from the commits, such as from the Actions runs of the branch. */
+export type PushTimes = {
+  times: readonly number[];
+  /** False when GitHub listed more than was read: pushes before the earliest read are not known. */
+  complete: boolean;
+};
+
+/**
+ * The longest time the pull request stood still while it was open: no push and no review, from
+ * the later of the two up to the next of either, or to its merge or close, or to `now`. A push is
+ * the time its first check suite was made, else its commit's date; `apart` adds push times read
+ * apart, which reach pushes GitHub left out of the commits. A review counts as `pullWaits` counts
+ * one: any approval or request for changes (agents' reviews come from bot accounts), and a comment
+ * only from someone other than its author who is not a bot (such as a code scanner). With
+ * later events not read, no standstill past the last event read counts, because a review may come
+ * after it. With `within`, only the time inside those spans counts (the spans in which an issue
+ * named the pull request); a span's `to` is null while it lasts.
+ *
+ * `pushesFrom` is null when every push is known. Else GitHub left out earlier commits and the push
+ * times read apart do not reach back, so it is the time of the earliest push read, and no
+ * standstill before it counts. Null when GitHub did not return the pull request.
+ */
+export function pullStandstill(
+  pull: PullRecord,
+  now: number,
+  apart: PushTimes | null = null,
+  within: readonly { from: number; to: number | null }[] | null = null
+): { longest: Standstill | null; pushesFrom: number | null } | null {
+  const node = pull.node;
+  if (!node) return null;
+  const opened = time(node.createdAt);
+  const points: { at: number; what: string }[] = [{ at: opened, what: "its opening" }];
+  for (const { commit } of node.commits.nodes) {
+    const starts = (suitesOf(commit) ?? []).map((item) => time(item.createdAt));
+    points.push({
+      at: starts.length > 0 ? Math.min(...starts) : time(commit.committedDate),
+      what: "a push",
+    });
+  }
+  for (const at of apart?.times ?? []) points.push({ at, what: "a push" });
+  for (const item of node.timelineItems.nodes) {
+    if (item.__typename !== "PullRequestReview" || !item.submittedAt) continue;
+    const decides = item.state === "APPROVED" || item.state === "CHANGES_REQUESTED";
+    const comments =
+      item.state === "COMMENTED" &&
+      node.author !== undefined &&
+      item.author?.__typename !== "Bot" &&
+      (node.author === null || item.author?.login !== node.author.login);
+    if (decides || comments)
+      points.push({
+        at: time(item.submittedAt),
+        what: item.state === "APPROVED" ? "an approval" : "a review",
+      });
+  }
+  points.sort((a, b) => a.at - b.at);
+  const known = node.commits.totalCount <= node.commits.nodes.length || apart?.complete === true;
+  const firstPush = points.find((point) => point.what === "a push")?.at ?? null;
+  const pushesFrom = known ? null : (firstPush ?? now);
+  const events = node.timelineItems.nodes;
+  const eventsTo = node.timelineItems.pageInfo.hasNextPage
+    ? Math.max(
+        opened,
+        ...events.map((item) => time((item.submittedAt ?? item.createdAt) as string))
+      )
+    : null;
+  // The times it was open: from its opening, each close ends one and each reopening starts one.
+  const end = pullEnd(pull);
+  const lives: { from: number; to: number; open: boolean }[] = [];
+  let since: number | null = opened;
+  for (const item of events
+    .filter((e) => /^(Closed|Merged|Reopened)Event$/.test(e.__typename))
+    .map((e) => ({ at: time(e.createdAt as string), reopened: e.__typename === "ReopenedEvent" }))
+    .sort((a, b) => a.at - b.at)) {
+    if (!item.reopened && since !== null) {
+      lives.push({ from: since, to: item.at, open: false });
+      since = null;
+    } else if (item.reopened && since === null) since = item.at;
+  }
+  if (since !== null) lives.push({ from: since, to: end ?? now, open: end === null });
+  const spans = within ?? [{ from: opened, to: null }];
+  let longest: Standstill | null = null;
+  for (const life of lives) {
+    let last = { at: life.from, what: life.from === opened ? "its opening" : "its reopening" };
+    for (const point of [...points.filter((p) => p.at > life.from && p.at < life.to), null]) {
+      const to = point?.at ?? life.to;
+      const from = last.at;
+      const counted =
+        (pushesFrom === null || from >= pushesFrom) && (eventsTo === null || to <= eventsTo);
+      for (const span of counted ? spans : []) {
+        const pieceFrom = Math.max(from, span.from);
+        const pieceTo = Math.min(to, span.to ?? to);
+        if (
+          pieceTo > pieceFrom &&
+          (longest === null || pieceTo - pieceFrom > longest.to - longest.from)
+        )
+          longest = {
+            from: pieceFrom,
+            to: pieceTo,
+            open: point === null && life.open && pieceTo === to,
+            after: pieceFrom === from ? last.what : "the issue named it",
+          };
+      }
+      if (point) last = point;
+    }
+  }
+  return { longest, pushesFrom };
+}
+
+/**
+ * Whether the push times of its branch are to be read: GitHub left out earlier commits, the branch
+ * and its repository are known, and no answer read after the pull request ended is kept.
+ */
+export function pushTimesToRead(pull: PullRecord): boolean {
+  const node = pull.node;
+  if (!node || node.commits.totalCount <= node.commits.nodes.length) return false;
+  if (!node.headRefName || !node.headRepository) return false;
+  const entry = pull.pushTimes;
+  if (!entry || "error" in entry) return true;
+  const end = node.mergedAt ?? node.closedAt;
+  return end === null || time(entry.readAt) < time(end);
+}
+
+/** The push times read apart, for `pullStandstill`; null when none were read. */
+export function pushTimesOf(pull: PullRecord): PushTimes | null {
+  const entry = pull.pushTimes;
+  return entry && "times" in entry
+    ? { times: entry.times.map(time), complete: entry.complete }
+    : null;
 }

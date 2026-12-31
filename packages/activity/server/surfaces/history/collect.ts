@@ -25,6 +25,7 @@ import {
   partsLeftOut,
   pullQuery,
   pushesToRead,
+  pushTimesToRead,
   type Suites,
   splitPull,
   suitesCut,
@@ -88,6 +89,8 @@ export type ReadOptions = {
   maxTimelinePages?: number;
   /** The most pages of a hundred check runs read for one push. */
   maxCheckRunPages?: number;
+  /** The most pages of a hundred Actions runs read for one branch's push times. */
+  maxRunPages?: number;
   onProgress?: (words: string) => void;
   /** Ends the read: once it aborts, the read throws its reason and starts no new read. */
   signal?: AbortSignal;
@@ -276,6 +279,46 @@ async function readCheckRuns(
 }
 
 /**
+ * The push times of a branch: the time of the first Actions run of each commit pushed to it, a
+ * hundred runs a page, newest first, at most `maxPages` pages. `complete` is false when GitHub
+ * lists more runs than that, so pushes before the earliest run read are not known. It throws when
+ * GitHub's answer is not a list of workflow runs.
+ */
+async function readPushTimes(
+  rest: GitHubRest,
+  owner: string,
+  repo: string,
+  branch: string,
+  maxPages: number
+): Promise<{ times: string[]; complete: boolean }> {
+  const first = new Map<string, number>();
+  const result = (complete: boolean) => ({
+    times: [...first.values()].sort((a, b) => a - b).map((at) => new Date(at).toISOString()),
+    complete,
+  });
+  let listed = 0;
+  for (let page = 1; ; page++) {
+    const answer = (await rest(
+      `repos/${owner}/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100${page > 1 ? `&page=${page}` : ""}`,
+      owner
+    )) as { total_count?: unknown; workflow_runs?: unknown } | null;
+    const total = answer?.total_count;
+    const items = answer?.workflow_runs;
+    if (typeof total !== "number" || !Array.isArray(items))
+      throw new Error("GitHub's answer holds no list of workflow runs.");
+    listed += items.length;
+    for (const run of items as { head_sha?: unknown; created_at?: unknown }[]) {
+      if (typeof run.head_sha !== "string" || typeof run.created_at !== "string") continue;
+      const at = Date.parse(run.created_at);
+      if (!Number.isNaN(at) && at < (first.get(run.head_sha) ?? Number.POSITIVE_INFINITY))
+        first.set(run.head_sha, at);
+    }
+    if (listed >= total || items.length < 100) return result(true);
+    if (page >= maxPages) return result(false);
+  }
+}
+
+/**
  * Reads the issue, every issue under it and their pull requests. Once `signal` aborts, a failed
  * read throws its reason instead of counting as not known, and no new read starts.
  */
@@ -288,6 +331,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     maxCommitPages = 10,
     maxTimelinePages = 10,
     maxCheckRunPages = 5,
+    maxRunPages = 10,
     onProgress,
     signal,
   } = options;
@@ -388,19 +432,22 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   const toRead: string[] = [];
   // The check runs a cached record holds, kept when the pull request is read again.
   const cachedRuns = new Map<string, NonNullable<PullRecord["checkRuns"]>>();
+  // The push times a cached record holds, kept when the pull request is read again.
+  const cachedPushTimes = new Map<string, NonNullable<PullRecord["pushTimes"]>>();
   // Pull requests to write to the cache once their check runs are read.
   const toCache = new Set<string>();
   const fromCache = new Set<string>();
   for (const id of ids) {
     const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
-    // A record read before the author, the kind of each reviewer (person or bot), the cursor of
-    // its later events, or every check suite of a push (only 20 were asked for) was asked for is
-    // read again once.
+    // A record read before the author, its branch, the kind of each reviewer (person or bot), the
+    // cursor of its later events, or every check suite of a push (only 20 were asked for) was asked
+    // for is read again once.
     const timeline = cached?.node?.timelineItems;
     if (
       cached?.node &&
       cached.node.state === "MERGED" &&
       cached.node.author !== undefined &&
+      cached.node.headRefName !== undefined &&
       !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
       !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined) &&
       !cached.node.commits.nodes.some(
@@ -413,6 +460,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     } else {
       toRead.push(id);
       if (cached?.checkRuns) cachedRuns.set(id, cached.checkRuns);
+      if (cached?.pushTimes) cachedPushTimes.set(id, cached.pushTimes);
     }
   }
   let readPulls = 0;
@@ -568,6 +616,8 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
           checkRuns: Object.fromEntries(Object.entries(runs).filter(([oid]) => oids.has(oid))),
         };
       }
+      const pushTimes = cachedPushTimes.get(id);
+      if (record.node && pushTimes) record = { ...record, pushTimes };
       pulls.set(id, record);
       if (record.node && answered && Object.keys(suitesErrors).length === 0) toCache.add(id);
     }
@@ -602,6 +652,35 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     if (fromCache.has(id)) toCache.add(id);
     readPushes += 1;
     onProgress?.(`Read the check runs of ${readPushes} of ${pushes.length} pushes of ${root}`);
+  });
+
+  // Push times, over REST, of each pull request whose earlier commits GitHub left out (it lists
+  // at most 250): the first Actions run of each pushed commit on its branch, newest first, at most
+  // four reads at once. They reach the pushes the commits miss, so the time it stood still with no
+  // push and no review is known. A read GitHub did not answer keeps GitHub's words.
+  const branches = [...pulls.values()].filter(pushTimesToRead);
+  let readBranches = 0;
+  await pool(branches, 4, async (record) => {
+    const node = record.node as NonNullable<PullRecord["node"]>;
+    const [owner, repo] = (node.headRepository?.nameWithOwner ?? "").split("/") as [string, string];
+    const readAt = new Date().toISOString();
+    let entry: NonNullable<PullRecord["pushTimes"]>;
+    try {
+      entry = {
+        readAt,
+        ...(await readPushTimes(rest, owner, repo, node.headRefName as string, maxRunPages)),
+      };
+    } catch (cause) {
+      signal?.throwIfAborted();
+      const words = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+      entry = { readAt, error: words || "GitHub gave no answer." };
+    }
+    pulls.set(record.id, { ...(pulls.get(record.id) as PullRecord), pushTimes: entry });
+    if (fromCache.has(record.id)) toCache.add(record.id);
+    readBranches += 1;
+    onProgress?.(
+      `Read the push times of ${readBranches} of ${branches.length} branches of ${root}`
+    );
   });
   for (const id of toCache)
     await writeJson(join(cacheDir, `pull-${safe(id)}.json`), pulls.get(id) as PullRecord);
