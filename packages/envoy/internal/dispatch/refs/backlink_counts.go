@@ -344,9 +344,7 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // about one row, would key graph_tuples_as_of_out on the kind alone and read and sort every block
 // tuple once for each current part an ask's count reads (blockTupleArm), where the far end reaches
 // the few tuples pointing at that part. TestAskBacklinkCountStaysKeyedUnderStaleStatistics holds
-// the count to its keys under those statistics. Written on the literal, the collation leaves the
-// block-tuples arm's `from_kind = 'block'` whole, the text refstest.WithBlockTupleArmTwice finds
-// that arm by.
+// the count to its keys under those statistics.
 func currentRelationsFrom(toKind, toIDIs, fromKind, narrow string) string {
 	return currentRelations(toKind, toIDIs, `t.from_kind = '`+fromKind+`' collate "C" and `+narrow)
 }
@@ -906,10 +904,6 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 // The grouping leads with the source in byte order (`collate "C"`), the window's partition, so the
 // window reads the grouping's own order and sorts nothing again; the default collation is
 // deterministic, so it groups exactly the rows byte order groups (currentRelations).
-//
-// The arms of the union inside are written with `union all` on lines of their own: a count's
-// statement is its arms joined by " union all " (backlinkCountSQL), which refstest's
-// WithBlockTupleArmTwice splits on.
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
 		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept

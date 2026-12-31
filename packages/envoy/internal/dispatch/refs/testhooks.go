@@ -61,8 +61,7 @@ func (s staleExcerptsSeams) runAfterBatch(documents []string) {
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
 // parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
-// 1c54deae, and use statements with a count or an arm doubled as negative controls. They also
-// use the frozen statements as slow controls for count plan checks.
+// 1c54deae, and use the frozen statements as slow controls for count plan checks.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 // countStatementKey is the context key WithCountStatement stores a rewrite under.
