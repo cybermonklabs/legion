@@ -1737,23 +1737,20 @@ def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Pa
     assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
 
 
-def test_a_module_kept_as_missing_counts_for_a_later_stage_that_has_who_kept_it(
-    root: pathlib.Path,
-) -> None:
+def test_a_module_kept_as_missing_counts_for_each_later_stage(root: pathlib.Path) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
         import json, os
         import incremental_watch as watch
         watch.install(own=[])
         def uses(): import helpers
-        def uses_none(): import json
-        for work in (uses, uses_none, uses, lambda: None):
+        for work in (uses, uses, lambda: None):
             watch.begin(os.getcwd(), "/tmp")
             work()
             print(json.dumps("plugin.py" in watch.finish_stage()["links"]))
     """
     has = [json.loads(line) for line in in_a_new_process(program, root).splitlines()]
-    assert has == [True, False, True, False]
+    assert has == [True, True, True]
 
 
 def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:

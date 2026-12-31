@@ -14,6 +14,7 @@ import functools
 import itertools
 import os
 import posix
+import re
 import stat
 import sys
 import tempfile
@@ -1008,6 +1009,47 @@ def _is_heard(process: str) -> bool:
     return any("/" + os.path.basename(notes.path) in mapped for notes in _left)
 
 
+# So many notes stay before each process is asked for them.
+_MANY_NOTES = 16
+_most_notes = _MANY_NOTES
+
+
+def _find_writers() -> None:
+    """Where the kernel does not say whether somebody still has the notes of a stage, as on an
+    overlay, each process is asked once many have stayed. It takes some milliseconds, so the next
+    time is when twice as many are there as somebody has."""
+    global _most_notes
+    in_doubt = {os.path.basename(one.path): one for one in _left if one.is_in_doubt()}
+    if len(in_doubt) < _most_notes:
+        return
+    with _hooks.quiet():
+        had = set[str]()
+        for process in filter(str.isdigit, posix.listdir("/proc")):
+            try:
+                with open(f"/proc/{process}/maps") as file:
+                    mapped = file.read()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                if _is_younger(process):  # it can be one that a stage started
+                    had.update(in_doubt)
+                    break
+                continue
+            had.update(name for name in _NOTES.findall(mapped) if name in in_doubt)
+    for name in in_doubt.keys() - had:
+        in_doubt[name].has_nobody()
+    _most_notes = max(_MANY_NOTES, 2 * len(had))
+
+
+_NOTES = re.compile(r"/([^/\n]+\.notes)")
+
+
+def _is_younger(process: str) -> bool:
+    """Whether it began after this process."""
+    its, own = _state(process), _state(os.getpid())
+    return bool(its) and int(its[2]) >= int(own[2])
+
+
 def pause() -> None:
     """The stage's own code is over. What the process does from here on is the host's."""
     if _hooks.listener is not None:
@@ -1057,6 +1099,7 @@ def _settle() -> Seen | None:
         seen.takes = [*_kept.left] if seen.has_forked else _kept.taken()
         seen.takes += seen.handed
         seen.find_seen_before()
+        _find_writers()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
         _find_modules(seen)

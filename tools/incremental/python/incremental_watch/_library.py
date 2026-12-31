@@ -213,12 +213,23 @@ class Notes:
         """This process is about to fork, and its child says so in the notes only once it runs."""
         self._has_others = True
 
+    def is_in_doubt(self) -> bool:
+        """Whether they stay because the kernel does not say if somebody still has them."""
+        return self.goes_on and _knows_mapped.get(os.path.dirname(self.path)) is False
+
+    def has_nobody(self) -> None:
+        """Each process was asked, and none has them. The next call of `read` is the last."""
+        self._has_others = False
+
     def read(self) -> tuple[list[tuple[str, str]], int]:
         """As the function `read`, what came since the last call. From now on each process notes
         anew what it noted before. The file goes once nobody can write into it."""
         self.asked = time.time_ns()
         is_shared = _is_shared(self.path)
-        end = 0 if is_shared is False else _next_turn(self.path)
+        end, now_lost = (0, 0) if is_shared is False else _next_turn(self.path)
+        stays = self._has_others if is_shared is None else is_shared
+        if stays and self.goes_on and not self._torn and (end, now_lost) == (self._at, self._lost):
+            return [], 0
         found, torn, lost = _read(self.path, self._at)
         self._has_others |= any(kind in "PXSCk" for kind, _ in found)
         self.goes_on = self._has_others if is_shared is None else is_shared
@@ -239,8 +250,7 @@ overlay it does not: what is mapped there is the file below."""
 
 def _is_shared(notes: str) -> bool | None:
     """Whether another process has them mapped, one that was only forked too. None: not known."""
-    answer = _has_no_lease(notes)
-    return answer if answer or _knows_mapped.get(os.path.dirname(notes)) else None
+    return _has_no_lease(notes) if _knows_mapped.get(os.path.dirname(notes)) else None
 
 
 def _has_no_lease(notes: str) -> bool | None:
@@ -263,15 +273,17 @@ def _has_no_lease(notes: str) -> bool | None:
     return False
 
 
-def _next_turn(notes: str) -> int:
-    """Gives where the notes ended just before it."""
+def _next_turn(notes: str) -> tuple[int, int]:
+    """Gives where the notes ended just before it, and how many were lost."""
     file = os.open(notes, os.O_RDWR | os.O_CLOEXEC)
     try:
-        (used,), (turn,) = (struct.unpack("<Q", os.pread(file, 8, at)) for at in (_USED, _TURN))
+        used, lost, turn = (
+            struct.unpack("<Q", os.pread(file, 8, at))[0] for at in (_USED, _LOST, _TURN)
+        )
         os.pwrite(file, struct.pack("<Q", turn + 1), _TURN)
     finally:
         os.close(file)
-    return used
+    return used, lost
 
 
 def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int]:
