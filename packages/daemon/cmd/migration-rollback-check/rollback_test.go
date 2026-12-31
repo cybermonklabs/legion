@@ -1295,12 +1295,12 @@ func TestASecondMigrationsRefusalStillStopsTheCheck(t *testing.T) {
 func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := checkRecords(io.Discard, "HEAD", true)
+	err := checkRecords(io.Discard, "HEAD~1", "HEAD", true)
 	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("checkRecords for a release of main = %v, want the refusal %q", err, want)
 	}
 	var out strings.Builder
-	if err := checkRecords(&out, "HEAD", false); err != nil {
+	if err := checkRecords(&out, "HEAD~1", "HEAD", false); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
 	if want := "candidate " + commitAt(t, "HEAD") + " is not a release of main"; !strings.Contains(out.String(), want) {
@@ -1317,11 +1317,11 @@ func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) 
 func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe + "/probe.sql": probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := checkRecords(io.Discard, "HEAD", true)
+	err := checkRecords(io.Discard, "HEAD~1", "HEAD", true)
 	if want := "record 20990101000000 names " + recordedProbe + ", which candidate " + commitAt(t, "HEAD") + " does not have as a regular file"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("checkRecords for a release of main = %v, want the refusal %q", err, want)
 	}
-	if err := checkRecords(io.Discard, "HEAD", false); err != nil {
+	if err := checkRecords(io.Discard, "HEAD~1", "HEAD", false); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
 	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
@@ -1454,30 +1454,68 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 	}
 }
 
-// TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainLacksARecordsFile runs checkRecords, the check the
-// release wrapper runs before it skips a candidate that adds no migration. Only a release of main
-// fails for a missing file; a test image of a branch that left main before the recorded migration
-// passes.
-func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainLacksARecordsFile(t *testing.T) {
+// TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord runs checkRecords, the check the
+// release wrapper runs before it skips a candidate that adds no migration, against a previous release
+// and a candidate. A release of main fails when the candidate lacks the recorded file, when the
+// candidate's file differs from the recorded bytes, or when the previous release already has the
+// recorded file, as after a one-byte edit of a released migration that adds no migration; each
+// failure names the record and says to delete it. Any other build passes in each case.
+func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord(t *testing.T) {
+	edited := strings.Replace(probeSQL, ";\n", "; ", 1)
+	const lacks = "record 20990101000000 names " + recordedProbe + ", which candidate <candidate> does not have as a regular file: delete the record"
+	stale := "record 20990101000000 names " + recordedProbe + ", which previous release <previous> already has: delete the record"
+	differs := "record 20990101000000 names " + recordedProbe + ", whose SHA-256 at candidate <candidate> is " + fileSum(edited) +
+		", not the record's " + fileSum(probeSQL) + ": delete the record"
 	for _, tc := range []struct {
-		name    string
-		files   map[string]string
-		release bool
-		want    string
+		name                string
+		previous, candidate map[string]string
+		want                []string
 	}{
-		{"a release of main with the recorded file", map[string]string{recordedProbe: probeSQL}, true, ""},
-		{"a release of main without the recorded file", claimsReader, true, "record 20990101000000 names " + recordedProbe},
-		{"another build with the recorded file", map[string]string{recordedProbe: probeSQL}, false, ""},
-		{"another build without the recorded file", claimsReader, false, ""},
+		{"the candidate adds the recorded file", claimsReader, map[string]string{recordedProbe: probeSQL}, nil},
+		{"the candidate lacks the recorded file", claimsReader, nil, []string{lacks}},
+		{"the candidate adds the recorded file with one changed byte", claimsReader, map[string]string{recordedProbe: edited}, []string{differs}},
+		{"the previous release has the recorded file", map[string]string{recordedProbe: probeSQL}, claimsReader, []string{stale}},
+		{"the candidate changes one byte of the recorded file that the previous release has", map[string]string{recordedProbe: probeSQL},
+			map[string]string{recordedProbe: edited}, []string{differs, stale}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gitRepository(t, tc.files)
+			gitRepository(t, tc.previous, tc.candidate)
 			useRecords(t, probeRecord(probeSQL))
-			err := checkRecords(io.Discard, "HEAD", tc.release)
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Errorf("checkRecords = %v, want %q", err, tc.want)
+			names := strings.NewReplacer("<previous>", commitAt(t, "HEAD~1"), "<candidate>", commitAt(t, "HEAD"))
+			err := checkRecords(io.Discard, "HEAD~1", "HEAD", true)
+			if len(tc.want) == 0 && err != nil || len(tc.want) > 0 && err == nil {
+				t.Errorf("checkRecords for a release of main = %v, want %q", err, tc.want)
+			}
+			for _, want := range tc.want {
+				if want = names.Replace(want); err != nil && !strings.Contains(err.Error(), want) {
+					t.Errorf("checkRecords for a release of main = %v, want it to hold %q", err, want)
+				}
+			}
+			var out strings.Builder
+			if err := checkRecords(&out, "HEAD~1", "HEAD", false); err != nil {
+				t.Errorf("checkRecords for another build = %v, want nil", err)
+			}
+			if want := "candidate " + commitAt(t, "HEAD") + " is not a release of main"; !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want %q", out.String(), want)
 			}
 		})
+	}
+}
+
+// TestAReleaseOfMainNamesThePreviousReleaseItChecked runs checkRecords for a release of main whose
+// candidate adds the recorded file and whose previous release lacks it: the check passes and names
+// both commits.
+func TestAReleaseOfMainNamesThePreviousReleaseItChecked(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	useRecords(t, probeRecord(probeSQL))
+	var out strings.Builder
+	if err := checkRecords(&out, "HEAD~1", "HEAD", true); err != nil {
+		t.Fatalf("checkRecords = %v, want nil", err)
+	}
+	want := "Daemon rollback check records: release candidate " + commitAt(t, "HEAD") + " has the recorded bytes of each of 1 accepted-migration records, " +
+		"and previous release " + commitAt(t, "HEAD~1") + " has none of them\n"
+	if out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
 	}
 }
 

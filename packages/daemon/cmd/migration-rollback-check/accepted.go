@@ -105,7 +105,7 @@ func (m migration) refuseStatements(out io.Writer, err error) error {
 	return fmt.Errorf("migration %s: %w", m.path, errors.Join(rest...))
 }
 
-func checkRecords(out io.Writer, candidateRef string, release bool) error {
+func checkRecords(out io.Writer, previousRef, candidateRef string, release bool) error {
 	candidate, err := commit(candidateRef)
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)

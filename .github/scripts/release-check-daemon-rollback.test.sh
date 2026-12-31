@@ -22,14 +22,19 @@ cat > "$5" <<'CHECKER'
 printf '%s\n' "$*" >> "$CHECKER_CALLS"
 if [[ $1 == --records ]]; then
   if [[ $2 != --release ]]; then
-    echo "candidate $2 is not a release of main, so the record is ignored"
+    echo "candidate $3 is not a release of main, so the record is ignored"
     exit 0
+  fi
+  status=0
+  if [[ $(git ls-tree --full-tree "$4" -- "$RECORDED") != 100644\ blob\ * ]]; then
+    echo "record names $RECORDED, which candidate $4 does not have as a regular file" >&2
+    status=1
   fi
   if [[ $(git ls-tree --full-tree "$3" -- "$RECORDED") == 100644\ blob\ * ]]; then
-    exit 0
+    echo "record names $RECORDED, which previous release $3 already has" >&2
+    status=1
   fi
-  echo "record names $RECORDED, which candidate $3 does not have as a regular file" >&2
-  exit 1
+  exit $status
 fi
 CHECKER
 chmod +x "$5"
@@ -40,18 +45,21 @@ export PATH=$work/bin:$PATH
 repo=$work/repo
 git init -q "$repo"
 g() { git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+echo 'the release before the recorded migration' > "$repo/README"
+g add -A
+g commit -q -m 'release before the recorded migration'
+g tag legion-v1.0.0
 mkdir -p "$repo/${RECORDED%/*}"
 echo 'create table recorded (id integer);' > "$repo/$RECORDED"
 g add -A
-g commit -q -m 'release with the recorded migration'
-g tag legion-v1.0.0
+g commit -q -m 'the recorded migration'
 
 failures=0
 expect() {
-  local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} status=0 candidate
+  local name=$1 version=$2 want_status=$3 want_output=$4 want_calls=$5 reserved=${6:-} status=0 candidate
   candidate=$(g rev-parse HEAD)
   : > "$CHECKER_CALLS"
-  (cd "$repo" && bash "$script" 1.0.0 "$candidate" "$reserved") > "$work/output" 2>&1 || status=$?
+  (cd "$repo" && bash "$script" "$version" "$candidate" "$reserved") > "$work/output" 2>&1 || status=$?
   local calls=${want_calls//CANDIDATE/$candidate}
   if [[ $want_status == 0 && $status != 0 || $want_status != 0 && $status == 0 ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
@@ -67,24 +75,23 @@ expect() {
   fi
 }
 
+expect 'a new migration' 1.0.0 0 '' $'--records refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+g tag legion-v1.1.0
+expect 'a release of main, a new migration' 1.0.0 0 '' \
+  $'--records --release refs/tags/legion-v1.0.0 CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.1.0
+
 g commit -q --allow-empty -m 'no new migration'
-expect 'no new migration, the recorded file present' 0 'No new daemon migrations' '--records CANDIDATE'
-g tag legion-v1.0.1
-expect 'a release of main, no new migration, the recorded file present' 0 'No new daemon migrations' '--records --release CANDIDATE' legion-v1.0.1
+expect 'a test image, no new migration, the recorded file released' 1.1.0 0 'No new daemon migrations' '--records refs/tags/legion-v1.1.0 CANDIDATE'
+g tag legion-v1.1.1
+expect 'a release of main, no new migration, the recorded file released' 1.1.0 1 'which previous release refs/tags/legion-v1.1.0 already has' \
+  '--records --release refs/tags/legion-v1.1.0 CANDIDATE' legion-v1.1.1
 
 g rm -q "$RECORDED"
 g commit -q -m 'no new migration, the recorded file deleted'
-expect 'a test image, no new migration, the recorded file deleted' 0 'No new daemon migrations' '--records CANDIDATE'
-g tag legion-v1.0.2
-expect 'a release of main, no new migration, the recorded file deleted' 1 'does not have as a regular file' '--records --release CANDIDATE' legion-v1.0.2
-
-g switch -q --detach legion-v1.0.0
-echo 'create table added (id integer);' > "$repo/${RECORDED%/*}/20990101000001_added.up.sql"
-g add -A
-g commit -q -m 'a new migration'
-expect 'a new migration' 0 '' $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
-g tag legion-v1.0.3
-expect 'a release of main, a new migration' 0 '' $'--records --release CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.0.3
+expect 'a test image, no new migration, the recorded file deleted' 1.1.0 0 'No new daemon migrations' '--records refs/tags/legion-v1.1.0 CANDIDATE'
+g tag legion-v1.1.2
+expect 'a release of main, no new migration, the recorded file deleted' 1.1.0 1 'does not have as a regular file' \
+  '--records --release refs/tags/legion-v1.1.0 CANDIDATE' legion-v1.1.2
 
 if ((failures > 0)); then
   echo "$failures failures"
