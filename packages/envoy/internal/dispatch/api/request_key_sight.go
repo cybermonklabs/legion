@@ -37,6 +37,7 @@ var keptAnswers = map[string]keptAnswer{
 
 	"POST /agents/{session_id}/interrupts":     keptNoProject,
 	"POST /agents/{session_id}/messages":       keptNoProject,
+	"POST /agents/{session_id}/settings":       keptNoProject,
 	"POST /broadcasts":                         keptBroadcast,
 	"DELETE /credential-grants/{id}":           keptNoProject,
 	"POST /credential-grants/{id}/revoke":      keptNoProject,
