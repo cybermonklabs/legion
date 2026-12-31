@@ -2720,7 +2720,7 @@
         "the unified composer offers live roles and sessions and posts canonical mention targets": 2.4
       },
       "nav.e2e.ts": {
-        "a project name with no break in it is cut inside its rail entry, and its link names it whole": 1.69,
+        "a project name with no break in it wraps inside its rail entry": 1.69,
         "sidebar shows Inbox, Pinned, one row per project with its open-ask badge, and Settings — never an issue row — on desktop and in the phone drawer @phone": 3.39
       },
       "offline-edits.e2e.ts": {

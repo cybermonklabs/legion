@@ -1,4 +1,4 @@
-import { Button, CONTROL_TARGET } from "@legion/design/ui";
+import { Button, CONTROL_GAP, CONTROL_TARGET } from "@legion/design/ui";
 import {
   type ComponentProps,
   type RefCallback,
@@ -12,9 +12,9 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { heldPress } from "../../components/held-press";
+import { TruncatedText } from "../../components/TruncatedText";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { buildPersonPath } from "../refs/page-routes";
-import { watchFocusLeaving } from "../shell/roving";
 import type AccountActions from "./AccountActions";
 import type { OpeningKey } from "./AccountActions";
 import { importAccountActions } from "./account-actions-loader";
@@ -37,13 +37,26 @@ function AccountFallback({
   useLayoutEffect(() => {
     if (document.activeElement === document.body) profile.current?.focus({ preventScroll: true });
   }, []);
-  useEffect(
-    () =>
-      watchFocusLeaving((into) => profile.current?.parentElement?.contains(into) === true, onLeave),
-    [onLeave]
-  );
+  useEffect(() => {
+    const watch = new AbortController();
+    const options = { capture: true, signal: watch.signal };
+    let pressing = false;
+    const press = (event: Event) => {
+      pressing = event.type === "pointerdown";
+    };
+    const leave = (event: Event) => {
+      const into = event.target;
+      if (pressing || !(into instanceof Node)) return;
+      if (profile.current?.parentElement?.contains(into) !== true) onLeave();
+    };
+    for (const type of ["pointerdown", "click", "keydown"]) {
+      document.addEventListener(type, press, options);
+    }
+    for (const type of ["click", "focusin"]) document.addEventListener(type, leave, options);
+    return () => watch.abort();
+  }, [onLeave]);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 pr-3" ref={handOn}>
+    <div className={`flex min-w-0 flex-wrap items-center pr-3 ${CONTROL_GAP}`} ref={handOn}>
       <Link
         className={`${CONTROL_TARGET} inline-flex min-h-9! min-w-0 items-center text-sm md:min-h-7!`}
         data-design-focus=""
@@ -51,7 +64,7 @@ function AccountFallback({
         ref={profile}
         to={buildPersonPath(login)}
       >
-        <span className="truncate">{login}</span>
+        <TruncatedText title={login}>{login}</TruncatedText>
       </Link>
       <Button {...heldPress(pending, onSignOut)} pending={pending} ref={trigger} variant="plain">
         {pending ? "Signing out…" : "Sign out"}

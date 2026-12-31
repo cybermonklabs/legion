@@ -53,10 +53,9 @@ test("the navigation sweep leaves Description without indenting Target", async (
         });
       },
       async leave() {
-        const items = await listItems(editor);
-        const next = await page.evaluate(() => document.activeElement?.getAttribute("title"));
-        console.log("DESCRIPTION_EXIT", JSON.stringify({ items, next }));
-        expect(items, "Tab must not indent Target underneath Parent").toEqual(flat);
+        expect(await listItems(editor), "Tab must not indent Target underneath Parent").toEqual(
+          flat
+        );
         await expect(
           nextStop,
           "Control+M, Tab must move from Description to Open in CORE"

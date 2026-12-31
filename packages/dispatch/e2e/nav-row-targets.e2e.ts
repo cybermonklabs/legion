@@ -1,4 +1,5 @@
 /** @stack real Check the navigation limits with stored names and a real issue pin write. */
+import type { Locator, Page } from "@playwright/test";
 import { setLiveSessions } from "./agents";
 import * as api from "./api";
 import { expectDesignAudits } from "./design-audits";
@@ -154,17 +155,43 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
+async function refuseAccountMenu(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const now = Date.now();
+    sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify([now, now, now]));
+  });
+  await page.route(/\/assets\/AccountActions-[\w-]+\.js$/, (route) => route.abort());
+}
+
+async function openAccountLinks(page: Page, login: string): Promise<Locator> {
+  await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+  const profile = page.getByRole("link", { name: login, exact: true });
+  await expect(profile).toBeFocused();
+  return profile;
+}
+
+function pressFace(control: Locator) {
+  return control.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const misses = [-21, 0, 21].flatMap((dx) =>
+      [-21, 0, 21].filter(
+        (dy) =>
+          !node.contains(
+            document.elementFromPoint(rect.x + rect.width / 2 + dx, rect.y + rect.height / 2 + dy)
+          )
+      )
+    );
+    return { height: rect.height, misses, square: rect.width === rect.height };
+  });
+}
+
 // SLOW(>=2s): a sign-in, a pinned agent's row, and an account menu whose code is refused.
 test("by touch at 1440 px, Unpin is square, and it and both links of an account menu whose code cannot load are 28 px high and take a press 44 px wide and high", async ({
   browserName,
   page,
 }) => {
   test.skip(browserName !== "chromium", "Chromium supplies the hybrid pointer profile");
-  await page.addInitScript(() => {
-    const now = Date.now();
-    sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify([now, now, now]));
-  });
-  await page.route(/\/assets\/AccountActions-[\w-]+\.js$/, (route) => route.abort());
+  await refuseAccountMenu(page);
   await page.setViewportSize({ height: 900, width: 1440 });
   await setLiveSessions(
     workspaceSessions.filter((agent) => agent.session_id === sessionIds.planner)
@@ -175,28 +202,10 @@ test("by touch at 1440 px, Unpin is square, and it and both links of an account 
     .getByRole("navigation", { name: "Navigation" })
     .getByRole("button", { name: /^Unpin .* from the sidebar$/u });
   await expect(unpin).toBeVisible();
-  await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
-  const profile = page.getByRole("link", { name: "alice", exact: true });
-  await expect(profile).toBeFocused();
+  const profile = await openAccountLinks(page, "alice");
   const measured = [];
   for (const control of [unpin, profile, page.getByRole("button", { name: "Sign out" })]) {
-    measured.push(
-      await control.evaluate((node) => {
-        const rect = node.getBoundingClientRect();
-        const misses = [-21, 0, 21].flatMap((dx) =>
-          [-21, 0, 21].filter(
-            (dy) =>
-              !node.contains(
-                document.elementFromPoint(
-                  rect.x + rect.width / 2 + dx,
-                  rect.y + rect.height / 2 + dy
-                )
-              )
-          )
-        );
-        return { height: rect.height, misses, square: rect.width === rect.height };
-      })
-    );
+    measured.push(await pressFace(control));
   }
   expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
   expect(measured).toEqual([
@@ -204,6 +213,58 @@ test("by touch at 1440 px, Unpin is square, and it and both links of an account 
     { height: 28, misses: [], square: false },
     { height: 28, misses: [], square: false },
   ]);
+});
+
+test.describe("a login as wide as the column", () => {
+  const login = "alexandria-montgomery-fitzgerald-hughes";
+  test.use({ signedIn: login });
+
+  // SLOW(>=2s): a sign-in and an account menu whose code is refused.
+  test("by touch at 1440 px, the links of an account menu whose code cannot load stand on two lines and each keeps its press area, the cut login has its title, and a click on Search opens Search", async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(browserName !== "chromium", "Chromium supplies the hybrid pointer profile");
+    await refuseAccountMenu(page);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    const profile = await openAccountLinks(page, login);
+    const signOut = page.getByRole("button", { name: "Sign out" });
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    const [first, second] = [await profile.boundingBox(), await signOut.boundingBox()];
+    if (first === null || second === null) throw new Error("UNKNOWN: the two links have no box");
+    expect(second.y).toBeGreaterThan(first.y + first.height);
+    for (const control of [profile, signOut]) {
+      expect.soft(await pressFace(control)).toEqual({ height: 28, misses: [], square: false });
+    }
+    const across = second.x + second.width / 2;
+    const pressed = await page.evaluate(
+      (points) =>
+        points.map(({ x, y }) => {
+          const control = document.elementFromPoint(x, y)?.closest("a, button");
+          return control?.textContent ?? null;
+        }),
+      [
+        { x: across, y: first.y + first.height / 2 + 21 },
+        { x: across, y: second.y + second.height / 2 - 21 },
+      ]
+    );
+    expect
+      .soft(pressed, "above Sign out, the login and Sign out each keep their press area")
+      .toEqual([login, "Sign out"]);
+    const words = profile.getByTitle(login, { exact: true });
+    expect.soft(await words.count()).toBe(1);
+    expect(
+      await profile.evaluate((node) => {
+        const text = node.firstElementChild;
+        return text !== null && text.scrollWidth > text.clientWidth;
+      }),
+      "UNKNOWN: the login is not cut"
+    ).toBe(true);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+    await expect(profile).toHaveCount(0);
+  });
 });
 
 // SLOW(>=2s): a pin write whose refresh fails, then a Retry and the recovered list.
