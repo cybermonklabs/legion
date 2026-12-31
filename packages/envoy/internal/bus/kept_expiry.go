@@ -27,6 +27,7 @@ type Keep struct {
 	Key         string
 	Since       time.Time
 	Receipts    bool
+	Keyed       bool
 	Receipt     KeptReceipt
 	Origin      string
 	Copy        *KeptCopyIdentity
@@ -40,6 +41,7 @@ type Keep struct {
 const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
 	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptKeyedHeader          = "Envoy-Keep-Keyed"
 	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
@@ -70,6 +72,9 @@ func KeepOf(subject string, header nats.Header) Keep {
 		return Keep{Origin: subject}
 	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	if _, _, kept := ParseKeptRoleSubject(subject); kept {
+		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -109,15 +114,18 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 6)
+			header = make(nats.Header, 7)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
 		}
 		if k.Receipts {
 			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.Keyed {
+			header.Set(KeptKeyedHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -268,6 +276,7 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	if !ok {
 		return 1
 	}
+	digits, _, _ = strings.Cut(digits, ":")
 	attempt, err := strconv.Atoi(digits)
 	if err != nil || attempt < 2 {
 		return 1

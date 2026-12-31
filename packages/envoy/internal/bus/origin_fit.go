@@ -63,6 +63,11 @@ func copyTooLargeLeaving(room, data int64, header nats.Header, maxPayload int64)
 func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64, sourceCheck bool) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
 	tooLarge := copyPayloadTooLarge(data, header, maxPayload)
+	if tooLarge != nil && header.Get(KeptKeyedHeader) != "" {
+		header = maps.Clone(header)
+		header.Del(KeptKeyedHeader)
+		tooLarge = copyPayloadTooLarge(data, header, maxPayload)
+	}
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge

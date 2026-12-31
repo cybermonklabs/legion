@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -126,6 +127,10 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			handler(w, r)
 			return
 		}
+		if _, err := s.ReadyPool(); err != nil {
+			s.RefuseKeyed(w, r, route, err, nil)
+			return
+		}
 		if prepared == nil {
 			var ready bool
 			r, prepared, ready = s.prepareKeyedBody(w, r, &mounted, wildcards, route, key, nil)
@@ -170,8 +175,9 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 
+		prepared.handler = handler
 		key.Echo(w)
-		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, route)
+		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, mounted, route)
 		if answered {
 			return
 		}
@@ -213,8 +219,11 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if named && keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
-			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
+		s.settleRequestKey(detached, r, claim, answer, keySettlement{
+			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load(),
+			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+			OutsideMayStand:         outsideMayStand.Load(),
+		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
@@ -331,6 +340,7 @@ type preparedKeyedRequest struct {
 	err          error
 	inspectErr   error
 	stopCounting func()
+	handler      http.HandlerFunc
 }
 
 func (prepared *preparedKeyedRequest) close() {
@@ -610,6 +620,17 @@ func takeOwnRefusal(headers http.Header) bool {
 	return marked
 }
 
+const storedWriter = core.StoredSuccessorValue + "writer"
+
+func takeStoredWriter(headers http.Header) string {
+	values := headers[storedWriter]
+	delete(headers, storedWriter)
+	if len(values) != 1 {
+		return ""
+	}
+	return values[0]
+}
+
 const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
 
 func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
@@ -668,7 +689,7 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 }
 
 func (s *server) claimRequestKey(
-	w http.ResponseWriter, r *http.Request, login, key, digest string, route core.KeyedRoute,
+	w http.ResponseWriter, r *http.Request, login, key, digest string, mounted core.ApiRoute, route core.KeyedRoute,
 ) (claim core.RequestKeyClaim, answered bool) {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
@@ -731,7 +752,7 @@ func (s *server) claimRequestKey(
 			continue
 		}
 		state := held.State(digest, route)
-		if s.answerHeldKey(w, r, key, held, state, route) {
+		if s.answerHeldKey(w, r, key, held, state, mounted, route) {
 			return claim, true
 		}
 		if state == core.KeyExpired {
@@ -780,13 +801,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+apiissues.RecoveryPointRead+`, coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false),
-		       coalesce(recovery ? '`+core.PointOutside+`', false), committed_at is not null,
+		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
-		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Outside, &held.Committed, &held.Lapsed, &held.Expired,
+		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
 		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -794,9 +815,6 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
-	}
-	if held.Outside {
-		held.Recovery = nil
 	}
 	held.Problem, err = takeProblemRepresentation(held.Headers)
 	if err != nil {
@@ -812,6 +830,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
+	held.Writer = takeStoredWriter(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
 	filterKeyedHeaders(held.Headers)
@@ -834,7 +853,7 @@ func filterKeyedHeaders(headers http.Header) {
 }
 
 func (s *server) answerHeldKey(
-	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, route core.KeyedRoute,
+	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, mounted core.ApiRoute, route core.KeyedRoute,
 ) bool {
 	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
 		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Succeeded()
@@ -847,6 +866,11 @@ func (s *server) answerHeldKey(
 	}
 	tellsOfRow := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && !held.AnsweredBeforeReadCheck
 	if tellsOfRow && route.ReadsRow != nil && !route.ReadsRow(w, r) {
+		held.NoteChargedSession(r.Context())
+		return true
+	}
+	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
+	if answered && !s.seesKept(w, r, mounted, route, held) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}
@@ -950,7 +974,7 @@ func (s *server) answerFromKeyAlone(
 	}
 	if found {
 		state := held.State(prepared.digest, route)
-		if s.answerHeldKey(w, r, key.Logical, held, state, route) {
+		if s.answerHeldKey(w, r, key.Logical, held, state, mounted, route) {
 			return
 		}
 		if state == core.KeyAbandoned {
@@ -1015,7 +1039,6 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
-	held.NameSteps = s.withOtherInvocationSteps
 	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
 		route.Replay(w, r, held, nil)
 		return
@@ -1108,14 +1131,13 @@ func (r *answerReader) scalar(kind jsontext.Kind) (string, error) {
 	return token.String(), nil
 }
 
-func (r *answerReader) list() ([]int64, error) {
+func (r *answerReader) list() (numbers []int64, err error) {
 	if r.decoder.PeekKind() != '[' {
 		return nil, r.value()
 	}
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return nil, err
 	}
-	var numbers []int64
 	for kind := r.decoder.PeekKind(); kind != ']'; kind = r.decoder.PeekKind() {
 		if kind != '{' {
 			if err := r.value(); err != nil {
@@ -1123,25 +1145,25 @@ func (r *answerReader) list() ([]int64, error) {
 			}
 			continue
 		}
-		text, err := r.object()
+		number, err := r.object()
 		if err != nil {
 			return nil, err
 		}
-		if number, err := strconv.ParseInt(text, 10, 64); err == nil {
-			numbers = append(numbers, number)
+		if parsed, err := strconv.ParseInt(number, 10, 64); err == nil {
+			numbers = append(numbers, parsed)
 		}
 	}
-	_, err := r.decoder.ReadToken()
+	_, err = r.decoder.ReadToken()
 	return numbers, err
 }
 
-func (r *answerReader) object() (string, error) {
+func (r *answerReader) object() (number string, err error) {
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return "", err
 	}
-	var id, messageID, number string
+	var id, messageID string
 	var versions []int64
-	var nested map[string]heldSpan
+	var heldUnder map[string]heldSpan
 	carriesBody := false
 	for r.decoder.PeekKind() == '"' {
 		token, err := r.decoder.ReadToken()
@@ -1149,9 +1171,9 @@ func (r *answerReader) object() (string, error) {
 			return "", err
 		}
 		name := token.String()
-		if replaced, repeated := nested[name]; repeated {
+		if replaced, repeated := heldUnder[name]; repeated {
 			clear(r.held[replaced.from:replaced.to])
-			delete(nested, name)
+			delete(heldUnder, name)
 		}
 		from := len(r.held)
 		switch name {
@@ -1171,10 +1193,10 @@ func (r *answerReader) object() (string, error) {
 			return "", err
 		}
 		if len(r.held) > from {
-			if nested == nil {
-				nested = map[string]heldSpan{}
+			if heldUnder == nil {
+				heldUnder = map[string]heldSpan{}
 			}
-			nested[name] = heldSpan{from: from, to: len(r.held)}
+			heldUnder[name] = heldSpan{from: from, to: len(r.held)}
 		}
 	}
 	if _, err := r.decoder.ReadToken(); err != nil {
@@ -1214,11 +1236,14 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+type keySettlement struct {
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+}
+
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
-	keepsAnswer, answeredBeforeReadCheck, outsideMayStand bool,
+	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement keySettlement,
 ) {
-	if !storedAnswer(answer) || !keepsAnswer {
+	if !storedAnswer(answer) || !settlement.KeepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
@@ -1231,7 +1256,7 @@ func (s *server) settleRequestKey(
 	headers = withSuccessorValues(r, headers)
 	var response []byte
 	if !answer.Passed {
-		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+		if apirefusal.IsProblem(headers) {
 			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
 				response = canonical
 				headers.Set("Content-Type", "application/json")
@@ -1258,6 +1283,11 @@ func (s *server) settleRequestKey(
 		if route, mounted := core.MountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
 			headers[storedOwnRefusal] = []string{}
 		}
+		if caller, _, admitted := core.AdmittedCallerOf(r); admitted {
+			if writer := access.WriterMark(caller); writer != "" {
+				headers[storedWriter] = []string{writer}
+			}
+		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
@@ -1265,7 +1295,7 @@ func (s *server) settleRequestKey(
 		       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
 		           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, outsideMayStand); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

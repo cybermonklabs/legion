@@ -22,8 +22,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 // order whichever was set first. A read-only transaction stores nothing and takes no write check's,
 // and what clears a request's write check for other work clears that step with it.
 // WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
-// a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
-// insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
+// a request's bookkeeping transaction (api's insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
 // step's refusal rolls the transaction back before any COMMIT is sent: nothing it wrote is stored,
 // no step after it runs, the caller's hold mark is cleared, and Commit answers a *BeforeCommitError
 // through which errors.Is and errors.As find the step's own error. A transaction that has already

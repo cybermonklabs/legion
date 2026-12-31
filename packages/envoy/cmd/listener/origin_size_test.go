@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -312,7 +313,9 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			}
 			const calibration = 300
 			first := carries("the first message", sizedPayload(calibration), true)
-			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
+			header := maps.Clone(first.Header)
+			header.Del(bus.KeptKeyedHeader)
+			most := sizedCap - storedBytes(header, nil) - (len(first.Data) - calibration)
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)
@@ -386,6 +389,11 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
 				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), bus.TakenFrameMsgID(key, role, stored.Sequence), topic)
 				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
+				if row.another {
+					recovery := earlier
+					recovery.Payload = ""
+					rig.store(t, lane, recovery, bus.ForwardMsgID(recovery.EventID, lane), topic)
+				}
 				if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
 					t.Fatalf("drain the role's lane: %v", err)
 				}
@@ -401,6 +409,32 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				}
 				if again == nil {
 					t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
+				}
+				var recovered contracts.Envelope
+				if err := json.Unmarshal(again.Data, &recovered); err != nil || recovered.Payload != earlier.Payload || recovered.PayloadSummary != earlier.PayloadSummary {
+					t.Fatalf("the recovered frame lost A's complete content: %v", err)
+				}
+				if row.another {
+					for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
+						if held.item.EventID == kept.EventID {
+							t.Fatalf("distinct B reached the holder at %d, want terminal key_conflict", held.seq)
+						}
+					}
+					letters := 0
+					for _, letter := range sentTo(t, rig.harness.client, sizedSender) {
+						if letter.Source == "envoy" && letter.SourceEventID == kept.EventID {
+							letters++
+						}
+					}
+					if got := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"event_id": kept.EventID, "reason": "key_conflict"}); letters != 1 || len(got) != 1 {
+						t.Fatalf("distinct B has %d letters and %d key_conflict outcomes, want one of each", letters, len(got))
+					}
+					following := listenerCopy(role, sizedSender, "the copy following distinct B and A's recovery")
+					rig.store(t, lane, following, bus.KeptMsgID(following.DedupeKey, role), topic)
+					if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+						t.Fatal(err)
+					}
+					rawCopy(t, rig.harness.client, holder, following.EventID)
 				}
 				return again, kept, earlier
 			}
