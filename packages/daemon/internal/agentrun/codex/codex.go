@@ -24,8 +24,8 @@
 // model.
 //
 // When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each subagent
-// and failed of each command of the turn that ran, and ends that turn with an error of its own. It says nothing of the
-// other commands.
+// and failed of each command that the turn started and that still ran, and ends that turn with an error of its own. It
+// says nothing of the commands that earlier turns left.
 package codex
 
 import (
