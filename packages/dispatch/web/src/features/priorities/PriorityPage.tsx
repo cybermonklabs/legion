@@ -195,7 +195,7 @@ const PriorityShown = memo(function PriorityShown({
               />
             ) : (
               <span
-                className={`inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-2 py-1 text-xs font-medium wrap-anywhere md:min-h-8 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
+                className={`inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-xs font-medium wrap-anywhere sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
               >
                 {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>

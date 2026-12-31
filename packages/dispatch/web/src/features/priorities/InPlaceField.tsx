@@ -1,4 +1,4 @@
-import { Button, Chip, Field, Input } from "@legion/design/ui";
+import { Button, Field, FieldChip, Input } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -332,18 +332,17 @@ export function InPlaceField({
       {closed === undefined ? (
         field
       ) : opened ? (
-        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm md:min-h-8">
+        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
           <span aria-hidden="true">{label}</span>
           <div className="w-48 max-w-full">{field}</div>
         </div>
       ) : (
-        <Chip
+        <FieldChip
           aria-describedby={describedBy}
           field={label}
           label={draft === "" ? (placeholder ?? "") : draft}
           onClick={() => setOpened(true)}
           ref={focusClosed}
-          size="compact"
         />
       )}
       {listId === undefined || (closed !== undefined && !opened) ? null : (

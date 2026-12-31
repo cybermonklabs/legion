@@ -58,11 +58,11 @@ test("a chip too long for its room cuts its words and keeps its mark", async ({ 
   expect(drawn).toEqual({ cut: true, inRoom: true, markInside: true });
 });
 
-test("a chip of a field shows every word of its value, on more lines when one is too short", async ({
+test("a field chip shows every word of its value, on more lines when one is too short", async ({
   page,
 }) => {
   await open(page, 1440);
-  const chip = page.getByRole("region", { name: "compact" }).getByRole("button", {
+  const chip = page.getByRole("button", {
     name: "Owner a value too long for one line of the room",
   });
   const drawn = await chip.evaluate((node) => {
@@ -120,7 +120,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 34);
+      await expectOwnTouchTargets(page, 35);
     });
   }
 });
