@@ -18,13 +18,20 @@ import (
 // listWrite is an expression whose list or map literal a write can change. Deep marks a write that
 // can also reach every literal the value holds, as code the check cannot see can. Fresh marks an
 // expression whose list is one the source made new, which can hold no literal it does not name;
-// settleEffects sets it once the walk has seen every assignment.
+// settleEffects sets it once the walk has seen every assignment. Elem marks a write that changes
+// only which values the list's elements hold, and not where its literal ends: a store of value at
+// key, a copy of the elements of from, a sort, or a delete that can leave a zero value of zero.
 type listWrite struct {
 	info  *types.Info
 	base  ast.Expr
 	pos   token.Pos
 	deep  bool
 	fresh bool
+	elem  bool
+	key   ast.Expr
+	value ast.Expr
+	from  ast.Expr
+	zero  types.Type
 }
 
 // typedAt is a type whose zero value the source creates, at the place it does.
@@ -59,7 +66,8 @@ func outsideEffect(path, name string) listEffect {
 	case "slices":
 		switch name {
 		case "Contains", "ContainsFunc", "Index", "IndexFunc", "Equal", "EqualFunc", "Compare", "CompareFunc", "Max", "MaxFunc",
-			"Min", "MinFunc", "BinarySearch", "BinarySearchFunc", "IsSorted", "IsSortedFunc", "Clone", "Concat", "Repeat":
+			"Min", "MinFunc", "BinarySearch", "BinarySearchFunc", "IsSorted", "IsSortedFunc", "Clone", "Concat", "Repeat",
+			"Collect", "Sorted", "SortedFunc", "SortedStableFunc":
 			return effectReads
 		case "All", "Values", "Backward", "Chunk":
 			return effectKeeps
@@ -130,11 +138,11 @@ func (flow *goFlow) effects(info *types.Info, node ast.Node, stack []ast.Node) {
 	case *ast.AssignStmt:
 		flow.assignEffects(info, n)
 	case *ast.IncDecStmt:
-		flow.storeEffect(info, n.X, nil, n.Pos())
+		flow.storeEffect(info, n.X, nil, n.Pos(), false)
 	case *ast.RangeStmt:
 		if n.Tok == token.ASSIGN {
-			flow.storeEffect(info, n.Key, nil, n.Pos())
-			flow.storeEffect(info, n.Value, nil, n.Pos())
+			flow.storeEffect(info, n.Key, nil, n.Pos(), false)
+			flow.storeEffect(info, n.Value, nil, n.Pos(), false)
 		}
 	case *ast.ValueSpec:
 		flow.specEffects(info, n)
@@ -303,10 +311,11 @@ func (flow *goFlow) assignEffects(info *types.Info, n *ast.AssignStmt) {
 		if len(n.Lhs) == len(n.Rhs) {
 			rhs = n.Rhs[i]
 		}
-		flow.storeEffect(info, lhs, rhs, n.Pos())
+		flow.storeEffect(info, lhs, rhs, n.Pos(), n.Tok == token.ASSIGN && rhs != nil)
 		if n.Tok != token.ASSIGN {
 			continue
 		}
+		flow.fieldStore(info, lhs, rhs, n, i)
 		target, ok := info.Types[lhs]
 		if !ok || target.Type == nil {
 			continue
@@ -323,25 +332,61 @@ func (flow *goFlow) assignEffects(info *types.Info, n *ast.AssignStmt) {
 	}
 }
 
+// fieldStore records a store to a field of a value that can hold a function: a struct the check
+// does not follow can reach code it cannot see, which can then call the function, so valueCalls
+// takes the function's value as escaped. A store of one result of a call records the call.
+func (flow *goFlow) fieldStore(info *types.Info, lhs, rhs ast.Expr, n *ast.AssignStmt, i int) {
+	selector, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	if selection := info.Selections[selector]; selection == nil || selection.Kind() != types.FieldVal {
+		return
+	}
+	if typed, ok := info.Types[lhs]; ok && typed.Type != nil && !holdsFunc(typed.Type, map[types.Type]bool{}) {
+		return
+	}
+	if rhs != nil {
+		flow.fieldFuncs = append(flow.fieldFuncs, rhs)
+		return
+	}
+	if len(n.Rhs) == 1 {
+		if call, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
+			flow.fieldCalls = append(flow.fieldCalls, fieldCall{call: call, index: i})
+			return
+		}
+		flow.fieldFuncs = append(flow.fieldFuncs, n.Rhs[0])
+	}
+}
+
+// fieldCall is one result of a call that a store gives a field, in fieldStore.
+type fieldCall struct {
+	call  *ast.CallExpr
+	index int
+}
+
 // storeEffect records a store to lhs: one to an element writes the list or map that holds it, and
 // one through a pointer writes what the pointer points to. Either sends its value where the flow
-// does not follow it.
-func (flow *goFlow) storeEffect(info *types.Info, lhs, rhs ast.Expr, pos token.Pos) {
+// does not follow it. Elem marks a store that gives an element rhs alone.
+func (flow *goFlow) storeEffect(info *types.Info, lhs, rhs ast.Expr, pos token.Pos, elem bool) {
 	if lhs == nil {
 		return
 	}
-	var base ast.Expr
+	write := listWrite{info: info, pos: pos}
 	switch l := ast.Unparen(lhs).(type) {
 	case *ast.IndexExpr:
-		base = l.X
+		write.base = l.X
+		if elem {
+			write.elem, write.key, write.value = true, l.Index, rhs
+		}
 	case *ast.IndexListExpr:
-		base = l.X
+		write.base = l.X
 	case *ast.StarExpr:
-		base = l.X
+		write.base = l.X
 	default:
 		return
 	}
-	flow.writes = append(flow.writes, listWrite{info: info, base: base, pos: pos})
+	flow.writes = append(flow.writes, write)
 	if rhs != nil {
 		flow.escaping = append(flow.escaping, rhs)
 	}
@@ -618,6 +663,10 @@ func (flow *goFlow) callEffects(info *types.Info, call *ast.CallExpr, stack []as
 					}
 				}
 			}
+			if flow.elementWrite(info, call, path, f.Sel.Name) {
+				flow.outsideArgs = append(flow.outsideArgs, call.Args...)
+				return
+			}
 			flow.outsideCall(info, call, nil, effect)
 			return
 		}
@@ -686,6 +735,7 @@ func (flow *goFlow) outsideCall(info *types.Info, call *ast.CallExpr, recv ast.E
 	if recv != nil {
 		values = append([]ast.Expr{recv}, call.Args...)
 	}
+	flow.outsideArgs = append(flow.outsideArgs, values...)
 	for _, value := range values {
 		switch effect {
 		case effectKeeps:
@@ -720,12 +770,13 @@ func (flow *goFlow) builtinEffects(info *types.Info, fun ast.Expr, call *ast.Cal
 	switch ident.Name {
 	case "copy":
 		if len(call.Args) == 2 {
-			flow.writes = append(flow.writes, listWrite{info: info, base: call.Args[0], pos: call.Pos()})
+			flow.writes = append(flow.writes, listWrite{info: info, base: call.Args[0], pos: call.Pos(), elem: true, from: call.Args[1]})
 		}
 	case "clear":
 		if len(call.Args) == 1 {
-			flow.writes = append(flow.writes, listWrite{info: info, base: call.Args[0], pos: call.Pos()})
-			if t := elem(call.Args[0]); t != nil {
+			t := elem(call.Args[0])
+			flow.writes = append(flow.writes, listWrite{info: info, base: call.Args[0], pos: call.Pos(), elem: true, zero: t})
+			if t != nil {
 				flow.zeroType(t, call.Pos())
 			}
 		}
@@ -762,6 +813,7 @@ func (flow *goFlow) convert(info *types.Info, target types.Type, value ast.Expr,
 	if !ok || typed.Type == nil || typed.IsNil() || isInterfaceType(typed.Type) {
 		return
 	}
+	flow.converted = append(flow.converted, value)
 	flow.reach(typed.Type, pos)
 }
 
@@ -1096,11 +1148,21 @@ func (flow *goFlow) isFresh(info *types.Info, expr ast.Expr, seen map[*types.Var
 // place that writes it. A write through a value the check cannot resolve can reach every literal
 // that went where the flow does not follow it.
 func (flow *goFlow) writtenLists() originSet {
-	return flow.node(flowNode{what: nodeWritten}, func() originSet {
+	return flow.writtenBy(false)
+}
+
+// writtenBy gives the literals writtenLists gives; other leaves out those that only element writes
+// change, whose elements hold their literal's values and those storedValues gives.
+func (flow *goFlow) writtenBy(other bool) originSet {
+	index := 0
+	if other {
+		index = 1
+	}
+	return flow.node(flowNode{what: nodeWritten, index: index}, func() originSet {
 		found := originSet{}
 		mark := func(values originSet, at token.Pos) {
 			for o := range values {
-				if o.kind == listOrigin && o.node != nil && !flow.synthetic(o.node) {
+				if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil && !flow.synthetic(o.node) {
 					found[origin{kind: listOrigin, node: o.node, pos: at}] = struct{}{}
 				}
 			}
@@ -1111,12 +1173,16 @@ func (flow *goFlow) writtenLists() originSet {
 			if w.deep {
 				values = flow.reachable(values)
 			}
-			mark(values, w.pos)
+			if !other || !w.elem {
+				mark(values, w.pos)
+			}
 			if w.fresh || unknown != token.NoPos {
 				continue
 			}
 			for o := range values {
-				if o.kind == unknownOrigin {
+				// A field that code the check cannot follow sets can hold any value the release
+				// holds, as an unresolved value can; the marker of an element store is no base.
+				if o.kind == unknownOrigin && !softUnknown(o) || o.kind == outsideOrigin && o.loose {
 					unknown = w.pos
 					break
 				}
@@ -1131,7 +1197,9 @@ func (flow *goFlow) writtenLists() originSet {
 	})
 }
 
-// reachable gives each list and map literal values hold, and each one those literals hold.
+// reachable gives each list and map literal values hold, and each one those literals hold: by
+// their literals, by what an append writes into their room, and by what element writes store.
+// The values maps.Values or slices.Values gives reach the list or map they come from.
 func (flow *goFlow) reachable(values originSet) originSet {
 	found := originSet{}
 	seen := map[ast.Node]bool{}
@@ -1144,21 +1212,30 @@ func (flow *goFlow) reachable(values originSet) originSet {
 		}
 		seen[o.node] = true
 		found[origin{kind: listOrigin, node: o.node, pos: o.node.Pos()}] = struct{}{}
+		// A map's keys are comparable, so they hold no list or map.
+		queue = append(queue, listsOf(flow.storedValues(o, false))...)
+		if o.kind == seqOrigin {
+			if o.text == "values" {
+				queue = append(queue, listsOf(flow.eval(o.node.(*ast.CallExpr).Args[0], nil))...)
+			}
+			continue
+		}
 		whole := o
 		whole.offset = 0
-		// A map's keys are comparable, so they hold no list or map.
 		for _, item := range flow.listItems(whole, false) {
 			queue = append(queue, listsOf(flow.eval(item, nil))...)
 		}
+		queue = append(queue, listsOf(flow.roomValues(whole))...)
 	}
 	return found
 }
 
-// listsOf gives the list and map literals of values in the order sorted gives them.
+// listsOf gives the list and map literals of values, and the members of maps and lists that
+// maps.Keys, maps.Values and slices.Values give, in the order sorted gives them.
 func listsOf(values originSet) []origin {
 	var found originSet
 	for o := range values {
-		if o.kind == listOrigin && o.node != nil {
+		if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil {
 			if found == nil {
 				found = originSet{}
 			}
@@ -1172,7 +1249,7 @@ func listsOf(values originSet) []origin {
 // element through any name that holds it, a copy, sort or append into its room, or code the check
 // cannot see.
 func (flow *goFlow) changed(o origin, pos token.Pos) originSet {
-	if o.kind != listOrigin || o.node == nil || flow.synthetic(o.node) {
+	if o.kind != listOrigin && o.kind != seqOrigin || o.node == nil || flow.synthetic(o.node) {
 		return nil
 	}
 	set := flow.writtenLists()
@@ -1190,4 +1267,178 @@ func (flow *goFlow) changed(o origin, pos token.Pos) originSet {
 		return nil
 	}
 	return unknownAt(fmt.Sprintf("a list or map that code at %s can change after its literal", flow.program.position(at)), pos)
+}
+
+// changedOther says whether a write other than an element write can change the literal of a list
+// or map that changed gives.
+func (flow *goFlow) changedOther(o origin) bool {
+	if o.node == nil || flow.synthetic(o.node) {
+		return false
+	}
+	set := flow.writtenBy(true)
+	if len(set) != flow.otherSize {
+		flow.otherNodes = map[ast.Node]bool{}
+		for w := range set {
+			flow.otherNodes[w.node] = true
+		}
+		flow.otherSize = len(set)
+	}
+	return flow.otherNodes[o.node]
+}
+
+// outsideKey keys an outside input that element writes write into, in storedValues.
+type outsideKey struct {
+	text string
+	pos  token.Pos
+}
+
+// storeBase gives the key under which storedValues keeps what element writes put into o: a list
+// or map literal's node, or an outside input's text and place. False for any other value.
+func storeBase(o origin) (any, token.Pos, bool) {
+	switch {
+	case (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil:
+		return o.node, o.node.Pos(), true
+	case o.kind == outsideOrigin:
+		return outsideKey{o.text, o.pos}, o.pos, true
+	}
+	return nil, token.NoPos, false
+}
+
+// softUnknown says whether o is the marker an element store gives the variable that holds a list or
+// map, which storedValues stands for wherever the list is.
+func softUnknown(o origin) bool {
+	return o.kind == unknownOrigin && o.loose && o.text == elementSet
+}
+
+// storedValues gives what element writes can put into o: each value a store gives an element, or
+// with keys each key it stores at, the elements of each list a copy copies in, and the zero value a
+// delete or clear can leave.
+func (flow *goFlow) storedValues(o origin, keys bool) originSet {
+	base, at, ok := storeBase(o)
+	if !ok {
+		return nil
+	}
+	if _, stored := flow.storedBases()[storeKey(base)]; !stored {
+		return nil
+	}
+	index := 0
+	if keys {
+		index = 1
+	}
+	return flow.node(flowNode{what: nodeStored, key: base, index: index, pos: at}, func() originSet {
+		values := originSet{}
+		for _, w := range flow.writes {
+			if !w.elem {
+				continue
+			}
+			holds := false
+			for b := range flow.eval(w.base, nil) {
+				if key, _, ok := storeBase(b); ok && key == base {
+					holds = true
+					break
+				}
+			}
+			switch {
+			case !holds:
+			case w.value != nil && keys:
+				values.add(flow.eval(w.key, nil))
+			case w.value != nil:
+				values.add(flow.eval(w.value, nil))
+			case w.from != nil:
+				values.add(flow.elements(flow.eval(w.from, nil), w.pos, keys))
+			case w.zero != nil && !keys:
+				values.add(flow.zeroOf(w.zero, w.pos))
+			}
+		}
+		return values
+	})
+}
+
+// storedBases gives the key of each list, map or outside input some element write writes into, as
+// storeKey gives it, so that storedValues reads the writes only for those.
+func (flow *goFlow) storedBases() originSet {
+	return flow.node(flowNode{what: nodeStored, index: -1}, func() originSet {
+		bases := originSet{}
+		for _, w := range flow.writes {
+			if !w.elem {
+				continue
+			}
+			for b := range flow.eval(w.base, nil) {
+				if key, _, ok := storeBase(b); ok {
+					bases[storeKey(key)] = struct{}{}
+				}
+			}
+		}
+		return bases
+	})
+}
+
+// storeKey gives the origin that stands for a key storeBase gives, in storedBases.
+func storeKey(key any) origin {
+	if outside, ok := key.(outsideKey); ok {
+		return origin{kind: outsideOrigin, text: outside.text, pos: outside.pos}
+	}
+	return origin{kind: listOrigin, node: key.(ast.Node)}
+}
+
+// holdsBase says whether values hold a list, map or outside input that the marker of an element
+// store can stand beside.
+func holdsBase(values originSet) bool {
+	for o := range values {
+		if o.kind == listOrigin || o.kind == seqOrigin || o.kind == outsideOrigin {
+			return true
+		}
+	}
+	return false
+}
+
+// isMap says whether a list origin is a map, whose keys element stores can add to.
+func (flow *goFlow) isMap(o origin) bool {
+	expr, ok := o.node.(ast.Expr)
+	if !ok {
+		return false
+	}
+	typed, ok := flow.program.infoAt(expr.Pos()).Types[expr]
+	if !ok || typed.Type == nil {
+		return false
+	}
+	_, isMap := typed.Type.Underlying().(*types.Map)
+	return isMap
+}
+
+// inPlace are the functions of packages outside the source that change which values a list's or
+// map's elements hold and nothing else: true for one that can leave a zero value in an element.
+var inPlace = map[string]bool{
+	"slices.Sort": false, "slices.SortFunc": false, "slices.SortStableFunc": false, "slices.Reverse": false,
+	"slices.Delete": true, "slices.DeleteFunc": true, "slices.Compact": true, "slices.CompactFunc": true,
+	"sort.Strings": false, "sort.Ints": false, "sort.Float64s": false, "sort.Slice": false, "sort.SliceStable": false,
+	"maps.DeleteFunc": false,
+}
+
+// elementWrite records a call of a function of a package outside the source that changes only
+// which values the elements of the list or map it is given hold: an element write of its first
+// argument, and of maps.Copy's first argument from its second, which it only reads. Any other
+// argument goes where the check cannot see, as outsideCall records it. False for any other call.
+func (flow *goFlow) elementWrite(info *types.Info, call *ast.CallExpr, path, name string) bool {
+	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
+		return false
+	}
+	write := listWrite{info: info, base: call.Args[0], pos: call.Pos(), elem: true}
+	rest := call.Args[1:]
+	if zero, ok := inPlace[path+"."+name]; ok {
+		if typed, ok := info.Types[call.Args[0]]; ok && typed.Type != nil && zero {
+			if slice, ok := typed.Type.Underlying().(*types.Slice); ok {
+				write.zero = slice.Elem()
+			}
+		}
+	} else if path == "maps" && name == "Copy" && len(call.Args) == 2 {
+		write.from, rest = call.Args[1], nil
+	} else {
+		return false
+	}
+	flow.writes = append(flow.writes, write)
+	for _, arg := range rest {
+		flow.writes = append(flow.writes, listWrite{info: info, base: arg, pos: call.Pos(), deep: true})
+	}
+	return true
 }

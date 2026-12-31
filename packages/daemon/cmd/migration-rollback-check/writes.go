@@ -315,6 +315,7 @@ func (flow *goFlow) assignEffects(info *types.Info, n *ast.AssignStmt) {
 		if n.Tok != token.ASSIGN {
 			continue
 		}
+		flow.fieldStore(info, lhs, rhs, n, i)
 		target, ok := info.Types[lhs]
 		if !ok || target.Type == nil {
 			continue
@@ -329,6 +330,39 @@ func (flow *goFlow) assignEffects(info *types.Info, n *ast.AssignStmt) {
 			}
 		}
 	}
+}
+
+// fieldStore records a store to a field of a value that can hold a function: a struct the check
+// does not follow can reach code it cannot see, which can then call the function, so valueCalls
+// takes the function's value as escaped. A store of one result of a call records the call.
+func (flow *goFlow) fieldStore(info *types.Info, lhs, rhs ast.Expr, n *ast.AssignStmt, i int) {
+	selector, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	if selection := info.Selections[selector]; selection == nil || selection.Kind() != types.FieldVal {
+		return
+	}
+	if typed, ok := info.Types[lhs]; ok && typed.Type != nil && !holdsFunc(typed.Type, map[types.Type]bool{}) {
+		return
+	}
+	if rhs != nil {
+		flow.fieldFuncs = append(flow.fieldFuncs, rhs)
+		return
+	}
+	if len(n.Rhs) == 1 {
+		if call, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
+			flow.fieldCalls = append(flow.fieldCalls, fieldCall{call: call, index: i})
+			return
+		}
+		flow.fieldFuncs = append(flow.fieldFuncs, n.Rhs[0])
+	}
+}
+
+// fieldCall is one result of a call that a store gives a field, in fieldStore.
+type fieldCall struct {
+	call  *ast.CallExpr
+	index int
 }
 
 // storeEffect records a store to lhs: one to an element writes the list or map that holds it, and
@@ -630,6 +664,7 @@ func (flow *goFlow) callEffects(info *types.Info, call *ast.CallExpr, stack []as
 				}
 			}
 			if flow.elementWrite(info, call, path, f.Sel.Name) {
+				flow.outsideArgs = append(flow.outsideArgs, call.Args...)
 				return
 			}
 			flow.outsideCall(info, call, nil, effect)
@@ -700,6 +735,7 @@ func (flow *goFlow) outsideCall(info *types.Info, call *ast.CallExpr, recv ast.E
 	if recv != nil {
 		values = append([]ast.Expr{recv}, call.Args...)
 	}
+	flow.outsideArgs = append(flow.outsideArgs, values...)
 	for _, value := range values {
 		switch effect {
 		case effectKeeps:
@@ -777,6 +813,7 @@ func (flow *goFlow) convert(info *types.Info, target types.Type, value ast.Expr,
 	if !ok || typed.Type == nil || typed.IsNil() || isInterfaceType(typed.Type) {
 		return
 	}
+	flow.converted = append(flow.converted, value)
 	flow.reach(typed.Type, pos)
 }
 

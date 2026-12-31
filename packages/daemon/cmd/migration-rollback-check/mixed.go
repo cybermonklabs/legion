@@ -685,21 +685,64 @@ func shellParts(o origin) (words []string, outside []part) {
 	return words, outside
 }
 
-// flagLike says whether a word of a loose string can be a psql option that sends SQL, or that names
-// a script: since the parts of a loose string come in any order, the check cannot read what follows
-// such an option.
-func flagLike(word string) bool {
-	return strings.HasPrefix(word, "-c") || strings.HasPrefix(word, "--command") || strings.HasPrefix(word, "-f") || strings.HasPrefix(word, "--file")
+// joinedClients gives each SQL client whose name a word of a mixed string can be when an outside
+// input runs into that word: release text that a word begins with after an outside input can end a
+// client's name, text it ends with before one can begin it, and text between two can be inside it.
+// Any word of a loose string can run into an outside input.
+func joinedClients(o origin) []string {
+	if o.kind != mixedOrigin {
+		return nil
+	}
+	var found []string
+	add := func(word string, fits func(string, string) bool) {
+		for name := range sqlClients {
+			if word != "" && fits(name, word) && !slices.Contains(found, name) {
+				found = append(found, name)
+			}
+		}
+	}
+	parts := decodeParts(o.text)
+	for i, p := range parts {
+		words := shellWords(p.text)
+		if p.outside || len(words) == 0 {
+			continue
+		}
+		after := o.loose || i > 0 && parts[i-1].outside && strings.HasPrefix(p.text, words[0])
+		last := words[len(words)-1]
+		before := o.loose || i+1 < len(parts) && parts[i+1].outside && strings.HasSuffix(p.text, last) && !strings.HasSuffix(last, "/")
+		switch {
+		case o.loose:
+			for _, word := range words {
+				add(path.Base(word), strings.Contains)
+			}
+		case after && before && len(words) == 1:
+			add(path.Base(words[0]), strings.Contains)
+		default:
+			if after {
+				add(path.Base(words[0]), strings.HasSuffix)
+			}
+			if before {
+				add(path.Base(words[len(words)-1]), strings.HasPrefix)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found
 }
 
 // mixedCommand says whether a mixed string an SQL client takes as an argument sends SQL the check
-// cannot read: its release text begins with -c, --command=, -f or --file, so that an outside input
-// is part of a command or script, or it is loose and a word of its release text can be one.
+// cannot read: its release text begins with -c, --command, -f or --file, so that an outside input
+// is part of a command or a script's name; or release text follows an outside input, which can be
+// -c and make that text a command; or it is loose, so that its parts can come in that order.
 func mixedCommand(o origin) bool {
-	parts := decodeParts(o.text)
 	if o.loose {
-		words, _ := shellParts(o)
-		return slices.ContainsFunc(words, flagLike)
+		return true
+	}
+	parts := decodeParts(o.text)
+	for i := 1; i < len(parts); i++ {
+		if !parts[i].outside && parts[i-1].outside {
+			return true
+		}
 	}
 	if parts[0].outside {
 		return false
@@ -707,4 +750,61 @@ func mixedCommand(o origin) bool {
 	text := parts[0].text
 	return strings.HasPrefix(text, "--command") || strings.HasPrefix(text, "--file") ||
 		(strings.HasPrefix(text, "-c") || strings.HasPrefix(text, "-f")) && !strings.HasPrefix(text, "--")
+}
+
+// isFileOption says whether a psql argument names a script file psql runs.
+func isFileOption(text string) bool {
+	return text == "-f" || text == "--file" || strings.HasPrefix(text, "--file=") || (strings.HasPrefix(text, "-f") && !strings.HasPrefix(text, "--"))
+}
+
+// decodeFirst gives the release text a string begins with: all of a string's, and the first part
+// of a mixed string's when release text gives it; none for a loose one, whose parts come in any order.
+func decodeFirst(o origin) string {
+	switch {
+	case o.kind == textOrigin:
+		return o.text
+	case o.kind != mixedOrigin || o.loose:
+		return ""
+	}
+	if first := decodeParts(o.text)[0]; !first.outside {
+		return first.text
+	}
+	return ""
+}
+
+// lastElement gives the last element of a path a mixed string makes: the release text's after its
+// last slash; the outside input's when one ends the path; and when an outside input and release
+// text with no slash make it, the outside input's, unless that text can end the name of an SQL
+// client or a command wrapper, which the check then cannot tell apart. A loose string's last element
+// is unknown.
+func lastElement(o origin, pos token.Pos) originSet {
+	unresolved := unknownAt("a path whose last element the check cannot resolve", pos)
+	if o.loose {
+		return unresolved
+	}
+	parts := decodeParts(o.text)
+	last := parts[len(parts)-1]
+	if last.outside {
+		return one(origin{kind: outsideOrigin, text: last.text, pos: last.pos})
+	}
+	text := strings.TrimRight(last.text, "/")
+	if i := strings.LastIndexByte(text, '/'); i >= 0 {
+		element := text[i+1:]
+		if element == "." || element == ".." {
+			return unresolved
+		}
+		return one(origin{kind: baseOrigin, text: element, pos: pos})
+	}
+	if text == "." || text == ".." || len(parts) < 2 {
+		return unresolved
+	}
+	for _, names := range []map[string]bool{sqlClients, commandWrappers} {
+		for name := range names {
+			if strings.HasSuffix(name, text) {
+				return unknownAt(fmt.Sprintf("a program whose name an outside input and the text %q make, which can be %s", text, name), pos)
+			}
+		}
+	}
+	before := parts[len(parts)-2]
+	return one(origin{kind: outsideOrigin, text: before.text, pos: before.pos})
 }

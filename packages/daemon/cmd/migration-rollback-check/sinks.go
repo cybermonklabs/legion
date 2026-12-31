@@ -265,6 +265,7 @@ const (
 	outsideOrigin                    // a value an outside input gives: an environment variable, or a field a decoded message sets; text says which; loose when code the check cannot follow sets it, so that it can be any value the release holds
 	seqOrigin                        // the keys or values of each list or map the argument of a call of maps.Keys, maps.Values or slices.Values gives, as text says: node is the call; loose for a list slices.Collect or slices.Sorted makes of them, in any order
 	mixedOrigin                      // a string the release builds from its own text and outside inputs: text holds its parts as encodeParts writes them; loose when they come in any order and number
+	callOrigin                       // a call a function value reaches, in the values valueCalls computes: node is the call; pos is the function's
 )
 
 // origin is one value an expression can have, with the place that gives it.
@@ -443,6 +444,8 @@ const (
 	nodeItem
 	nodeRoom
 	nodeStored
+	nodeValueCalls
+	nodeEscapedFuncs
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -543,6 +546,11 @@ type goFlow struct {
 	selves          map[*types.Var]*types.Var
 	writes          []listWrite
 	escaping        []ast.Expr
+	dynamicCalls    []*ast.CallExpr
+	outsideArgs     []ast.Expr
+	converted       []ast.Expr
+	fieldFuncs      []ast.Expr
+	fieldCalls      []fieldCall
 	writtenAt       map[ast.Node]token.Pos
 	writtenSize     int
 	otherNodes      map[ast.Node]bool
@@ -1302,6 +1310,7 @@ func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node)
 			followed, _ = obj.Type().(*types.Signature)
 		case *types.Var:
 			flow.varCalls[obj.Origin()] = append(flow.varCalls[obj.Origin()], call)
+			flow.dynamicCalls = append(flow.dynamicCalls, call)
 		}
 	case *ast.SelectorExpr:
 		flow.called[f.Sel] = true
@@ -1318,6 +1327,7 @@ func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node)
 			case types.FieldVal:
 				field := selection.Obj().(*types.Var)
 				flow.varCalls[field.Origin()] = append(flow.varCalls[field.Origin()], call)
+				flow.dynamicCalls = append(flow.dynamicCalls, call)
 			case types.MethodExpr:
 				delete(flow.called, f.Sel) // the method is a value: its receiver is an argument
 			}
@@ -1344,6 +1354,11 @@ func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node)
 	case *ast.FuncLit:
 		flow.litCalls[f] = append(flow.litCalls[f], call)
 		followed, _ = info.Types[f].Type.(*types.Signature)
+	default:
+		// A call of a function value an index, a call or an assertion gives.
+		if typed := info.Types[fun]; !typed.IsType() && !typed.IsBuiltin() {
+			flow.dynamicCalls = append(flow.dynamicCalls, call)
+		}
 	}
 	if typed := info.Types[fun]; !typed.IsType() && !typed.IsBuiltin() && !readOnly {
 		flow.passedOutside(info, call, followed, flow.outside)
@@ -1968,11 +1983,27 @@ type chainValue struct {
 	text string
 }
 
-// chainOf gives the chain value of a string, or of a list of strings the check reads in order.
+// chainOf gives the chain value of a string, or of a list of strings the check reads in order. A
+// mixed string chains with release text, its outside inputs set apart by bytes no text holds.
 func chainOf(o origin) (chainValue, bool) {
 	switch {
 	case o.kind == textOrigin:
 		return chainValue{kind: textOrigin, text: o.text}, true
+	case o.kind == mixedOrigin:
+		var b strings.Builder
+		if o.loose {
+			b.WriteString("\x01")
+		}
+		for _, p := range decodeParts(o.text) {
+			if p.outside {
+				b.WriteString("\x00")
+				b.WriteString(p.text)
+				b.WriteString("\x00")
+				continue
+			}
+			b.WriteString(p.text)
+		}
+		return chainValue{kind: textOrigin, text: b.String()}, true
 	case isSequence(o):
 		_, texts, _ := strings.Cut(o.text, "\x00")
 		return chainValue{kind: listOrigin, text: texts}, true
@@ -2939,29 +2970,43 @@ func (flow *goFlow) param(v *types.Var, site flowParam) originSet {
 // each call of a method of its name on an interface or on a value whose type the check cannot
 // resolve, which can be one of its type, whose arguments can be given to its parameters. A call
 // in another package cannot name an unexported method, as Go's identifiers that are not exported
-// differ between packages.
+// differ between packages. A function used as a value is also called by each call whose function
+// value the flow gives it, as valueCalls finds them.
 func (flow *goFlow) callSites(fnNode ast.Node) ([]*ast.CallExpr, string) {
 	switch fn := fnNode.(type) {
 	case *ast.FuncLit:
 		calls := slices.Clone(flow.litCalls[fn])
-		if v := flow.litVars[fn]; v != nil {
-			if flow.escapes[v] {
-				return nil, "a parameter of a function literal used as a value"
-			}
-			calls = append(calls, flow.varCalls[v]...)
-		} else if len(calls) == 0 {
-			return nil, "a parameter of a function literal the check cannot follow to its calls"
+		v := flow.litVars[fn]
+		switch {
+		case v != nil && !flow.escapes[v]:
+			return append(calls, flow.varCalls[v]...), ""
+		case len(calls) > 0 && v == nil:
+			return calls, ""
 		}
-		return calls, ""
+		more, ok := flow.valueCalls(fn)
+		switch {
+		case ok:
+			return append(calls, more...), ""
+		case v != nil:
+			return nil, "a parameter of a function literal used as a value"
+		}
+		return nil, "a parameter of a function literal the check cannot follow to its calls"
 	case *ast.FuncDecl:
 		obj := flow.declared[fn]
 		if obj == nil {
 			return nil, "a parameter of a function the check cannot resolve"
 		}
-		if pos, ok := flow.asValue[obj]; ok {
-			return nil, fmt.Sprintf("a parameter of %s, which %s uses as a value", obj.Name(), flow.program.position(pos))
-		}
 		calls := slices.Clone(flow.callers[obj])
+		if pos, ok := flow.asValue[obj]; ok {
+			if fn.Recv != nil {
+				return nil, fmt.Sprintf("a parameter of %s, which %s uses as a value", obj.Name(), flow.program.position(pos))
+			}
+			more, ok := flow.valueCalls(fn)
+			if !ok {
+				return nil, fmt.Sprintf("a parameter of %s, which %s uses as a value", obj.Name(), flow.program.position(pos))
+			}
+			return append(calls, more...), ""
+		}
 		if fn.Recv != nil {
 			signature := flow.signature[fn]
 			for _, call := range flow.byName[obj.Name()] {
@@ -2979,6 +3024,114 @@ func (flow *goFlow) callSites(fnNode ast.Node) ([]*ast.CallExpr, string) {
 		return calls, ""
 	}
 	return nil, "a parameter of a function the check cannot resolve"
+}
+
+// valueCalls gives the calls through a function value that the flow gives fn: each call of a
+// variable, a field, an element or a result that can hold fn. False when fn's value can reach code
+// the check cannot see, which can call it with any value: as an argument of such code, converted
+// to an interface, stored through a pointer, an element or a field, sent on a channel, or held in a
+// list or a struct that reaches any of those.
+func (flow *goFlow) valueCalls(fn ast.Node) ([]*ast.CallExpr, bool) {
+	if _, escaped := flow.escapedFuncs()[origin{kind: functionOrigin, node: fn, pos: fn.Pos()}]; escaped {
+		return nil, false
+	}
+	all := flow.node(flowNode{what: nodeValueCalls}, func() originSet {
+		found := originSet{}
+		for _, call := range flow.dynamicCalls {
+			for o := range flow.eval(call.Fun, nil) {
+				if o.kind == functionOrigin && o.node != nil {
+					found[origin{kind: callOrigin, node: call, pos: o.node.Pos()}] = struct{}{}
+				}
+			}
+		}
+		return found
+	})
+	var calls []*ast.CallExpr
+	for _, o := range all.sorted() {
+		if o.pos == fn.Pos() {
+			calls = append(calls, o.node.(*ast.CallExpr))
+		}
+	}
+	return calls, true
+}
+
+// escapedFuncs gives each function whose value can reach code the check cannot see, as
+// valueCalls reads it. Only a value whose type can hold a function can hold one.
+func (flow *goFlow) escapedFuncs() originSet {
+	return flow.node(flowNode{what: nodeEscapedFuncs}, func() originSet {
+		found := originSet{}
+		note := func(values originSet) {
+			for o := range values {
+				if o.kind == functionOrigin && o.node != nil {
+					found[origin{kind: functionOrigin, node: o.node, pos: o.node.Pos()}] = struct{}{}
+				}
+			}
+		}
+		seen := map[types.Type]bool{}
+		for _, list := range [][]ast.Expr{flow.outsideArgs, flow.converted, flow.escaping, flow.fieldFuncs} {
+			for _, e := range list {
+				typed, ok := flow.program.infoAt(e.Pos()).Types[e]
+				if ok && typed.Type != nil && !holdsFunc(typed.Type, seen) {
+					continue
+				}
+				values := flow.eval(e, nil)
+				note(values)
+				for l := range flow.reachable(values) {
+					note(flow.storedValues(l, false))
+					whole := origin{kind: listOrigin, node: l.node, pos: l.node.Pos()}
+					note(flow.roomValues(whole))
+					for _, item := range flow.listItems(whole, false) {
+						note(flow.eval(item, nil))
+					}
+				}
+			}
+		}
+		for _, f := range flow.fieldCalls {
+			note(flow.reachable(flow.result(f.call, f.index)))
+			note(flow.result(f.call, f.index))
+		}
+		return found
+	})
+}
+
+// holdsFunc says whether a value of type t can hold a function: a function, an interface, a type
+// parameter, or a pointer, list, map, channel or struct that can hold one. Seen keeps each answer.
+func holdsFunc(t types.Type, seen map[types.Type]bool) bool {
+	if held, ok := seen[t]; ok {
+		return held
+	}
+	seen[t] = false
+	held := false
+	switch u := t.Underlying().(type) {
+	case *types.Signature, *types.Interface, *types.TypeParam:
+		held = true
+	case *types.Pointer:
+		held = holdsFunc(u.Elem(), seen)
+	case *types.Slice:
+		held = holdsFunc(u.Elem(), seen)
+	case *types.Array:
+		held = holdsFunc(u.Elem(), seen)
+	case *types.Chan:
+		held = holdsFunc(u.Elem(), seen)
+	case *types.Map:
+		held = holdsFunc(u.Key(), seen) || holdsFunc(u.Elem(), seen)
+	case *types.Struct:
+		for field := range u.Fields() {
+			if holdsFunc(field.Type(), seen) {
+				held = true
+				break
+			}
+		}
+	case *types.Tuple:
+		for v := range u.Variables() {
+			if holdsFunc(v.Type(), seen) {
+				held = true
+				break
+			}
+		}
+	}
+	seen[t] = held
+	return held
 }
 
 func arityMatches(signature *types.Signature, call *ast.CallExpr) bool {
@@ -3700,6 +3853,9 @@ func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
 		case o.kind == unknownOrigin:
 			values[o] = struct{}{}
 			continue
+		case o.kind == outsideOrigin:
+			values.add(unknownAt(o.text, o.pos))
+			continue
 		case o.kind != listOrigin || !ok || o.loose || o.offset != 0 || keyed(o) || !flow.pgxIdentifier(lit):
 			values.add(unknownAt("a Sanitize of a value that is no pgx.Identifier literal", pos))
 			continue
@@ -3741,6 +3897,9 @@ func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet 
 		case fsOrigin:
 		case unknownOrigin:
 			values[system] = struct{}{}
+			continue
+		case outsideOrigin:
+			values.add(unknownAt(system.text, system.pos))
 			continue
 		default:
 			values.add(unknownAt("a ReadFile from a file system the check cannot resolve", pos))
@@ -3857,6 +4016,8 @@ func (flow *goFlow) joinValues(parts []originSet, pos token.Pos) originSet {
 			}
 		case baseOrigin, outsideOrigin, unknownOrigin:
 			values[o] = struct{}{}
+		case mixedOrigin:
+			values.add(lastElement(o, pos))
 		default:
 			values.add(unknownAt("a value that is no string", pos))
 		}
@@ -4155,6 +4316,8 @@ func (flow *goFlow) copyTables(table ast.Expr) originSet {
 			}
 		case o.kind == unknownOrigin:
 			found[o] = struct{}{}
+		case o.kind == outsideOrigin:
+			found.add(unknownAt(o.text, o.pos))
 		default:
 			found.add(unknownAt("a COPY into a table the check cannot resolve", o.pos))
 		}
@@ -4232,7 +4395,15 @@ func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
 	}
 	for _, e := range done {
 		for _, env := range flow.correlations(e.items) {
+			programs := originSet{}
 			for _, program := range flow.eval(e.items[0].expr, env).sorted() {
+				if program.kind == mixedOrigin {
+					programs.add(lastElement(program, sink.pos))
+					continue
+				}
+				programs[program] = struct{}{}
+			}
+			for _, program := range programs.sorted() {
 				var name string
 				switch program.kind {
 				case textOrigin, baseOrigin:
@@ -4297,17 +4468,27 @@ func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) 
 				values[origin{kind: outsideOrigin, text: "an argument of " + name + " from " + o.text, pos: at}] = struct{}{}
 				continue
 			}
-			if o.kind != textOrigin {
+			if o.kind != textOrigin && o.kind != mixedOrigin {
 				values.add(unknownAt("an argument of "+name+" the check cannot resolve, which can run an SQL client", at))
 				continue
 			}
-			if shells[name] && strings.HasPrefix(o.text, "-") && !strings.HasPrefix(o.text, "--") && strings.Contains(o.text, "c") {
+			// A shell reads a script with outside inputs in it for the clients its own words name;
+			// each outside input is listed.
+			words, outs := shellParts(o)
+			for _, p := range outs {
+				outside = true
+				values[origin{kind: outsideOrigin, text: "an argument of " + name + " from " + p.text, pos: at}] = struct{}{}
+			}
+			if first := decodeFirst(o); shells[name] && strings.HasPrefix(first, "-") && !strings.HasPrefix(first, "--") && strings.Contains(first, "c") {
 				command = true
 			}
-			for _, word := range shellWords(o.text) {
+			for _, word := range words {
 				if client := path.Base(word); sqlClients[client] {
 					values.add(unknownAt(fmt.Sprintf("a %s command that runs %s, whose SQL the check does not read", name, client), at))
 				}
+			}
+			for _, client := range joinedClients(o) {
+				values.add(unknownAt(fmt.Sprintf("a %s command with a word an outside input and release text make, which can run %s", name, client), at))
 			}
 		}
 	}
@@ -4473,6 +4654,10 @@ func psqlSQL(arguments []originSet, at token.Pos) originSet {
 			case textOrigin:
 			case outsideOrigin:
 				values[origin{kind: outsideOrigin, text: "a psql argument from " + o.text, pos: at}] = struct{}{}
+			case mixedOrigin:
+				for _, p := range outsideParts(decodeParts(o.text)) {
+					values[origin{kind: outsideOrigin, text: "a psql argument from " + p.text, pos: at}] = struct{}{}
+				}
 			default:
 				values.add(unknownAt("a psql argument the check cannot resolve", at))
 			}
@@ -4491,6 +4676,17 @@ func psqlCommands(arguments []originSet, at token.Pos) (originSet, bool) {
 	command := false
 	for i, argument := range arguments {
 		for _, o := range argument.sorted() {
+			if o.kind == mixedOrigin && mixedCommand(o) {
+				// An outside input that is part of a command or a script's name decides what psql
+				// runs.
+				if parts := decodeParts(o.text); !o.loose && !parts[0].outside && isFileOption(parts[0].text) {
+					values.add(unknownAt("a script file psql runs", at))
+					continue
+				}
+				command = true
+				values.add(unknownAt("a psql command the check cannot resolve", at))
+				continue
+			}
 			if o.kind != textOrigin {
 				continue
 			}
@@ -4515,7 +4711,7 @@ func psqlCommands(arguments []originSet, at token.Pos) (originSet, bool) {
 			case strings.HasPrefix(text, "-c") && !strings.HasPrefix(text, "--"):
 				command = true
 				values[origin{kind: textOrigin, text: text[2:], pos: o.pos}] = struct{}{}
-			case text == "-f" || text == "--file" || strings.HasPrefix(text, "--file=") || (strings.HasPrefix(text, "-f") && !strings.HasPrefix(text, "--")):
+			case isFileOption(text):
 				values.add(unknownAt("a script file psql runs", at))
 			}
 		}
@@ -4532,11 +4728,18 @@ func outsideRunSQL(arguments []originSet, at token.Pos) originSet {
 	for _, argument := range arguments {
 		for _, o := range argument.sorted() {
 			switch o.kind {
-			case textOrigin:
-				for _, word := range shellWords(o.text) {
+			case textOrigin, mixedOrigin:
+				words, outs := shellParts(o)
+				for _, word := range words {
 					if client := path.Base(word); sqlClients[client] {
 						values.add(unknownAt(fmt.Sprintf("a command an outside input names that runs %s, whose SQL the check does not read", client), at))
 					}
+				}
+				for _, p := range outs {
+					values[origin{kind: outsideOrigin, text: "an argument from " + p.text, pos: at}] = struct{}{}
+				}
+				for _, client := range joinedClients(o) {
+					values.add(unknownAt(fmt.Sprintf("a command an outside input names with a word an outside input and release text make, which can run %s", client), at))
 				}
 			case outsideOrigin:
 				values[origin{kind: outsideOrigin, text: "an argument from " + o.text, pos: at}] = struct{}{}
