@@ -194,7 +194,9 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few. With
+// in two changed after the cut, each for every reader and for a reader who may see few, whose
+// graph nodes it plants and takes out with the triggers off whose marks no search reads
+// (cutReadsFewItemsTriggers: backlinks, question revisions, comment lists). With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
 // cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
@@ -913,8 +915,16 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 	}
 }
 
+var cutReadsFewItemsTriggers = []string{
+	"backlink_mark_graph_nodes_insert", "backlink_mark_graph_nodes_delete",
+	"graph_nodes_question_revisions_inserted", "graph_nodes_question_revisions_deleted",
+	"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_delete",
+}
+
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "disable", cutReadsFewItemsTriggers...)
+	defer setTableTriggers(t, t.Context(), database, "graph_nodes", "enable", cutReadsFewItemsTriggers...)
 	if !few {
 		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
 			t.Fatal(err)
@@ -1907,8 +1917,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()
