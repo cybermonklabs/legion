@@ -10,7 +10,7 @@ tryends() { local f=$1 c p pid; c=$(sed -n 1p /work/tmp/trials/now/$1.ends | tr 
   tree landtry $c > $O/try-$f-tree.log 2>&1 && fillsbuild $f landtry || { echo "NAMED TRY $f | REFUSED: $c does not build"; return 0; }
   for p in $passes; do fresh 2>&1 | say "TRY $f |"; [ ${PIPESTATUS[0]} = 0 ] || { touch $S/dirty; echo "NAMED TRY $f | REFUSED: no fresh copy"; return 0; }
     touch $S/dirty; stand landtry && psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -c 'vacuum analyze public.search_text_versions' -c checkpoint || { echo "NAMED TRY $f | REFUSED: the database does not go forward to $c"; break; }
-    asked landtry try-$f-warm$p; endsmark before$p; twice landtry 18205 Z_OWN_BOUND=1 || { echo "NAMED TRY $f | REFUSED: $c does not serve"; break; }
+    asked landtry try-$f-warm$p; endsmark before$p; [ ! -x /work/tmp/bins/batch-try ] || DSN_MADE="$(dsn)" timeout 1800 /work/tmp/bins/batch-try 2>&1 | say "TRY $f |"; grep -qx 'write no' $e && continue; twice landtry 18205 Z_OWN_BOUND=1 || { echo "NAMED TRY $f | REFUSED: $c does not serve"; break; }
     [ $lanes = yes ] || down
     [ $p = 2 ] || [ $lanes != yes ] || endslane $T-try-$f-before
     endswrite $p; if [ $lanes = yes ]; then endslane $T-try-$f-during$p; if kill -0 $pid 2> /dev/null; then echo "NAMED TRY $f | the lane during$p ran wholly inside the write"; else echo "NAMED TRY $f | the write ended before the lane during$p did, so that lane is only partly inside it"; fi
