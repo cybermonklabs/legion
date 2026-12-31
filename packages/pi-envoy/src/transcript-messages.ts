@@ -620,12 +620,14 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
   if (customType === "additional-tools") {
     const tools = fields(message.details)?.tools;
     if (!Array.isArray(tools)) return undefined;
-    const names: string[] = [];
+    let words = "";
     for (const tool of tools) {
       const name = text(fields(tool)?.name);
-      if (name !== undefined) names.push(name);
+      if (name === undefined) continue;
+      words = words === "" ? `Added tools: ${name}` : `${words}, ${name}`;
+      if (words.length > AGENT_STREAM_LIMITS.historyBytes) return words;
     }
-    return names.length === 0 ? undefined : `Added tools: ${names.join(", ")}.`;
+    return words === "" ? undefined : `${words}.`;
   }
   if (customType === "irc:incoming") {
     const words = text(fields(message.details)?.message);

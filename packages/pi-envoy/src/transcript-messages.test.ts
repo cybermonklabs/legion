@@ -101,6 +101,44 @@ test("a card's projection and every reader of its facts read the card's tag once
   expect(tagReads).toBe(1);
 });
 
+test("a list of added tools is read only as far as a frame can show it, and gives the whole list's text up to there", () => {
+  const count = 200_000;
+  let reads = 0;
+  const tools: unknown[] = [];
+  for (let index = 0; index < count; index += 1) {
+    Object.defineProperty(tools, index, {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return { name: `tool_${index}` };
+      },
+    });
+  }
+  const names = Array.from({ length: count }, (_, index) => `tool_${index}`);
+  const whole = `Added tools: ${names.join(", ")}.`;
+  const projected = transcriptMessage({
+    customType: "additional-tools",
+    details: { tools },
+    id: "tools-long",
+    timestamp: "2026-12-03T04:39:56.158Z",
+    type: "custom_message",
+  }) as Projected;
+  const shown = String(projected?.content);
+  expect(shown.length).toBeGreaterThan(AGENT_STREAM_LIMITS.historyBytes);
+  expect(whole.startsWith(shown)).toBe(true);
+  expect(reads).toBeLessThanOrEqual(
+    Math.ceil(AGENT_STREAM_LIMITS.historyBytes / ", tool_0".length) + 1
+  );
+  const few = transcriptMessage({
+    customType: "additional-tools",
+    details: { tools: [{ name: "zebra_tool" }, {}, { name: "alpha_tool" }] },
+    id: "tools-few",
+    timestamp: "2026-12-03T04:39:56.158Z",
+    type: "custom_message",
+  }) as Projected;
+  expect(few?.content).toBe("Added tools: zebra_tool, alpha_tool.");
+});
+
 test("a picture in context a plug-in writes keeps its bytes and its own part in the projection", () => {
   const picture = { data: "aGVsbG8=", mimeType: "image/png", type: "image" };
   const entry = {
