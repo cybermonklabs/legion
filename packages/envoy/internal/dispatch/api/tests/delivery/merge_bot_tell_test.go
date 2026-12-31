@@ -388,43 +388,61 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 	}
 }
 
-func TestMergeBotTellerReadsANewUnitNoticePastAHundredGitHubRefused(t *testing.T) {
+func TestMergeBotTellerReadsANewUnitNoticePastAHundredItCannotTell(t *testing.T) {
 	t.Parallel()
-	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
-	comments := &failingComments{err: &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}}
-	teller.WithPullRequestComments(comments)
-	unit := func(n int) string { return fmt.Sprintf("00000000-0000-7000-8000-%012d", n) }
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
-		select s.repo,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,s.group_id,'base',
-			jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
-		from merge_bot_stagings s cross join generate_series(1,101) n where s.repo=$1 and s.id=$2`, left.Repo, left.Staging); err != nil {
-		t.Fatal(err)
-	}
-	untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
-	if err != nil || len(untold) != 100 {
-		t.Fatalf("first read of the notices to tell = %d, %v; want 100", len(untold), err)
-	}
-	for _, l := range untold {
-		if told, err := teller.Tell(t.Context(), l); told || err == nil {
-			t.Fatalf("Tell #%d in %s = %t, %v; want GitHub's refusal", l.Number, l.Staging, told, err)
-		}
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
-		select repo,$3::uuid,group_id,'base','[{"number":3999,"head":"unit-new"}]','[]','unknown','unreadable',now()
-		from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging, unit(9999)); err != nil {
-		t.Fatal(err)
-	}
-	untold, err = mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var numbers []int
-	for _, l := range untold {
-		numbers = append(numbers, l.Number)
-	}
-	if !slices.Contains(numbers, 3999) || slices.ContainsFunc(numbers, func(n int) bool { return n > 2000 && n <= 2100 }) {
-		t.Fatalf("notices to tell after GitHub refused 100 = %v; want the new unit's #3999, and none of the refused", numbers)
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"refused", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}, true},
+		{"failing", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+			teller.WithPullRequestComments(&failingComments{err: tc.err})
+			unit := func(n int) string { return fmt.Sprintf("00000000-0000-7000-8000-%012d", n) }
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+				select s.repo,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,s.group_id,'base',
+					jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
+				from merge_bot_stagings s cross join generate_series(1,101) n where s.repo=$1 and s.id=$2`, left.Repo, left.Staging); err != nil {
+				t.Fatal(err)
+			}
+			untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+			if err != nil || len(untold) != 100 {
+				t.Fatalf("first read of the notices to tell = %d, %v; want 100", len(untold), err)
+			}
+			for _, l := range untold {
+				if told, err := teller.Tell(t.Context(), l); told || err == nil {
+					t.Fatalf("Tell #%d in %s = %t, %v; want GitHub's answer %v", l.Number, l.Staging, told, err, tc.err)
+				}
+			}
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+				select repo,$3::uuid,group_id,'base','[{"number":3999,"head":"unit-new"}]','[]','unknown','unreadable',now()
+				from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging, unit(9999)); err != nil {
+				t.Fatal(err)
+			}
+			untold, err = mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var numbers []int
+			for _, l := range untold {
+				numbers = append(numbers, l.Number)
+			}
+			if !slices.Contains(numbers, 3999) || !slices.Contains(numbers, 2101) {
+				t.Fatalf("notices to tell after 100 failed = %v; want the new unit's #3999 and #2101, which no try failed", numbers)
+			}
+			failed := slices.ContainsFunc(numbers, func(n int) bool { return n > 2000 && n <= 2100 })
+			if tc.refused && failed {
+				t.Fatalf("notices to tell after GitHub refused 100 = %v; want none of the refused", numbers)
+			}
+			if !tc.refused && (!failed || len(numbers) != 100) {
+				t.Fatalf("notices to tell after 100 failed for a time = %v; want 100, the failed ones tried again after the new ones", numbers)
+			}
+		})
 	}
 }
