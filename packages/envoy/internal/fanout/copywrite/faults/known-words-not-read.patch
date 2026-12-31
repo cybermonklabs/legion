@@ -1,8 +1,8 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -331,7 +331,7 @@
- 				return r, pos
- 			}
+@@ -322,7 +322,7 @@
+ 		if covered, ok := pos.read.covering(req); ok {
+ 			return covered, pos
  		}
 -		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 {
 +		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && false {

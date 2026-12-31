@@ -112,11 +112,11 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
 			w.Known(session, store(t, js, session, tc.former...)[tc.known], 0)
-			for _, word := range []owed{first, second} {
+			for i, word := range []owed{first, second, first, second} {
 				c, m := word()
-				c.Session = session
+				c.Session, c.Change = session, uint64(1+i/2*2)
 				if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Err != nil {
-					t.Errorf("the word %s: %+v", c.Body, got)
+					t.Errorf("the word %s of stay %d: %+v", c.Body, c.Change, got)
 				}
 			}
 			standing := held(t, reads, session)
@@ -281,7 +281,7 @@ func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
 		t.Fatalf("another session's copy: %+v", got)
 	}
-	if standing := held(t, reads, "session"); len(standing) != 1 || writes.Load() != 2 {
+	if standing := held(t, reads, "session"); len(standing) != 0 || writes.Load() != 2 {
 		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), writes.Load())
 	}
 	w.Known("session", 0, 0)
