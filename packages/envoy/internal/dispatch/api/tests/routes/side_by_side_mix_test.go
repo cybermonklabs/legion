@@ -274,6 +274,14 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: unconditional(planned), Reason: given.reason}] = true
 			}
 		}
+		if path, query, asks := strings.Cut(built.send.target, "?"); mount.pathValues(path)["id"] != "" {
+			named := mount.pathValues(path)
+			named["id"] = "00000000-0000-4000-8000-000000009999"
+			built.send.target = callerFilled(t, mount.pattern, named, nil)
+			if asks {
+				built.send.target += "?" + query
+			}
+		}
 		rec.detail = detail
 		presented := kind.present(t, selected, built.send, built.target)
 		rec.sends(kind.id)
