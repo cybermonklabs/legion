@@ -7,11 +7,13 @@ const drawings = (page: Page) =>
   page.locator('[data-row^="icons"] [data-icon]').evaluateAll((icons) =>
     icons.map((icon) => {
       const svg = icon as SVGSVGElement;
-      const style = getComputedStyle(svg);
+      const shapes = [...svg.querySelectorAll("path")];
+      const style = getComputedStyle(shapes[0] ?? svg);
       const reach = style.stroke === "none" ? 0 : Number.parseFloat(style.strokeWidth) / 2;
-      const boxes = [...svg.querySelectorAll("path")].map((path) => path.getBBox());
+      const boxes = shapes.map((path) => path.getBBox());
       return {
         name: svg.dataset["icon"] ?? "",
+        shapes: boxes.filter(({ height, width }) => height > 0 || width > 0).length,
         inside: boxes.every(
           ({ height, width, x, y }) =>
             x - reach >= 0 && y - reach >= 0 && x + width + reach <= 16 && y + height + reach <= 16
@@ -22,12 +24,16 @@ const drawings = (page: Page) =>
   );
 
 for (const scheme of SCHEMES) {
-  test(`each icon stays inside its 16 px box, and the signs of a message box draw the set's line in ${scheme}`, async ({
+  test(`each icon draws a shape inside its 16 px box, and the signs of a message box draw the set's line in ${scheme}`, async ({
     page,
   }) => {
     await openControls(page, 1440, scheme);
     const drawn = await drawings(page);
     expect(drawn.length, "UNKNOWN: too few icons read").toBeGreaterThan(10);
+    expect(
+      drawn.filter(({ shapes }) => shapes === 0).map(({ name }) => name),
+      "icons that draw no shape"
+    ).toEqual([]);
     expect(drawn.filter(({ inside }) => !inside).map(({ name }) => name)).toEqual([]);
     expect(
       NEW_SIGNS.map((name) => drawn.find((icon) => icon.name === name)?.line),

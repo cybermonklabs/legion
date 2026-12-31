@@ -108,7 +108,7 @@ interface Bounds {
   readonly bottom: number;
 }
 
-function overlaps(targets: readonly (Bounds & { readonly name: string })[]): string[] {
+export function overlaps(targets: readonly (Bounds & { readonly name: string })[]): string[] {
   return targets.flatMap((one, index) =>
     targets.slice(index + 1).flatMap((other) => {
       const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
