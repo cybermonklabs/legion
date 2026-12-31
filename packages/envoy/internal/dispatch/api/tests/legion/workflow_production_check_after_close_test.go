@@ -171,7 +171,11 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 		h := newHeldProductionCheck(t, false)
 		closing := h.closeRig()
 		closing.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
-		closing.Record(t, "k1", "pass", h.own)
+		// k1 names no `when`, so it is a before_merge check: its pass counts at the head of the
+		// issue's merged pull request (headBases, api/core/results_head_bases.go), as
+		// TestACloseIsTakenOnceEveryCheckPasses records it (api/tests/issues/close_checks_test.go).
+		closing.Record(t, "k1", "pass", apitest.TaskWorkflowHead)
+		closing.PassStands(t, "k1", model.PassStandsYes)
 		h.closeOrdinarily(t)
 		h.markVerified(t)
 		h.requireNoRelaunch(t, h.check, "")
@@ -294,8 +298,14 @@ func (h *heldProductionCheck) foldIntoParent(t *testing.T) {
 		apitest.DispatchRequest(t, h.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": core.LegionProjectOfForTest(h.Issue.Key), "title": "The parent takes over the work", "labels": []string{"legion"}, "force": true,
 		}, "alice"), http.StatusCreated))
-	apitest.WantStatus(t, "attach the issue to its parent and move it to verification", h.Call(t, http.MethodPatch, "", person,
-		map[string]any{"parent": parent.Issue.Key, "status": "testing"}), http.StatusOK)
+	// The issue carries legion (ActivateTaskTeamIssue), so while it is a root only its architect's
+	// proven session can move it to testing (authorizeRootDisplayStatus,
+	// api/core/issue_status_rights.go). The person attaches it first, as cancelThroughParent does,
+	// and then moves the child to verification.
+	apitest.WantStatus(t, "attach the issue to its parent", h.Call(t, http.MethodPatch, "", person,
+		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+	apitest.WantStatus(t, "move the child to verification", h.Call(t, http.MethodPatch, "", person,
+		map[string]any{"status": "testing"}), http.StatusOK)
 	architect := h.Worker(t, "session-held-production-fold-architect")
 	apitest.WantStatus(t, "the daemon publishes the parent's proven architect", parent.Call(t, http.MethodPut, "/role-holder-session-set", h.Daemon,
 		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
