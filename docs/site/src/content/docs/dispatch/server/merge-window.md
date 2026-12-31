@@ -57,8 +57,11 @@ The branch's saved file lists stay where it does, and are dropped where it does 
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip and the saved file lists, reads no CODEOWNERS at that tip, and does not count as a complete read.
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and drops the lists.
-A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip and the CODEOWNERS file stored for it, even where it moves the branch away and back to the same commit, so the read marks no rewrite and the next pass compares again.
-Where the rules need that file, the read does not store the file it got at GitHub's older tip and counts as a read without the file, so it does not renew `read_at`.
+A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read marks no rewrite and the next pass compares again.
+A push that Dispatch applies to the branch at any time during a read leaves the read's CODEOWNERS file counted where the push says that it does not touch the file, since the file at the tip that GitHub answered is then the file at the stored tip: the read stores it and can renew `read_at`.
+A push that may change the file, one that is forced, creates or deletes the branch, touches the file, has too many commits to tell or does not say, records the time in `code_owners_owed_at`.
+Where the stored tip moved during the read and such a push landed after the read began, the read keeps the file stored before and counts as a read without the file, so it does not renew `read_at`.
+During a roll, a push that a replica of an earlier release applies records no time, so a read counts it as such a push only where it marked a file owed that was not owed when the read began.
 A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile or repair pass invalidates the branch's saved file lists for it; each pass tries that before it reads GitHub and again after those reads, so a failed queue read or comparison does not leave the old lists in use.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
@@ -128,6 +131,7 @@ A complete read that did not get the CODEOWNERS file of its base leaves `read_at
 A failed read of the file at the base whose file the window already holds keeps that file, but it does not count as a read of it.
 Every failed read marks the file owed, so each repair pass after it asks for the file again and leaves `read_at` too.
 A pass whose rules need the file where the window recorded no such need owes the file too, so a repair pass that first records a new code-owner rule, as after a complete read that a spent rate limit ended, asks for the file and leaves `read_at` until it gets it.
+The window does not follow the file while the rules ask for no code owner, so that pass keeps a file stored before only where it is the file of the tip that the pass read; where the pass stores no file, each pull request that needs a code owner is Not judged until a pass reads it.
 The first read of a repository that does not get the file records `read_at` at the time the evaluator began to watch the repository, where it did, so a give-way that began before that read goes on.
 A complete read ends a repair when it stores the facts the repair needs and the recorded repair generation still matches the one it read.
 To end a mergeability repair, GitHub must answer `MERGEABLE` or `CONFLICTING` for the current head and base branch.

@@ -68,17 +68,26 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	return &read, false, nil
 }
 
-func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, prior string, priorMovedAt *time.Time, lagging bool, owners WindowCodeOwners) (bool, error) {
+// writeWindowCodeOwners stores the file a pass read at GitHub's tip base, where prior, priorMovedAt,
+// priorOwed and priorOwedAt are the repository's stored tip, its last move, code_owners_owed and
+// code_owners_owed_at as the pass read them before it asked GitHub anything. Where a push moved the
+// stored tip since then, the file read at base is the file of the stored tip only where each push
+// said it does not touch the file, so the read is stored and counts unless a push that owes the file
+// landed: one that stamped code_owners_owed_at, or one that a release before that column applied
+// and that turned code_owners_owed on. It reports whether the read counts.
+func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, prior string, priorMovedAt *time.Time, priorOwed bool, priorOwedAt *time.Time, owners WindowCodeOwners) (bool, error) {
 	var stored, storedBranch string
-	var movedAt *time.Time
-	switch err := tx.QueryRow(ctx, `select base_sha, default_branch, base_moved_at from merge_window_repositories where repo = $1 for update`, repo).
-		Scan(&stored, &storedBranch, &movedAt); {
+	var movedAt, owedAt *time.Time
+	var owed bool
+	switch err := tx.QueryRow(ctx, `select base_sha, default_branch, base_moved_at, code_owners_owed, code_owners_owed_at
+		from merge_window_repositories where repo = $1 for update`, repo).Scan(&stored, &storedBranch, &movedAt, &owed, &owedAt); {
 	case errors.Is(err, pgx.ErrNoRows), stored == base && err == nil:
 	case err != nil:
 		return false, err
 	default:
-		unmoved := stored == prior && (movedAt == nil) == (priorMovedAt == nil) && (movedAt == nil || movedAt.Equal(*priorMovedAt))
-		if lagging || storedBranch == branch && !unmoved {
+		moved := stored != prior || !sameMoment(movedAt, priorMovedAt)
+		owedSince := owed && !priorOwed || !sameMoment(owedAt, priorOwedAt)
+		if storedBranch == branch && moved && owedSince {
 			return false, nil
 		}
 	}

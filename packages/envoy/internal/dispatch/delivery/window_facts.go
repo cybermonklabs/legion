@@ -553,9 +553,11 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 		}
 	}
 	if e.p["code_owners_owed"] != "false" {
+		// The time tells a pass that began before this push and read the file that the file may have
+		// changed since, also where the file was already owed.
 		if _, err := tx.Exec(ctx, `
-			update merge_window_repositories set code_owners_owed = true
-			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
+			update merge_window_repositories set code_owners_owed = true, code_owners_owed_at = clock_timestamp()
+			where repo = $1 and 'refs/heads/' || default_branch = $2`, e.repo, ref); err != nil {
 			return invalidated, errors.Join(invalidationErr, err)
 		}
 	}

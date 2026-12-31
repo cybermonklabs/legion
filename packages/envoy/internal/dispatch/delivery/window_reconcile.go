@@ -686,16 +686,17 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var prior, storedBranch string
 	var unknownBase *string
 	var unknownReads int64
-	var priorMovedAt *time.Time
+	var priorMovedAt, priorOwedAt *time.Time
 	var storedRequired []string
 	codeOwnersOwed, baseMoved, storedCodeOwners := true, false, false
 	if err := r.pool.QueryRow(ctx, `
-		select base_sha, default_branch, base_moved_at, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
+		select base_sha, default_branch, base_moved_at, code_owners_owed, code_owners_owed_at, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
 			mergeable_unknown_base, mergeable_unknown_reads, require_code_owner_review and reviews_read, required_checks
-		from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads,
+		from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt, &codeOwnersOwed, &priorOwedAt, &baseMoved, &unknownBase, &unknownReads,
 		&storedCodeOwners, &storedRequired); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
+	priorOwed := codeOwnersOwed
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
 			"repo", full, "error", err)
@@ -740,7 +741,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err != nil {
 		return whole, err
 	}
-	if rules.reviews.CodeOwners && !r.approvalCheck.CheckMode(rules.required) && (!storedCodeOwners || r.approvalCheck.CheckMode(storedRequired)) {
+	codeOwnersSwitchedOn := rules.reviews.CodeOwners && !r.approvalCheck.CheckMode(rules.required) &&
+		(!storedCodeOwners || r.approvalCheck.CheckMode(storedRequired))
+	if codeOwnersSwitchedOn {
 		codeOwnersOwed = true
 	}
 	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.required, apps: rules.checkApps})
@@ -842,8 +845,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var recoveredFiles, filesPending int
 	var recoveryCurrent bool
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+		if codeOwnersSwitchedOn {
+			// The window does not follow the file while no rule asks for it, so a file stored before
+			// judges only where it is the file of the tip this pass read.
+			if _, err := tx.Exec(writeCtx, `delete from merge_window_code_owners where repo = $1 and base_sha <> $2`, full, queue.base); err != nil {
+				return false, err
+			}
+		}
 		if owners != nil {
-			read, err := writeWindowCodeOwners(writeCtx, tx, full, queue.branch, queue.base, prior, priorMovedAt, lagging, *owners)
+			read, err := writeWindowCodeOwners(writeCtx, tx, full, queue.branch, queue.base, prior, priorMovedAt, priorOwed, priorOwedAt, *owners)
 			if err != nil {
 				return false, err
 			}
