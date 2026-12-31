@@ -489,9 +489,14 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+function senderSession(
+  envelope: Partial<Pick<DeliveryEnvelope, "source_session" | "sender">>
+): string | undefined {
+  return envelope.source_session ?? envelope.sender?.session_id;
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender =
-    envelope.source_session ?? envelope.sender?.session_id ?? envelope.source ?? "unknown";
+  const sender = senderSession(envelope) ?? envelope.source ?? "unknown";
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -1745,7 +1750,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${senderSession(envelope) ?? "unknown"}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };

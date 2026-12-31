@@ -3834,6 +3834,27 @@ describe("renderInbound non-dispatch envelopes", () => {
     expect(rendered.content).toContain("    body: A comment was created");
   });
 
+  test("a note on a foreign session names the sender that only the sign-in proves", () => {
+    const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const rendered = renderInbound(
+      JSON.stringify({
+        event_id: "daemon-notice-foreign-session",
+        source: "agent",
+        sender: { session_id: "legion-daemon:INFRA" },
+        topic: "notifications.role.reviewer",
+        dedupe_key: "legion-notice:foreign-session",
+        issued_at: Date.parse("2026-09-07T04:41:12Z"),
+        payload_summary: `Ask ${foreign} to confirm the release.`,
+      }),
+      reader
+    );
+
+    expect(rendered.content).toContain("from: legion-daemon:INFRA");
+    expect(rendered.content).toContain(
+      `note: body names session ${foreign}; the sender is legion-daemon:INFRA`
+    );
+  });
+
   test("notes a foreign session named only in a payload", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";

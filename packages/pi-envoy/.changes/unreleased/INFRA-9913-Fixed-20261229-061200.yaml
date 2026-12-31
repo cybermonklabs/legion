@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   A message that names no session shows the sender that Envoy stamped on it, such as `legion-daemon:<PROJECT>`, in place of `agent`.
+  The note on a card whose text names another session names that sender too, where it said that the sender is unknown.
 time: 2026-12-29T06:12:00Z
 custom:
     Issue: INFRA-9913

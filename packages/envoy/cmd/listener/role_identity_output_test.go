@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
@@ -492,12 +493,19 @@ func TestARecoveryCarrierMustNameTheStoredEventsSenderAndProvenance(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			carrier := forward
+			carrier := item
 			carrier.Payload = ""
 			row.change(&carrier)
-			conflict, err := keyTakenByAnother(testwait.Context(t), harness.config, passRole, passHolder, bus.Keep{}, carrier, ack.Sequence)
-			if err != nil || conflict != row.conflict {
-				t.Fatalf("recovery carrier conflict=%t (%v), want %t after sender/provenance judgment", conflict, err, row.conflict)
+			handed := roleForward{item: carrier, sessionID: passHolder}
+			held, sequence, _, err := forwardKeptCopy(testwait.Context(t), wireTestRoleForwarder(t, harness.config), passRole, bus.StoredMessage{Keep: bus.ForwardKeep(carrier.Topic, bus.Keep{})}, handed, handed.forwarded())
+			if row.conflict {
+				if !errors.Is(err, errKeptKeyConflict) {
+					t.Fatalf("the carrier's forward returned %v, want a key conflict", err)
+				}
+				return
+			}
+			if err != nil || sequence != ack.Sequence || held.Payload != item.Payload {
+				t.Fatalf("the carrier's forward returned %+v at %d (%v), want the stored original at %d", held, sequence, err, ack.Sequence)
 			}
 		})
 	}
