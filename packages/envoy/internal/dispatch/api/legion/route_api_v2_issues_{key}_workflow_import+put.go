@@ -209,7 +209,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				continue
 			}
 			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
