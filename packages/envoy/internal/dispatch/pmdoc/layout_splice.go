@@ -133,7 +133,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		}
 	}
 	s.r.b.WriteByte('\n')
-	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
+	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 || !next.canSpliceOpening() {
 		return nil, nil
 	}
 	answered := s.r.blockOffsets
@@ -142,6 +142,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next.compactStructure()
 	written := s.r.b.Bytes()
+	if next.flags[0]&blockHorizontalRule != 0 {
+		copy(written, "***")
+	}
 	if cap(written) > 2*len(written) {
 		written = bytes.Clone(written)
 	}
@@ -159,7 +162,7 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 		case BlockKept:
 			if index == 0 && old != 0 {
 				first, err := read(0)
-				if err != nil || first == nil || first.Type == "hr" {
+				if err != nil || first == nil {
 					return spliceChange{}, false
 				}
 			}
