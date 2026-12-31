@@ -430,6 +430,9 @@ func drawPlaces(tree *pmdoc.Node, kind MarkKind, id string) string {
 				drawn.WriteString(map[bool]string{true: "[", false: "]"}[marked])
 				inside = marked
 			}
+			if run.Type == "hardbreak" {
+				drawn.WriteString("⏎")
+			}
 			drawn.WriteString(run.Text)
 		}
 		if inside {
@@ -488,7 +491,7 @@ func copyOfNode(node *pmdoc.Node) *pmdoc.Node {
 
 func splitRuns(runs []*pmdoc.Node, at int) (before, after []*pmdoc.Node) {
 	for _, run := range runs {
-		length := len(run.Text)
+		length := len(pmdoc.TextContent(run))
 		switch {
 		case at >= length:
 			before = append(before, run)
