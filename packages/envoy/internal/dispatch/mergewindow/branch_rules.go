@@ -134,7 +134,6 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 	if err != nil {
 		e.log().Warn("dispatch: merge window decides nothing: the rules of the default branch could not be read",
 			"repository", repo, "branch", s.DefaultBranch, "error", err)
-		s = s.WithBranchRules(rules, err)
 		s.rulesRetryAt = e.boundRulesFailure(repo, err, e.clock().Now())
 		return s
 	}
