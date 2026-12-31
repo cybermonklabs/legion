@@ -108,6 +108,12 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	// setsGroups is telling the broker who is a member of each group (PUT /v1/groups): the whole
+	// set the broker keeps in its store (groups.Directory). A caller that wrote itself into a group
+	// would be a member of it, so once the broker decides by that set this is an approval authority
+	// over every group-owned secret, and the sync that reads the identity provider alone holds it,
+	// under a name of its own, group-sync, which holds nothing else.
+	setsGroups
 	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
 	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
@@ -151,15 +157,17 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // no decision; token-reader is any other service that reads a token back, and does nothing else;
 // access-review is the identity a quarterly access review calls as, which reads the grant log and
 // nothing else; legion-daemond is the Legion daemons' service, which makes the App operations that
-// read the App and its installations and nothing else. The review is a name of its own rather than
-// another of Dispatch's powers because Dispatch's server already holds approval authority over
-// every person's secrets: giving the whole audit trail to that same name would widen what one
-// stolen token reads, while the review identity decides nothing and so is safe to hand to whoever
-// runs the review. A new caller is a deliberate row here, since a name is an authority and not a
-// label: a name this table does not know refuses the broker's boot.
+// read the App and its installations and nothing else; group-sync is the sync that tells the broker
+// each group's members (PUT /v1/groups) and does nothing else. The review is a name of its own
+// rather than another of Dispatch's powers because Dispatch's server already holds approval
+// authority over every person's secrets: giving the whole audit trail to that same name would widen
+// what one stolen token reads, while the review identity decides nothing and so is safe to hand to
+// whoever runs the review. A new caller is a deliberate row here, since a name is an authority and
+// not a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
 	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"group-sync":     setsGroups,
 	"legion-daemond": githubAppOperations,
 	"listener":       readsTokensBack | servesSessions,
 	"token-reader":   readsTokensBack,
@@ -227,7 +235,7 @@ type routeHandler struct {
 // context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
 // and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
 // which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline). A row wraps its adapter in it,
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline, LossesDeadline). A row wraps its adapter in it,
 // bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
@@ -785,6 +793,18 @@ func routes() []apiRoute {
 		// the caller's word, which does more than take power away: naming the holder lifts the
 		// refusal an earlier revoke recorded for that account, and nothing else.
 		{http.MethodPost, "/v1/person-subjects/revoke", accountAuth(relaysDecisions, (*server).revokePersonSubject)},
+		// Take the losses of access that Dispatch tells the broker of, 1 to 500 in one request: a
+		// person lost a project, a full member became a limited one, or a project turned private,
+		// which is everybody's loss of it. Each access token and each stored grant that a loss
+		// names ends at once, whoever may still hold it. A token that was asked for before the
+		// loss, and would have been stored after it, is refused temporarily_unavailable, and the
+		// copies of the broker that cut the hub's connections cut those of the ended tokens. A loss
+		// is known by its id, so one that is told again ends nothing. One that names a person or a
+		// project that the broker holds nothing of ends nothing either and is no refusal. 204 says
+		// yes to every loss of the request, and any other answer to none, so the caller tells all of
+		// them again. It works for at most 15 seconds (wire.LossesDeadline), less than the 20
+		// Dispatch waits.
+		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 		// Read the broker's grant log for one closed period, for a quarterly access review:
 		// every audit row between ?since and ?until (RFC 3339, half-open), oldest first, each
 		// naming the session that wrote it, that session's person, the service the broker
@@ -794,6 +814,17 @@ func routes() []apiRoute {
 		// period has committed before the review reads it. It is the one route readsGrantLog
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
+		// Tell the broker every group's members, the whole set at once, as a sync outside the
+		// broker read them from its identity provider: {"as_of": the RFC 3339 time the sync read
+		// them, "groups": {"<group address>": ["<member address>", …], …}}. It replaces the set
+		// the broker keeps in its store (groups.Directory) in one transaction, so a group the body
+		// leaves out is one the set does not hold from then on. A set whose as_of is not after the
+		// held one is 409 GROUPS_OUTDATED and writes nothing; one more than a minute past the
+		// broker's clock is 400 GROUPS_AS_OF_AHEAD. No admission check reads the set yet: every
+		// group a secret, a requesters entry or a roster names is still read from Google
+		// Workspace (groups.Reader). Answers {"revision", "changed"}. It is the one route
+		// setsGroups reaches.
+		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},
 		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller
 		// to, and answer GitHub's answer as it came: its status, its body, and its Content-Type,
 		// Link, Retry-After, X-RateLimit-* and X-GitHub-Request-Id, marked Cipher-Upstream:

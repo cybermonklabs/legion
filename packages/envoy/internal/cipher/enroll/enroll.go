@@ -519,7 +519,7 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
 		return nil
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrKeptUnread):
 		err = &projectaccess.UnreadKindError{Err: err}
 	}
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
@@ -1615,7 +1615,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
@@ -1660,6 +1660,7 @@ func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, r
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 
 func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+	in.CredentialSubject = credentialSubject
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err

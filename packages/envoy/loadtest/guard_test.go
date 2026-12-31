@@ -230,19 +230,21 @@ func TestGuardTakesAListenerThatHoldsTheStacksTokenAlone(t *testing.T) {
 	t.Parallel()
 	const token, password = "stack-listener-token", "url-password-77aa"
 	for _, row := range []struct {
-		name  string
-		takes func(bearer string) bool
-		want  string
+		name    string
+		takes   func(bearer string) bool
+		refusal int
+		want    string
 	}{
-		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, ""},
-		{"it refuses the stack's token", func(string) bool { return false }, "/v1/sessions with the stack's listener token answered 401 not this one"},
-		{"it takes any token", func(string) bool { return true }, "/v1/sessions answers 200 to a token that is not the stack's"},
+		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, http.StatusUnauthorized, ""},
+		{"it refuses the stack's token", func(string) bool { return false }, http.StatusUnauthorized, "/v1/sessions with the stack's listener token answered 401 not this one"},
+		{"it takes any token", func(string) bool { return true }, http.StatusUnauthorized, "/v1/sessions answers 200 to a token that is not the stack's"},
+		{"it is unavailable when the other token comes", func(bearer string) bool { return bearer == "Bearer "+token }, http.StatusServiceUnavailable, "/v1/sessions answered 503 to a token that is not the stack's, want 401"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/sessions" && !row.takes(r.Header.Get("Authorization")) {
-					http.Error(w, "not this one", http.StatusUnauthorized)
+					http.Error(w, "not this one", row.refusal)
 					return
 				}
 				_, _ = w.Write([]byte(`[]`))

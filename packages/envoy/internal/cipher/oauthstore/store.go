@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -59,6 +60,7 @@ var sweepStatements = []struct{ what, sql string }{
 	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
 	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
 	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
+	{"losses of access", sweepDelete("access_losses", "expires_at <= now()", "id")},
 }
 
 // sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
@@ -198,10 +200,12 @@ type txState struct {
 	// fence is the issuer fence the transaction took, shared by every context that joins it, so
 	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
 	fence *issuerFence
+	// held are the counts that the transaction has locked (HoldAccess), shared as fence is.
+	held map[accesscount.Name]bool
 }
 
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}, held: map[accesscount.Name]bool{}})
 }
 
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
@@ -218,13 +222,13 @@ func (s *Store) db(ctx context.Context) Querier {
 
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}, held: map[accesscount.Name]bool{}}), nil
 }
 
 func (s *Store) Commit(ctx context.Context) error {
@@ -538,6 +542,9 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if err := s.holdTokenAccess(ctx, request); err != nil {
+			return err
+		}
 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
 			return s.insertAccessToken(ctx, signature, request, signer)
 		}
@@ -880,7 +887,14 @@ func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oa
 	return request, nil
 }
 
+// DeleteRefreshTokenSession is the library's first step once a used refresh token comes again. It locks
+// the token's login before it deletes the token, since each end of a login takes them in that order, and
+// RevokeRefreshToken, the library's next step, ends the login.
 func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select 1 from launcher_credentials
+		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for no key update`, signature); err != nil {
+		return fmt.Errorf("lock the refresh token's login: %w", err)
+	}
 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {
 		return fmt.Errorf("delete refresh token: %w", err)
 	}
@@ -981,7 +995,9 @@ func LockHeldCredential(ctx context.Context, subject string) (string, error) {
 	return id, nil
 }
 
-func lockKey(ctx context.Context, db Querier, thumbprint string) error {
+// LockKey keeps each other request that binds a login or a read token to the key waiting until the
+// transaction of db ends. A request that makes a login takes it before the lock of any login.
+func LockKey(ctx context.Context, db Querier, thumbprint string) error {
 	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))`, thumbprint); err != nil {
 		return fmt.Errorf("lock the key %s: %w", thumbprint, err)
 	}
@@ -989,7 +1005,7 @@ func lockKey(ctx context.Context, db Querier, thumbprint string) error {
 }
 
 func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1001,7 +1017,7 @@ func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint stri
 }
 
 func KeyHoldsReadToken(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1019,19 +1035,22 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+		return fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return nil
 }
