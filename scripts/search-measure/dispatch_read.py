@@ -315,6 +315,7 @@ _CLI_STATUSES = {
     "UNPROCESSABLE": 422,
     "UNPROCESSABLE_ENTITY": 422,
     "WORKFLOW_UNREADABLE": 503,
+    "WRITE_CONFLICT": 503,
 }
 
 # Codes the server answers with more than one status, every one of them a server failure:
