@@ -205,10 +205,6 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for i, durable := range deliveryDurables {
 		holds[i] = "delivery-intake-" + durable
 	}
-	if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $2)
-		where name = any($1)`, holds, budgetHoldLapse.Seconds()); err != nil {
-		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)
-	}
 	locker, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the intakes' hold rows: %v", err)
