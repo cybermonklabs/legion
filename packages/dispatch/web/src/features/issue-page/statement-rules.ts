@@ -86,13 +86,37 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
     return liveStanding(check);
   }
   const standing = newestFirst(standingResults(check));
-  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
+  const here =
+    check.pass_stands === undefined
+      ? undefined
+      : decidingResult(check, newestAtEachCommit(standing.filter(standsAtBasis)));
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
   const state = checkState(check, standing);
   const stands = state === "passed" ? undefined : standing[0];
   return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+function newestAtEachCommit(newestFirstResults: readonly CheckResult[]): readonly CheckResult[] {
+  const newest = new Map<string, CheckResult>();
+  for (const result of newestFirstResults) {
+    if (!newest.has(result.commit_sha)) newest.set(result.commit_sha, result);
+  }
+  return [...newest.values()];
+}
+
+function decidingResult(
+  check: CheckStateReads,
+  newestAtHeads: readonly CheckResult[]
+): CheckResult | undefined {
+  const newest = newestAtHeads[0];
+  if (check.when !== "before_merge") return newest;
+  const unmerged = newestAtHeads.filter((result) => result.commit_stands?.basis?.merged !== true);
+  const failed = unmerged.find((result) => result.verdict !== "pass");
+  if (failed !== undefined) return failed;
+  if (check.pass_stands?.answer !== "yes" && unmerged.length === 0) return newest;
+  return newestAtHeads.find((result) => result.verdict === "pass") ?? newest;
 }
 
 function readsTheLiveDeploy(check: CheckStateReads): boolean {
