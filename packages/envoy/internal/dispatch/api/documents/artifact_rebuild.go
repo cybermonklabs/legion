@@ -1,8 +1,11 @@
 package documents
 
 import (
+	"context"
 	"errors"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -13,7 +16,7 @@ import (
 
 type rebuildArtifactInput struct {
 	Markdown    *string `json:"markdown"`
-	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild with no markdown stores no caller's text and is not judged by it."`
 }
 
 func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
@@ -46,22 +49,21 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	tx, err := s.Begin(r.Context())
+	eventOwner := core.OwnerForArtifact(artifact)
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, *store.OwnerOf(eventOwner.IssueKey, eventOwner.ArtifactID)); err != nil {
+			return err
+		}
+		if _, err := core.LoadArtifactRowByID(ctx, tx, artifact.ID); err != nil || input.Markdown == nil {
+			return err
+		}
+		return s.RequirePlanDocumentWrite(r, tx, artifact, actor)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if input.Markdown != nil && artifact.IssueKey != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(*artifact.IssueKey)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	report, written, err := s.Deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, core.DocumentPrecondition(nil, input.DeleteCount))
@@ -80,7 +82,7 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	var published []*model.Event
 	if written.Wrote {
-		event, err := s.CommitArtifactVersionEvent(ledger, core.OwnerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
+		event, err := s.CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, written, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

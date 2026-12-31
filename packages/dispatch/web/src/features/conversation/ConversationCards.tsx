@@ -95,7 +95,12 @@ import {
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget, RoleTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import {
+  capabilitiesForTarget,
+  RoleTarget,
+  TargetedMessage,
+  TargetedMessageCard,
+} from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
@@ -134,14 +139,14 @@ function useDeliveryRetry(
   });
 }
 
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
   if (!unread) return null;
   const mark = (
     <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
+      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs font-semibold ${surfaceMutedBg} ${linkText}`}
     >
       New
     </span>
@@ -215,28 +220,9 @@ function ConversationReply({
   const parent = [root.root, ...root.replies].find((node) => node.id === reply.in_reply_to);
   return (
     <ReplyTurn
-      actions={<CopyRefButton route={{ id: reply.id, key: issueKey, kind: "message" }} />}
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            taskComments={WHOLE_TEXT}
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-            wholeText
-          />
-        </QuotableText>
-      }
+      copyRoute={{ id: reply.id, key: issueKey, kind: "message" }}
       current={reply.id === currentReplyId}
       deleted={postDeletion(reply)}
       edited={reply.edited_at}
@@ -259,7 +245,13 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
+        source: textSourceOf(
+          "message",
+          parent?.id,
+          issueKey,
+          parent?.question_document,
+          parent?.author.kind
+        ),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -267,7 +259,31 @@ function ConversationReply({
       }}
       replyDisabled={replyDisabled}
       turnID={conversationItemId("message", reply.id)}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
+        }
+      >
+        <PostBody
+          taskComments={WHOLE_TEXT}
+          deleted={postDeletion(reply)}
+          markdown={reply.body}
+          source={textSourceOf(
+            "message",
+            reply.id,
+            issueKey,
+            reply.question_document,
+            reply.author.kind
+          )}
+          surface="conversation-reply"
+          tree={reply.body_tree}
+          wholeText
+        />
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -320,21 +336,15 @@ export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean 
 }
 
 export function AvatarTurn({
-  actions,
-  author,
   children,
   current,
   id,
   register,
-  under,
 }: {
-  actions: ReactNode;
-  author: Actor;
   children: ReactNode;
   current: boolean;
   id: string;
   register?: DwellRef;
-  under?: ReactNode;
 }): ReactNode {
   return (
     <li
@@ -343,22 +353,36 @@ export function AvatarTurn({
       data-turn={id}
       ref={register}
     >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">{children}</div>
-        <TurnActions>{actions}</TurnActions>
-      </div>
-      {under}
+      {children}
     </li>
   );
 }
 
+export function AvatarTurnLine({
+  author,
+  children,
+}: {
+  author: Actor;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex gap-3">
+      <Avatar actor={author} />
+      {children}
+    </div>
+  );
+}
+
+export function AvatarTurnText({ children }: { children: ReactNode }): ReactNode {
+  return <div className="min-w-0 flex-1">{children}</div>;
+}
+
 function MessageByline({
-  actions,
+  children,
   item,
   layout,
 }: {
-  actions?: ReactNode;
+  children?: ReactNode;
   item: MessageConversation;
   layout: string;
 }): ReactNode {
@@ -372,7 +396,7 @@ function MessageByline({
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
       </span>
-      {actions}
+      {children}
       <UnreadMark at={item.at} />
     </p>
   );
@@ -388,7 +412,13 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
+  const source = textSourceOf(
+    "message",
+    item.root.id,
+    issueKey,
+    item.root.question_document,
+    item.root.author.kind
+  );
   return (
     <QuotableText
       onQuote={
@@ -397,27 +427,15 @@ function MessageTurnText({
           : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
       }
     >
-      {item.kind === "message" ? (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      ) : (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      )}
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={deleted}
+        markdown={item.root.body}
+        source={source}
+        surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}
+        tree={item.root.body_tree}
+        wholeText
+      />
     </QuotableText>
   );
 }
@@ -448,9 +466,13 @@ export function MessageTurn({
   replyDisabled: boolean;
 }): ReactNode {
   return (
-    <AvatarTurn
-      actions={
-        <>
+    <AvatarTurn current={current} id={item.id} register={register}>
+      <AvatarTurnLine author={item.root.author}>
+        <AvatarTurnText>
+          <MessageByline item={item} layout="flex items-baseline gap-2" />
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+        </AvatarTurnText>
+        <TurnActions>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
           {postDeletion(item.root) === null ? (
             <ReplyButton
@@ -459,25 +481,16 @@ export function MessageTurn({
             />
           ) : null}
           <TurnPin onPin={onPin} pinned={pinned} />
-        </>
-      }
-      author={item.root.author}
-      current={current}
-      id={item.id}
-      register={register}
-      under={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
-    >
-      <MessageByline item={item} layout="flex items-baseline gap-2" />
-      <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+        </TurnActions>
+      </AvatarTurnLine>
+      <Thread
+        currentReplyId={currentReplyId}
+        issueKey={issueKey}
+        onQuoteReply={onQuoteReply}
+        onReply={onReply}
+        replyDisabled={replyDisabled}
+        root={item}
+      />
     </AvatarTurn>
   );
 }
@@ -875,43 +888,34 @@ export function TargetedMessageTurn({
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const retry = useDeliveryRetry(issueKey, item.root.id, targetName, text);
-  const asker = item.root.author;
 
   return (
-    <TargetedMessageCard
-      answeredBy={item.answer?.author}
-      body={
-        <>
-          <MessageByline
-            actions={<CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />}
-            item={item}
-            layout="flex flex-wrap items-center gap-x-2"
-          />
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </>
-      }
-      capabilities={{ tabTarget: item.root.target }}
-      current={current}
-      deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
-      header={<Avatar actor={asker} />}
-      onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
-      onRetry={retry.mutate}
-      register={register}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={targetName}
-      thread={
-        <Thread
-          currentReplyId={currentReplyId}
-          issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
-          onReply={onReply}
-          replyDisabled={replyDisabled}
-          root={item}
-        />
-      }
-      turnID={item.id}
-    />
+    <TargetedMessageCard current={current} register={register} turnID={item.id}>
+      <TargetedMessage
+        answeredBy={item.answer?.author}
+        author={item.root.author}
+        capabilities={{ tabTarget: item.root.target }}
+        deleted={postDeletion(item.root)}
+        deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
+        onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={targetName}
+      >
+        <MessageByline item={item} layout="flex flex-wrap items-center gap-x-2">
+          <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
+        </MessageByline>
+        <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+      </TargetedMessage>
+      <Thread
+        currentReplyId={currentReplyId}
+        issueKey={issueKey}
+        onQuoteReply={onQuoteReply}
+        onReply={onReply}
+        replyDisabled={replyDisabled}
+        root={item}
+      />
+    </TargetedMessageCard>
   );
 }

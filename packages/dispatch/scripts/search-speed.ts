@@ -63,7 +63,7 @@ async function main(): Promise<void> {
             ? q.toUpperCase()
             : undefined;
         for (let repeat = 0; repeat < 2; repeat++) {
-          const url = new URL("/api/v1/search/results", base);
+          const url = new URL("/api/v2/search-results", base);
           url.searchParams.set("q", q);
           url.searchParams.set("limit", "8");
           for (const kind of ["issue", "document", "ask", "comment", "message"])
@@ -78,10 +78,10 @@ async function main(): Promise<void> {
             });
             statuses[answer.status] = (statuses[answer.status] ?? 0) + 1;
             const body = (await answer.json()) as {
-              results?: { id?: unknown; kind?: unknown }[] | null;
+              items?: { id?: unknown; kind?: unknown }[] | null;
               degraded?: string | null;
             };
-            const first = Array.isArray(body.results) ? body.results[0] : undefined;
+            const first = Array.isArray(body.items) ? body.items[0] : undefined;
             if (
               !answer.ok ||
               typeof first?.id !== "string" ||
