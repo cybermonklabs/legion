@@ -138,7 +138,6 @@ import {
 } from "@legion/envoy-client/host/follow-answers";
 import { FollowedTopics } from "@legion/envoy-client/host/followed-topics";
 import {
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   type Follow,
   isFollowedMail,
   isForMainConversation,
@@ -5486,16 +5485,12 @@ function installDelivery(
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-    isFollowedAfter: (topic, askedAt) =>
-      topicTurns.isFollowedAfter(topic, askedAt) ||
-      [...subagentTargets].some(
-        ({ topics }) => (topics.get(topic) ?? 0) - FOLLOW_CLOCK_ALLOWANCE_MS > askedAt
-      ),
+    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
     claim: (removal) => records.claimRemoval(removal),
-    async takeOut(topics, named) {
+    async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of [...subagentTargets]) {
-        const ends = target.endedBy?.(named) ?? expandSubscriptionTopics(named);
+        const ends = target.endedBy?.(named, askedAt) ?? expandSubscriptionTopics(named);
         const held = ends.filter((topic) => target.topics.has(topic));
         if (held.length === 0) continue;
         later.removeSubagentTopics(target, held).catch((error: unknown) => {
@@ -9984,7 +9979,10 @@ function installSubagentRelays(
   const subagentFollowed = new FollowedTopics([], topicTurns.isAwaitedByName);
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
-    endedBy: (named) => subagentFollowed.endedBy(named),
+    endedBy: (named, askedAt) =>
+      subagentFollowed
+        .endedBy(named)
+        .filter((topic) => askedAt === undefined || !topicTurns.isFollowedAfter(topic, askedAt)),
     open: () => !vars.shuttingDown,
     notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
@@ -11117,6 +11115,7 @@ function installEnvoyToolExecute(
               );
               for (const topic of [...added, ...refused.keys()]) subagentFollowed.delete(topic);
               for (const topic of [...added, ...already]) subagentFollowed.add(topic);
+              topicTurns.follow([...added, ...already], askedAt);
               subagentFollowed.ask(named);
               return subscribedTopics(
                 subscribeAnswer({

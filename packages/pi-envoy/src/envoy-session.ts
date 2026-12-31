@@ -21,7 +21,7 @@ type SubagentDirectRender = RenderInboundResult & {
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
-  readonly endedBy?: (named: readonly string[]) => readonly string[];
+  readonly endedBy?: (named: readonly string[], askedAt?: number) => readonly string[];
   readonly open: () => boolean;
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (

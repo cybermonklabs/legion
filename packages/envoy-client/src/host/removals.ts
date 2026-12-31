@@ -57,7 +57,7 @@ export interface RemovalHost {
   isFollowed(topic: string): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   claim(removal: Removal): Promise<RecordView | undefined>;
-  takeOut(topics: readonly string[], named: readonly string[]): Promise<void>;
+  takeOut(topics: readonly string[], named: readonly string[], askedAt?: number): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
@@ -567,10 +567,7 @@ export function createRemovals(
     const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
     const ended = claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn));
-    const dropped = host.takeOut(
-      ended,
-      named.filter((topic) => ended.includes(topic))
-    );
+    const dropped = host.takeOut(ended, named, askedAt);
     if (claimed.state !== "reported") run(claimed, turn);
     await dropped;
   };
