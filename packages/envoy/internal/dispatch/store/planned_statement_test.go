@@ -306,6 +306,12 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 	if tx, err := request.BeginReadBeside(viewed, background, "00000000-00000000-1"); tx != nil || err == nil {
 		t.Errorf("a snapshot nobody exported answered tx=%v err=%v, want it refused", tx, err)
 	}
+	for _, id := range []string{"", "'; select 1", snapshot + "'; select 1", strings.ToLower("0000000A-00000001-1")} {
+		var refused *ImportSnapshotError
+		if tx, err := request.BeginReadBeside(viewed, background, id); tx != nil || !errors.As(err, &refused) || refused.ID != id {
+			t.Errorf("%q, no id of a snapshot, answered tx=%v err=%v, want it refused before anything is sent", id, tx, err)
+		}
+	}
 	if err := holders[0].Rollback(background); err != nil {
 		t.Fatal(err)
 	}

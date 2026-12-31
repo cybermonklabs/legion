@@ -2284,8 +2284,12 @@ type snapshotKey struct{}
 // (pg_export_snapshot) and still holds open. The BEGIN itself takes the snapshot, since PostgreSQL
 // refuses it once the transaction has read, and a reader's viewer is read first. It takes only a
 // connection that is free at once: where it would wait for one or open one, it answers ErrAcquireWait
-// or the end of acquireCtx.
+// or the end of acquireCtx. It refuses an id that is not of the form of an exported snapshot's
+// (ImportSnapshotError) before it takes a connection.
 func (p *Pool) BeginReadBeside(ctx, acquireCtx context.Context, snapshot string) (pgx.Tx, error) {
+	if !exportedSnapshot.MatchString(snapshot) {
+		return nil, &ImportSnapshotError{ID: snapshot}
+	}
 	return p.BeginTxWithAcquireBound(context.WithValue(ctx, snapshotKey{}, snapshot), acquireCtx,
 		pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }
