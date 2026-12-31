@@ -583,12 +583,16 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 	return live, nil
 }
 
+const owedTaskContinuations = `(select c.issue, c.run, c.legacy, c.request,
+	row_number() over (partition by c.issue order by c.captured_at, c.run) as place
+	from task_workflow_continuations c where c.receipt is null)`
+
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read the staged task workflow", func(ctx context.Context, tx pgx.Tx) (TaskWorkflowImportStage, error) {
 		var stage TaskWorkflowImportStage
 		err := tx.QueryRow(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
-			r.payload, r.imported_at is not null, coalesce(r.pending_run::text, ''), r.pending_request
-			from task_workflow_recovery r left join task_workflow_continuations c on c.issue = r.issue and c.run = r.pending_run
+			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
+			from task_workflow_recovery r left join `+owedTaskContinuations+` c on c.issue = r.issue and c.place = 1
 			where r.issue = $1`, issue).Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload,
 			&stage.Imported, &stage.PendingRun, &stage.PendingRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -604,11 +608,11 @@ func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, 
 		rows, err := tx.Query(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
 			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
 			from task_workflow_recovery r
-			left join task_workflow_continuations c on c.issue = r.issue and c.receipt is null
+			left join `+owedTaskContinuations+` c on c.issue = r.issue
 			where r.issue = $1 and (r.imported_at is null or c.run is not null)
 			and coalesce(c.legacy, r.legacy)->'claims' @> jsonb_build_array(
 				jsonb_build_object('token', $2::text, 'session', $3::text))
-			order by c.captured_at, c.run`, issue, token, session)
+			order by c.place`, issue, token, session)
 		if err != nil {
 			return nil, err
 		}
@@ -625,7 +629,7 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 	return ReadOnly(ctx, s.pool, "read issues still owing task import or a report receipt", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select issue from task_workflow_imports i where project = $1 and
 			(imported_at is null or exists (select 1 from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
-				or exists (select from task_workflow_continuations c where c.issue = i.issue and c.receipt is null))
+				or exists (select from `+owedTaskContinuations+` c where c.issue = i.issue))
 			order by issue`, project)
 		if err != nil {
 			return nil, err
@@ -1035,7 +1039,7 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var legacy, tasks, payload json.RawMessage
 		var issueGeneration int64
 		err := tx.QueryRow(ctx, `select r.legacy, r.tasks,
-			case when r.pending_run is null then r.payload end, r.generation
+			case when not exists (select from `+owedTaskContinuations+` c where c.issue = r.issue) then r.payload end, r.generation
 			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1 for update of i`, issue).
 			Scan(&legacy, &tasks, &payload, &issueGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
