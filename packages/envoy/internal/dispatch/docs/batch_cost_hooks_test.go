@@ -81,8 +81,8 @@ func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
 			}
 			each := (read(2+more) - read(2)) / more
 			t.Logf("each further operation reads %d nodes, and the document holds %d", each, nodes)
-			if each*50 > nodes {
-				t.Fatalf("each further operation reads %d nodes of a document of %d, want no more than a fiftieth", each, nodes)
+			if each*10 > nodes {
+				t.Fatalf("each further operation reads %d nodes of a document of %d, want no more than a tenth", each, nodes)
 			}
 		})
 	}

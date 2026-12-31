@@ -378,6 +378,9 @@ func (g *operationGen) operation(doc *Node, valid ValidDocument, frozen frozenDo
 			frozen: func() operationAnswer { return removed(frozen.DeleteTextblock(r)) },
 		}
 	case 11:
+		if g.IntN(4) > 0 {
+			id = g.idOf(doc, []string{"paragraph", "heading", "list_item", "callout"}[g.IntN(4)], id)
+		}
 		return generatedOperation{
 			name:   fmt.Sprintf("MoveBlock(%q, %v, %t)", id, r, after),
 			run:    func() operationAnswer { return of(valid.MoveBlock(id, r, after, nil)) },
@@ -545,22 +548,31 @@ func knownIDs(trees ...*Node) map[string]bool {
 func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const shards = 8
-	for shard := range uint64(shards) {
-		t.Run(strconv.FormatUint(shard, 10), func(t *testing.T) {
-			t.Parallel()
-			done, refused := map[string]int{}, map[string]int{}
-			for seed := shard; seed < generatedOperationDocuments; seed += shards {
-				requireOperationsLikeFrozen(t, seed, done, refused)
-			}
-			for _, name := range []string{
-				"SpliceCut", "Splice", "InsertAt", "InsertTableRows", "DeleteBlockKeeping", "DeleteTableRow", "DeleteTableColumn",
-				"DeleteTextblock", "MoveBlock", "InsertInto", "RetypeBlock", "SetHeadingLevel", "SetTaskChecked",
-			} {
-				if done[name] < 3 || refused[name] < 1 {
-					t.Errorf("%s was done %d times and refused %d times, too few to compare", name, done[name], refused[name])
+	var counts [shards]struct{ done, refused map[string]int }
+	t.Run("documents", func(t *testing.T) {
+		for shard := range counts {
+			t.Run(strconv.Itoa(shard), func(t *testing.T) {
+				t.Parallel()
+				done, refused := map[string]int{}, map[string]int{}
+				counts[shard].done, counts[shard].refused = done, refused
+				for seed := shard; seed < generatedOperationDocuments; seed += shards {
+					requireOperationsLikeFrozen(t, uint64(seed), done, refused)
 				}
-			}
-		})
+			})
+		}
+	})
+	for _, name := range []string{
+		"SpliceCut", "Splice", "InsertAt", "InsertTableRows", "DeleteBlockKeeping", "DeleteTableRow", "DeleteTableColumn",
+		"DeleteTextblock", "MoveBlock", "InsertInto", "RetypeBlock", "SetHeadingLevel", "SetTaskChecked",
+	} {
+		done, refused := 0, 0
+		for _, count := range counts {
+			done, refused = done+count.done[name], refused+count.refused[name]
+		}
+		t.Logf("%s was done %d times and refused %d times", name, done, refused)
+		if min(done, refused) < 20 {
+			t.Errorf("%s was done %d times and refused %d times, too few to compare", name, done, refused)
+		}
 	}
 }
 
