@@ -947,6 +947,7 @@ func (flow *goFlow) settleEffects() {
 			}
 		}
 		flow.pendingReach = nil
+		debugPhase(fmt.Sprintf("pending %d", len(pending)))
 		if len(pending) == 0 {
 			break
 		}
