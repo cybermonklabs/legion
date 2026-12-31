@@ -233,14 +233,22 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
+	started := time.Now()
+	project := tour.Project(t)
+	projectTime := time.Since(started)
+	started = time.Now()
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
+		"project": project, "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	createTime := time.Since(started)
+	started = time.Now()
 	AwaitSettled(t, tour.Database, issue.Document)
+	t.Logf("TOUR_ISSUE_SETUP test=%q project_ns=%d create_ns=%d settle_ns=%d",
+		t.Name(), projectTime.Nanoseconds(), createTime.Nanoseconds(), time.Since(started).Nanoseconds())
 	return issue
 }
 
