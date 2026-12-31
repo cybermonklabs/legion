@@ -406,7 +406,7 @@ function onFocus({ target }: Event): void {
 }
 
 function onScrolledByHand(): void {
-  if (typing?.cursor?.inView && held()) typing.cursor = { ...typing.cursor, inView: false };
+  if (typing?.cursor?.inView) typing.cursor = { ...typing.cursor, inView: false };
 }
 
 function onFocusLost({ relatedTarget }: FocusEvent): void {

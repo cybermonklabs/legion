@@ -596,7 +596,7 @@ async function typeInTheReplyBox(page: Page) {
   const box = block.getByRole("textbox", { exact: true, name: "Reply" });
   await box.click();
   await page.keyboard.type("Both of them");
-  return { box, key, transport };
+  return { key, transport };
 }
 
 const REFUSED_WRITE = {
@@ -604,62 +604,56 @@ const REFUSED_WRITE = {
   status: 400,
 };
 
-for (const { name, post, type } of [
-  { name: "an answer", post: /\/api\/v1\/asks\/[^/]+\/answer$/u, type: typeInTheAnswerBox },
-  { name: "a reply", post: /\/api\/v1\/issues\/[^/]+\/comments$/u, type: typeInTheReplyBox },
-]) {
-  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
-  test(`a sentence typed on after the document of ${name} that its form refused is gone changes nothing`, async ({
-    page,
-  }) => {
-    const { box, key, transport } = await type(page);
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.press("Control+Enter");
-    await expect(box).toBeFocused();
-    await loseTheEditor(page, transport);
-    await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
-    await expectLine(page, lineWords.coming);
-  });
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after the document of an answer that its form refused is gone changes nothing", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Enter");
+  await expect(box).toBeFocused();
+  await loseTheEditor(page, transport);
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+});
 
-  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
-  test(`a sentence typed on after ${name} went as the connection closed and was refused changes nothing`, async ({
-    page,
-  }) => {
-    const { box, key, transport } = await type(page);
-    const sent = await holdFirstRequest(page, post, { method: "POST" });
-    await page.keyboard.press("Control+Enter");
-    const route = await sent.held;
-    await loseTheEditor(page, transport);
-    const refused = page.waitForResponse((response) => response.request() === route.request());
-    await route.fulfill(REFUSED_WRITE);
-    await refused;
-    await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
-    await expectLine(page, lineWords.coming);
-    await transport.release();
-    if (name === "an answer") {
-      await expect(box).toBeFocused();
-      await expect(box).toHaveValue("Both of them");
-    }
-  });
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after an answer went as the connection closed and was refused changes nothing, and the cursor comes back to its box", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  const sent = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/u, { method: "POST" });
+  await page.keyboard.press("Control+Enter");
+  const route = await sent.held;
+  await loseTheEditor(page, transport);
+  const refused = page.waitForResponse((response) => response.request() === route.request());
+  await route.fulfill(REFUSED_WRITE);
+  await refused;
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue("Both of them");
+});
 
-  // SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
-  test(`the first key after the person sent ${name} and its document has gone acts on the page`, async ({
-    page,
-  }) => {
-    const { key, transport } = await type(page);
-    const sent = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" && post.test(new URL(response.url()).pathname)
-    );
-    await page.keyboard.press("Control+Enter");
-    expect((await sent).ok()).toBe(true);
-    await loseTheEditor(page, transport);
-    await page.keyboard.press("2");
-    await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
-    await expect(heldLine(page)).toHaveCount(0);
-  });
-}
+// SLOW(>=2s): an answered decision is drawn in the document, and the document's connection closes.
+test("the first key after the person sent a reply and its document has gone acts on the page", async ({
+  page,
+}) => {
+  const { key, transport } = await typeInTheReplyBox(page);
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/v1\/issues\/[^/]+\/comments$/u.test(new URL(response.url()).pathname)
+  );
+  await page.keyboard.press("Control+Enter");
+  expect((await sent).ok()).toBe(true);
+  await loseTheEditor(page, transport);
+  await page.keyboard.press("2");
+  await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
+  await expect(heldLine(page)).toHaveCount(0);
+});
 
 // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
 test("a key after a reply in the reading pane went as the connection closed and was refused moves nothing in the Inbox", async ({
@@ -700,6 +694,7 @@ test("a key after a reply in the reading pane went as the connection closed and 
     const refused = page.waitForResponse((response) => response.request() === route.request());
     await route.fulfill(REFUSED_WRITE);
     await refused;
+    await nextFrames(page);
     const at = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
     await page.keyboard.press("j");
     await page.keyboard.press("k");

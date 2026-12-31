@@ -399,6 +399,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        refused: madeUnder.get(press)?.refused,
         rereads: rereads?.(variables),
         stored,
         subject: subject?.(variables),
@@ -438,8 +439,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         (error: unknown) => {
           if (retriesUnderItsKey(error instanceof Error ? error : undefined)) {
             held.current = [press, ...held.current];
-          } else {
-            madeUnder.get(press)?.refused();
           }
           throw error;
         }

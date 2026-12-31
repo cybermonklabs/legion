@@ -7,7 +7,6 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { sendMade } from "../shell/typing-hold";
-import { retriesUnderItsKey } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
@@ -63,23 +62,17 @@ export function useComposerSend(
   const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const pending = useSending(preparationKey);
-  const storeSend = (
-    mutationKey: MutationKey,
-    refused: () => void,
-    ...sent: [request: SentRequest, visibleDraft?: SentDraft, focus?: WritePress]
-  ): void => {
-    const name = hashKey(mutationKey);
-    const unhear = store.onOutcome(({ kind, send }) => {
-      if (kind === "discarded" || hashKey(send.mutationKey) !== name) return;
-      unhear();
-      if (send.status === "refused" && !retriesUnderItsKey(send.refusal)) refused();
-    });
-    if (!store.send(mutationKey, ...sent)) unhear();
-  };
   const preparationOptions = useStableMutationOptions({
-    mutationFn: async (sent: PreparingSend) => {
-      const ready = await sent.prepare(sent.request);
-      storeSend(sent.mutationKey, sent.refused, ready, sent.visibleDraft, sent.focus);
+    mutationFn: async ({
+      focus,
+      mutationKey,
+      prepare,
+      refused,
+      request,
+      visibleDraft,
+    }: PreparingSend) => {
+      const ready = await prepare(request);
+      store.send(mutationKey, ready, visibleDraft, focus, refused);
     },
     mutationKey: preparationKey,
     networkMode: "always",
@@ -124,7 +117,7 @@ export function useComposerSend(
       const request = build(store.get(key, composeAddress));
       if (prepare === undefined) {
         if (preparation.error !== null) preparation.reset();
-        storeSend(key, refused, request, visibleDraft);
+        store.send(key, request, visibleDraft, undefined, refused);
       } else {
         preparation.mutate({
           focus: pressOfWrite(),

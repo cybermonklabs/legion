@@ -99,8 +99,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - What counts as sent: `sendMade` in `features/shell/typing-hold.ts`.
   An Enter in a writing box is a send only if a write was made while that key was handled, so no form has to say that it refused or swallowed one.
-  An Enter that closes its box at once, and one in the link address box that shows no `invalid` event, excuse the loss without a write, because the person was done there.
-  `features/writes/useKeyedWrite.ts` and `features/conversation/useComposerSend.ts` ask for it as they make a write, before any wait, and say later that the write was refused; a write that the page keeps to send again is not refused.
+  Three Enters excuse the loss without a write, because the person was done there: one that closes its box at once, one in the link address box that shows no `invalid` event, and one in a box that is only read while its answer is out, as after a click on Send.
+  `features/writes/useKeyedWrite.ts` and `features/conversation/useComposerSend.ts` ask for it as they make a write, before any wait, and give what it answers to the write (`refused` in `features/writes/write-store.ts`), which calls it once the write is refused; a write that the page keeps to send again is not refused.
   A refusal that comes after its box has gone holds the keys only where the person has pressed nothing and the same document stands at the same address since, so it takes no newer field and no other page.
   While that answer is out the hold keeps no element of the text that has gone, since a page can stand open for long after a send.
 

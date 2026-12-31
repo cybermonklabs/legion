@@ -14,7 +14,6 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -24,10 +23,11 @@ import {
 } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { AgentStateRow, Ask, Comment } from "../../api/types";
+import type { AgentStateRow, Ask } from "../../api/types";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, openAsk, thread } from "../inbox/ask-card-fixture";
+import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "./KeymapProvider";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
@@ -52,23 +52,6 @@ afterEach(() => {
 });
 
 const REFUSED = new ApiError(400, { code: "INVALID_ARGUMENT", error: "The write was refused." });
-
-const COMMENT: Comment = {
-  anchor: null,
-  ask_id: null,
-  author: { id: "alice", kind: "user" },
-  body: "Both of them",
-  created_at: "2026-12-31T04:00:00Z",
-  ...commentDeliveryFields(),
-  id: "comment-1",
-  issue_key: "CORE-1",
-  reply_to: null,
-  resolved: false,
-  resolved_at: null,
-  resolved_by: null,
-  suggestion: null,
-  turn: null,
-};
 
 function inADocument(form: ReactNode) {
   const place = document.body.appendChild(document.createElement("section"));
@@ -137,7 +120,7 @@ const THREAD_REPLY: Form = {
     />
   ),
   field: () => screen.findByRole("textbox", { name: "Reply" }),
-  lands: COMMENT,
+  lands: comment,
   name: "a reply in a thread",
 };
 
@@ -156,7 +139,7 @@ const FORMS: readonly Form[] = [
       await userEvent.click(await screen.findByRole("button", { name: "Write a reply" }));
       return screen.findByRole("textbox", { name: "Reply" });
     },
-    lands: COMMENT,
+    lands: comment,
     name: "a reply to a question",
   },
   THREAD_REPLY,
@@ -244,7 +227,7 @@ for (const { ends, held, name } of [
     const states = spyOn(api, "listAgentStates").mockReturnValue(state.promise);
     onTestFinished(() => states.mockRestore());
     const writes = answerIssueComments();
-    writes.mockResolvedValue(COMMENT);
+    writes.mockResolvedValue(comment);
     const user = userEvent.setup();
     const { goes } = inADocument(THREAD_REPLY.draw());
     await user.click(await THREAD_REPLY.field());

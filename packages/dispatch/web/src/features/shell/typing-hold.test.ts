@@ -586,6 +586,28 @@ test("a late refusal takes the hold from no newer field", async () => {
   expect(press("s")).toEqual(held);
 });
 
+test("a person who scrolls away while an answer is out stays at what they read when it is refused", async () => {
+  const root = editor();
+  const { box, refused } = sendFrom(root);
+  await settled();
+  leaveCursor(root, () => HERE);
+  box.remove();
+  expect(leftCursor(root), "while the answer is out").toBeUndefined();
+  window.dispatchEvent(new Event("wheel"));
+  refused();
+  expect(leftCursor(root)).toEqual({ ...HERE, inView: false });
+});
+
+test("an Enter in a box that is only read while its answer is out excuses its loss", async () => {
+  const box = field("textarea", editor()) as HTMLTextAreaElement;
+  box.readOnly = true;
+  box.focus();
+  press("Enter", { ctrlKey: true });
+  await settled();
+  box.remove();
+  expect(press("s")).toEqual(free);
+});
+
 test("a write that the page makes by itself while an answer is out is none of its key", async () => {
   const { box } = sendFrom(editor());
   await settled();
