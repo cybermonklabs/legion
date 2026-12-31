@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -15,7 +16,7 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 72)
 	store.locking.RetryBudget = threeAttempts
-	fake := underLocking(store, 0)
+	fake := underLocking(store, 2*time.Second)
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)
