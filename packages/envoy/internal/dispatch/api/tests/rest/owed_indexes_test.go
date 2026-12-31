@@ -893,3 +893,184 @@ func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
 		}
 	}
 }
+
+const meaningGraphQueue = "public.meaning_vectors_*_hnsw"
+
+func meaningGraphsAwaited(t *testing.T, project string) (database *store.Store, graphs []string) {
+	t.Helper()
+	ctx := context.Background()
+	database = storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range store.MeaningGraphKinds {
+		graphs = append(graphs, store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(project), kind.Key))
+	}
+	return database, graphs
+}
+
+func ageFirstTries(t *testing.T, database *store.Store, hours int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `update index_build_declarations
+		set owed_since = owed_since - make_interval(hours => $1) where version = 0`, hours); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheOverdueCheckNamesAQueueOfMeaningGraphsThatStandsStill: graphs wait, and none has its turn,
+// since each pass finds another session holding the pass's key, or since no worker runs a pass. The
+// first check writes a row for the queue. Its owed_since stays the same through every pass and every
+// check, so once the queue has stood for 7 hours each check writes one overdue line, which names the
+// queue. Once the graphs are built, the next check writes none.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckNamesAQueueOfMeaningGraphsThatStandsStill(t *testing.T) {
+	for _, worker := range []bool{true, false} {
+		t.Run(fmt.Sprintf("worker %t", worker), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, _ := meaningGraphsAwaited(t, "QSTL")
+			holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Close(context.Background())
+			if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+				t.Fatal(err)
+			}
+			passes := func() {
+				for range 3 {
+					if worker {
+						search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+					}
+				}
+			}
+			since := func() (at time.Time) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select owed_since from index_build_declarations
+					where version = 0 and 'public.' || index_name = $1`, meaningGraphQueue).Scan(&at); err != nil {
+					t.Fatalf("read the queue's row: %v", err)
+				}
+				return at
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			passes()
+			fake := clocktest.New(time.Now())
+			startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			fake.AwaitArmed(t, "the check's wait after its first read", 1)
+			check := func(which string) {
+				t.Helper()
+				fake.Advance(time.Hour)
+				fake.AwaitArmed(t, "the check's wait after its "+which+" read", 1)
+			}
+			ageFirstTries(t, database, 5)
+			first := since()
+			passes()
+			check("second")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", time.Time{}, false, 0, "after 5 hours")
+			if at := since(); !at.Equal(first) {
+				t.Fatalf("the queue's row moved from %s to %s after passes with no turn and a check", first, at)
+			}
+			ageFirstTries(t, database, 2)
+			first = since()
+			passes()
+			check("third")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 1, "after 7 hours")
+			passes()
+			check("fourth")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 2, "one more hour on")
+			if _, err := holder.Exec(ctx, "select pg_advisory_unlock_all()"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+				t.Fatal(err)
+			}
+			check("fifth")
+			requireOverdueLines(t, records, meaningGraphQueue, "public.meaning_vectors", first, false, 2, "once the graphs are built")
+		})
+	}
+}
+
+// TestTheOverdueCheckIsSilentWhileTheQueueOfMeaningGraphsMoves: one pass builds a project's graphs
+// one after another, and each build waits for a snapshot of the test's own while 4 hours pass, so all
+// together take 4 hours for each graph and none takes 6. The check at each of these waits writes no
+// overdue line. Control: with a first try for every graph from the start of the pass, the graphs at
+// the end of the queue get overdue lines while they wait for their turn.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckIsSilentWhileTheQueueOfMeaningGraphsMoves(t *testing.T) {
+	for _, everyRowAtTheStart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("every row at the start %t", everyRowAtTheStart), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, graphs := meaningGraphsAwaited(t, "QMOV")
+			if everyRowAtTheStart {
+				for _, graph := range graphs {
+					if _, err := database.Pool.Exec(ctx, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since)
+						values (0, 'public', 'meaning_vectors_p_qmov', $1, now())`, graph); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			snapshot := func() (end func()) {
+				t.Helper()
+				conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { conn.Close(context.Background()) })
+				if _, err := conn.Exec(ctx, "begin isolation level repeatable read; select 1"); err != nil {
+					t.Fatal(err)
+				}
+				return func() {
+					if _, err := conn.Exec(ctx, "rollback"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			fake := clocktest.New(time.Now())
+			startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(database), time.Hour, 6*time.Hour)
+			fake.AwaitArmed(t, "the check's wait after its first read", 1)
+			end := snapshot()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+				answered <- err
+			}()
+			seen := map[string]bool{}
+			for range graphs {
+				building := testwait.UntilBeforeAnswer(t, "the next graph to wait for the snapshot", "BuildMeaningVectorIndexes", answered, func() (string, bool) {
+					var name string
+					err := database.Pool.QueryRow(ctx, `select c.relname from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+						where p.datname = current_database() and p.phase = 'waiting for old snapshots'`).Scan(&name)
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					return name, name != "" && !seen[name]
+				})
+				seen[building] = true
+				ageFirstTries(t, database, 4)
+				fake.Advance(time.Hour)
+				fake.AwaitArmed(t, "the check's wait after its read beside "+building, 1)
+				next := snapshot()
+				end()
+				end = next
+			}
+			end()
+			if err := testwait.Receive(t, "the pass to end", answered); err != nil {
+				t.Fatal(err)
+			}
+			overdue := apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest)
+			if everyRowAtTheStart != (len(overdue) != 0) {
+				t.Fatalf("the check wrote %d overdue lines while the queue moved, %v", len(overdue), overdue)
+			}
+		})
+	}
+}

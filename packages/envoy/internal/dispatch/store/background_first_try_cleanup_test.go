@@ -34,17 +34,18 @@ func TestAMissingVectorPartitionLosesItsFirstTry(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
-	free := holdKey(t, database, meaningVectorsIndexLockKey, false)
+	free := holdKey(t, database, OwedIndexLockKey, false)
 	defer free()
-	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrIndexBuildDeferred) {
 		t.Fatal(err)
 	}
-	firstTryRow(t, database, "meaning_vectors_p_labl_hnsw")
+	graph := MeaningGraphName("meaning_vectors_p_labl", MeaningGraphKinds[0].Key)
+	firstTryRow(t, database, graph)
 	otherTaskExec(t, database, "drop table meaning_vectors_p_labl")
 	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
-	requireNoFirstTry(t, database, "meaning_vectors_p_labl_hnsw")
+	requireNoFirstTry(t, database, graph)
 }
 
 func TestALimitedSearchPassKeepsOtherRequiredFirstTries(t *testing.T) {

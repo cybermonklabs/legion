@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -101,71 +100,72 @@ func (s *Store) clearSearchFirstTries(ctx context.Context, ranking SearchRanking
 	return err
 }
 
-func (s *Store) meaningVectorFirstTries(ctx context.Context, record bool) error {
-	if _, err := s.Pool.Exec(ctx, `delete from public.index_build_declarations d
-		where d.version = 0 and d.schema = 'public' and d.index_name = d.table_name || '_hnsw'
-		and starts_with(d.table_name, 'meaning_vectors_')
-		and (`+firstTryBuiltSQL+` or not exists (select from pg_inherits h
+const meaningGraphQueueIndex = "meaning_vectors_*_hnsw"
+
+const meaningGraphTaskBuilds = `coalesce((select f.done and not f.paused from public.meaning_vectors_fill f where f.singleton), false)`
+
+var clearMeaningGraphFirstTriesSQL = `delete from public.index_build_declarations d
+	where d.version = 0 and d.schema = 'public'
+	and (d.index_name = '` + meaningGraphQueueIndex + `' or starts_with(d.table_name, 'meaning_vectors_'))
+	and (not ` + meaningGraphTaskBuilds + ` or d.index_name <> '` + meaningGraphQueueIndex + `'
+		and (` + firstTryBuiltSQL + ` or not exists (select from pg_inherits h
 			join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+HiddenProjectSQL+`
-			where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = d.schema and c.relname = d.table_name))`); err != nil {
-		return fmt.Errorf("clear settled meaning-vector first tries: %w", err)
+			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not ` + HiddenProjectSQL + `
+			where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = d.schema and c.relname = d.table_name)))`
+
+func (s *Store) clearMeaningGraphFirstTries(ctx context.Context) error {
+	if _, err := s.Pool.Exec(ctx, clearMeaningGraphFirstTriesSQL); err != nil {
+		return fmt.Errorf("clear settled meaning graph first tries: %w", err)
 	}
-	if !record {
+	return nil
+}
+
+var settleMeaningGraphQueueSQL = `with queue as materialized (
+		select ` + meaningGraphTaskBuilds + ` and ` + meaningVectorPartitionAwaitsGraph + `
+			and not ` + meaningVectorPartitionAwaitsGraphWhere(`exists (select from public.index_build_declarations d
+				where d.version = 0 and d.schema = 'public' and d.index_name = c.relname || s.suffix)`) + ` as waits
+	), moved as (
+		delete from public.index_build_declarations where version = 0 and schema = 'public'
+			and index_name = '` + meaningGraphQueueIndex + `' and not (select waits from queue)
+	)
+	insert into public.index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		select 0, 'public', 'meaning_vectors', '` + meaningGraphQueueIndex + `', false, now() from queue where waits
+	on conflict do nothing`
+
+func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
+	err := s.clearMeaningGraphFirstTries(ctx)
+	if err == nil {
+		_, err = s.Pool.Exec(ctx, settleMeaningGraphQueueSQL)
+	}
+	if ReadSQLState(err).Is(pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn, pgerrcode.UndefinedFunction) {
 		return nil
 	}
-	rows, err := s.Pool.Query(ctx, `select p.key
-		from pg_inherits h join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+HiddenProjectSQL+`
-		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
-		and not exists (select from pg_index i join pg_class x on x.oid = i.indexrelid
-			where i.indrelid = c.oid and x.relname = c.relname || '_hnsw' and `+searchIndexReadable+`)
-		and not exists (select from public.index_build_declarations d
-			where d.version = 0 and d.schema = 'public' and d.index_name = c.relname || '_hnsw')
-		order by p.key`)
 	if err != nil {
-		return fmt.Errorf("list the meaning-vector indexes with no first try: %w", err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list the meaning-vector indexes with no first try: %w", err)
-	}
-	for _, key := range keys {
-		err := s.recordMeaningVectorFirstTry(ctx, key)
-		if errors.Is(err, errMeaningVectorPartitionsBusy) {
-			slog.Info("dispatch: the first try of a meaning vector index is not recorded yet; the next pass records it and builds the index", "project", key, "error", err)
-			continue
-		}
-		if err != nil {
-			return err
-		}
+		return fmt.Errorf("settle the meaning graphs' first tries: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) recordMeaningVectorFirstTry(ctx context.Context, key string) error {
-	if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) error { return recordMeaningVectorFirstTryStep(ctx, tx, key) }); err != nil {
-		return fmt.Errorf("record the first try of %s's meaning vector index: %w", key, err)
-	}
-	return nil
-}
-
-func recordMeaningVectorFirstTryStep(ctx context.Context, tx pgx.Tx, key string) error {
+func recordMeaningGraphFirstTry(ctx context.Context, tx pgx.Tx, project, partition, graph string) (recorded bool, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
-		return err
+		return false, err
 	}
-	if err := LockOwner(ctx, tx, ProjectOwner(key)); err != nil {
-		return err
+	if project != "" {
+		if err := LockOwner(ctx, tx, ProjectOwner(project)); err != nil {
+			return false, err
+		}
+		part, err := readMeaningVectorPartition(ctx, tx, project)
+		if err != nil || part.hidden || !part.attached {
+			return false, err
+		}
 	}
-	part, err := readMeaningVectorPartition(ctx, tx, key)
-	if err != nil || part.hidden || !part.attached {
-		return err
-	}
-	_, err = tx.Exec(ctx, `insert into public.index_build_declarations
+	if _, err := tx.Exec(ctx, `insert into public.index_build_declarations
 		(version, schema, table_name, index_name, unique_build, owed_since)
-		values (0, 'public', $1::text, $1::text || '_hnsw', false, now())
-		on conflict do nothing`, part.table)
-	return err
+		values (0, 'public', $1, $2, false, now())
+		on conflict do nothing`, partition, graph); err != nil {
+		return false, err
+	}
+	return true, deleteFirstTry(ctx, tx, "public", meaningGraphQueueIndex)
 }
 
 func deleteFirstTry(ctx context.Context, session interface {

@@ -2121,8 +2121,10 @@ Every server reads the owed index builds at its start and then each hour, and lo
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
 With the migrate step on, the first read comes as soon as the server's database is open, also while the server waits for its release prerequisites.
 With the step off, it comes once the server's migrations have run.
-Search and meaning-vector tasks also record each missing index at their first try, before checking advisory keys or other builds.
+The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
+An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
+A rollback to a release before cybermonklabs/legion#17620 leaves the row behind that line for good; `packages/envoy/internal/dispatch/store/background-index-builds.md` has the statement that deletes it.
 Those rows go once their index is valid, while migration declarations stay until retirement.
 A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
 A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.

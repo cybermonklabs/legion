@@ -1273,7 +1273,7 @@ A move back takes the lock on the default partition only for its last few vector
 A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
 Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
-The three steps that make a name, the one that makes the table, the attach and the one that records a graph's first try (`recordMeaningVectorFirstTry`), take the project's owner lock among them; the detach and the drop of the graphs take none.
+The three steps that make a name, the one that makes the table, the attach and the one that records a graph's first try (`recordMeaningGraphFirstTry`), take the project's owner lock among them; the detach and the drop of the graphs take none.
 The step that records the first try takes no other advisory lock: the key of the attach is one for all projects, so a step on another project's partition would keep the row from being written.
 The first try is a row of `index_build_declarations`, which the read login can read, so the transaction that drops the partition deletes the rows of its graphs too.
 A process of a release that records no first try drops the partition and leaves its rows: `MeaningVectorNamesHoldKey` answers yes until the next build pass deletes them.
@@ -1421,6 +1421,7 @@ Where a graph of the pass also failed, the task logs that failure at ERROR in pl
 Each minute's pass takes its own session under the meaning-vector build's key (`MVECIDXB`): a pass that finds that key held, or `store.MeaningGraphBuildsKey`, builds nothing and logs `dispatch: another session holds the meaning vector index build's advisory lock …` at INFO, since another process's pass or a search index build holds the first key, and a graph build whose process has stopped holds the second.
 Before it takes `MVECIDXB`, and again before each graph, a pass reads whether the `owed index build` job owes an index and whether an index of `store.SearchIndexes` is missing; one with an older definition is not missing.
 It reads this before it takes the key because the job and the search index build wait for their next round, a minute later, where they find that key held.
+A graph's turn begins with its first-try row, which the pass writes before this read; [Background index builds](background-index-builds.md), "Search and meaning-vector builds record their first try", says what the row is for, and which row stands while no graph has had a turn.
 Where one has been so for less than six hours (`platform.IndexBuildOverdueAfter`), the pass starts no more graphs and ends as above, with that index in the reason, because its graphs would hold the index's build back for hours.
 Once the pass has built a graph, an index owed or missing at any age ends it in the same way, because the index can have waited longer than those hours behind that graph.
 So the index gets its turn after each graph, and one that never builds still lets each pass build a graph.

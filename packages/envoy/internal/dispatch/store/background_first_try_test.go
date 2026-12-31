@@ -50,7 +50,11 @@ func TestASearchFirstTryIsRecordedBeforeTheKeyAndSurvivesAnotherStore(t *testing
 	}
 }
 
-func TestAMeaningVectorFirstTryRecordsEveryMissingGraphBeforeTheKey(t *testing.T) {
+// TestAMeaningGraphsFirstTryIsItsFirstTurn: two partitions wait for their graphs. Each pass beside
+// the owed job's key ends at the first graph's turn, so that graph alone has a first try, and a later
+// turn leaves its time as it is. Such a row is no index that goes before the graphs: once the key is
+// free, a pass that lets owed indexes go first builds them all, and the next read finds no first try.
+func TestAMeaningGraphsFirstTryIsItsFirstTurn(t *testing.T) {
 	t.Parallel()
 	database := openLabelTestStore(t)
 	ctx := context.Background()
@@ -59,16 +63,39 @@ func TestAMeaningVectorFirstTryRecordsEveryMissingGraphBeforeTheKey(t *testing.T
 		t.Fatal(err)
 	}
 	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
-	free := holdKey(t, database, meaningVectorsIndexLockKey, false)
-	defer free()
-	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
-		t.Fatalf("the held vector pass = %v, want ErrMeaningVectorIndexBuildHeld", err)
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_late_hnsw"} {
-		row := firstTryRow(t, database, name)
-		if row.version != 0 || row.table+"_hnsw" != name {
-			t.Fatalf("first try of %s = %+v, want version 0 and its partition", name, row)
+	budget := GraphBuildBudget{OwedFirst: 6 * time.Hour}
+	free := holdKey(t, database, OwedIndexLockKey, false)
+	var before firstTryDeclaration
+	var turn string
+	for i := range 2 {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, budget); !errors.Is(err, ErrIndexBuildDeferred) {
+			t.Fatalf("the pass beside the owed job's key = %v, want ErrIndexBuildDeferred", err)
 		}
+		rows := meaningFirstTries(t, database)
+		if len(rows) != 1 || i != 0 && rows[0] != turn {
+			t.Fatalf("after pass %d the first tries are %q, want the first graph's alone, the same at each pass", i+1, rows)
+		}
+		turn = rows[0]
+		row := firstTryRow(t, database, turn)
+		if i == 0 {
+			otherTaskExec(t, database, "update index_build_declarations set owed_since = owed_since - interval '1 hour' where version = 0")
+			before = firstTryRow(t, database, turn)
+		} else if !row.since.Equal(before.since) {
+			t.Fatalf("the later turn moved the first try from %s to %s", before.since, row.since)
+		}
+	}
+	free()
+	if built, err := database.BuildMeaningVectorIndexes(ctx, budget); err != nil || len(built) != 2*len(MeaningGraphKinds) {
+		t.Fatalf("the pass once the key is free built %d graphs %q, %v; want every graph of both partitions", len(built), built, err)
+	}
+	if _, err := database.DeclaredIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows := meaningFirstTries(t, database); len(rows) != 0 {
+		t.Fatalf("with every graph built the first tries are %q, want none", rows)
 	}
 }
 

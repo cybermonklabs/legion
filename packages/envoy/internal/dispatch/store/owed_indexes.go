@@ -349,13 +349,18 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // the migration runner creates that table. It leaves out each row whose index the store retires
 // (RetiredIndexes, WithRetiredIndexes). Version 0 records a search or meaning-vector build's first
 // try rather than a migration: this read deletes those rows once their index is built, so a later
-// drop starts a new first try. A migration declaration never goes because its index is built, so a
-// hand drop makes it read again. RetireIndexes deletes both kinds for retired indexes.
+// drop starts a new first try. While meaning graphs wait and none of them has such a row, it writes
+// one for their queue, on the table meaning_vectors with an index name that no index has, and
+// deletes it once that no longer holds. A migration declaration never goes because its index is
+// built, so a hand drop makes it read again. RetireIndexes deletes both kinds for retired indexes.
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
 	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return nil, err
 	}
 	if err := clearBuiltFirstTries(ctx, s.Pool); err != nil {
+		return nil, err
+	}
+	if err := s.settleMeaningGraphFirstTries(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)

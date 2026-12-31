@@ -33,7 +33,7 @@ var (
 )
 
 // MeaningVectorNamesHoldKey reports whether the partition of a project still stands, attached or detached, or an index
-// of it, a partition bound with the project's key or the first try of its graph in index_build_declarations: every login
+// of it, a partition bound with the project's key or the first try of a graph of it in index_build_declarations: every login
 // can read those names in pg_catalog and the read login that table, and the partition's constraints stand and go with it.
 // It searches no other name, since a key can be a word that other tables have in theirs.
 func (s *Store) MeaningVectorNamesHoldKey(ctx context.Context, key string) (bool, error) {
@@ -88,7 +88,13 @@ func (s *Store) dropMeaningVectorPartition(ctx context.Context, key string, batc
 }
 
 func (s *Store) meaningVectorStep(ctx context.Context, step func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, s.Pool, step)
+	return meaningVectorStepOn(ctx, s.Pool, step)
+}
+
+func meaningVectorStepOn(ctx context.Context, db interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}, step func(pgx.Tx) error) error {
+	err := pgx.BeginFunc(ctx, db, step)
 	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return errMeaningVectorPartitionsBusy
 	}
@@ -218,7 +224,7 @@ func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, 
 	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
 		return false, err
 	}
-	if err := deleteFirstTry(ctx, tx, "public", part.table+"_hnsw"); err != nil {
+	if _, err := tx.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = 'public' and table_name = $1`, part.table); err != nil {
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `drop table if exists `+part.sql()+`, `+part.uncheckedSQL())

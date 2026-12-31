@@ -13,9 +13,12 @@ body: |-
   BM25 build starts while it tries. The session renews every 20 seconds and expires after 60 idle
   seconds. When a migration uses up its tries behind a BM25 build, its error names that build,
   its backend and the other BM25 builds still owed, while the running version keeps serving.
-  Search and meaning-vector tasks record each missing index at its first try, before checking
-  advisory keys or other builds. The existing overdue line counts six hours from that time across
-  later tries and process restarts. A completed or no-longer-needed task index loses its first-try
+  The search task records each missing index at its first try, before checking advisory keys or
+  other builds, and the meaning-vector task records each missing graph at its first turn to be
+  built. The existing overdue line counts six hours from that time across later tries and process
+  restarts. While graphs wait and none has had a turn, the hourly check records their queue as
+  `public.meaning_vectors_*_hnsw`, so a queue that stands still is overdue too. After a rollback to
+  an earlier release, delete that row by hand (`background-index-builds.md`). A completed or no-longer-needed task index loses its first-try
   row; a migration declaration stays until retirement. The deployment's connection account must
   include one migration-run-key connection per concurrent migrate Job, or per new migrating pod
   with the migrate step off. The per-process pooled connection constants do not change.
@@ -25,8 +28,8 @@ body: |-
   when the statement fails, so cleanup can unlock them before closing the session.
   A task's own statement-timeout failure stays visible regardless of the database's message
   language. Proven earlier cancellation is not a failure at boot or after an outlived build.
-  Where a write of its project keeps a meaning-vector index's first try from being recorded, the pass
-  leaves the index out with an INFO line, and the next pass records it and builds.
+  Where a write of its project keeps a meaning graph's first try from being recorded, the pass
+  leaves the graph out with an INFO line, and a later pass records it and builds.
   First-try cleanup keeps the age another process's active ranking needs, and a successful BM25
   build reports its repack warning even when declaration cleanup fails.
   The migration runner's WARNING lines about an attempt that was refused a lock at once, or that failed

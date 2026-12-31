@@ -299,6 +299,7 @@ const (
 	meaningGraphOverBudgetLine      = "dispatch: a meaning graph needs more memory than the graph builds' budget; it builds alone at the budget and outgrows into pgvector's slower build on disk"
 	meaningGraphBuildingLine        = "dispatch: building a meaning graph"
 	meaningGraphBuiltLine           = "dispatch: built a meaning graph"
+	meaningGraphFirstTryBusyLine    = "dispatch: the first try of a meaning graph is not recorded, since a write holds its project; the pass leaves the graph to the next one"
 )
 
 const (
@@ -365,10 +366,13 @@ type graphPass struct {
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
-	var fillDone, paused, skip bool
+	var fillDone, paused, skip, recorded bool
+	var project string
 	if err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
-		return p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+` from public.meaning_vectors_fill where singleton`,
-			graph.Partition).Scan(&fillDone, &paused, &skip)
+		return p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+`,
+				coalesce((select p.key from public.projects p where public.meaning_vectors_partition_name(p.key) = $1), '')
+			from public.meaning_vectors_fill where singleton`,
+			graph.Partition).Scan(&fillDone, &paused, &skip, &project)
 	}); err != nil {
 		return graphLaunch{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
@@ -388,6 +392,22 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		return graphLaunch{}, err
 	}
 	if state == searchIndexValid {
+		return graphLaunch{}, nil
+	}
+	err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
+		return meaningVectorStepOn(ctx, p.coordinator, func(tx pgx.Tx) (err error) {
+			recorded, err = recordMeaningGraphFirstTry(ctx, tx, project, graph.Partition, build.Index)
+			return err
+		})
+	})
+	if errors.Is(err, errMeaningVectorPartitionsBusy) {
+		slog.Info(meaningGraphFirstTryBusyLine, "index", build.Index, "error", err)
+		return graphLaunch{}, nil
+	}
+	if err != nil {
+		return graphLaunch{}, fmt.Errorf("record the first try of meaning graph %s: %w", build.Index, err)
+	}
+	if !recorded {
 		return graphLaunch{}, nil
 	}
 	owedFirst := p.owedFirst

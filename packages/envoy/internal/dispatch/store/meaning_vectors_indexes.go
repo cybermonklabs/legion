@@ -33,14 +33,18 @@ var meaningGraphSuffixesSQL = func() string {
 	return "array[" + strings.Join(quoted, ", ") + "]"
 }()
 
-var meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
+var meaningVectorPartitionAwaitsGraph = meaningVectorPartitionAwaitsGraphWhere("true")
+
+func meaningVectorPartitionAwaitsGraphWhere(condition string) string {
+	return `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
 		cross join unnest(` + meaningGraphSuffixesSQL + `) s(suffix)
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public' and not ` + HiddenProjectSQL + `
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || s.suffix and i.indrelid = c.oid
-			  and ` + searchIndexReadable + `))`
+			  and ` + searchIndexReadable + `) and ` + condition + `)`
+}
 
 var meaningVectorIndexesPending = `select f.done and not f.paused,
 	` + meaningVectorPartitionAwaitsGraph + `,
@@ -104,7 +108,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	if defaultRows != 0 {
 		slog.Warn("dispatch: meaning vector default partition contains rows; use an exact scan", "rows", defaultRows)
 	}
-	if err := s.meaningVectorFirstTries(ctx, ready && pending); err != nil {
+	if err := s.clearMeaningGraphFirstTries(ctx); err != nil {
 		return nil, err
 	}
 	if !ready || !pending {

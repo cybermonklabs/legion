@@ -112,7 +112,7 @@ func prepareOtherTaskVector(t *testing.T, database *store.Store) string {
 		t.Fatal(err)
 	}
 	migrateSQL(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
-	return "meaning_vectors_p_gway_hnsw"
+	return store.MeaningGraphName("meaning_vectors_p_gway", store.MeaningGraphKinds[0].Key)
 }
 
 //nolint:paralleltest // the second migrate's 10 s retry budget must outlast the steps before releasing the older snapshot.
@@ -224,7 +224,7 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 				index = "search_items_bm25_comment"
 			}
 			if task == "meaning-vector" {
-				index, key = prepareOtherTaskVector(t, rig.database), int64(0x4d56454349445842)
+				index, key = prepareOtherTaskVector(t, rig.database), store.OwedIndexLockKey
 			} else {
 				migrateSQL(t, rig.database, "drop index "+index)
 			}
@@ -265,7 +265,7 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 			second.waitHealthy(t)
 			held := logLineStarting("dispatch: another session holds the search index build's advisory lock")
 			if task == "meaning-vector" {
-				held = logLineStarting("dispatch: another session holds the meaning vector index build's advisory lock")
+				held = logLineStarting("dispatch: the meaning vector index build waits for another session's index build")
 			}
 			testwait.Until(t, "the later process's build pass to find its advisory key held", func() (withOutput[[]dispatchlog.Line], bool) {
 				lines := second.linesMatching(held)

@@ -43,7 +43,7 @@ The search and meaning-vector index builds defer the same way while another sess
 A pass of graph builds that has built no graph yet starts none while the owed set holds an index owed for less than six hours (`platform.IndexBuildOverdueAfter`), or a search index has been missing for less than that.
 Once it has built one, it starts no further graph while an index is owed or a search index is missing at any age.
 So this job and the search index build get their turn between two graphs, and an index that never builds does not stop the graphs.
-No table records since when a search index is missing: each process counts from when a pass of its own first found one missing, so a restart starts those six hours again.
+Each process counts how long a search index has been missing from when a pass of its own first found it so, not from the index's first-try row (below), so a restart starts those six hours again.
 Each of the job, the search and meaning-vector index builds and the index retirement takes its own key, a graph build `store.MeaningGraphBuildsKey` on its own session, and then, before each of its builds or drops, reads keys of the others and defers where a session holds one: the job reads the search and meaning-vector builds' keys and the graph builds' (above); the search index build reads the job's, the graph builds' and `INBOXIDX`, under which a process of the release before this one builds the index migrations that release defers, once for each index, before its first drop or build of that index and not again before the drop that follows a swap; a graph build reads the job's, the search build's (`store.SearchIndexLockKey`) and the retirement's (`store.IndexRetirementLockKey`); and the retirement reads the search build's and the graph builds', and for a retired graph of a partition the meaning-vector build's too.
 The search index build takes the meaning-vector build's key (`MVECIDXB`) and the retirement's (`store.IndexRetirementLockKey`) as well, with a try on its session before its first build or drop, defers where another session holds either, and holds both until it ends, when it frees them on its session before it closes the session, as it frees its own key.
 A build or a drop that queues for its table's lock holds a snapshot that the other's last wait would wait for, and each takes its key before it reads the other's, so of two that read each other's keys and overlap, one always finds the other's key held, and neither waits for the other's statement.
@@ -96,13 +96,29 @@ A database migrated from empty starts from the set's newest baseline, which cove
 A test that applies the set's files without their baselines runs them all, and the step writes no row for one, since the set retires its index (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
 
 **Search and meaning-vector builds record their first try.**
-Before reading a key or another build, a pass records each missing index it would build, with version zero and `owed_since` at that first try.
-A meaning-vector pass leaves a graph whose first try it could not record to the next pass, so no graph is built without its row.
-A later pass leaves that time unchanged, including one held back by another build or migration.
+The row has version zero, and `owed_since` is the time of that first try.
+A later try leaves that time unchanged, including one held back by another build or migration.
+A search index pass records each missing index it would build before it reads a key or another build.
+A meaning-vector pass has many graphs to build, one or a few at a time, so a graph's first try is its first turn: the pass records the graph when it is the next to build, before it reads the owed set, a key or another build for it.
+So a graph does not count the time of the graphs before it, and a long queue that moves is not overdue.
+A pass builds no graph without its row: where a write of the project keeps the row from being written within 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
 A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
 A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
 A worker clears settled search rows at start even when it needs no build pass.
+While the fill of `meaning_vectors` is paused or not done, no graph is built, so the pass and the overdue check delete the row of each graph and of their queue, and write none.
+
+**One row stands for the queue of the meaning graphs.**
+Graphs can wait while none of them has a row, since no worker process runs or since each pass ends before a graph has its turn.
+The hourly check of every process then writes a row with the index `meaning_vectors_*_hnsw` and the table `meaning_vectors`, which name no graph.
+The transaction that writes a graph's row deletes it, and so does the check once no graph waits; a pass that ends before a turn leaves it, with its time.
+So an overdue line that names `public.meaning_vectors_*_hnsw` says that for six hours graphs have waited and none has had a turn: look for a running worker process, and for the INFO or ERROR line with which each of its passes ends.
+A release before cybermonklabs/legion#17620 does not know this row, never deletes it and writes the overdue line for it each hour.
+So after a rollback to such a release, delete it by hand:
+
+```sql
+delete from public.index_build_declarations where version = 0 and schema = 'public' and index_name = 'meaning_vectors_*_hnsw';
+```
 
 **The other tasks give way, except each BM25 scan.**
 Search, meaning-vector and retirement sessions carry `dispatch-index-build`, keep their own advisory keys and close rather than return those named connections to a pool.
