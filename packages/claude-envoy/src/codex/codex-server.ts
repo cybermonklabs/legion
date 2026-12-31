@@ -205,6 +205,7 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
+const SAVES_AT_STOP_MS = 1_500
 const ROLLOUT_SCAN_MS = 5_000
 const INSTALL_POLL_MS = 1_000
 
@@ -2310,6 +2311,7 @@ function startCodexThreadRuntime(
           })
         },
         reopen,
+        savesAtStopMs: SAVES_AT_STOP_MS,
         startSignal: stopping.signal,
         stateDirectory,
         title,
