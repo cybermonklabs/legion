@@ -245,6 +245,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindAuditRead, "audit-read/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindAuditDrill, "audit-drill/-/*", natscred.AuditDrillUser, natsgrant.AuditDrillInbox},
 	{natsgrant.KindAuditDrillControl, "audit-drill-control/-/*", natscred.AuditDrillControlUser, natsgrant.AuditDrillControlInbox},
+	{natsgrant.KindConnectionCut, "connection-cut/-/*", natscred.ConnectionCutUser, natsgrant.ConnectionCutInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},

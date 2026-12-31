@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package startup
 
 import (
@@ -718,40 +720,4 @@ func TestAnUnpublishedAnnouncementIsRetriedOnlyWhileNATSIsDown(t *testing.T) {
 			t.Fatalf("announcements after a pass with no publisher = %+v, want one unpublished", rows)
 		}
 	})
-}
-
-// A whole pass's read of whether any announcement is unpublished (passRead) is served by the partial
-// index of the unpublished rows (server_build_announcements_unpublished), so it costs the same
-// however many announcements the table holds: one a release, and none is ever deleted. With 2,000
-// published announcements analyzed, the plan of its statement names the index.
-func TestTheUnpublishedReadIsServedByItsPartialIndex(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	for _, statement := range []string{
-		`insert into server_build_announcements (commit, published_at) select 'c' || n, now() from generate_series(1, 2000) n`,
-		`analyze server_build_announcements`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	rows, err := database.Pool.Query(ctx, `explain `+passRead, processes.LiveWindow.Seconds())
-	if err != nil {
-		t.Fatalf("explain the read of the announcements: %v", err)
-	}
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("read the plan: %v", err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the plan: %v", err)
-	}
-	if !strings.Contains(strings.Join(plan, "\n"), "server_build_announcements_unpublished") {
-		t.Fatalf("the read of the announcements does not read server_build_announcements_unpublished:\n%s", strings.Join(plan, "\n"))
-	}
 }

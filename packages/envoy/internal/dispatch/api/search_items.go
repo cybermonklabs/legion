@@ -22,7 +22,7 @@ const (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap,
+// then on each signal of wake, a wake on events.EventsChannel, at most once each searchItemsWorkerGap,
 // until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
@@ -33,10 +33,11 @@ const (
 // process while the hub had no connection are drained then. Every process whose roles include
 // worker starts it (cmd/dispatch/roles.go).
 //
-// A pass drains again at once while a batch takes every row it asked for, which the time of the one
-// before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
-// several rows, which goes on with fewer. It drains once more after its first batch that took rows
-// and was not full, where the queue holds a row by then. Rows that a person commits
+// A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
+// took every row it asked for, which the time of the one before decides
+// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several rows that a limit
+// of the server ended, which goes on with fewer. It drains once more after its first batch that
+// left none, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
 // pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass

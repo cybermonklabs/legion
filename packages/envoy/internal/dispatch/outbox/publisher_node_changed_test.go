@@ -126,8 +126,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
 			var holder string

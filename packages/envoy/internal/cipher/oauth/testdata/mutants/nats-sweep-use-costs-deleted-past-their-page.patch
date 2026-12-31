@@ -1,0 +1,19 @@
+# nats-sweep-use-costs-deleted-past-their-page: the page of finished costs is picked again for each row of the table, so a measurement deletes more than one page.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAMeasurementConfirmsAndDeletesOnePageOfCosts
+--- a/packages/envoy/internal/cipher/oauthstore/use_costs.go
++++ b/packages/envoy/internal/cipher/oauthstore/use_costs.go
+@@ -98,11 +98,10 @@
+ 			}
+ 			result = append(result, o.cost)
+ 		}
+-		_, err = tx.Exec(ctx, `with page as materialized (
++		_, err = tx.Exec(ctx, `delete from oauth_use_costs where number in (
+  select number from oauth_use_costs where confirmed_at is not null
+  and (not sealed or counted or confirmed_at<=first_at+$1::interval)
+- and (measured or issued_at is null and not refused) order by number limit $2 for update skip locked)
+- delete from oauth_use_costs c using page where c.number=page.number`, wait, oauthwire.MaxNumberedUses)
++ and (measured or issued_at is null and not refused) order by number limit $2 for update skip locked)`, wait, oauthwire.MaxNumberedUses)
+ 		return err
+ 	})
+ 	return result, err

@@ -7,10 +7,10 @@
  var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
  
  const (
--	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
--	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
-+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
-+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '31 days')`
+-	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
++	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '744 hours')`
++	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '744 hours')`
  )
  
  const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
