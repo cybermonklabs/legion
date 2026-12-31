@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const testerBuildTarget = "//pkg:gen"
 
 // R5 on the build service: when a group fails, the bot runs the failed tests once more at the same
 // staging commit before it judges a cause, except a failure that the group's base already has. A
@@ -46,6 +47,40 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 			len(batch.Reports) != 1 || batch.Reports[0].Target != testerReachedTarget || batch.Reports[0].Result != "PASSED" {
 			t.Fatalf("the second run reported %+v; want only %s, passed, at %s", batch, testerReachedTarget, first.SHA)
 		}
+		if !slices.Equal(batch.Selection.Universe, []string{testerReachedTarget, testerUnrelatedTarget}) ||
+			!slices.Equal(batch.Selection.NotSelected, []string{testerUnrelatedTarget}) {
+			t.Fatalf("the second run's selection = %+v; want %s reached and %s not selected", batch.Selection, testerReachedTarget, testerUnrelatedTarget)
+		}
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		batches, err := r.s.TargetReportBatches(t.Context(), stagingRepo, first.SHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batches) != 1 || batches[0].Run != mergebot.BuildTargetRun(first, first.Pushes[0].N) {
+			t.Fatalf("the commit's batches = %+v; want the first run's batch alone, not the second run's", batches)
+		}
+	})
+
+	t.Run("build_only_second_run_lands", func(t *testing.T) {
+		r, g, records, finish := testerBuildStagingWith(t, testerBuildTarget)
+		postRuleTarget(t, r, 2)
+		lease := r.b.WindowLease
+		r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerBuildTarget, "pkg/gen.go")
+		failed.Targets[0].Status, failed.Targets[0].Records = "FAILED_TO_BUILD", nil
+		failed.Targets[0].Class, failed.Targets[0].Exit, failed.Targets[0].Log = "spawn.NON_ZERO_EXIT", 1, "pkg/gen.go:1: syntax error"
+		finish(first, failed)
+		second := requireSecondRun(t, r, first, testerBuildTarget)
+		finish(second, nil)
+		r.step(t)
+		r.b.WindowLease = lease
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
 	})
 
 	t.Run("passes_then_group_goes_on", func(t *testing.T) {
@@ -325,24 +360,11 @@ func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestD
 	}
 	teller := apiMoveDelivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: events.NewBroker()})
 	noPackageOwner := func(context.Context, string, string, string) (string, error) { return "", nil }
-	type writer = func(context.Context, mergebot.Staging, int, string, map[string]string) error
-	flaky, ok := any(teller).(interface {
-		FlakyTestWriter(string, func(context.Context, string, string, string) (string, error)) writer
-	})
-	if !ok {
-		t.Fatal("the Dispatch merge bot cannot yet write a flaky test on main's failure document")
-	}
-	withFlaky, ok := any(r.s).(interface {
-		WithFlakyTestWriter(writer) *mergebotstore.Store
-	})
-	if !ok {
-		t.Fatal("the merge bot's store cannot yet take a writer of flaky tests")
-	}
 	records, ok := r.b.Stagings.(*testerMainFailureStore)
 	if !ok {
 		t.Fatalf("the rig's bot holds %T, not the main failure store of testerBuildStaging", r.b.Stagings)
 	}
-	records.Store = withFlaky.WithFlakyTestWriter(flaky.FlakyTestWriter(id, noPackageOwner)).WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
+	records.Store = r.s.WithFlakyTestWriter(teller.FlakyTestWriter(id, noPackageOwner)).WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
 	records.realWriter = true
 	return flakyTestDocument{documents: documents, id: id}
 }

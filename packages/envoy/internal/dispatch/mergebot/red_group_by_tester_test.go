@@ -949,13 +949,7 @@ func (s *testerMainFailureStore) RecordFlakyTests(ctx context.Context, staging m
 	}
 	s.flaky = append(s.flaky, testerMainFailureWrite{staging.Repo, staging.ID, push, commit, maps.Clone(flaky)})
 	if s.realWriter {
-		writer, ok := any(s.Store).(interface {
-			RecordFlakyTests(context.Context, mergebot.Staging, int, string, map[string]string) error
-		})
-		if !ok {
-			return fmt.Errorf("the store has no writer of flaky tests")
-		}
-		return writer.RecordFlakyTests(ctx, staging, push, commit, flaky)
+		return s.Store.RecordFlakyTests(ctx, staging, push, commit, flaky)
 	}
 	return nil
 }
@@ -971,6 +965,11 @@ func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, lay
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
+	return testerBuildStagingWith(t)
+}
+
+func testerBuildStagingWith(t *testing.T, builds ...string) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
@@ -978,7 +977,7 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.NewStagingTester = mergebot.TesterBuild
 	r.g.noRuns = true
-	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
+	tester, finish := mergebot.NewBuildLandingRigWithBuildTargetsForTest(t, r.s, []string{"--config=ci"}, builds, testerReachedTarget, testerUnrelatedTarget)
 	tester.MainRunsAt = r.s.MainBuildRunsAt
 	publish := tester.PublishTargetReports
 	tester.PublishTargetReports = func(ctx context.Context, repo, run, commit string, body []byte) error {

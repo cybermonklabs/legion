@@ -40,6 +40,7 @@ type fakeManager struct {
 	beforeDelete     func()
 	beforeWorkload   func()
 	beforeGet        func()
+	beforeCreate     func()
 	getError         error
 }
 
@@ -94,6 +95,9 @@ func buildJobsAdmission(raw json.RawMessage) error {
 }
 
 func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, string, error) {
+	if m.beforeCreate != nil {
+		m.beforeCreate()
+	}
 	m.mu.Lock()
 	name, uid, err := m.createLocked(raw)
 	job, created := m.jobs[name]
@@ -787,10 +791,17 @@ func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit str
 // NewBuildLandingRigForTest lets the landing fixtures publish build-service results.
 func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
-	return newBuildLandingRig(t, journal, options, "", labels...)
+	return newBuildLandingRig(t, journal, options, "", nil, labels...)
 }
 
-func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, missingOutput string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+// NewBuildLandingRigWithBuildTargetsForTest is NewBuildLandingRigForTest with build targets that are
+// not tests beside the test targets.
+func NewBuildLandingRigWithBuildTargetsForTest(t *testing.T, journal BuildJournal, options, builds []string, tests ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+	t.Helper()
+	return newBuildLandingRig(t, journal, options, "", builds, tests...)
+}
+
+func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, missingOutput string, builds []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	r := newBuildRig(t)
 	r.tester.Journal = journal
@@ -798,6 +809,9 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	r.targets = nil
 	for _, label := range labels {
 		r.targets = append(r.targets, buildTarget{Label: label, Test: true})
+	}
+	for _, label := range builds {
+		r.targets = append(r.targets, buildTarget{Label: label})
 	}
 	landingRigs.Store(r.tester, r)
 	finish := func(s Staging, failed *FailedTargetsFile) {
@@ -814,6 +828,9 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 				for _, target := range failed.Targets {
 					if slices.Contains(parts[i].Targets, target.Label) {
 						results[target.Label] = "failed"
+						if slices.Contains(builds, target.Label) {
+							results[target.Label] = "build_failed"
+						}
 					}
 				}
 			}
@@ -835,9 +852,7 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 func partFailedFile(failed *FailedTargetsFile, parts []buildPlanPart, i int) *FailedTargetsFile {
 	file := *failed
 	file.Targets = slices.DeleteFunc(slices.Clone(failed.Targets), func(target FailedTarget) bool {
-		return !slices.Contains(parts[i].Targets, target.Label) && slices.ContainsFunc(parts, func(p buildPlanPart) bool {
-			return slices.Contains(p.Targets, target.Label)
-		})
+		return !slices.Contains(parts[i].Targets, target.Label)
 	})
 	return &file
 }
@@ -886,7 +901,7 @@ func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
 
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
-	return newBuildLandingRig(t, journal, nil, output, label)
+	return newBuildLandingRig(t, journal, nil, output, nil, label)
 }
 
 func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (ref, command string) {

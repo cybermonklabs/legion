@@ -173,13 +173,7 @@ func TestMergeBotFlakyTestRecord(t *testing.T) {
 	}
 	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()),
 		BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40)}
-	factory, ok := any(delivery.NewMergeBotTeller(deps)).(interface {
-		FlakyTestWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error
-	})
-	if !ok {
-		t.Fatal("the Dispatch merge bot cannot yet write a flaky test on main's failure document")
-	}
-	write := factory.FlakyTestWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
+	write := delivery.NewMergeBotTeller(deps).FlakyTestWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
 		if repo != staging.Repo || sha != staging.BaseSHA || pkg != "other" {
 			t.Fatalf("package read at %s %s %s, want %s at the staging's base %s", repo, sha, pkg, staging.Repo, staging.BaseSHA)
 		}

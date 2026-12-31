@@ -28,6 +28,7 @@ type buildStagings struct {
 	left                 [][]StagingLeft
 	followers, discarded []string
 	failEnds             int
+	holdErr              error
 }
 
 type buildPushParent struct {
@@ -51,7 +52,7 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 }
 
 func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (StagingHold, error) {
-	return StagingHold{}, nil
+	return StagingHold{}, s.holdErr
 }
 
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
@@ -1041,7 +1042,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		{name: "compile_after_eviction", events: eviction + compile, verdict: StagingSplits},
 		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
 			writerClass: rigEvictionClass, verdict: StagingSplits},
-		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingLeaves, leftTest: later},
+		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, secondRunsAgain: true},
 		{name: "after_test_progress", events: prepare + `{"id":{"testProgress":{"label":"//a:a_test"}},"testProgress":{}}` + "\n",
 			writerClass: rigPrepareClass, verdict: StagingSplits},
 		{name: "after_cached_result", events: prepare + `{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"cachedLocally":true}}` + "\n",
@@ -1158,8 +1159,6 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 					t.Fatalf("results %+v; want the original red record for %s", results, target)
 				}
 			}
-			parts := runs[len(runs)-1]
-			results = results[len(results)-1:]
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
 				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
@@ -1168,13 +1167,14 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 				}
 			}
 			if tc.otherPartFails {
-				if len(results[0].FailedParts) != 2 ||
-					!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
-						return part.Job == parts[1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
+				first := r.jr.kinds(BuildResult)[0]
+				if len(first.FailedParts) != 2 ||
+					!slices.ContainsFunc(first.FailedParts, func(part BuildFailedPart) bool {
+						return part.Job == runs[0][1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
 							return f.Label == later && f.Status == "FAILED"
 						})
 					}) {
-					t.Fatalf("results %+v; want the later part's test failure alongside the eviction", results)
+					t.Fatalf("results %+v; want the later part's test failure alongside the eviction", first)
 				}
 			}
 		})
