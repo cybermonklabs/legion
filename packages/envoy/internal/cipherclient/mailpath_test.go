@@ -277,6 +277,7 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 		{name: "a path that is no text", extra: `,"envoy_path":1`, malformed: true},
 		{name: "a problem that is no text", extra: `,"envoy_path_problem":["try_again"]`, malformed: true},
 		{name: "a place that is no number", extra: `,"envoy_path":"native","envoy_path_place":"1"`, malformed: true},
+		{name: "a place below 0", extra: `,"envoy_path":"native","envoy_path_place":-1`, malformed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,11 +295,11 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 	}
 }
 
-func TestAnAnswerWhosePathIsNoTextIsNoToken(t *testing.T) {
+func TestAnAnswerWithAMalformedPathIsNoToken(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"envoy_path", "envoy_path_problem", "envoy_list_differs"} {
+	for name, value := range map[string]any{"envoy_path": 7, "envoy_path_problem": 7, "envoy_list_differs": 7, "envoy_path_place": -1} {
 		broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
-			return 200, pathAnswer(n, map[string]any{name: 7})
+			return 200, pathAnswer(n, map[string]any{name: value})
 		})
 		token, err := pathClient(t, broker, func(*Config) {}).Token(t.Context())
 		require.Error(t, err, name)
