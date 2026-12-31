@@ -18,6 +18,43 @@ DISPATCH_DB = [
 # keep
 LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
 
+# keep
+LOADTEST_ENV = {
+    "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "envoy-listener",
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
+        },
+        {
+            "command": "envoy-dispatch",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+        },
+        {
+            "command": "dispatch-seed",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+        },
+    ]),
+}
+
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
 # keep
@@ -463,41 +500,7 @@ go_test(
     ],
     deadline = 60,
     embed = [":loadtest_lib"],
-    env = {
-        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-        "ENVOY_TEST_BINARIES": json.encode([
-            {
-                "command": "envoy-listener",
-                "binaries": [
-                    {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                    },
-                    {
-                        "flags": [
-                            "-ldflags",
-                            "-X main.identityGiveUpBuild=none",
-                        ],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                    },
-                ],
-            },
-            {
-                "command": "envoy-dispatch",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-                }],
-            },
-            {
-                "command": "dispatch-seed",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-                }],
-            },
-        ]),
-    },  # keep
+    env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
     shared_inner = True,
     deps = [
@@ -575,7 +578,6 @@ go_test_part(
         "-test.run",
         anchored(LISTSEED_DB),
     ],
-    env = {},
     shared = True,
 )
 
@@ -588,7 +590,7 @@ go_test_part(
         "-test.run",
         anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
-    env = {"LOADTEST_PG_TESTS": "required"},
+    env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
     shared = True,
 )
