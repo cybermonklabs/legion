@@ -32,14 +32,6 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
 
-func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		read := latency.Begin()
-		defer read.End()
-		handler(w, r)
-	}
-}
-
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
