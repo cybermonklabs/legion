@@ -15,6 +15,7 @@ import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dism
 import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -36,6 +37,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  await sql("vacuum (analyze) public.comments, public.comment_list_marks, public.user_threads");
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
 
