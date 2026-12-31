@@ -1193,6 +1193,11 @@ impl Store {
     /// in place of a copy, where that is so ([`world::take_in_beside`]): both are one file then, and nothing is written. An
     /// object with that digest that is another file goes, as it would for a copy. Gives `None` where the host named no such
     /// file or it can't be kept, and the caller copies.
+    /// The object then has every name the host's file has (its cache's copy, say, and a project file that a checkout linked to
+    /// it) and one more, in this store's private directory, and since a file is kept so only where nobody may write to it
+    /// (no write bit), only someone who first makes it writable (or root) can change its bytes through that private name, which
+    /// then changes what a push or a checkout of the host's file gives just as a write through the host's own names does
+    /// without this.
     fn put_beside(&self, path: &Path, search: &mut Search) -> io::Result<Option<String>> {
         let Some(beside) = self.copies.borrow().get(path).cloned() else { return Ok(None) };
         let Some(device) = self.file_device() else { return Ok(None) };
