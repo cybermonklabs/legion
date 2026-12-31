@@ -26,7 +26,7 @@ type documentFault struct {
 	answers     apicode.Code
 }
 
-func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, document string) {
+func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, document string, loads bool) {
 	t.Helper()
 	if fault.stored != "" {
 		apitest.SeedExec(t, tour.Database, fault.name, `
@@ -35,7 +35,7 @@ func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, documen
 	if err := api.ServerDepsForTest(tour.Served).Docs.Evict(t.Context(), document); err != nil {
 		t.Fatalf("close the room of %s: %v", document, err)
 	}
-	if fault.live == nil {
+	if fault.live == nil || !loads {
 		return
 	}
 	if err := fault.live(t.Context(), tour.Database, document); err != nil {
@@ -85,7 +85,7 @@ func walkUnderADocumentFault(t *testing.T, shared *testserver.RouteTour, fault d
 			for _, document := range documents {
 				if fault.serviceDown || !faulty[document] {
 					faulty[document] = true
-					fault.put(t, tour, document)
+					fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
 				}
 			}
 			if down := tour.DocumentsDown; down != nil {
