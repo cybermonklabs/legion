@@ -382,14 +382,16 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
+  A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.
   A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
   A document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
   Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
-  Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  The reads guard two other states alone that break one of these rules.
+  A comment with no issue and no document, which a later build writes, resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  A constraint, a lens, a finding or a risk that names no project and no parties and still stands on a node is shown only to a reader who sees every project (`storeSourceReadable`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
   The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
