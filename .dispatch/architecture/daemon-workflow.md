@@ -9,6 +9,7 @@ depends_on:
   daemon-identity: build
   daemon-state: build
   daemon-supervision: build
+  dispatch-github: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build

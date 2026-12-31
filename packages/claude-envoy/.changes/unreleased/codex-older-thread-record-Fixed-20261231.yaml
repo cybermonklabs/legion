@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a pod whose threads share a Codex app server, a damaged record of an older thread no longer makes
+  new messages end as failed. A message that a hook took in that thread is looked up again once the
+  record can be read or is gone.
+time: 2026-12-31T06:10:00Z
+custom:
+  Issue: INFRA-8612

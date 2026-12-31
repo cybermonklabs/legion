@@ -16,7 +16,7 @@ export function PullRequestLink({
   if (href === null) return null;
   return (
     <a
-      className={`inline-flex min-h-6 shrink-0 items-center gap-1 text-xs leading-5 font-medium underline ${pageInkText} ${focusVisibleRing}`}
+      className={`inline-flex min-h-6 shrink-0 items-center gap-1 text-xs font-medium underline ${pageInkText} ${focusVisibleRing}`}
       data-testid="issue-pull-request"
       href={href}
       rel="noreferrer"
