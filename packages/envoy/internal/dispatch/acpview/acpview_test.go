@@ -863,7 +863,7 @@ assistant
 	restarted.say(programSession, `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","ended":"unknown"}`)
 	newScreen(t).apply(watch(t, newSource(t, restarted, agentstream.NewMemory())).replay().Frames).want(`
 user (message d2) (system Unknown writer)
-  text: !git status⏎⏎The command printed nothing.⏎⏎The command was stopped.`)
+  text: !git status⏎⏎The result of the command is not known.`)
 }
 
 func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {

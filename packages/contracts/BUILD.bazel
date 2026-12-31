@@ -54,6 +54,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
+    "fixtures/shell-command-reports.json",
 ]
 
 bun_test(
@@ -315,7 +316,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        "fixtures/shell-command-reports.json",
         "fixtures/takeover-host-frames.json",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],

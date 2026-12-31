@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import stop from "../fixtures/agent-stream-stop.json";
 import eventBodies from "../fixtures/dispatch-event-body.json";
+import shellReports from "../fixtures/shell-command-reports.json";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_TIE_PATTERN,
@@ -405,6 +406,16 @@ test.each([
     expect(readShellCommandReport(report)).toEqual(read);
   }
 );
+
+test.each(shellReports)("Dispatch's report of a command reads as one: $name", (row) => {
+  const report = row.report.slice(`${row.line}\n\n`.length);
+  expect(completedShellOutput(row.report, row.line)).toBe(report);
+});
+
+test("a report whose result nobody knows has no exit code", () => {
+  const report = "The result of the command is not known.";
+  expect(readShellCommandReport(report)).toEqual({ notes: [report] });
+});
 
 test("a report that does not complete reads as nothing", () => {
   for (const report of [

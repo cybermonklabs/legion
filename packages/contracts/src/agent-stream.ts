@@ -822,6 +822,7 @@ export const SHELL_COMMAND_REPORT_TEXT = {
   cut: `The output was cut at ${SHELL_OUTPUT_MAX} characters.`,
   withheld: `The agent was not handed this output: ${MOVED_SESSION_REASON}`,
   stopped: "The command was stopped.",
+  unknown: "The result of the command is not known.",
   exitStatus: (code: number | null) => `${EXIT_STATUS_PREFIX}${code}${STATUS_END}`,
   signal: (signal: string) => `${SIGNAL_PREFIX}${signal}${STATUS_END}`,
   timeout: (limitMs: number) => `${TIMEOUT_PREFIX}${limitMs}${TIMEOUT_SUFFIX}`,
@@ -870,6 +871,7 @@ export interface ShellCommandReport {
 }
 
 export function readShellCommandReport(report: string): ShellCommandReport | undefined {
+  if (report === SHELL_COMMAND_REPORT_TEXT.unknown) return { notes: [report] };
   const notes: string[] = [];
   const fence = FENCE.exec(report)?.[1];
   let output: string | undefined;
