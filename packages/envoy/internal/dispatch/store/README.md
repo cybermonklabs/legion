@@ -194,7 +194,7 @@ It fails too while that calibration measured another baseline than the newest of
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration on the machines that run the store's tests in `ci`, with the race detector on as in those tests: `calibration_run_test` runs in three jobs on the build service, and in three runs from a Legion pod on an AMD EPYC 9B14, the slower of that service's two processors.
+A calibration times the migration on the machines that run the store's tests in `ci`, with the race detector on as in those tests: `calibration_run_test` runs in three jobs on the build service, and in three runs from a Legion pod on an AMD EPYC 9B14, because that service has machines with this processor and the three jobs can all miss it.
 Of the six records, the one with the lowest 20 s figure counts.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
 A new baseline needs a new calibration, and so does a change of the machines, of the calibration's test or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
@@ -235,7 +235,14 @@ So it judges the end state: where a later covered file opens one of its twelve f
 Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat would do harm: the block of `20261228210345_dispatch_reader_task_workflow_columns` could give back a right that a later covered file takes.
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` or `dumpedBlocks` declares it, or where it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
 An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
-An undeclared `REVOKE` outside a block passes only as `REVOKE … ON FUNCTION … FROM PUBLIC`.
+An undeclared `REVOKE` outside a block passes only on named tables, columns of tables or functions, from `PUBLIC` or roles that the baseline makes, and without `GRANT OPTION FOR` or `CASCADE`.
+`pg_dump` writes the rights that a role has, and never one that a file took away, so on a server whose default rights open new objects to the role, the baseline would leave the object open.
+The cut therefore repeats each such `REVOKE` after the baseline's objects and before the dumped rights, so a right that a later file gives back stays (`cmd/baseline/revokes.go`).
+It leaves `PUBLIC` out of one on a function, because the dump writes that itself.
+It follows a later rename of the object or the column, and leaves out an object that a later file drops.
+Where a `DO` block holds the name of such an object and the word `DROP` or `RENAME`, the cut refuses and asks for a decision: `guards` if the object still has that name after the block, else `dumpedBlocks`, with a new migration that repeats the `REVOKE` where the block only gave the object another name.
+The proof refuses a baseline that lacks one of these statements.
+`pg_dump` writes one `GRANT` for each column; the cut writes the columns of one table with the same right and role as one statement, in the order of the dump, because each statement costs a new database blocks.
 `pg_dump` writes nothing that a file does in `information_schema`.
 Outside a block the cut refuses each undeclared `GRANT` and `REVOKE` on this schema, or on an object that the statement names with this schema, but it can take another statement that acts on an object there, such as `CREATE TABLE` or `CREATE POLICY`, and the baseline then lacks its work.
 Inside a `DO` block that neither `guards` nor `dumpedBlocks` declares, the cut takes one form of `GRANT`: `GRANT SELECT (<columns>) ON <table> TO <role>;`, to one role that the baseline makes, named in small letters and without quotes.

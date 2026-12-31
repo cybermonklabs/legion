@@ -5,7 +5,7 @@
 # pushes; the push runs three jobs. Each runs calibration_run_test, race-built as store_test is, on
 # the build service that runs the store's tests in the job ci, and never on the runner itself: a
 # faster machine would raise the bound. A Legion pod runs the same test at the same commit three
-# more times, on the slower of the build service's processors. Of the six runs, the one whose 20 s
+# more times, on the processor that these jobs can miss. Of the six runs, the one whose 20 s
 # figure is the lowest sets the bound (calibration.json, which baseline cut writes). The text stays
 # here, outside .github/, so the next cut repeats the calibration from it; the scratch branch and
 # its copy never merge. No route of ci.yaml runs on such a branch: its push trigger is the merge bot's branches

@@ -59,7 +59,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []strin
 				for _, revoke := range kept {
 					for _, object := range revoke.GetGrantStmt().Objects {
 						if name, _, _ := objectOf(object); slices.Contains(words, name[strings.LastIndex(name, ".")+1:]) {
-							return nil, undecided{fmt.Errorf("%s takes a right on %s, and a block of %s can drop or rename it: declare the revoke in guards if the object still stands after the block, else in dumpedBlocks", files[revoke], name, m.Name)}
+							return nil, undecided{fmt.Errorf("%s takes a right on %s, and a block of %s can drop or rename it: declare the revoke in guards if the object still has that name after the block, else in dumpedBlocks", files[revoke], name, m.Name)}
 						}
 					}
 				}
@@ -88,7 +88,6 @@ func isPublic(grantee *pg_query.Node) bool {
 	return grantee.GetRoleSpec().GetRoletype() == pg_query.RoleSpecType_ROLESPEC_PUBLIC
 }
 
-// keepsForTheRoles takes PUBLIC out of a revoke on a function: the dump writes that right itself.
 func keepsForTheRoles(revoke *pg_query.GrantStmt) bool {
 	if revoke.Objtype == pg_query.ObjectType_OBJECT_FUNCTION {
 		revoke.Grantees = slices.DeleteFunc(revoke.Grantees, isPublic)

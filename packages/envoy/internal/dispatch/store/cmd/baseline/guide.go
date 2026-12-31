@@ -39,6 +39,12 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
+If the line above says that a block can drop or rename an object, an earlier file takes a right on that object with REVOKE. Read the block:
+  - If the object still has the same name after the block, add the REVOKE to the list guards.
+  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+` + alsoInTheTest + `
+
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
@@ -410,7 +416,7 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
        git -C "$scratch" push --force origin HEAD:refs/heads/{{.scratch}} &&
        git worktree remove --force "$scratch"
 
-3. Run the same test three more times from a Legion pod. The machines of CI have two types of processor, and the three jobs can miss the slower one, an AMD EPYC 9B14. If you are not in a Legion pod, ask an agent in one to do this step and step 5. Each run takes about 5 minutes:
+3. Run the same test three more times from a Legion pod. The machines of CI have two types of processor, and the three jobs can all miss one, an AMD EPYC 9B14. If you are not in a Legion pod, ask an agent in one to do this step and step 5. Each run takes about 7 minutes:
      records="${TMPDIR:-/tmp}"/{{.scratch}}
      commit=$(git ls-remote origin refs/heads/{{.scratch}} | cut -f1)
      for run in 4 5 6; do
