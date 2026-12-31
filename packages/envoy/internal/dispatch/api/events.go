@@ -320,11 +320,50 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+	page := eventLogPage{after: after, through: through, limit: limit}
+	return s.readEventLogPage(ctx, who, page, func(after, through int64) ([]model.Event, error) {
+		prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+		if err != nil {
+			return nil, err
+		}
+		return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	})
+}
+
+type eventLogPage struct {
+	after, through int64
+	limit          int
+	descending     bool
+}
+
+func (s *server) readEventLogPage(
+	ctx context.Context, who model.Actor, page eventLogPage, read func(after, through int64) ([]model.Event, error),
+) ([]model.Event, error) {
+	reach := int64(2*page.limit + 64)
+	if _, atCut := asof.CutFrom(ctx); atCut || !core.ViewerHidesRows(ctx) || page.through-page.after <= reach {
+		return read(page.after, page.through)
+	}
+	near, rest := page, page
+	if page.descending {
+		near.after = page.through - reach
+		rest.through = near.after
+	} else {
+		near.through = page.after + reach
+		rest.after = near.through
+	}
+	events, err := read(near.after, near.through)
+	if err != nil || len(events) == page.limit {
+		return events, err
+	}
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{rest.after, rest.through, page.limit - len(events)})
 	if err != nil {
 		return nil, err
 	}
-	return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	further, err := core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsPastHiddenSQL(prefix, visible, page.descending), arguments...))
+	if err != nil {
+		return nil, err
+	}
+	return append(events, further...), nil
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {

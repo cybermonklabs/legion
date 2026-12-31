@@ -3,12 +3,14 @@
 package routes_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -477,4 +480,223 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestEventLogPassesHiddenRunsAsTheRuleAlone pages a log that holds runs of hidden events longer than a read's first window, events
+// of each place where an event's project can stand, and events that have no project. At each end of each run a page holds what the
+// rule alone leaves of the whole log, in either direction, with the index events_log_project and without it.
+func TestEventLogPassesHiddenRunsAsTheRuleAlone(t *testing.T) {
+	t.Parallel()
+	const long = 600
+	recorder := &storetest.StatementArgsRecorder{}
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{Tracer: recorder})
+	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
+	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
+	document := func(project string) string {
+		t.Helper()
+		created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]string{"name": "Notes", "content": "# Notes\n"})
+		apitest.RequireTaken(t, "create a document of "+project, created, http.StatusCreated)
+		return apitest.DecodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, created).Artifact.ID
+	}
+	type written struct{ issue, document, project, kind, payload string }
+	naming := func(field, issue string) string { return fmt.Sprintf(`{%q: %q}`, field, issue) }
+	hiddenIssue, seenIssue := written{issue: private}, written{issue: public}
+	hiddenDocument, seenDocument := written{document: document(apitest.PrivateTestProject)}, written{document: document(apitest.BrokerTestProject)}
+	hiddenProject, seenProject := written{project: apitest.PrivateTestProject}, written{project: apitest.BrokerTestProject}
+	everyone := written{kind: model.PriorityUpdatedEventType}
+	each := []written{
+		hiddenIssue, seenIssue, hiddenDocument, seenDocument, hiddenProject, seenProject, everyone, {},
+		{kind: model.StepRecordedEventType, payload: naming("issue", private)},
+		{kind: model.StepRecordedEventType, payload: naming("issue", public)},
+		{kind: model.PlanRecordedEventType, payload: naming("issue", public)},
+		{issue: private, kind: contracts.DispatchChildAdded, payload: naming(contracts.DispatchChildKeyField, public)},
+		{issue: public, kind: contracts.DispatchChildAdded, payload: naming(contracts.DispatchChildKeyField, private)},
+		{issue: public, kind: contracts.DispatchChildAdded, payload: naming(contracts.DispatchChildKeyField, public)},
+		{kind: model.UserAgentStateUpdatedEventType, payload: naming("session_id", "ses_of_no_project")},
+		{kind: model.RoleUndeliveredEventType},
+	}
+	testserver.SettleServed(t, rig.Served)
+	edges := []int64{0, apitest.EventHead(t, rig.Database)}
+	write := func(events int, cycle ...written) {
+		t.Helper()
+		var issues, documents, projects, kinds, payloads []string
+		for index := range events {
+			event := cycle[index%len(cycle)]
+			issues, documents, projects = append(issues, event.issue), append(documents, event.document), append(projects, event.project)
+			kinds, payloads = append(kinds, cmp.Or(event.kind, "seeded")), append(payloads, cmp.Or(event.payload, "{}"))
+		}
+		apitest.SeedExec(t, rig.Database, fmt.Sprintf("%d events", events), `
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
+			select nullif(issue, ''), nullif(document, '')::uuid, nullif(project, ''), 1000 + $1 + n, kind, '{"kind":"user","id":"alice"}', payload::jsonb, false
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality as written (issue, document, project, kind, payload, n)
+			order by n
+		`, edges[len(edges)-1], issues, documents, projects, kinds, payloads)
+		edges = append(edges, apitest.EventHead(t, rig.Database))
+	}
+	write(10, seenIssue)
+	write(long, hiddenIssue)
+	write(len(each), each...)
+	write(long, hiddenIssue, hiddenDocument, hiddenProject)
+	write(1, everyone)
+	write(long, hiddenIssue)
+	write(long/2, each...)
+	write(long, hiddenDocument)
+	write(1, seenDocument)
+	write(long, hiddenIssue)
+	head := edges[len(edges)-1]
+
+	ids := func(events []model.Event) []int64 {
+		listed := make([]int64, 0, len(events))
+		for _, event := range events {
+			listed = append(listed, event.ID)
+		}
+		return listed
+	}
+	requirePage := func(what string, got, want []int64) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s reads events %v, want %v", what, got, want)
+		}
+	}
+	ruled := map[string][]int64{}
+	for _, reader := range readers {
+		prefix, visible, arguments, err := api.EventLogRecordVisibilityForTest(reader.ctx, reader.who, []any{int64(0), head})
+		if err != nil {
+			t.Fatalf("read what %s may see: %v", reader.name, err)
+		}
+		events, err := rig.Served.ReadEventLog(reader.ctx, reader.who, prefix+core.EventLogSelect+` where e.id > $1 and e.id <= $2`+visible+` order by e.id`, arguments...)
+		if err != nil {
+			t.Fatalf("read the whole log as %s: %v", reader.name, err)
+		}
+		ruled[reader.name] = ids(events)
+	}
+	if all, left := len(ruled["the server"]), len(ruled["a member outside the private project"]); left == 0 || left > all/4 {
+		t.Fatalf("a member outside the private project sees %d of %d events, want some and at most a quarter", left, all)
+	}
+	between := func(events []int64, after, before int64, limit int, descending bool) []int64 {
+		page := slices.DeleteFunc(slices.Clone(events), func(id int64) bool { return id <= after || id >= before })
+		if descending {
+			slices.Reverse(page)
+		}
+		return page[:min(limit, len(page))]
+	}
+	for _, index := range []string{"with the index", "without the index"} {
+		if index == "without the index" {
+			apitest.SeedExec(t, rig.Database, "no index of the log's projects", `drop index events_log_project`)
+		}
+		for _, reader := range readers {
+			events := ruled[reader.name]
+			for _, edge := range edges {
+				for _, limit := range []int{1, 200} {
+					page, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, edge, head, limit)
+					if err != nil {
+						t.Fatalf("read the log as %s: %v", reader.name, err)
+					}
+					requirePage(fmt.Sprintf("%s %s after %d limit %d", reader.name, index, edge, limit), ids(page), between(events, edge, head+1, limit, false))
+				}
+				if reader.request == nil {
+					continue
+				}
+				for _, read := range []struct {
+					query         string
+					after, before int64
+					limit         int
+					descending    bool
+				}{
+					{fmt.Sprintf("before=%d&limit=20", edge+1), 0, edge + 1, 20, true},
+					{fmt.Sprintf("before=%d&limit=20&offset=5", edge+1), 0, edge + 1, 20, true},
+					{fmt.Sprintf("after=%d&before=%d&limit=20", edge, head+1), edge, head + 1, 20, false},
+					{fmt.Sprintf("after=%d&before=%d&limit=200&sort=-id", edge, head+1), edge, head + 1, 200, true},
+				} {
+					response := rig.Serve(reader.request("/api/v2/events?" + read.query))
+					apitest.RequireTaken(t, reader.name+" reads the log with "+read.query, response, http.StatusOK)
+					var listed []int64
+					for _, row := range apitest.DecodeBody[core.LogPageForTest[apitest.EventLogRow]](t, response).Items {
+						listed = append(listed, row.ID)
+					}
+					want := between(events, read.after, read.before, len(events), read.descending)
+					if strings.Contains(read.query, "offset=5") {
+						want = want[min(5, len(want)):]
+					}
+					requirePage(fmt.Sprintf("%s %s with %s", reader.name, index, read.query), listed, want[:min(read.limit, len(want))])
+				}
+			}
+		}
+	}
+	if len(recorder.Matching("events_log_project")) == 0 {
+		t.Error("no read went past its first window")
+	}
+}
+
+// TestEventLogReadsNoRunOfHiddenEvents holds a page that begins at a run of hidden events to a number of rows that does not grow with
+// the run: in either direction, under a plan of either kind, and with statistics from before the run and from after it.
+func TestEventLogReadsNoRunOfHiddenEvents(t *testing.T) {
+	t.Parallel()
+	const run, seen, limit, most = 40_000, 2_000, 200, 2_000
+	recorder := &storetest.StatementArgsRecorder{}
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{Tracer: recorder})
+	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
+	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
+	testserver.SettleServed(t, rig.Served)
+	apitest.SeedExec(t, rig.Database, "no autovacuum of the events", `alter table events set (autovacuum_enabled = false)`)
+	write := func(events int, issue string) int64 {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, fmt.Sprintf("%d events of %s", events, issue), `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1::text, 1000 + $2 + n, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $3::int) n
+		`, issue, apitest.EventHead(t, rig.Database), events)
+		return apitest.EventHead(t, rig.Database)
+	}
+	first := write(seen, public)
+	apitest.SeedExec(t, rig.Database, "statistics", `analyze events, issues, artifacts`)
+	last := write(run, private)
+	head := write(seen, public)
+	for _, statistics := range []string{"aged", "fresh"} {
+		if statistics == "fresh" {
+			apitest.SeedExec(t, rig.Database, "fresh statistics", `analyze events, issues, artifacts`)
+		}
+		for _, reader := range readers {
+			if reader.name != "a member outside the private project" && reader.name != "a token cut to one project" {
+				continue
+			}
+			for direction, read := range map[string]func() int{
+				"up": func() int {
+					events, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, first, head, limit)
+					if err != nil {
+						t.Fatalf("read the log as %s: %v", reader.name, err)
+					}
+					return len(events)
+				},
+				"down": func() int {
+					response := rig.Serve(reader.request(fmt.Sprintf("/api/v2/events?before=%d&limit=%d", last+1, limit)))
+					apitest.RequireTaken(t, reader.name+" reads the log down from the run", response, http.StatusOK)
+					return len(apitest.DecodeBody[core.LogPageForTest[apitest.EventLogRow]](t, response).Items)
+				},
+			} {
+				what := fmt.Sprintf("%s reading %s over a run of %d hidden events with %s statistics", reader.name, direction, run, statistics)
+				before := len(recorder.Matching(core.EventFromForTest))
+				if held := read(); held != limit {
+					t.Fatalf("%s reads %d events, want %d", what, held, limit)
+				}
+				for _, mode := range explaintest.PlanCacheModes {
+					rows, plans := 0.0, ""
+					for _, statement := range recorder.Matching(core.EventFromForTest)[before:] {
+						plan := explaintest.ExplainBuffered(t, t.Context(), rig.Database.Pool, explaintest.Statement(statement), mode, "json")
+						for _, scan := range explaintest.ScanReads(t, plan) {
+							if scan.Relation == "events" {
+								rows += scan.RowsRead
+							}
+						}
+						plans += explaintest.Outline(t, plan)
+					}
+					t.Logf("%s under %s reads %.0f rows of events", what, mode, rows)
+					if rows < limit || rows > most {
+						t.Errorf("%s under %s reads %.0f rows of events, want %d to %d:\n%s", what, mode, rows, limit, most, plans)
+					}
+				}
+			}
+		}
+	}
 }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A reader who may not see a private project no longer pays for each of its events that lies before a page of the event log (`GET /api/v1/events/log`, `GET /api/v2/events`). Dispatch read and tested a run of such events one by one. It now asks the new index `events_log_project` for the next event of each project that the reader sees, and goes on from there. In a test log of 300,000 events, a page of 50 behind a run of 85,000 hidden events reads about 300 events in place of 85,100. No answer changes.
+  Events of a hidden project's documents and events that belong to no project are still tested one by one, because their rows do not say for good who may read them. A read of `GET /api/v2/events` with an `offset`, and a read of the log as it was at an earlier time, work as before.
+  The index is built in the background after the first start of this release, and until it is ready the log reads as before.
+time: 2026-12-31T09:30:10Z
+custom:
+  Issue: INFRA-7344

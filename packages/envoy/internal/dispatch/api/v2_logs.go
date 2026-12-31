@@ -85,22 +85,27 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.After != nil {
 		after = *positions.After
 	}
-	arguments := []any{after, through}
-	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2`
 	if positions.Before != nil {
-		arguments = append(arguments, *positions.Before)
-		statement += ` and e.id < $3`
+		through = min(through, *positions.Before-1)
 	}
 	caller := s.RequestReader(r)
-	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	read := func(after, through int64) ([]model.Event, error) {
+		prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, []any{after, through})
+		if err != nil {
+			return nil, err
+		}
+		arguments = append(arguments, query.Limit, query.Offset)
+		statement := prefix + core.EventLogSelect + ` where e.id > $1 and e.id <= $2` + visible +
+			fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
+		return core.AnswerEvents(s.ReadEventLog(r.Context(), caller, statement, arguments...))
 	}
-	statement += visible
-	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := core.AnswerEvents(s.ReadEventLog(r.Context(), caller, prefix+statement, arguments...))
+	var events []model.Event
+	if query.Offset > 0 {
+		events, err = read(after, through)
+	} else {
+		page := eventLogPage{after: after, through: through, limit: query.Limit, descending: order.Descending}
+		events, err = s.readEventLogPage(r.Context(), caller, page, read)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

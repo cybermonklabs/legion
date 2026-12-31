@@ -211,6 +211,61 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
+// EventLogProjectSQL is the key under which the index events_log_project holds the event e, word for word as its migration writes
+// it: the project that decides who reads e, or the empty text where the row does not hold that project for good. An event that
+// EventLogSightSQL passes has the empty key or that of a project that its reader sees.
+const EventLogProjectSQL = `coalesce(case
+	when e.type in ('` + model.PriorityUpdatedEventType + `', '` + model.UserAgentStateUpdatedEventType + `') then null
+	when e.type in ('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `') then split_part(coalesce(e.issue_key, e.payload->>'issue'), '-', 1)
+	else coalesce(e.project_key, split_part(e.issue_key, '-', 1)) end, '')`
+
+// EventsPastHiddenSQL is a statement for ReadEventLog: the events after $1 through $2 that condition passes, at most $3 of them, the
+// oldest or, descending, the newest. condition holds EventLogSightSQL, and prefix the query record_visibility of its reader. The
+// statement reads windows of ids. Each starts at the next event that the reader may see, which the index events_log_project finds by
+// one probe for each project they see, so of a run of hidden events it reads only those with the empty key of EventLogProjectSQL. A
+// window grows while the reader's events lie close together, since the probes then cost more than the rows between them. While the
+// index is not valid, a window starts where the last one ended. PostgreSQL plans this statement about three times as long as that of
+// EventsAfterIDSQL, so it is for a page that the first ids do not fill.
+func EventsPastHiddenSQL(prefix, condition string, descending bool) string {
+	start, end := `$1::bigint`, `$2::bigint`
+	beyond, before, from, through, step, order, nearest := `>`, `<`, `>=`, `<=`, `+`, ``, `min`
+	if descending {
+		start, end = `$2::bigint + 1`, `($1::bigint + 1)`
+		beyond, before, from, through, step, order, nearest = `<`, `>`, `<=`, `>=`, `-`, ` desc`, `max`
+	}
+	const sees = `(select arg from record_visibility)->'sees'`
+	next := func(project, last, condition string) string {
+		return `(select e.id from events e
+			where (` + EventLogProjectSQL + `, e.id) ` + beyond + ` (` + project + `, w.last)
+			  and (` + EventLogProjectSQL + `, e.id) ` + through + ` (` + project + `, ` + last + `)` + condition + `
+			order by ` + EventLogProjectSQL + order + `, e.id` + order + ` limit 1)`
+	}
+	return strings.Replace(prefix, `with `, `with recursive `, 1) + `, walked (last, width, need, ids) as (
+		select ` + start + `, greatest($3::int, 64)::bigint, $3::int, '{}'::bigint[]
+		union all
+		select next.start ` + step + ` (w.width - 1),
+			case when abs(next.start - w.last) > 16 * (1 + jsonb_array_length(` + sees + `)) then greatest(w.width / 4, 64) else least(w.width * 2, 8192) end,
+			w.need - cardinality(found.ids), found.ids
+		from walked w
+		cross join lateral (
+			select case when (select indisvalid from pg_index where indexrelid = to_regclass('public.events_log_project')) then (
+				select coalesce(` + next(`''`, `coalesce(seen.id, `+end+`)`, condition) + `, seen.id)
+				from (select ` + nearest + `(one.id) as id from jsonb_array_elements_text(` + sees + `) seen (project)
+					cross join lateral ` + next(`seen.project`, end, ``) + ` one) seen)
+			else w.last ` + step + ` 1 end as start offset 0
+		) next
+		cross join lateral (select array(
+			select e.id from events e
+			where e.id ` + from + ` next.start and e.id ` + before + ` next.start ` + step + ` w.width and e.id ` + through + ` ` + end + condition + `
+			order by e.id` + order + ` limit w.need
+		) as ids offset 0) found
+		where w.need > 0 and w.last ` + before + ` ` + end + ` and next.start is not null
+	) ` + EventLogSelect + `
+		where e.id = any(array(select unnest(ids) from walked))
+		order by e.id` + order + `
+	`
+}
+
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(NoRecordVisibility, `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
