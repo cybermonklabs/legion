@@ -1,2 +1,0 @@
-kind: Fixed
-body: The daemon reloads a native workflow when Dispatch publishes a merge-window readiness change for its pull request.

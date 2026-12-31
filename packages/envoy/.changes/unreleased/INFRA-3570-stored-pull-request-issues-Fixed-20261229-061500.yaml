@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A pull request that Dispatch credited to an issue before it knew GitHub's repository ids keeps that issue until both ids are known: the pull request's own, and the one of the issue's project. Dispatch learns the two in separate reads. Before this, a refresh or the pass over stored pull requests that came first took the issue away, and a pull request outside the delivery timeline never got it back. Once both ids are known, the pull request is judged again, and it loses the issue where the ids differ. A pull request that has no issue still gets none by its repository's name alone.
-time: 2026-12-29T06:15:00Z
-custom:
-  Issue: INFRA-3570

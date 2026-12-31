@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Add the native role-mail wire for NATS, with context-bound role calls and replies, heartbeat request-id inboxes, broker token and key snapshots, bounded connection attempts and jittered retries. Keep the old connection's heartbeat while new rights sign in, and discard stale dial results before any call. A session whose token states no rights keeps its connection and begins its roles once a renewed token states them. Fit presence text without logging its contents and expose the capabilities last written. Add driven in-memory hub tests and a three-server test using the native-session grant. No plugin starts role mail automatically.
-time: 2026-12-29T12:00:00Z
-custom:
-  Issue: INFRA-9025

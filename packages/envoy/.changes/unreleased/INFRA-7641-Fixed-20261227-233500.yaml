@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v2/issues?ref=` of an issue the caller may not read is now a `ref=` of no issue for
-  every step of the read. Beside `route_status` it waited for the answer of Envoy's listener, for
-  up to 2 seconds, before it answered the same empty page a `ref=` of no issue answers at once, so
-  the time of the answer told the two apart.
-time: 2026-12-27T23:35:00Z
-custom:
-    Issue: INFRA-7641

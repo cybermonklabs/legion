@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A sign-in at the NATS hub, and each other check of a person at the secrets broker, no longer waits until the broker has stored Dispatch's answer that the person is a full member and not held.
-  In a load test with 21,700 sign-ins at the same time, one such write that took 0.2 seconds made the hub refuse thousands of them.
-  An answer that takes something away from a person is still stored before the broker uses it.
-time: 2026-12-30T16:00:00Z
-custom:
-    Issue: INFRA-9351

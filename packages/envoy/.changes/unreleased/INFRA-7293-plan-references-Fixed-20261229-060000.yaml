@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v1/events/log` and `GET /api/v2/events` send one database statement to filter the issues
-  that the recorded plans of a page name, however many plans the page holds. For a caller who does
-  not see every project, Dispatch sent one statement for each `plan.recorded` event of the page. The
-  answers are unchanged.
-time: 2026-12-29T06:00:00Z
-custom:
-    Issue: INFRA-7293

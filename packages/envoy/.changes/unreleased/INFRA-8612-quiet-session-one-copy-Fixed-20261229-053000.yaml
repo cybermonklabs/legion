@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  With one copy of the stream, a session that receives no mail after an old message is no longer
-  told that messages may be missing when none are, neither while it runs nor when it comes back.
-  Where that message expired before the listener could hand it over, the session is still told once
-  more than it lost.
-time: 2026-12-29T05:30:00Z
-custom:
-    Issue: INFRA-8612

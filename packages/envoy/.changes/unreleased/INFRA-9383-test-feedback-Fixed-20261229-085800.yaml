@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Drive deadlock retry test pauses and watcher handoffs by their clocks and completion signals instead of fixed delays, preserving the real PostgreSQL deadlock checks.
-  Classify index-build declaration metadata as database-runner operations in the schema table inventory.
-  Refuse a dropped-index test clone that holds an owable index even when the test uses a nondefault idle-transaction limit.
-time: 2026-12-29T08:58:00Z
-custom:
-  Issue: INFRA-9383

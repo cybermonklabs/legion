@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The event store's views `events.issue_events_public` and `events.github_quota` take the form of the
-  other public views (migration `20261230113000_public_views_events_quota`). Each returns the same
-  columns and rows as before.
-time: 2026-12-30T11:30:00Z
-custom:
-    Issue: INFRA-9238

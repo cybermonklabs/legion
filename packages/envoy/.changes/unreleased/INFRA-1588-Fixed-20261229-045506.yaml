@@ -1,5 +1,0 @@
-kind: Fixed
-body: "When the approver's membership of a command-bar run started in the browser cannot be confirmed while its approved change is written, the write now answers 503 `SIGNIN_UNAVAILABLE` and the change stays approved for another try, also on the run's last try. Before, it answered 500, and on the last try the change was stored as failed with \"internal server error\"."
-time: 2026-12-29T04:55:06Z
-custom:
-  Issue: INFRA-1588

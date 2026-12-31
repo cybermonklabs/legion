@@ -1,3 +1,0 @@
-v1 v2 FIND_CROSSES_SPAN 400, v1 FIND_CROSSES_SPAN 400	400	application/json	{}	{"code":"FIND_CROSSES_SPAN","error":"m"}
-v2 problem v2 FIND_CROSSES_SPAN 400, v1 FIND_CROSSES_SPAN 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#find_crosses_span","title":"Bad Request","status":400,"detail":"m","code":"FIND_CROSSES_SPAN","error":"m"}
-v2 v2 FIND_CROSSES_SPAN 400, v1 FIND_CROSSES_SPAN 400	400	application/json	{}	{"code":"FIND_CROSSES_SPAN","error":"m"}

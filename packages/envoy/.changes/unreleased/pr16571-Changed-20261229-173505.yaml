@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-    The dispatch_result tool asks negative_control for what the reading shows: the
-    run of a test that failed before the code existed, or the tests this run named
-    and how many it executed. Dispatch still requires the field for a pass.
-time: 2026-12-29T17:35:05Z
-custom:
-    Issue: pr16571

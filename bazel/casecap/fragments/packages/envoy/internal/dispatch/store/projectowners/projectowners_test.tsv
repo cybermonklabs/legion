@@ -1,3 +1,0 @@
-["TestAWriteThatClearsTheOwnerIsRefused"]	300
-["TestAnInsertWithNoOwnerTakesTheDefaultAssignee"]	300
-["TestAnOwnerIsANonEmptyLowercaseLogin"]	300

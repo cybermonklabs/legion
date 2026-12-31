@@ -1,9 +1,0 @@
-{
-  "type": "architecture.synced",
-  "payload": {
-    "repo": "example/widgets",
-    "branch": "main",
-    "commit": "0123456789abcdef0123456789abcdef01234567",
-    "components": 3
-  }
-}

@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `dispatch results --as-of` says in its `Left out at` line that Dispatch's answer at a cut leaves out a check's `ci_unread` (`/checks/*/ci_unread`), in the words "whether the CI of each check could be read". It is named beside the check's CI result, for a check that CI proves.
-time: 2026-12-28T02:37:36Z
-custom:
-  Issue: INFRA-7332

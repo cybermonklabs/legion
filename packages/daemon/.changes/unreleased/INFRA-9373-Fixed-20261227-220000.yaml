@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `legion codex-bridge` passes on the error output of the Codex role program. When that program
-  ends, the worker's output names the cause. Before, it showed only that the receipt of an event
-  ended with `EOF`.
-time: 2026-12-27T22:00:00Z
-custom:
-    Issue: INFRA-9373

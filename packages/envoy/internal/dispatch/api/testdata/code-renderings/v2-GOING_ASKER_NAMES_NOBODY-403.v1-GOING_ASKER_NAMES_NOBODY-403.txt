@@ -1,3 +1,0 @@
-v1 v2 GOING_ASKER_NAMES_NOBODY 403, v1 GOING_ASKER_NAMES_NOBODY 403	403	application/json	{}	{"code":"GOING_ASKER_NAMES_NOBODY","error":"m"}
-v2 problem v2 GOING_ASKER_NAMES_NOBODY 403, v1 GOING_ASKER_NAMES_NOBODY 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#going_asker_names_nobody","title":"Forbidden","status":403,"detail":"m","code":"GOING_ASKER_NAMES_NOBODY","error":"m"}
-v2 v2 GOING_ASKER_NAMES_NOBODY 403, v1 GOING_ASKER_NAMES_NOBODY 403	403	application/json	{}	{"code":"GOING_ASKER_NAMES_NOBODY","error":"m"}

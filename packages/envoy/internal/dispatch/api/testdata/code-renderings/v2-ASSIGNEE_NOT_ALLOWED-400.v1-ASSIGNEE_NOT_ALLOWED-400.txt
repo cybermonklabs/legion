@@ -1,3 +1,0 @@
-v1 v2 ASSIGNEE_NOT_ALLOWED 400, v1 ASSIGNEE_NOT_ALLOWED 400	400	application/json	{}	{"code":"ASSIGNEE_NOT_ALLOWED","error":"m"}
-v2 problem v2 ASSIGNEE_NOT_ALLOWED 400, v1 ASSIGNEE_NOT_ALLOWED 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#assignee_not_allowed","title":"Bad Request","status":400,"detail":"m","code":"ASSIGNEE_NOT_ALLOWED","error":"m"}
-v2 v2 ASSIGNEE_NOT_ALLOWED 400, v1 ASSIGNEE_NOT_ALLOWED 400	400	application/json	{}	{"code":"ASSIGNEE_NOT_ALLOWED","error":"m"}

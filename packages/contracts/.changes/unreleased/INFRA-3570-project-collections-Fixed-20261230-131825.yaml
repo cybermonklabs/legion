@@ -1,4 +1,0 @@
-kind: Fixed
-body: >-
-  The v1 and v2 project collection API descriptions state that the lists include only projects the caller can read.
-time: 2026-12-30T13:18:25Z

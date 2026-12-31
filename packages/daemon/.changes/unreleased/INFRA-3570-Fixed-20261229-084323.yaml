@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A readmitted root's architect starts once Dispatch holds the root open. The
-  launch gate read the root through a Dispatch client method that no client has,
-  so the gate always waited and the architect never started.
-time: 2026-12-29T08:43:23Z
-custom:
-  Issue: INFRA-3570

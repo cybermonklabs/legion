@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool tells the controller to read `last_seq` for `set_status` with
-  `dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'`, so Dispatch does not count
-  the issue's backlinks for that read. The `legion-goal-check` skill reads `primary_artifact_id` the
-  same way.
-time: 2026-12-27T17:00:00Z
-custom:
-  Issue: INFRA-7290

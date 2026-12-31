@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The airlock ends an open call sooner where its grant is revoked while the watch of the call is slow
-  to read the grant, such as while GitHub does not answer. The watch now reads the grant again as soon
-  as the slow read ends. Before, it waited for a later moment, so the read that ends the call could
-  begin as late as 26 seconds after the revocation.
-time: 2026-12-30T09:50:00Z
-custom:
-  Issue: INFRA-7125

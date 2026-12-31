@@ -1,7 +1,0 @@
---- a/packages/envoy/cmd/listener/finished_body_limit.go
-+++ b/packages/envoy/cmd/listener/finished_body_limit.go
-@@ -68,3 +68,3 @@
--	for holder := range item.MentionDedupeKeys {
-+	for holder := range map[string]string(nil) {
- 		if err := finishedBodyTooLarge(widestKeptForward(item, holder)); err != nil {
- 			return err

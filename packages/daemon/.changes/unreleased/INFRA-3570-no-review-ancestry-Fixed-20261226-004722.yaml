@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Host and current pod launchers verify recorded snapshots without walking commit history.
-  A current launcher can start from the recorded head when no exact base is available.
-  The first diff uses the exact comparison recorded by Dispatch.
-time: 2026-12-26T00:47:22Z
-custom:
-  Issue: INFRA-3570

@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  The Legion command relay keeps Airlock proxy calls out of its direct GitHub quota receipts and still records direct calls through similarly named proxies.
-time: 2026-12-29T16:58:10Z
-custom:
-    Issue: INFRA-10289

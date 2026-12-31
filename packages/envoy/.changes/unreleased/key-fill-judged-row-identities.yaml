@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  Key-fill propagations compare non-key columns for judged triggers using the table's
-  declared row identity when no separate stored-row identity is needed. Reverse
-  propagations use the updated table's alias for the comparison and its row lock.
-time: 2026-12-29T14:37:39Z

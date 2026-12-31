@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Define and Rewrite read generated status comments in a thread as the person asking sees them.
-  A Define that goes on after a server stopped reads them as an agent token that names only the definition's project does.
-time: 2026-12-29T07:30:01.000000000Z
-custom:
-    Issue: status-comment-define

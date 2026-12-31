@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A session that leaves a topic while a message of it is unconfirmed, and then stays silent, is no
-  longer sent all its unconfirmed messages again about every 30 seconds. The relay now creates the
-  session's consumer again, once, where the message it paused on is outside the session's filter.
-time: 2026-12-28T19:20:00Z
-custom:
-  Issue: INFRA-7052

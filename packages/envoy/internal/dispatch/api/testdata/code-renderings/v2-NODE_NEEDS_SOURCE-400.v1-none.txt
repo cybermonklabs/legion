@@ -1,2 +1,0 @@
-v2 problem v2 NODE_NEEDS_SOURCE 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#node_needs_source","title":"Bad Request","status":400,"detail":"m","code":"NODE_NEEDS_SOURCE","error":"m"}
-v2 v2 NODE_NEEDS_SOURCE 400, v1 none	400	application/json	{}	{"code":"NODE_NEEDS_SOURCE","error":"m"}

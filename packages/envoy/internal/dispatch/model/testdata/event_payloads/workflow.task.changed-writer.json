@@ -1,6 +1,0 @@
-{
-  "type": "workflow.task.changed",
-  "payload": {
-    "task": "b-build"
-  }
-}

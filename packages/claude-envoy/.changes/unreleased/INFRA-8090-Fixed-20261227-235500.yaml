@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A message that arrives while Envoy still reads a long Codex transcript is no longer replaced by
-  the notice `message not shown` after three refusals. It comes again until the transcript has been
-  read.
-time: 2026-12-27T23:55:00Z
-custom:
-    Issue: INFRA-8090

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When Dispatch stores no try of a session's answer to a person's side question, or of the outcome of
-  a command, the session is told so also where the post arrived as a message, the form in which
-  Dispatch sends direct posts and broadcasts today. The notice holds the whole answer and the
-  `dispatch message --in-reply-to` command that sends it again. Before, only the log said so.
-time: 2026-12-28T19:15:00Z
-custom:
-  Issue: INFRA-9373

@@ -1,3 +1,0 @@
-v1 v2 WRITE_CONFLICT 503, v1 WRITE_CONFLICT 503	503	application/json	{}	{"code":"WRITE_CONFLICT","error":"m"}
-v2 problem v2 WRITE_CONFLICT 503, v1 WRITE_CONFLICT 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#write_conflict","title":"Service Unavailable","status":503,"detail":"m","code":"WRITE_CONFLICT","error":"m"}
-v2 v2 WRITE_CONFLICT 503, v1 WRITE_CONFLICT 503	503	application/json	{}	{"code":"WRITE_CONFLICT","error":"m"}

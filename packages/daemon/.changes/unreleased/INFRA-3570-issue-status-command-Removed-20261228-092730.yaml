@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  The operator's `legion issue status` command is removed. Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`, and add `--expected-sequence <last_seq>` to require the sequence you read.
-  The architect's and controller's texts no longer name `set_status`, `release_children` or `rerun_child`. An architect registers a never-started child's plan and then sets the child to `todo` in Dispatch. To end a child, it messages the child's own architect, which stops the child's tasks with `stop_task`, and asks the project controller or a person to close it. Only a person moves a parked root back to `todo`.
-time: 2026-12-28T09:27:30Z
-custom:
-  Issue: INFRA-3570

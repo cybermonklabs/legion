@@ -1,8 +1,0 @@
-{
-  "type": "child.status",
-  "payload": {
-    "child_key": "ACME-2",
-    "from": "todo",
-    "to": "in_progress"
-  }
-}

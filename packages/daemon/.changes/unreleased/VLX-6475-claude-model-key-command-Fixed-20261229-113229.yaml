@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    Claude Code roles can start and resume with a rotating gateway credential from `model_key_command`.
-    The helper refreshes the credential without putting it in the worker's environment.
-    The deployment keeps control of the model route while the repository's other settings and hooks still apply.
-    Claude Code roles using `model_key_command` or `ANTHROPIC_API_KEY` keep model credentials out of fetch-header debug logs.
-time: 2026-12-29T11:32:29Z
-custom:
-    Issue: VLX-6475

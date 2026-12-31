@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Guides of Dispatch, Envoy and the secrets broker are corrected where an operator could have acted
-  wrongly, such as when a listener raises the stream to the configured replicas and who may change a
-  Legion issue. The Dispatch server's README keeps only its commands, its tests and links.
-time: 2026-12-28T22:10:00Z
-custom:
-    Issue: INFRA-7393

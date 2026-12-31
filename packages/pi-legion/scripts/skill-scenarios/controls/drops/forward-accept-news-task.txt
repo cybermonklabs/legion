@@ -1,2 +1,0 @@
-As your prompt says, read each named section and check at the new version, then " + acceptingAnswer(issue, back) +
-			", with a reason that names the version and the change.

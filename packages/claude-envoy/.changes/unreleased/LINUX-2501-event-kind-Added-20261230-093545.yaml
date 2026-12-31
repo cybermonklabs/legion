@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  In the live view of a Claude Code or Codex session, each runtime notice (hook text, a reminder,
-  a context note, a task notification) now says that it is a notice, and a compaction says that it
-  is a compaction, live, after a reload and on a page of earlier turns. Words a person, a peer
-  session, a channel, another agent or an unrecorded sender wrote carry no kind and keep their card.
-time: 2026-12-30T09:35:45Z
-custom:
-  Issue: LINUX-2501

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    More of the daemon's live proofs, most of which need a cluster, wait for the event itself, or
-    watch for their whole span, in place of a fixed sleep. The test that a restarted daemon
-    launches no second controller now counts the passes of the loop that could launch one.
-time: 2026-12-27T21:30:00Z
-custom:
-    Issue: INFRA-7828

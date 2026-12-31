@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch reads `depends_on` in an architecture note with one edge on each line, as well as all edges on one line.
-  An edge with no kind, with an unknown kind or written twice is still refused, as is an edge to the note itself or to a note that does not exist.
-time: 2026-12-28T17:42:09Z
-custom:
-  Issue: INFRA-7178

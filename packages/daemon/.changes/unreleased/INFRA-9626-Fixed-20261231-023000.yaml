@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon records the end of a boot's first task roster pass, and logs `legion workflow boot finished its first task roster pass`, also where the next pass runs at the same moment. It could log `could not mark the end of the boot's first task roster pass` with `this caller already holds a connection of the pool` instead, and did not try again.
-time: 2026-12-31T02:30:00Z
-custom:
-  Issue: INFRA-9626

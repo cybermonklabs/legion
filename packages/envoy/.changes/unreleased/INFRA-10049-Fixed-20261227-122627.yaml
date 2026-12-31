@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When Cloud KMS does not sign the release of a `github-app-kms` secret, the `502 MINT_FAILED` answer and that release's own `broker: mint failed` log line name the bound key version and a status code or fixed words. They no longer repeat a key name from Cloud KMS's own answer, or the client library's error, which could name a file on the broker's machine. When the broker cannot make a Cloud KMS client, check its Google credentials.
-time: 2026-12-27T12:26:27Z
-custom:
-  Issue: INFRA-10049

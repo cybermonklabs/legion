@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The secrets broker takes the hub's address for its wake lane on its own: `BROKER_ENVOY_WAKE_NATS_URLS`, comma-separated NATS URLs. A broker whose NATS auth service is off can now publish a session's wake on `notifications.envoy.brokerwake.<session>`, with `BROKER_ENVOY_WAKE_LANE=brokerwake` and `BROKER_ENVOY_WAKE_TOKEN_FILE` as before. Unset, the lane uses `BROKER_NATS_URLS`, so nothing changes. The broker refuses to start with the address and no token file, and with the token file and neither address.
-time: 2026-12-30T04:00:00Z
-custom:
-  Issue: INFRA-9529

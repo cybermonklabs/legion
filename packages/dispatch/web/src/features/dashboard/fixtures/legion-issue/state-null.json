@@ -1,8 +1,0 @@
-{
-  "issue": "ACME-18",
-  "project": "ACME",
-  "configured": true,
-  "state": null,
-  "read": { "at": "2026-12-19T06:54:21.33837Z", "ok": true, "error": null },
-  "runs_revision": 0
-}

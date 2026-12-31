@@ -1,7 +1,0 @@
-kind: Added
-body: >-
-  Dispatch stores the project and the owner of each new or changed row of its content beside the row, and keeps them
-  right when an issue, a document or a session changes its own. Rows from before get theirs when they next change.
-  Nothing reads these keys yet, so no HTTP answer changes.
-  The corpus loader refuses plan statements that write version tables directly or through triggers; only its version entries may write them.
-time: 2026-12-28T20:15:00Z

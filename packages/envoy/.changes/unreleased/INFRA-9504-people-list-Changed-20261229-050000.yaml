@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Each place of Dispatch where you choose a person opens the same list, the one that the Inbox has for its assignees: you search it, it shows each address in whole, and no page has a field of its own for an address any more.
-  On a project's Access page, "Add people" replaces "Email to add". Whoever is on the access list is ticked, a tick adds that person and taking it away removes them. You can tick several people without waiting for each answer. A whole address that is not in the list can still be added from its last row.
-  "Choose new owner" replaces "New owner's email" and offers the people who have signed in to Dispatch.
-  In the search, "Author" offers the people too, and still takes a typed name, such as that of an agent's session.
-time: 2026-12-29T05:00:00Z
-custom:
-  Issue: INFRA-9504

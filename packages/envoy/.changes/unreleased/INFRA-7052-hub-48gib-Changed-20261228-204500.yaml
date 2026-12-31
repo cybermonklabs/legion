@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `gcp:ClusteredNatsHub` takes `natsComputeClassName`, a GKE ComputeClass that the hub pods select. A hub with it is not held to 6.5 GiB of memory per CPU, so `natsMemory` `48Gi` at `natsCpu` 5 is accepted; one without it is refused as before.
-
-  A hub server now has 90 minutes to start, up from 15: the startup probe allows 540 failures, 10 seconds apart. This changes the pod template, so the first deploy with this version restarts the hub's servers.
-time: 2026-12-28T20:45:00Z
-custom:
-  Issue: INFRA-7052

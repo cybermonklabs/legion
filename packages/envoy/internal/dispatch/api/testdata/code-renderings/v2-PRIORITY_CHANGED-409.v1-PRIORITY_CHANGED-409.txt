@@ -1,3 +1,0 @@
-v1 v2 PRIORITY_CHANGED 409, v1 PRIORITY_CHANGED 409	409	application/json	{}	{"code":"PRIORITY_CHANGED","error":"m"}
-v2 problem v2 PRIORITY_CHANGED 409, v1 PRIORITY_CHANGED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#priority_changed","title":"Conflict","status":409,"detail":"m","code":"PRIORITY_CHANGED","error":"m"}
-v2 v2 PRIORITY_CHANGED 409, v1 PRIORITY_CHANGED 409	409	application/json	{}	{"code":"PRIORITY_CHANGED","error":"m"}

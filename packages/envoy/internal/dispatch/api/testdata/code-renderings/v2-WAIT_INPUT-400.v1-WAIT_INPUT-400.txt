@@ -1,3 +1,0 @@
-v1 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}
-v2 problem v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#wait_input","title":"Bad Request","status":400,"detail":"m","code":"WAIT_INPUT","error":"m"}
-v2 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}

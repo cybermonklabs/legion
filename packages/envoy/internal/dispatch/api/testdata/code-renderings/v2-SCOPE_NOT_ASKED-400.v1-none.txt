@@ -1,2 +1,0 @@
-v2 problem v2 SCOPE_NOT_ASKED 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_asked","title":"Bad Request","status":400,"detail":"m","code":"SCOPE_NOT_ASKED","error":"m"}
-v2 v2 SCOPE_NOT_ASKED 400, v1 none	400	application/json	{}	{"code":"SCOPE_NOT_ASKED","error":"m"}

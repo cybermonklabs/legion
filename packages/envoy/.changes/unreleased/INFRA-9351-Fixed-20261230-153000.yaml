@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  After a rollout, the operator who signs in first at a copy of the broker during a stop of the writers has
-  the right to write at the hub, and the first token that the copy gives a session names its mail path, also
-  where the database is slow to open a connection: the copy waits up to 5 seconds for its connections before
-  it serves.
-time: 2026-12-30T15:30:00Z
-custom:
-    Issue: INFRA-9351

@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The daemon reads a fresh `409 STALE_EPOCH` that names its `Idempotency-Key` as a write that has not
-  settled, since Dispatch keeps no answer for it. No daemon raises a fence yet, so none meets it.
-time: 2026-12-27T19:40:00Z
-custom:
-  Issue: pr6854

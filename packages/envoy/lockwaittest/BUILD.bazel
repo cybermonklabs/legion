@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "lockwaittest",
-    srcs = ["lockwaittest.go"],
-    importpath = "github.com/sjawhar/envoy/lockwaittest",
-    visibility = ["//visibility:public"],
-)

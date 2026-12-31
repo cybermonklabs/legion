@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A delivery lease's pending call ends when its NATS connection is lost, so a recovered connection can renew before the lease expires. An expired lease reports its lapse before releasing a record after a receive-connection loss, even when that release gets no answer.
-  A relay no longer restarts from a consumer list read while its previous pull request could still take a message. A holder taking an unstamped lease record starts the role-claim grace again.
-time: 2026-12-29T07:25:00Z
-custom:
-  Issue: INFRA-557

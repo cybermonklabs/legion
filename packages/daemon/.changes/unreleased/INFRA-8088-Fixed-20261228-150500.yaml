@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Two tests that read how many messages a NATS consumer has pending right after a publish wait until
-  the server has counted the message. They no longer fail when the server counts it late.
-time: 2026-12-28T15:05:00Z
-custom:
-  Issue: INFRA-8088

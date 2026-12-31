@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A CI record that the NATS server lists and cannot read no longer counts as missing where a check, a
-  gate or the reconcile pass reads that one record. A listener's copy of any of its buckets no longer
-  counts as complete where its read ended before a newest record that the server cannot read: it is
-  read again.
-time: 2026-12-28T09:45:00Z
-custom:
-  Issue: INFRA-7328

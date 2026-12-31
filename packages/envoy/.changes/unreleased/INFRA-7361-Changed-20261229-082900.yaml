@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Document rooms relay committed edits over the message bus, use a fenced owner for history replacement, and repair missed state changes from durable storage.
-  HTTP writes ask the document's owner without waiting for unrelated processes.
-  The compatible release keeps PostgreSQL room notifications and older query responders during a rolling deployment.
-time: 2026-12-29T08:29:00Z
-custom:
-  Issue: INFRA-7361

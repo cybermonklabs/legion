@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window records no moved merge base when a push of a tag arrives without its body.
-  It recorded one named after the tag, such as `refs/tags/v1`, which no pull request has.
-time: 2026-12-30T22:55:00Z
-custom:
-  Issue: INFRA-9239

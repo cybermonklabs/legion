@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  GitHub rate events preserve the HTTP method for each call count and identify the code that made an unlabelled request when it is available.
-time: 2026-12-29T16:07:46Z
-custom:
-    Issue: INFRA-10289

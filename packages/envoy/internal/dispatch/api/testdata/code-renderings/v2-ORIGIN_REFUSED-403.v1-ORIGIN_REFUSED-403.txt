@@ -1,3 +1,0 @@
-v1 v2 ORIGIN_REFUSED 403, v1 ORIGIN_REFUSED 403	403	application/json	{}	{"code":"ORIGIN_REFUSED","error":"m"}
-v2 problem v2 ORIGIN_REFUSED 403, v1 ORIGIN_REFUSED 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused","title":"Forbidden","status":403,"detail":"m","code":"ORIGIN_REFUSED","error":"m"}
-v2 v2 ORIGIN_REFUSED 403, v1 ORIGIN_REFUSED 403	403	application/json	{}	{"code":"ORIGIN_REFUSED","error":"m"}

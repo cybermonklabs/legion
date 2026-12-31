@@ -1,6 +1,0 @@
-{
-  "type": "child.removed",
-  "payload": {
-    "child_key": "ACME-2"
-  }
-}

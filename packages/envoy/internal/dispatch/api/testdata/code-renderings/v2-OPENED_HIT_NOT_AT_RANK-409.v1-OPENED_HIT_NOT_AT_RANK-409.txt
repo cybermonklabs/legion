@@ -1,3 +1,0 @@
-v1 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}
-v2 problem v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#opened_hit_not_at_rank","title":"Conflict","status":409,"detail":"m","code":"OPENED_HIT_NOT_AT_RANK","error":"m"}
-v2 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}

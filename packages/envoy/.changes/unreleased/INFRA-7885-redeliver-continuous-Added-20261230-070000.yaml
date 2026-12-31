@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `envoy-dispatch redeliver-webhooks --continuous` makes the webhook redelivery sweep's own passes, one after the other, until one is complete and no claim is left running, and exits 0. Run it as a Job to work through a backlog without a release of the server.
-  It holds the sweep's lease from its first pass to its last, so no server sweeps meanwhile. If it loses the lease, it asks GitHub for nothing until it has the lease again. Stopped with SIGTERM it exits 1, and a new run or the server's sweep goes on where it stopped.
-  `redeliver-webhooks` refuses an argument that is no flag. It ignored such a word and each flag after it, so `--since 72h true --dry-run` sent requests.
-time: 2026-12-30T07:00:00Z
-custom:
-  Issue: INFRA-7885

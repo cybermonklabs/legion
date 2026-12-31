@@ -1,2 +1,0 @@
-v2 problem v2 INFORMED_BY_UNREADABLE 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#informed_by_unreadable","title":"Bad Request","status":400,"detail":"m","code":"INFORMED_BY_UNREADABLE","error":"m"}
-v2 v2 INFORMED_BY_UNREADABLE 400, v1 none	400	application/json	{}	{"code":"INFORMED_BY_UNREADABLE","error":"m"}

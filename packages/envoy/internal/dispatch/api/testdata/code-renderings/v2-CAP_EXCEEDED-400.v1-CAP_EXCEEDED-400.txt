@@ -1,3 +1,0 @@
-v1 v2 CAP_EXCEEDED 400, v1 CAP_EXCEEDED 400	400	application/json	{}	{"code":"CAP_EXCEEDED","error":"m"}
-v2 problem v2 CAP_EXCEEDED 400, v1 CAP_EXCEEDED 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#cap_exceeded","title":"Bad Request","status":400,"detail":"m","code":"CAP_EXCEEDED","error":"m"}
-v2 v2 CAP_EXCEEDED 400, v1 CAP_EXCEEDED 400	400	application/json	{}	{"code":"CAP_EXCEEDED","error":"m"}

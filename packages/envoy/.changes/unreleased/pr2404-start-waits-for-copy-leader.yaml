@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A listener starting with CI copies enabled stays up and not ready when a stream member
-    answers the identity read without being its leader. It stores no epoch from that answer,
-    logs the wait at WARN and asks again after 2 s until the leader answers. Before, such an
-    answer during a leader election ended the listener.
-time: 2026-12-29T13:20:00Z
-custom:
-    Issue: pr2404

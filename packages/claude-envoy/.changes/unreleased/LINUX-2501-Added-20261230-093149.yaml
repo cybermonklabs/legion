@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  Claude Code TaskCreate and TaskUpdate results send the change each one made to the
-  to-do list, so the live view can show it as one line.
-time: 2026-12-30T09:31:49.000000000Z
-custom:
-  Issue: LINUX-2501

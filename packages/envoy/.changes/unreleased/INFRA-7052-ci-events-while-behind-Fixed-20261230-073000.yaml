@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A CI event that names no pull request, such as a commit status or the check run of a merged branch, now reaches every record of its commit while the listener reads its CI store again, after a new login to NATS for example. Until now the listener looked only in its own copy of the store. When a record was newer than that copy, the listener answered the event with 200 and wrote it nowhere, and once the copy had been behind for two minutes, it refused every such event. Now it asks the store for the records of the commit, for at most four events at once, and answers 503 only when it gets no answer from the store within four seconds. Once the copy is current again, one log line, `ci store asked in place of a copy that did not follow it`, says how many events needed such a request (`reads`), how many of them found a record (`found`) and how many failed (`failed`).
-time: 2026-12-30T07:30:00Z
-custom:
-  Issue: INFRA-7052

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-    A check that runs code is a test that failed before the code existed, and that
-    red run is its control. The architect writes no planted fault into the
-    Verification document, and the implementer, tester and reviewer plant none
-    beside the check.
-time: 2026-12-29T17:35:05Z
-custom:
-    Issue: pr16571

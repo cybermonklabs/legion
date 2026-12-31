@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  An edit that matches a pending browser edit to a decision waits for the document to save before reporting success.
-  If storage refuses the edit, Dispatch reports the conflict and keeps the saved wording.
-time: 2026-12-30T10:40:29Z
-custom:
-  Issue: INFRA-9221

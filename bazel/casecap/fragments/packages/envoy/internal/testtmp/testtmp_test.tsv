@@ -1,8 +1,0 @@
-["TestDirFallsBackToTmpWhereTMPDIRHoldsNoDirectory"]	300
-["TestDirRemovesItsDirectoryWhenItsTestEnds"]	300
-["TestPlaceAnswersADirectoryDirectlyUnderAFirstBaseThatFits"]	300
-["TestPlaceFailsWhereBothBasesAreTooLongAndRemovesTheDirectoriesItMade"]	300
-["TestPlaceFailsWhereTheFirstBaseHoldsNoDirectoryAndTheFallbackIsTooLong"]	300
-["TestPlaceFallsBackFromAFirstBaseThatHoldsNoDirectory"]	300
-["TestPlaceFallsBackFromAFirstBaseTooLongAndRemovesTheDirectoryItMadeThere"]	300
-["TestPlaceMakesItsDirectoryUnderTMPDIR"]	300

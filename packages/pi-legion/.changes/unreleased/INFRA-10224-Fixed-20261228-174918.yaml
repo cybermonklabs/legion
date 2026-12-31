@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents name the command that makes each CI copy: `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs` for a job log and `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip` for an artifact.
-  Without the flag, gh refuses a job log that holds colour codes, and that refusal became a permanent `<copy>.claim/error`, so every later reader reported the log UNKNOWN.
-time: 2026-12-28T17:49:18Z
-custom:
-    Issue: INFRA-10224

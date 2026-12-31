@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch bounds the bytes of link and image addresses and titles that it draws for one
-  comment, message, question or stored version. A text past the bound, which lies far above
-  what people write, is shown as it was written.
-time: 2026-12-28T23:30:00Z
-custom:
-  Issue: INFRA-7437

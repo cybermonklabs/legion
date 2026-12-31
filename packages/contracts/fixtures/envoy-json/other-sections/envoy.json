@@ -1,9 +1,0 @@
-{
-  "$schema": "https://legion.internal.example/envoy.schema.json",
-  "askgate": {
-    "enabled": true
-  },
-  "envoy": {
-    "natsUrls": ["nats://one.internal.example:4222"]
-  }
-}

@@ -1,2 +1,0 @@
-v2 problem v2 JUDGE_DECIDES 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#judge_decides","title":"Forbidden","status":403,"detail":"m","code":"JUDGE_DECIDES","error":"m"}
-v2 v2 JUDGE_DECIDES 403, v1 none	403	application/json	{}	{"code":"JUDGE_DECIDES","error":"m"}

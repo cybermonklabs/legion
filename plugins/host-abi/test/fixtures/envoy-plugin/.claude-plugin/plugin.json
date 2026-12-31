@@ -1,5 +1,0 @@
-{
-  "name": "host-abi-test-envoy",
-  "description": "Fixture: starts host-abi server as a Claude Code plugin child process",
-  "mcpServers": "./.mcp.json"
-}

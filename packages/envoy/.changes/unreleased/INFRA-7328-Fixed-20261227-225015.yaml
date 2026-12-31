@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Where Dispatch reads a request's JSON body, bytes other than blanks after its value are refused as
-  a malformed body is, on most routes with `400 INVALID_JSON`. Blanks past the size limit answer 413.
-time: 2026-12-27T22:50:15Z
-custom:
-  Issue: INFRA-7328

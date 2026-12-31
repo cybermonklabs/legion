@@ -1,5 +1,0 @@
-kind: Fixed
-body: Release the daemon when its retained pull-request attribution parser changes, preserving the normal conventional-commit release classification.
-time: 2026-12-27T00:34:00Z
-custom:
-    Issue: INFRA-5612

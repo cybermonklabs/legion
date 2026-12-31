@@ -1,7 +1,0 @@
--- replaces: 20261204150510_reference_excerpt_freshness.up.sql sha256:e82289f0977a7fc5d14b17e23d0ed152d00ef8a025c5c6c75503eae2892ae10b
--- replaces: 20261204150510_reference_excerpt_freshness.up.sql sha256:e4df472105bef89dc76e522028ed9c1431eb7440e2667ddf61668d9b11e974c2
--- replaces: 20261204150510_reference_excerpt_freshness.up.sql sha256:944be7fd590d16d63fb86bd0ca02eb8bf674cd884058f6c43e0c08ccdf77e944
-create table reference_excerpt_freshness (
-  artifact_id uuid primary key,
-  version integer not null
-);

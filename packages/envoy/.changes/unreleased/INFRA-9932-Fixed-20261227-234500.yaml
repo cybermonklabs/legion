@@ -1,5 +1,0 @@
-kind: Fixed
-body: Start the prepared ClickHouse servers of the event store's tests, except the two with the largest stores, with their files in memory where `/dev/shm` has room, so that their start no longer waits for a busy disk.
-time: 2026-12-27T23:45:00Z
-custom:
-  Issue: INFRA-9932

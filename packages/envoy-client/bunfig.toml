@@ -1,2 +1,0 @@
-[test]
-preload = ["../contracts/src/held-secrets-test-preload.ts", "@legion/test-fixtures/row-deadline"]

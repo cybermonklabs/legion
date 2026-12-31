@@ -1,5 +1,0 @@
-kind: Fixed
-body: The two tests that run new ClickHouse migrations over an existing event store no longer get slower with every migration. They start from a store that holds the migrations `main` already has, and apply only those that the change adds. Where the change adds none, or a run names no base, the store leaves out `main`'s two newest migrations, and the tests apply those.
-time: 2026-12-28T12:15:00Z
-custom:
-  Issue: INFRA-9932

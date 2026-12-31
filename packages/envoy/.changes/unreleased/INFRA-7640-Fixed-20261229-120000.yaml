@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A capability question about recording or carrying a check result answers `at-call BLOCK_INDEX_OWED` while the check's version still awaits its block index. The result write can wait for the index and succeed, so the question no longer denies that call in advance. Checks the caller may not read keep their unreadable-target answer.
-  Capability advice shares the write's stored session-owner rule, including actor, person-act and follower-path checks. A credential naming a person gets `ACTOR_SESSION_MISMATCH` for another person's proved session at the same point as the write; sessions of its own person and unproved sessions retain the write's behavior.
-time: 2026-12-29T12:00:00Z
-custom:
-  Issue: INFRA-7640

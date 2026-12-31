@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  The next change's start instructions no longer tell the worker to resolve an old
-  `unmerged_head` report that the daemon cannot verify. The report stays on record,
-  and the instructions still name the other defects the change carries.
-time: 2026-12-29T08:01:33Z
-custom:
-    Issue: next-change-reasons

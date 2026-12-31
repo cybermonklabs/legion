@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  Airlock proxy logs identify the session, machine and invocation for requests from commands started by agent-secrets.
-time: 2026-12-29T16:58:10Z
-custom:
-    Issue: INFRA-10289

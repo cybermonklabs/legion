@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A Retry of a message that Oh My Pi had taken before a crash, and that the session's file does not
-  show, says that it may be a repeat. Before, only a message that had come as a card did.
-  A fork of a conversation that an older plugin wrote no longer takes the messages of its parent for
-  its own.
-time: 2026-12-30T05:00:00Z
-custom:
-  Issue: INFRA-8612

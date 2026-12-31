@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a listener takes over the relays of its machine while a session registers, that session's relay start is now logged with the cause `binding` and counted as a move. Until now it could be logged with the cause `registration`, and the count of moves missed it.
-time: 2026-12-30T15:50:00Z
-custom:
-  Issue: INFRA-7052

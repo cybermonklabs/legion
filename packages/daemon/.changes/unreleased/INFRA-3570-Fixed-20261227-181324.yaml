@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    `legion claims retry --failed` retries failed claims whether the daemon reports them as `failed` or `failed to start`. It leaves running, queued, and suspended claims alone, including when an older daemon lists suspension details.
-time: 2026-12-27T18:13:24Z
-custom:
-    Issue: INFRA-3570

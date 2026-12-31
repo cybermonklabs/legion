@@ -1,2 +1,0 @@
-v2 problem v2 RESULT_SUPERSESSION_INPUT 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#result_supersession_input","title":"Bad Request","status":400,"detail":"m","code":"RESULT_SUPERSESSION_INPUT","error":"m"}
-v2 v2 RESULT_SUPERSESSION_INPUT 400, v1 none	400	application/json	{}	{"code":"RESULT_SUPERSESSION_INPUT","error":"m"}

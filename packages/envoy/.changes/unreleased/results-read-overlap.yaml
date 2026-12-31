@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  Concurrent results reads by writers on the same server and issue reuse commit-pull answers stored by the first read.
-custom:
-  Issue: results-read-overlap

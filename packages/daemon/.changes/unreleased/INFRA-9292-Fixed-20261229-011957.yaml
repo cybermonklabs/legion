@@ -1,5 +1,0 @@
-kind: Fixed
-body: Worker images and CI use Oh My Pi `v18.18.6-sami.20261226-233647`. Returning to Anthropic after a model switch can reuse the previous prompt cache when replay drops multiple thinking blocks and the rest of the cached prefix still matches.
-time: 2026-12-29T01:19:57.818889706Z
-custom:
-    Issue: INFRA-9292

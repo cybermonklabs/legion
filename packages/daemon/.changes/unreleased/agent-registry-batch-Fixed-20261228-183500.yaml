@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon sends its agent history to Envoy's agent registry in batches of 64 entries, not 256.
-  The registry writes the entries one after the other, and the daemon gives up on a request after
-  10 seconds, then sends the same batch again. A full batch of 256 can need 768 writes, so on a
-  message hub that manages fewer than about 77 writes a second it would never end.
-time: 2026-12-28T18:35:00Z
-custom:
-  Issue: INFRA-7052

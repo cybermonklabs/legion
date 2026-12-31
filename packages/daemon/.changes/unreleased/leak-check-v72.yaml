@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The worker image pins `leak-check-v72`. A push with a merge of three or more parents no longer fails because of a single-line match that the destination already holds at the same path. New matches still block the push.
-
-  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. The same five home files now hash to `fda96ee0a2a2eab6245526d293dddd73d02684531fd4c69f2e95f3ebc9f83309`.
-time: 2026-12-23T20:41:04Z
-custom:
-  Issue: INFRA-3355
