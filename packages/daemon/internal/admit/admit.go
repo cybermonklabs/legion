@@ -1436,7 +1436,8 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
+	passed := stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq)
+	if passed && !(workflow.StopCleared(ctx, stored.Key) && claim.IsTreeRoot(stored.Key, stored.Tree)) {
 		return nil
 	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
@@ -1447,6 +1448,13 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+	}
+	if passed {
+		o = observed{
+			Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,
+			Status: stored.Status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: stored.LastDispatchSeq,
+			ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+		}
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status

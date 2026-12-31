@@ -1334,6 +1334,8 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+	} else if resumeStopped {
+		applyCtx = workflow.WithClearedStop(ctx, func(key string) bool { return slices.Contains(changed, key) })
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		// No task binds the child. Admission holds the parent for a child it did not declare only where

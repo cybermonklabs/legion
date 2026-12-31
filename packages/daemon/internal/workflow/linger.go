@@ -83,6 +83,20 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	return taskStopMarked(ctx, issue.Key)
 }
 
+type clearedStopKey struct{}
+
+// WithClearedStop identifies the issue whose stop the task custody write clears earlier in the same
+// fact, on an authorized move back to todo.
+func WithClearedStop(ctx context.Context, cleared func(string) bool) context.Context {
+	return context.WithValue(ctx, clearedStopKey{}, cleared)
+}
+
+// StopCleared reports whether the task custody write of this fact cleared the stop of key.
+func StopCleared(ctx context.Context, key string) bool {
+	cleared, ok := ctx.Value(clearedStopKey{}).(func(string) bool)
+	return ok && cleared(key)
+}
+
 func taskStopMarked(ctx context.Context, key string) bool {
 	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
 	return ok && marked(key)

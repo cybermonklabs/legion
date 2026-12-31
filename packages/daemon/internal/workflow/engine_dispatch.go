@@ -321,6 +321,14 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if record.QueuedRoot(issue, lifecycle, gate) {
 			return false, nil
 		}
+		if record.StoppedQueuedRoot(issue, lifecycle, gate) {
+			in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopLabelRemoved, BySeq: labelStopSeq(fact), LeaveStatus: labelRemovedLeave}
+			won, err := e.fenceStop(ctx, tx, issue.Key, in)
+			if err == nil && won {
+				_, err = e.ApplyStop(ctx, tx, issue, in)
+			}
+			return false, err
+		}
 	}
 	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact))
 }

@@ -101,16 +101,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		recorded := records[fact.Key]
-		if w.taskIssues != nil && recorded != nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) && !fact.TaskBound && recorded.StoppedBy != "" &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
-			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
-			// took its revision while the stop holds would leave that event outdated, so the root would stay
-			// done at its old generation once the issue worker's custody write clears the stop. A snapshot
-			// reload does not hand over that todo while the stop is recorded, so a read that fails here is
-			// owed to the issue reconcile, which decides the root again, and a replay that fails keeps its
-			// events.
+		if w.taskIssues != nil && recorded != nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Project == w.dispatchProject &&
+			awaitsTodo(*recorded, fact) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			events, err := w.listingHoldsTodo(ctx, *recorded, fact)
 			if err != nil {
 				w.log.Warn("could not read whether the stopped root's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
@@ -133,7 +127,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if settled {
 				continue
 			}
-			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			events, err := w.listingHoldsTodo(ctx, *recorded, fact)
 			if err != nil {
 				w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(hint)
@@ -421,13 +415,21 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
 
-func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" {
+func awaitsTodo(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return recorded.StoppedBy != "" || listed.TaskBound && recorded.VerifiedClosedRoot()
+}
+
+func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
+	if !awaitsTodo(recorded, listed) {
 		return nil, nil
 	}
-	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	after := recorded.LastDispatchSeq
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.StopSeq > 0 {
+		after = recorded.StopSeq
+	}
+	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, after)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)
+		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped issue: %w", recorded.Key, after, err)
 	}
 	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
 	if err != nil {
@@ -435,20 +437,27 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	}
 	var events []intake.IssueHint
 	for i, entry := range entries {
-		if entry.seq > upTo {
+		if entry.seq > listed.Seq {
 			break
 		}
-		if entry.seq <= recorded.LastDispatchSeq {
+		if entry.seq <= after {
 			continue
 		}
 		notice, err := ownStopNotice(log[i])
 		if err != nil {
 			return nil, err
 		}
+		asked := false
+		if entry.issue != nil && entry.issue.DaemonActor && entry.issue.StatusChanged && entry.issue.Status == "todo" {
+			if asked, err = w.taskIssues.personMayHaveAskedTodo(ctx, *entry.issue); err != nil {
+				return nil, err
+			}
+		}
 		switch issue := entry.issue; {
 		case notice:
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
-		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue):
+		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) &&
+			(asked || issue.StatusChanged && workflow.TodoMoveClearsStop(recorded, *issue)):
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		}
 	}
