@@ -224,7 +224,9 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
+	pausedDelay := until.Sub(m.deps.Clock.Now())
+	time.Sleep(1500 * time.Millisecond)
+	m.relaunchLater(pausedDelay, WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.relaunch.until = until
