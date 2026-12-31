@@ -2671,6 +2671,26 @@
       "round_trips": 6
     }
   },
+  "GET /api/v2/issues/{key}/ask-threads [with threads]": {
+    "cold": {
+      "statements": 24,
+      "round_trips": 15
+    },
+    "warm": {
+      "statements": 24,
+      "round_trips": 9
+    }
+  },
+  "GET /api/v2/issues/{key}/ask-threads [with threads] trees": {
+    "cold": {
+      "statements": 24,
+      "round_trips": 15
+    },
+    "warm": {
+      "statements": 24,
+      "round_trips": 9
+    }
+  },
   "GET /api/v2/issues/{key}/asks": {
     "cold": {
       "statements": 12,

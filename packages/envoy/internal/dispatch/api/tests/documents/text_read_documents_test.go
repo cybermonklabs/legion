@@ -520,6 +520,7 @@ func requireReservedDocumentAnswers(t *testing.T, rig *testserver.LiveSocketRig,
 		{"GET /api/v2/asks [open with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/asks/{id} [an ask on the spec with its thread]", "thread.replies[]"},
 		{"GET /api/v2/issues/{key}/asks [with threads]", "items[].thread.replies[]"},
+		{"GET /api/v2/issues/{key}/ask-threads [with threads]", "items[].thread.replies[]"},
 		{"GET /api/v2/me/inbox [waiting on anyone]", "items[].ask.thread.replies[]"},
 	} {
 		name, place := read[0], read[1]
