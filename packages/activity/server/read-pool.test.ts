@@ -321,7 +321,10 @@ processRow(
   "a read past its deadline gets 503 busy, its worker process is killed, and a warm worker answers the next read",
   async () => {
     const directory = temp();
-    const { pool, spawned } = await recordedPool(1, { directory, startupMs: 1_000 });
+    // The killed worker's replacement waits for this file before it loads, and the row never
+    // writes it, so only a worker that loaded before the stuck read can answer the next one.
+    const restartGate = join(directory, "restart-gate");
+    const { pool, spawned } = await recordedPool(1, { directory }, restartGate);
     try {
       const handle = createHandler(pool, { deadlineMs: 1_000 });
       const warm = spawned.map(({ pid }) => pid);
@@ -338,13 +341,17 @@ processRow(
       await settled("the stuck worker to exit", killed.exited);
       expect(killed.signalCode).toBe("SIGKILL");
 
-      const begun = performance.now();
-      const next = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
-      expect(performance.now() - begun).toBeLessThan(300);
+      // A pool that waited for the replacement, or started a worker for this read, would answer
+      // 503 busy at this deadline, whatever the machine's speed.
+      const patient = createHandler(pool, { deadlineMs: 10_000 });
+      const next = await patient(new Request("http://localhost/api/fixture/fast", { headers }));
       expect(next.status).toBe(200);
       const { pid } = await next.json();
       expect(warm.filter((warmPid) => warmPid !== killed.pid)).toEqual([pid]);
       expect(spawned).toHaveLength(3);
+      const replacement = spawned[2];
+      if (!replacement) throw new Error("The pool did not start a replacement.");
+      expect(readdirSync(directory)).not.toContain(`lane-model-${replacement.pid}`);
     } finally {
       await pool.close();
     }
