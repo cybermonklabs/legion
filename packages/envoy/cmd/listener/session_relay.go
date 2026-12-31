@@ -245,6 +245,7 @@ type sessionRelays struct {
 	handOverEnd       context.CancelCauseFunc
 	handOverBegins    func(sessionID string, reason relayCancelReason)
 	pastTermBegins    func(sessionID string)
+	afterFrameSent    func(sessionID string, pulling context.Context)
 	beforeGiveBack    func()
 	repositories      *edgeRepositories
 	entries           *storedEntries
@@ -2851,6 +2852,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return relayRetry, true
 		}
 		run.sentFrame = true
+		if m.afterFrameSent != nil {
+			m.afterFrameSent(sessionID, standing.ctx)
+		}
 		run.clamped = nil
 		if notice != nil {
 			if told := *notice; !told.confirms {
