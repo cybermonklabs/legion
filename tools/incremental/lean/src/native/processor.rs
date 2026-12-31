@@ -1,10 +1,10 @@
 //! The processor of this machine, where an argument of a step asks its tool to write code for that one (`-march=native`).
 //!
 //! On x86 the tool asks the processor itself, by an instruction and no call of the system, so no recorder sees the question.
-//! The step's identity holds the answer in its place: a store can come to a machine with another processor, and the code that
-//! was written for the first one may not run there.
+//! The step asks the plug-in in its place ([`super::asks`]): a store can come to a machine with another processor, and the code
+//! that was written for the first one may not run there.
 
-use incremental::{Error, Result};
+use crate::project::sha256;
 use std::sync::OnceLock;
 
 /// What of `/proc/cpuinfo` says which processor it is, on x86 and on ARM. How many there are and how fast one is now say
@@ -45,12 +45,12 @@ fn facts(text: &str) -> Option<String> {
     (!facts.is_empty()).then(|| facts.join("\n"))
 }
 
-/// The processor of this machine. An error where nobody can say which it is: a step that asks for it then has no identity, and
-/// nothing of it is kept. It is read once, as a process stays on its machine.
-pub fn of_this_machine() -> Result<String> {
+/// The processor of this machine, as a digest of what `/proc/cpuinfo` says of it. `None` where nobody can say which it is: then
+/// nothing is kept of a step that asks for it. It is read once, as a process stays on its machine.
+pub fn of_this_machine() -> Option<String> {
     static READ: OnceLock<Option<String>> = OnceLock::new();
-    let read = READ.get_or_init(|| facts(&std::fs::read_to_string("/proc/cpuinfo").ok()?));
-    read.clone().ok_or_else(|| Error::new("/proc/cpuinfo does not say which processor this is, and a step asks for it"))
+    let read = || Some(sha256(facts(&std::fs::read_to_string("/proc/cpuinfo").ok()?)?.as_bytes()));
+    READ.get_or_init(read).clone()
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! ([`run`], [`record`]). A step's identity holds only what the plug-in hands its tool, which no recorder sees it read:
 //! the command and the tool's environment ([`identity`]).
 
-mod processor;
+pub mod processor;
 mod reads;
 pub mod record;
 
@@ -609,12 +609,8 @@ fn command(project: &Project, step: &Step, out: &Path, paths: Paths) -> Result<V
 /// The identity of a step, for the question `{"own": ["native", name]}`: what the plug-in hands its tool, which no
 /// recorder sees it read. That is the command, each path of the project from the root, and the environment of the tool.
 /// All that the tool reads, its own programs and libraries and headers included, is in the step's record, which the
-/// recorder made ([`run`]). Where an argument asks for the processor of this machine, that is in it too ([`processor`]).
+/// recorder made ([`run`]).
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
-    identity_on(project, step, processor::of_this_machine)
-}
-
-fn identity_on(project: &Project, step: &Step, processor: impl Fn() -> Result<String>) -> Result<String> {
     let tools = tools(project)?;
     let lib = &project.libs[step.lib].native;
     if let Some(why) = &lib.unsupported {
@@ -624,9 +620,22 @@ fn identity_on(project: &Project, step: &Step, processor: impl Fn() -> Result<St
     let made = format!("{:?}", step.made);
     let mut of = vec![json!(VERSION), json!(step.name), json!(made), json!(tools.cc), json!(command), json!(tools.env)];
     if processor::is_asked_for(&command) {
-        of.push(json!(processor()?));
+        // A record that was made before the step had that question says nothing of the processor.
+        of.push(json!(PROCESSOR));
     }
     Ok(sha256(json!(of).to_string().as_bytes()))
+}
+
+/// The kind of the question for the processor of this machine.
+pub const PROCESSOR: &str = "processor";
+
+/// What a step asks the plug-in: its identity, and which processor this machine has where an argument asks for code for that one
+/// ([`processor`]). The second is a question of its own, so that a run on another machine names it as its reason.
+pub fn asks(project: &Project, step: &Step) -> Vec<Question> {
+    let own = |kind: &str, of: &str| Question::Own(kind.to_owned(), of.to_owned());
+    let args = command(project, step, &step.output, Paths::FromRoot).unwrap_or_default();
+    let processor = processor::is_asked_for(&args).then(|| own(PROCESSOR, "of this machine"));
+    [own("native", &step.name)].into_iter().chain(processor).collect()
 }
 
 /// The output `file` of a step, as the engine names it: in the place of this kind of the package that holds it.
@@ -1117,10 +1126,10 @@ mod tests {
         }
     }
 
-    /// A step whose compiler writes code for the processor of this machine is another one on another processor, and has no identity
-    /// where nobody can say which that is. No other step has anything of the processor in it: what a store holds of it stays good.
+    /// A step whose compiler writes code for the processor of this machine asks which one that is, and a record from before it asked is
+    /// not its own. No other step has anything of the processor in it: what a store holds of it stays good.
     #[test]
-    fn a_step_that_asks_for_the_processor_is_another_one_on_another_processor() {
+    fn a_step_with_code_for_this_processor_asks_which_one_it_is() {
         let step = |made| Step {
             name: "A:c.o".to_owned(),
             made,
@@ -1130,33 +1139,38 @@ mod tests {
             output: "a.o".into(),
             inputs: vec!["a.c".into()],
         };
-        let of = |lib: Lib, made, processor: &str| {
+        let of = |lib: Lib, made| {
             let (cc, cc_flags, link_flags) = ("cc".to_owned(), Vec::new(), Vec::new());
             let (include_dir, lean_lib_dir, env) = (PathBuf::new(), PathBuf::new(), Vec::new());
             let mut project = Project::default();
             project.native = Some(Tools { cc, cc_flags, link_flags, include_dir, lean_lib_dir, env });
             project.libs.push(project::Lib { native: lib, ..project::Lib::default() });
-            let known = (!processor.is_empty()).then(|| processor.to_owned());
-            identity_on(&project, &step(made), || known.clone().ok_or_else(|| Error::new("nobody knows"))).ok()
+            let asks: Vec<String> = asks(&project, &step(made)).iter().map(|one| json!(one).to_string()).collect();
+            (identity(&project, &step(made)).unwrap(), asks)
         };
+        let native_alone = [r#"{"own":["native","A:c.o"]}"#];
+        let both = [native_alone[0], r#"{"own":["processor","of this machine"]}"#];
         let native = || vec!["-march=native".to_owned()];
         for (what, lib, made) in [
             ("leancArgs", Lib { leanc_args: native(), ..Lib::default() }, Made::Object),
             ("weakLeancArgs", Lib { weak_leanc_args: native(), ..Lib::default() }, Made::Object),
             ("linkArgs", Lib { link_args: native(), ..Lib::default() }, Made::LibraryLib),
         ] {
-            let on = |processor: &str| of(lib.clone(), made, processor);
-            assert!(on("one").is_some() && on("one") == on("one") && on("one") != on("two"), "{what}");
-            assert_eq!(on(""), None, "{what}");
+            assert_eq!(of(lib, made).1, both, "{what}");
         }
         for made in [Made::Object, Made::LibraryLib] {
-            let on = |processor: &str| of(Lib::default(), made, processor);
-            assert!(on("one").is_some() && on("one") == on("two") && on("one") == on(""), "{made:?}");
+            assert_eq!(of(Lib::default(), made).1, native_alone, "{made:?}");
         }
-        // As it was before the processor could be in it.
-        let command = json!(["-c", "-o", "a.o", "a.c", "-iquote", "", "-I", "", "-DLEAN_EXPORTING"]);
-        let was = json!(["5", "A:c.o", "Object", "cc", command, []]).to_string();
-        assert_eq!(of(Lib::default(), Made::Object, "one"), Some(sha256(was.as_bytes())));
+        // As it was before there was that question, and with it the name of the question and nothing of the answer.
+        let known = |args: &[&str], more: &[&str]| {
+            let command = [&["-c", "-o", "a.o", "a.c", "-iquote", "", "-I", ""], args, &["-DLEAN_EXPORTING"]].concat();
+            let step = vec![json!("5"), json!("A:c.o"), json!("Object"), json!("cc"), json!(command), json!([])];
+            let all: Vec<_> = step.into_iter().chain(more.iter().map(|one| json!(one))).collect();
+            sha256(json!(all).to_string().as_bytes())
+        };
+        assert_eq!(of(Lib::default(), Made::Object).0, known(&[], &[]));
+        let asking = Lib { leanc_args: native(), ..Lib::default() };
+        assert_eq!(of(asking, Made::Object).0, known(&["-march=native"], &["processor"]));
     }
 
     /// Debug sections that are compressed hide the place of the project in an output from the look for it.
