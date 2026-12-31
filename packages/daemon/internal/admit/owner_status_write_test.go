@@ -317,7 +317,7 @@ func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
 	recorded := issue(r.t, r.pool, key)
 	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
 		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
-		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
+		LastSeq: recorded.LastDispatchSeq}, 0)}, 1, 1, true)
 }
 
 type issueWorkerCustody struct {
