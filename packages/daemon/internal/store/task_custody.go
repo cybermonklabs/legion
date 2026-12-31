@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -632,8 +633,10 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 			  and l.team_run = $7::uuid and l.claim_token = $8 and l.process_generation in (0, $6) and l.session = ''
 			  and (c.locator is null and l.process_locator is null or
 			       (c.issue = l.issue or l.ended_at is not null) and c.locator = l.process_locator and c.process_ended_generation = $6 and
-			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation)`,
-			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim)
+			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation
+			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim,
+			runtime.DeathMissingCheckout)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -774,15 +777,21 @@ func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunc
 			  and prior.issue = l.issue and prior.task_key = l.task_key and prior.attempt = l.attempt
 			  and prior.team_run = l.team_run and prior.launch = l.launch - 1
 			  and (c.locator is not null and c.process_ended_at is not null and c.process_ended_generation = c.generation
-			       and prior.ended_at = c.process_ended_at and prior.process_generation = c.generation
-			       and prior.process_locator = c.locator and prior.process_locator->>'incarnation' = c.process_ended_incarnation
+			       and prior.ended_at = c.process_ended_at and prior.process_locator = c.locator
+			       and prior.process_locator->>'incarnation' = c.process_ended_incarnation
+			       and (prior.process_generation = c.generation
+			            or (prior.process_generation = 0 and prior.session = '' and prior.recovery_notice = $8
+			                and c.locator->>'runtime' = 'sandbox' and c.locator->>'claim' = c.token
+			                and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
+			                and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation)))
 			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
 			       and prior.process_locator is null and prior.session = '')
-			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
-			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
+			  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4 and l.binding_id = $5::uuid
+			  and l.team_run = $6::uuid and l.claim_token = $7
 			  and l.ended_at is null and l.process_generation = 0 and l.process_locator is null and l.session = ''
 			  and l.recovery_notice in ('', $8)`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim, notice)
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, notice,
+			runtime.DeathMissingCheckout)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -946,6 +955,11 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		observed.Locator.Incarnation != saved.ProcessLocator.Incarnation || observed.At.IsZero() {
 		return ErrTaskCustodyChanged
 	}
+	checkoutMismatch := observed.Cause.Kind == runtime.DeathMissingCheckout
+	if checkoutMismatch && (observed.Kind != runtime.Gone || observed.Displaced || observed.Locator.Sandbox == nil ||
+		observed.Locator.Sandbox.Generation != saved.ProcessGeneration || !reflect.DeepEqual(&observed.Locator, saved.ProcessLocator)) {
+		return ErrTaskCustodyChanged
+	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var session string
 		err := tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
@@ -954,7 +968,7 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid
 			  and claim_token = $11 returning session`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, saved.ProcessLocator, observed.At, saved.Task,
-			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun, saved.Claim).Scan(&session)
+			checkoutMismatch, saved.TeamRun, saved.Claim).Scan(&session)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}

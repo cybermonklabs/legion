@@ -604,6 +604,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
+	worktrees, _ := sup.deps.Runtime.(interface{ SupportsTaskWorktrees() bool })
+	podWorktrees := worktrees != nil && worktrees.SupportsTaskWorktrees()
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
 	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
 		string(c.Token) == queued.Claim && c.Issue == issue &&
@@ -674,7 +676,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else if sessionOwed && c.Session != "" && taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 			attachRecoverySession = true
 		} else {
-			if launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
+			if launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" ||
+				launch.RecoveryNotice != "" && launch.RecoveryNotice != c.Pending.ID {
 				if noDelivery {
 					m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
 				}
@@ -691,11 +694,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if err != nil {
 					return err
 				}
-				if ended.ProcessGeneration != 0 {
+				if ended.ProcessGeneration != 0 || ended.ProcessLocator != nil {
 					break
 				}
 				if ended.Launch <= 1 || ended.Claim != c.Token || ended.RecoveryNotice != c.Pending.ID ||
-					ended.EndedAt == nil || ended.ProcessLocator != nil || ended.Session != "" {
+					ended.EndedAt == nil || ended.Session != "" {
 					return nil
 				}
 			}
@@ -718,7 +721,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
-		if !podRuntime {
+		if !podRuntime || podWorktrees {
 			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
 			if err != nil {
 				return err
@@ -907,7 +910,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
-	if tmuxRuntime != nil && launchSpec.Placement.Workspace == "worktree" &&
+	if (tmuxRuntime != nil || podWorktrees) && launchSpec.Placement.Workspace == "worktree" &&
 		launchSpec.Placement.Revision == "" && launchSpec.ImportedWorktree == "" {
 		return fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", slot.Key)
 	}
@@ -1025,7 +1028,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
-		confirmed.Placement.Revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
+		confirmed.Placement.Revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
 		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
@@ -1069,11 +1072,25 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 	}()
 }
 
+func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, notice string) uint64 {
+	if ended.ProcessGeneration != 0 {
+		return ended.ProcessGeneration
+	}
+	loc := ended.ProcessLocator
+	if notice == "" || ended.RecoveryNotice != notice || ended.Session != "" || loc == nil ||
+		loc.Runtime != runtime.RuntimeSandbox || loc.Claim != ended.Claim || loc.Validate() != nil ||
+		c.EndedWork.Death != runtime.DeathMissingCheckout || c.EndedWork.Generation != loc.Sandbox.Generation {
+		return 0
+	}
+	return loc.Sandbox.Generation
+}
+
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
+	generation := taskRecoveryEndGeneration(c, ended, notice)
 	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
 		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
-		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || ended.ProcessGeneration == 0 ||
-		c.Generation != ended.ProcessGeneration || c.Locator == nil || c.Locator.Claim != c.Token ||
+		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || generation == 0 ||
+		c.Generation != generation || c.Locator == nil || c.Locator.Claim != c.Token ||
 		!reflect.DeepEqual(c.Locator, ended.ProcessLocator) {
 		return false
 	}
@@ -1093,10 +1110,11 @@ func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.
 		reservation.Task != ended.Task || reservation.Attempt != ended.Attempt || reservation.TeamRun != ended.TeamRun {
 		return false
 	}
+	generation := taskRecoveryEndGeneration(c, ended, notice)
 	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
 		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
-		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || ended.ProcessGeneration == 0 ||
-		ended.ProcessLocator == nil || c.Generation <= ended.ProcessGeneration ||
+		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || generation == 0 ||
+		ended.ProcessLocator == nil || c.Generation <= generation ||
 		c.Locator != nil || c.ProcessEnded != (supervise.EndedProcess{}) {
 		return false
 	}

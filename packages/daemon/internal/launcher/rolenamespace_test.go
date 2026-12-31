@@ -50,6 +50,9 @@ func requireRoleNamespaces(t *testing.T) {
 	dir := t.TempDir()
 	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, self, dir) })
 	if roleNamespaces.refusal != "" {
+		if os.Getenv("LEGION_TEST_REQUIRE_ROLE_NAMESPACES") == "1" {
+			t.Fatal(roleNamespaces.refusal)
+		}
 		skipOutsideCI(t, "%s", roleNamespaces.refusal)
 	}
 }

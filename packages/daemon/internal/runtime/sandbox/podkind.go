@@ -640,7 +640,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" && (l.spec.TaskWorktree == nil || l.spec.ReviewsRecordedCommits()) {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},

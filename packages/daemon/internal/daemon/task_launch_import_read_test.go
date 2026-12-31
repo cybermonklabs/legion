@@ -218,9 +218,11 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 		sealed       bool
 		matchBinding bool
 		podRuntime   bool
+		worktrees    bool
 	}{
 		{name: "sealed retained pull", sealed: true, matchBinding: true},
 		{name: "sealed retained pull with an older Sandbox runtime", sealed: true, matchBinding: true, podRuntime: true},
+		{name: "sealed retained pull with an assigned-worktree Sandbox", sealed: true, matchBinding: true, podRuntime: true, worktrees: true},
 		{name: "different binding", sealed: true},
 		{name: "native pull"},
 	} {
@@ -231,6 +233,9 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			rig.sup.store, rig.sup.deps.Store = st, st
 			if row.podRuntime {
 				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt}
+				if row.worktrees {
+					rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: rig.rt}}
+				}
 			}
 			rig.sup.deps.Specs = custodyPlacementSpecs{}
 			const task, repo, pull = "build", "acme/widgets", 41
@@ -282,7 +287,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				t.Fatal(err)
 			}
 			spawns := len(rig.rt.CallsOf("Spawn"))
-			if row.matchBinding && !row.podRuntime {
+			if row.matchBinding && (!row.podRuntime || row.worktrees) {
 				if client.confirmations == 0 || spawns != 1 {
 					t.Fatalf("the retained pull reached %d confirmations and %d spawns, want a confirmed launch", client.confirmations, spawns)
 				}
@@ -305,6 +310,10 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 		})
 	}
 }
+
+type assignedTaskPodRuntime struct{ productionPodRuntime }
+
+func (*assignedTaskPodRuntime) SupportsTaskWorktrees() bool { return true }
 
 func TestTmuxRevisionlessImportRetiresWithoutChargingWorker(t *testing.T) {
 	t.Parallel()

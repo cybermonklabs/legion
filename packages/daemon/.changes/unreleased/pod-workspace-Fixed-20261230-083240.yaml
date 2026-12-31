@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Agent Sandbox starts tasks in their assigned working copies and preserves existing edits when
+  it reopens them. An inaccessible checkout ends only the requested role generation.
+time: 2026-12-30T08:32:40Z
+custom:
+    Issue: INFRA-3570

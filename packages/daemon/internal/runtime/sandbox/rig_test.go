@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -668,6 +669,9 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	taskWorktrees         bool
+	agentPrograms         []string
+	refuseTaskCheckout    bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -1782,6 +1786,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
+		TaskWorktrees:  g.taskWorktrees,
+		AgentPrograms:  g.agentPrograms,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1830,6 +1836,11 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
 					g.launcherStops(token, stop)
+				}
+				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
+					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable", CheckoutUnavailable: true})
+					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

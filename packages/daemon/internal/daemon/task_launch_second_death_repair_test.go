@@ -103,7 +103,7 @@ func (f *secondDeathRepair) stoppedBy() string {
 	return by
 }
 
-func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
+func newSecondDeathRepair(t *testing.T, configure ...func(*issueRig, *specs)) *secondDeathRepair {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -117,7 +117,11 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 	writes := &stopAtLaunchWrite{Store: st}
 	r.sup.store, r.sup.deps.Store = st, writes
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.Specs = specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	builder := specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	for _, set := range configure {
+		set(r, &builder)
+	}
+	r.sup.deps.Specs = builder
 
 	workspace := "worktree"
 	placement := report.Placement{Workspace: workspace, PlaceKey: custodyTestIssue + "/" + secondDeathTask,
