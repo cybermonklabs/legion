@@ -252,8 +252,14 @@ class Read {
   answer(route: string): unknown {
     const answer = this.v1.read(route);
     if (answer === undefined) return undefined;
-    if (answer.status >= 300) throw new Ended(refusalAtV2(this.url.pathname, answer));
+    if (answer.status >= 300) throw new Ended(this.refusal(answer));
     return parsedAnswer(answer);
+  }
+
+  refusal(answer: ApiAnswer): ApiAnswer | undefined {
+    const body = answer.status === 410 ? parsedAnswer(answer) : undefined;
+    const ended = isJson(body) && body.code === "API_V1_ENDED";
+    return ended ? undefined : refusalAtV2(this.url.pathname, answer);
   }
 
   object(route: string): Json {

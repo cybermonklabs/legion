@@ -718,6 +718,15 @@ const GAPS: readonly {
     answer: { items: [], total: 0 },
   },
   {
+    read: "/api/v2/lens-kinds",
+    partial: [
+      {
+        ...capturedAnswer("/api/v1/lens-kinds", { code: "API_V1_ENDED", error: "it has ended" }),
+        status: 410,
+      },
+    ],
+  },
+  {
     read: "/api/v2/asks?from=2026-02-01T00:00:00Z",
     partial: [
       ...recording,
