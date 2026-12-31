@@ -233,6 +233,8 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 	const newFailure = "retained_failure_without_main_key"
 	const service = "matching_attempt_beside_a_build_service_failure"
 	const serviceIncomplete = "matching_attempt_beside_a_build_service_failure_with_a_leg_defect"
+	const baseService = "failure_against_a_build_service_fault_of_the_base"
+	known := mergebot.FailedTarget{Label: "//:known_test", Status: "FAILED", Inputs: []string{incidentMD}, Records: []string{"known part"}}
 	for _, tc := range []struct {
 		name    string
 		attempt int
@@ -243,6 +245,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
 		{service, 1, incidentPart, 0, "PASS: goal"},
 		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
+		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
 		{retained, 1, "another hunk", 0, "PASS: goal"},
 		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
@@ -267,6 +270,10 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 					file.LegDefects = &[]string{"no query names the inputs of //pkg:missing_test"}
 				}
 			}
+			if tc.name == baseService {
+				file := r.Landed[0].Evidence.FailedTargets["31"]
+				file.Targets = append(file.Targets, known)
+			}
 			if tc.name == retained {
 				goalMainRecord(func(main *mergebotgithub.MainRecord) {
 					main.FailingOnMain = append(main.FailingOnMain, mergebotgithub.MainFailure{Target: incidentTarget, InputKey: goalNewTestKey, SinceRun: 190})
@@ -281,6 +288,11 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 					f := incidentFailedTargets()
 					f.Targets[0].Records[0] = tc.part
 					land["base_evidence"] = []any{map[string]any{"run": incidentBaseRun, "attempt": tc.attempt, "job": "test-x86_64 (2)", "file": f}}
+					if tc.name == baseService {
+						evicted := mergebot.FailedTarget{Label: incidentTarget, Status: "FAILED_TO_BUILD", Inputs: f.Targets[0].Inputs,
+							Class: "spawn.REMOTE_CACHE_EVICTED", Infrastructure: true, Log: "README.md: blob not found"}
+						f.Targets, f.Infrastructure = []mergebot.FailedTarget{known, evicted}, evicted.BuildFailureMark()
+					}
 				}
 			})
 			checkGoalReplay(t, got, fixtureCase{tc.name, tc.code, tc.fault})
