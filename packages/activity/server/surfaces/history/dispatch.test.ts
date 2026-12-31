@@ -133,6 +133,8 @@ describe("issueRecord", () => {
         event("ask.answered", 8, proxy, { id: "a4" }),
         event("ask.opened", 9, agent, { id: "a5", kind: "question", question: "Close it?" }),
         event("ask.resolved", 10, person, { id: "a5" }),
+        event("ask.opened", 11, agent, { id: "a6", kind: "question", question: "Done?" }),
+        event("ask.answered", 12, agent, { id: "a6" }),
       ],
       origin
     );
@@ -152,6 +154,7 @@ describe("issueRecord", () => {
       ["a3", "question", null, ms(5), null, null, null],
       ["a4", "question", "kim@example.test", ms(7), ms(8), "proxy", "avery@example.test"],
       ["a5", "question", null, ms(9), ms(10), "closed", "avery@example.test"],
+      ["a6", "question", null, ms(11), ms(12), "agent", "s-1"],
     ]);
     expect(record.asks[0]?.ref.href).toBe(`${origin}/issues/DEMO-1/asks/a1`);
   });

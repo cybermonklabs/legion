@@ -129,6 +129,8 @@ export function askEnded(ask: IssueRecord["asks"][number]): string | null {
       return `answered by ${person}`;
     case "proxy":
       return `answered by an agent for ${person}`;
+    case "agent":
+      return "answered by an agent session";
     case "closed":
       return closedBy(person);
     case "withdrawn":
@@ -572,11 +574,14 @@ export function assembleHistory({
         theirs,
         own: theirs.filter((ask) => ask.end === "answered" && ask.endedBy === mainWho),
         proxy: theirs.filter((ask) => ask.end === "proxy"),
+        agent: theirs.filter((ask) => ask.end === "agent"),
         other: theirs.filter((ask) => ask.end === "answered" && ask.endedBy !== mainWho),
         closed: theirs.filter((ask) => ask.end === "closed"),
         withdrawn: theirs.filter((ask) => ask.end === "withdrawn"),
         open: theirs.filter((ask) => ask.closedAt === null),
-        none: theirs.filter((ask) => ask.end !== "answered" && ask.end !== "proxy"),
+        none: theirs.filter(
+          (ask) => ask.end !== "answered" && ask.end !== "proxy" && ask.end !== "agent"
+        ),
         elsewhere: items.filter((ask) => ask.who !== mainWho),
       };
     };
@@ -590,6 +595,7 @@ export function assembleHistory({
         ["", `questions and approval requests to ${person}`, counts.theirs],
         ["Answered", `answered by ${person}`, counts.own],
         ["Proxy", `answered by an agent for ${person}`, counts.proxy],
+        ["Agent", "answered by an agent session on its own", counts.agent],
         ["Other", "answered by another person", counts.other],
         ["Closed", closedText, counts.closed],
         ["Withdrawn", "withdrawn by an agent without an answer", counts.withdrawn],
@@ -604,6 +610,7 @@ export function assembleHistory({
     const parts = [
       all.own.length > 0 ? `${person} answered ${all.own.length}` : null,
       all.proxy.length > 0 ? `an agent answered ${all.proxy.length} for ${person}` : null,
+      all.agent.length > 0 ? `agent sessions answered ${all.agent.length}` : null,
       all.other.length > 0 ? `another person answered ${all.other.length}` : null,
       all.closed.length > 0 ? closedCount(closer, all.closed.length) : null,
       all.withdrawn.length > 0 ? `agents withdrew ${all.withdrawn.length}` : null,

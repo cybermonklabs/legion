@@ -355,7 +355,7 @@ describe("assembleHistory", () => {
     id: string,
     from: number,
     to: number | null,
-    end: "answered" | "proxy" | "closed" | "withdrawn" = "answered",
+    end: "answered" | "proxy" | "agent" | "closed" | "withdrawn" = "answered",
     endedBy = "avery.lee@example.test"
   ) => ({
     id,
@@ -462,6 +462,34 @@ describe("assembleHistory", () => {
     expect(new Set(closed.map((cause) => cause.ended))).toEqual(
       new Set(["closed by Avery Lee without an answer"])
     );
+  });
+
+  test("an ask an agent session answered on its own says so, apart from one an agent answered for the person", () => {
+    const issues = new Map<string, IssueRecord>([
+      [
+        "DEMO-7",
+        issue("DEMO-7", { asks: [ask("a", 1, 2, "proxy"), ask("b", 3, 5, "agent", "s-1")] }),
+      ],
+    ]);
+    const history = assembleHistory({
+      root: "DEMO-7",
+      issues,
+      pulls: new Map(),
+      now: h(10),
+      workHours: 2,
+    });
+    const facts = Object.fromEntries(history.facts.map((fact) => [fact.id, fact]));
+    expect([facts.asksProxy?.value, facts.asksAgent?.value, facts.asksNotAnswered?.value]).toEqual([
+      1, 1, 0,
+    ]);
+    expect(facts.asksAgent?.text).toBe("answered by an agent session on its own");
+    expect(history.summary.at(-1)).toContain(
+      ": an agent answered 1 for Avery Lee and agent sessions answered 1;"
+    );
+    expect(history.waits.map((item) => [item.subject, item.ended])).toEqual([
+      ["Question b?", "answered by an agent session"],
+      ["Question a?", "answered by an agent for Avery Lee"],
+    ]);
   });
 
   test("the longest wait for an answer names the person it went to when that is not the main one, and how it ended", () => {

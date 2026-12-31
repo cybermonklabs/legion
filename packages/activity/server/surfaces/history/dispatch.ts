@@ -72,10 +72,11 @@ export type IssueRecord = {
     closedAt: number | null;
     /**
      * How the wait ended: the person answered it themselves (at its first answer or a later one),
-     * an agent session answered it for the person (a proxy), a person closed it without an
-     * answer, or an agent closed it without an answer (withdrawn). Null while it is open.
+     * an agent answered it for the person (a proxy), an agent session answered it with no person
+     * named (agent), a person closed it without an answer, or an agent closed it without an
+     * answer (withdrawn). Null while it is open.
      */
-    end: "answered" | "proxy" | "closed" | "withdrawn" | null;
+    end: "answered" | "proxy" | "agent" | "closed" | "withdrawn" | null;
     /** Who answered or closed it: the person, for an answer the person gave themselves. */
     endedBy: string | null;
     ref: Ref;
@@ -181,8 +182,8 @@ export function issueRecord(
     }
     if (item.type === "ask.answered" || item.type === "ask.resolved") {
       const ask = asks.get(id);
-      // An answer through an agent session that acts for the person, or by an agent session
-      // itself, is not the person's own answer; a close by an agent withdraws the ask.
+      // An answer through an agent that acts for the person, or by an agent session itself, is
+      // not the person's own answer; a close by an agent withdraws the ask.
       const byPerson = item.actor.kind === "user" && !item.actor.proxy;
       const end =
         item.type === "ask.resolved"
@@ -191,7 +192,9 @@ export function issueRecord(
             : ("withdrawn" as const)
           : byPerson
             ? ("answered" as const)
-            : ("proxy" as const);
+            : item.actor.kind === "user"
+              ? ("proxy" as const)
+              : ("agent" as const);
       if (ask && ask.closedAt === null) {
         ask.closedAt = time(item.created_at);
         ask.endedBy = item.actor.id;
