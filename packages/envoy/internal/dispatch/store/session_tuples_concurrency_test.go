@@ -142,7 +142,7 @@ func TestSessionTuplesProof06InsertWaitsForFirstUseThenHoldsOnlyNode(t *testing.
 }
 
 func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "final-step", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('final-step','carol')`)
@@ -192,7 +192,7 @@ func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
 }
 
 func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "step-waits", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('step-waits','carol')`)
@@ -215,7 +215,7 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 }
 
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
@@ -271,7 +271,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 }
 
 func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "versioned", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('versioned','carol')`)
