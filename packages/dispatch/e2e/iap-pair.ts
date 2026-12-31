@@ -37,13 +37,13 @@ export interface IapPair {
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 
 async function startOwnStores(server: string, database: string, logDir: string | undefined) {
+  await createServerDatabase(server, database);
   const dir = mkdtempSync(join(tmpdir(), "dispatch-iap-bus-"));
   const discard = async () => {
     rmSync(dir, { force: true, recursive: true });
     await dropDatabase(server, database);
   };
   try {
-    await createServerDatabase(server, database);
     const bus = await stackBus({ dir }).start(0, logDir);
     return {
       busUrl: bus.url,

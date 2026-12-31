@@ -634,7 +634,7 @@ describe.concurrent("release-smoke.sh", () => {
   );
 
   test(
-    "with --earlier, a machine without Go is refused before any read, unless a built bus is given",
+    "with --earlier, a machine without Go is refused before any read, unless a bus is given",
     async () => {
       const withoutGo = mkdtempSync(join(fixtures, "without-go-"));
       for (const name of ["crane", "bun", "bunx"]) {
@@ -655,12 +655,15 @@ describe.concurrent("release-smoke.sh", () => {
         stdout: "",
         stderr: expect.stringContaining(refusal),
       });
-      const given = await smoke(args, {
-        shell: { DISPATCH_E2E_BROKER_BIN_DIR: bin, PATH: withoutGo },
-      });
-      expect(given.stderr).not.toContain(refusal);
+      for (const bus of [
+        { DISPATCH_E2E_BROKER_BIN_DIR: bin },
+        { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
+      ]) {
+        const given = await smoke(args, { shell: { ...bus, PATH: withoutGo } });
+        expect(given.stderr).not.toContain(refusal);
+      }
     },
-    rowLimit("short", "short")
+    rowLimit("short", "short", "short")
   );
 
   test(
