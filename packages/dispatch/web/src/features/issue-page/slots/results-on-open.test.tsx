@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { act, type RenderResult, waitFor } from "@testing-library/react";
 import { http } from "msw";
 
@@ -9,7 +10,6 @@ import { api } from "../../../api/client";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueResultsQuery, standingResultsQuery } from "../../../api/queries";
 import { type DispatchQueryClient, readOut } from "../../../api/query-client";
-import type { CheckBlock, IssueCheckResults } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
@@ -156,6 +156,11 @@ test.each([...VIEWS])(
       http.get(`/api/v1/issues/${KEY}/results`, () => {
         requests++;
         return Response.json(answer);
+      }),
+      http.get(`/api/v2/issues/${KEY}/checks`, () => {
+        requests++;
+        const { checks: items, ...document } = answer;
+        return Response.json({ ...document, items, limit: 200, offset: 0, total: 1 });
       })
     );
     const stubs = stubIssueReads();
@@ -218,12 +223,14 @@ function leftOpen(
   return inABrowser(() =>
     onFakeClock(async () => {
       const page: OpenPage = { answer, reads: 0 };
+      const read = async () => {
+        page.reads += 1;
+        return page.answer;
+      };
       const stubs = [
         ...stubIssueReads(),
-        spyOn(api, "getIssueResults").mockImplementation(async () => {
-          page.reads += 1;
-          return page.answer;
-        }),
+        spyOn(api, "getIssueChecks").mockImplementation(read),
+        spyOn(api, "getIssueResults").mockImplementation(read),
       ];
       const client = appQueryClient();
       const view = drawView(client, preset);

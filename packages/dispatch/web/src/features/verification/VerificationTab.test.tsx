@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { CheckBlock } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,13 +9,7 @@ import { inABrowser } from "../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
-import type {
-  Artifact,
-  CheckBasis,
-  CheckBlock,
-  CheckResult,
-  ResultCommitStands,
-} from "../../api/types";
+import type { Artifact, CheckBasis, CheckResult, ResultCommitStands } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 

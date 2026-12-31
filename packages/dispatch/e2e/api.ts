@@ -25,6 +25,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import { everyRow as wholeList } from "../web/src/api/whole-list";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -506,8 +507,11 @@ export function retractCheckResult(
   return post("/api/v1/results/{id}/retract", { body: input, params: { id } }, options);
 }
 
-export function getIssueResults(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/results", { params: { key: issue } }, options);
+export function getIssueChecks(issue: string, options: ApiOptions = {}) {
+  return wholeList(
+    (page) => get("/api/v2/issues/{key}/checks", { params: { key: issue }, query: page }, options),
+    ({ block_id }) => block_id
+  );
 }
 
 export function setNewIssueSettings(

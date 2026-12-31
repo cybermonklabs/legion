@@ -148,7 +148,7 @@ interface Reads {
   readonly blocks: Mock<typeof api.getArtifactBlocks>;
   readonly coverage: Mock<typeof api.getIssueCoverage>;
   readonly decisions: Mock<typeof api.getIssueDecisions>;
-  readonly results: Mock<typeof api.getIssueResults>;
+  readonly results: Mock<typeof api.getIssueChecks>;
   readonly mockRestore: () => void;
 }
 
@@ -230,7 +230,7 @@ function drawBody(
     blocks: spyOn(api, "getArtifactBlocks"),
     coverage: spyOn(api, "getIssueCoverage"),
     decisions: spyOn(api, "getIssueDecisions"),
-    results: spyOn(api, "getIssueResults"),
+    results: spyOn(api, "getIssueChecks"),
   };
   const settle = (
     state: ReadState,

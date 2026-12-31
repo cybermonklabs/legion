@@ -33,7 +33,7 @@ export interface CollaboratorSections {
 
 export function collaboratorSections(collaborators: IssueCollaborators): CollaboratorSections {
   const known = (agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent =>
-    agent.legion !== null && isStepRole(agent.legion.role);
+    agent.legion !== undefined && isStepRole(agent.legion.role);
   const agents = collaborators.agents ?? [];
   const legion = agents.filter(known);
   const definedRoles = [
@@ -107,7 +107,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   if (query.isPending) {
     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
   }
-  if (query.isError) {
+  if (query.data === undefined) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."

@@ -7,7 +7,6 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
@@ -83,8 +82,15 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       if (body === undefined) return new Response(null, { status: 404 });
       return Response.json({ blocks: [], body, id, indexed: false }, { headers: { ETag: '"0"' } });
     }),
-    http.get("/api/v1/issues/:key/collaborators", () =>
-      Response.json(issueCollaborators({ issue_key: KEY }))
+    http.get("/api/v2/issues/:key/collaborators", () =>
+      Response.json({
+        issue_key: KEY,
+        items: [],
+        legion_registry: "ok",
+        limit: 200,
+        offset: 0,
+        total: 0,
+      })
     )
   );
   return sent;

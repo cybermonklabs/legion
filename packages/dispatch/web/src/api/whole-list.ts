@@ -25,12 +25,10 @@ async function readOnce<Row>(
     if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
       return undefined;
     }
-    const added = last === undefined ? page : page.slice(1);
-    rows.push(...added);
-    if (rows.length === total) {
-      return new Set(rows.map(keyOf)).size === total ? rows : undefined;
+    rows.push(...(last === undefined ? page : page.slice(1)));
+    if (page.length < WHOLE_LIST_PAGE) {
+      return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
     }
-    if (added.length === 0 || rows.length > total) return undefined;
   }
 }
 
