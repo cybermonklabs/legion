@@ -3300,8 +3300,7 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 	updated := false
 	for key, summary := range deferred {
 		held, ok := a.pending[key]
-		if ok && (held.summary.Seq > summary.Seq ||
-			barrier == a.barrier && reflect.DeepEqual(held.summary, summary)) {
+		if ok && held.summary.Seq > summary.Seq {
 			continue
 		}
 		a.stamps++
