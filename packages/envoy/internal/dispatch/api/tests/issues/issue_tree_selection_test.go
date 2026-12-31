@@ -153,10 +153,11 @@ func TestIssueTreeKeepsChecksWhoseRequirementIsUnreachable(t *testing.T) {
 
 func TestIssueTreeKeepsLongDocumentsWithoutRetryingUnprojectableBlocks(t *testing.T) {
 	t.Parallel()
-	handler, _ := testserver.NewTestHandlerWithStore(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "TRLG")
 	issue := apitest.CreateAtCutIssue(t, handler, "TRLG", "Long document source", nil)
 	name := strings.Repeat("d", 2600-len(issue+"/-md")) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue, name)
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
 		map[string]any{"name": name, "content": apitest.BoundCallout("x")}, "alice")
 	apitest.RequireTaken(t, "create the supported long document", created, http.StatusCreated)
