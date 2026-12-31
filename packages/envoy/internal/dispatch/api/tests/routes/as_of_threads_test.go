@@ -948,6 +948,9 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	}
 	requirePostModes()
 	lengthen()
+	exec(`alter table public.comments enable trigger comments_scope_marks, enable trigger comments_watermark`)
+	exec(`alter table public.messages enable trigger messages_scope_marks`)
+	exec(`alter table public.comment_deliveries enable trigger comment_deliveries_watermark`)
 	requirePostModes()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 	matchCommentsCutGrowth(t, cut.Time(), readRelations)
