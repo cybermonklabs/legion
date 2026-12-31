@@ -785,8 +785,8 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, conn *pgx.Conn) {
 		go func() {
-			_, err := in.route(ctx, nil, rerun)
-			eventDone <- err
+			_, failures := in.route(ctx, nil, rerun)
+			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -913,8 +913,8 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			_, err := in.route(ctx, nil, rerun)
-			eventDone <- err
+			_, failures := in.route(ctx, nil, rerun)
+			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -1462,8 +1462,8 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	applied := make(chan error, 1)
 	fake.readinessQueryTime = func(_, query string) {
 		if strings.Contains(query, "p0:pullRequest") && strings.Contains(query, "statusCheckRollup") {
-			_, err := in.route(ctx, nil, event)
-			applied <- err
+			_, failures := in.route(ctx, nil, event)
+			applied <- joined(failures)
 		}
 	}
 	sweepErr := r.sweepGitHubReadiness(ctx)
