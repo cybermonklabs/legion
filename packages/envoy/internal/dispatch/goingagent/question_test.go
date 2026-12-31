@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
@@ -69,7 +70,7 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	} {
 		_, err := asked.Get(t.Context(), label, refused)
 		var refusal *agentwire.Error
-		if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
+		if !errors.As(err, &refusal) || refusal.Code != apicode.AgentBadRequest.FrameName() {
 			t.Errorf("a read of %q = %v, want BAD_REQUEST", refused, err)
 		}
 	}
@@ -118,9 +119,9 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 		case request.Kind == agentwire.KindGitHub && request.Path == "/repos/acme/ferry/pulls/7" && request.Query == "per_page=30":
 			return agentwire.CallAnswer{Status: 200, Cut: true}, nil
 		case request.Kind == agentwire.KindWeb && request.URL == "http://10.0.0.1/":
-			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeAddressRefused, Message: "the address is not public"}
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentAddressRefused.FrameName(), Message: "the address is not public"}
 		case request.Kind == agentwire.KindWeb:
-			return agentwire.CallAnswer{}, &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person signed out"}
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person signed out"}
 		}
 		t.Errorf("an unexpected call %+v", request)
 		return agentwire.CallAnswer{Status: 500}, nil
@@ -159,11 +160,11 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 		}
 	}
 	var refusal *agentwire.Error
-	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: question.OutsideWeb, URL: "https://ferry.example/"}); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded {
-		t.Errorf("a refusal of the run answered %v, want %s", err, agentwire.CodeGrantEnded)
+	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: question.OutsideWeb, URL: "https://ferry.example/"}); !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() {
+		t.Errorf("a refusal of the run answered %v, want %s", err, apicode.AgentGrantEnded.FrameName())
 	}
 	before := len(wire.seen())
-	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: "ftp"}); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest || len(wire.seen()) != before {
+	if _, err := asked.Outside(t.Context(), "Read it", question.OutsideRead{Kind: "ftp"}); !errors.As(err, &refusal) || refusal.Code != apicode.AgentBadRequest.FrameName() || len(wire.seen()) != before {
 		t.Errorf("a kind of read the server has not answered %v after %d calls", err, len(wire.seen())-before)
 	}
 }

@@ -8,6 +8,13 @@ import (
 
 const goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
 
-func goingUndoRefusalPasses(status int, code string) bool {
-	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
+func goingUndoRefusalPasses(status int, code apicode.Code) bool {
+	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged || code == apicode.GoingRunNotEnded
+}
+
+func goingCodeWords(code apicode.Code) string {
+	if code.IsZero() {
+		return "no code"
+	}
+	return code.Name()
 }

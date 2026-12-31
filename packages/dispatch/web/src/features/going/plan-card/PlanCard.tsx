@@ -1354,7 +1354,7 @@ export function RunHead({
       data-plan-head=""
     >
       <h2
-        className={`min-w-[min(100%,12rem)] flex-1 text-sm font-semibold md:flex md:items-baseline md:gap-2 ${textPrimaryOnSurface}`}
+        className={`min-w-0 flex-1 text-sm font-semibold max-md:basis-full md:flex md:items-baseline md:gap-2 ${textPrimaryOnSurface}`}
       >
         <span className="line-clamp-2 md:block md:min-w-0 md:truncate">{title}</span>
         {issue === undefined ? null : (

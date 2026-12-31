@@ -31,7 +31,7 @@ func newCorrectionRunRig(t *testing.T, project string) correctionRunRig {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	apitest.RunWindowAhead(t, database, run.ID)
+	apitest.RunLeaseAhead(t, database, run.ID)
 	return correctionRunRig{handler: handler, database: database, issue: issue, run: run.ID}
 }
 

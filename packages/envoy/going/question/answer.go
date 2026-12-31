@@ -147,6 +147,7 @@ type answer struct {
 	claimTitles map[string]string
 	me          string
 	meName      string
+	catalogued  bool
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -266,6 +267,9 @@ func (a *answer) gather(ctx context.Context) error {
 		if err := a.list(ctx, targets); err != nil {
 			return err
 		}
+	}
+	if err := a.readCatalogue(ctx); err != nil {
+		return err
 	}
 	a.citeSessions()
 	return a.readOutside(ctx)
@@ -400,6 +404,7 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	}
 	look := readFirstLook(found)
 	look.general, look.records = a.look.general, a.look.records
+	look.readGroup = found[pickReadGroup]
 	a.look = look
 	return nil
 }

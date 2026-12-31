@@ -100,21 +100,21 @@ var projections = []projection{{
 	name:     graphstore.KindInteraction,
 	nodeKind: graphstore.KindInteraction,
 	table:    "going_requests",
-	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
+	note: "one node per row; the digest is the row's author, project, words and created_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference",
+		" made_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
+		" no difference. The row's ends_at is the run's lease, which the server answering it renews, so the node's" +
+		" ends_at, the lease the run was asked with, is no part of either digest",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
 		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
-		           || '|' || r.ends_at::text || '|' || '` + graphstore.SourceGoingRequests + `'
+		           || '|' || '` + graphstore.SourceGoingRequests + `'
 		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
 		from going_requests r`,
 	nodes: `
 		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeWords + `', '')
 		                 || '|' || n.made_at::text
-		                 || '|' || coalesce((n.attributes->>'` + graphstore.AttributeEndsAt + `')::timestamptz::text, '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeSource + `', '')
 		                 || '|' || ` + currentLinks(graphstore.KindInteraction, kindIn("t.kind", runLinkKinds)) + `)
 		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'`,
@@ -370,6 +370,7 @@ var projections = []projection{{
 	baseAttributeCensus(graphstore.KindRisk, graphstore.KindRisk, nil, ""),
 	baseAttributeCensus(graphstore.KindConstraint, graphstore.KindConstraint, nil, ""),
 	baseAttributeCensus(graphstore.KindLensKind, graphstore.KindLensKind, nil, graphstore.VisibilityProject),
+	documentBlockCensus(),
 }
 
 var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
@@ -433,6 +434,50 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 		nodes: `
 		select n.id, ` + digest("n.visibility", "n.state") + nodeFixed + `
 		from graph_nodes n where n.kind = '` + nodeKind + `' and ` + narrowed("n.id"),
+		mayBeEmpty: true,
+	}
+}
+
+func documentBlockCensus() projection {
+	newest := func(kind, id, attribute string) string {
+		return `(select case when v.asserted then md5(v.to_id) else 'none' end from graph_tuples v
+				where v.from_kind = '` + kind + `' and v.from_id = ` + id + ` and v.kind = '` + attribute + `'
+				  and v.to_kind = '` + graphstore.KindValue + `'
+				order by v.seq desc limit 1)`
+	}
+	digest := func(visibility, project string) string {
+		return `'` + graphstore.AttributeVisibility + `:' || coalesce(` + visibility + `, 'none')
+		       || ' ` + graphstore.AttributeProject + `:' || coalesce(` + project + `, 'none')`
+	}
+	const (
+		blocks   = `n.kind = '` + refs.BlockNodeKind + `' and strpos(n.id, '#') > 0`
+		document = `split_part(n.id, '#', 1)`
+	)
+	return projection{
+		name:     "block_visibility_project",
+		nodeKind: refs.BlockNodeKind,
+		table:    "graph_tuples",
+		note: "a new block of a document states its visibility and its project only where its document's node does not hold" +
+			" the same value already, and an older block can state both, so the row side is, for each block node not gone" +
+			" whose id names a document's node before its #, the newest tuple of each that the block states, else the newest" +
+			" its document states, against the graph_nodes columns",
+		rows: `
+		with document as materialized (
+			select d.id, ` + newest(graphstore.KindArtifact, "d.id", graphstore.AttributeVisibility) + ` as visibility,
+			       ` + newest(graphstore.KindArtifact, "d.id", graphstore.AttributeProject) + ` as project
+			from graph_nodes d where d.kind = '` + graphstore.KindArtifact + `'
+		)
+		select 'block ' || n.id, n.kind, n.id, ` + digest(
+			newest(refs.BlockNodeKind, "n.id", graphstore.AttributeVisibility)+`, document.visibility`,
+			newest(refs.BlockNodeKind, "n.id", graphstore.AttributeProject)+`, document.project`) + `
+		from graph_nodes n
+		join document on document.id = ` + document + `
+		where ` + blocks + ` and n.state <> '` + graphstore.StateGone + `'`,
+		nodes: `
+		select n.id, ` + digest("md5(n.visibility)", "md5(n.project_key)") + `
+		from graph_nodes n
+		join graph_nodes document on document.kind = '` + graphstore.KindArtifact + `' and document.id = ` + document + `
+		where ` + blocks,
 		mayBeEmpty: true,
 	}
 }

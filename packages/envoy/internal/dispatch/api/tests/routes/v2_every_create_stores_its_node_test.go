@@ -74,6 +74,16 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
 	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
 	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/artifacts/{id}/block-edits": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.issue, "block-edit.md",
+				"# Block edit\n\nWhat the block edit replaces.\n").Artifact.ID
+			return apitest.DispatchRequest(t, rig.Handler, method, strings.Replace(pattern, "{id}", document, 1),
+				testserver.BlockEditBody(t, rig.Handler, document, "What the block edit wrote."), "alice")
+		},
+	},
 	"POST /api/v2/issues/{key}/notice-comments": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",

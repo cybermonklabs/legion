@@ -800,48 +800,157 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-func (h *mergeBotRuntime) overlayFlags(component string) []string {
+func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
-	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+	if component == "server" && printInactive {
 		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
 	}
+	if control.Component == component {
+		mutations = append(mutations, control.Mutations...)
+	}
+	return mutations
+}
+
+func runtimePatched(root string, mutations []runtimeMutation) (map[string]string, error) {
+	texts := map[string]string{}
+	for _, m := range mutations {
+		path := filepath.Join(root, m.File)
+		text, read := texts[path]
+		if !read {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			text = string(b)
+		}
+		if count := strings.Count(text, m.Old); count != 1 {
+			return nil, fmt.Errorf("%q occurs %d times in %s", m.Old, count, path)
+		}
+		texts[path] = strings.Replace(text, m.Old, m.New, 1)
+	}
+	return texts, nil
+}
+
+func (h *mergeBotRuntime) overlayFlags(component string) []string {
+	var control runtimeControl
 	if *mergeBotRuntimeControl != "" {
-		control, ok := runtimeControls[*mergeBotRuntimeControl]
-		if !ok {
+		var ok bool
+		if control, ok = runtimeControls[*mergeBotRuntimeControl]; !ok {
 			h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
 		}
-		if control.Component == component {
-			mutations = append(mutations, control.Mutations...)
-		}
 	}
+	mutations := runtimeOverlayMutations(component, h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-"), control)
 	if len(mutations) == 0 {
 		return nil
 	}
-	root := runtimeSource(h.t)
+	fill := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head)
+	for i := range mutations {
+		mutations[i].New = fill.Replace(mutations[i].New)
+	}
+	texts, err := runtimePatched(runtimeSource(h.t), mutations)
+	if err != nil {
+		h.t.Fatalf("control %s: %v", *mergeBotRuntimeControl, err)
+	}
 	replacements := map[string]string{}
-	for i, m := range mutations {
-		path := filepath.Join(root, m.File)
-		var b []byte
-		var err error
-		if previous, ok := replacements[path]; ok {
-			b, err = os.ReadFile(previous)
-		} else {
-			b, err = os.ReadFile(path)
-		}
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		text := string(b)
-		if strings.Count(text, m.Old) != 1 {
-			h.t.Fatalf("control %s: %q occurs %d times in %s", *mergeBotRuntimeControl, m.Old, strings.Count(text, m.Old), path)
-		}
-		newText := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace(m.New)
-		text = strings.Replace(text, m.Old, newText, 1)
+	for i, path := range slices.Sorted(maps.Keys(texts)) {
 		replacement := filepath.Join(h.trace, fmt.Sprintf("mutation-%d.go", i))
-		runtimeWrite(h.t, replacement, []byte(text))
+		runtimeWrite(h.t, replacement, []byte(texts[path]))
 		replacements[path] = replacement
 	}
 	overlay := filepath.Join(h.trace, "overlay.json")
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
+}
+
+func (h *mergeBotRuntime) alive() {
+	h.t.Helper()
+	select {
+	case <-h.process.Exited:
+		h.t.Fatalf("Dispatch exited:\n%s", h.process.Output.String())
+	case <-h.worker.Exited:
+		h.t.Fatalf("the conflict worker exited:\n%s", h.worker.Output.String())
+	default:
+	}
+}
+
+func (h *mergeBotRuntime) wakeWindow() {
+	h.t.Helper()
+	if _, err := h.database.Pool.Exec(testwait.Context(h.t), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *mergeBotRuntime) nextRecord() {
+	t := h.t
+	t.Helper()
+	ctx, reading, pool := testwait.Context(t), testwait.ReadingContext(t), h.database.Pool
+	recordFailed := logLine("dispatch: merge bot: record the group")
+	row, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the bot's judgement row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	var held bool
+	if err := row.QueryRow(ctx, `select true from merge_bot_judgements where repo = $1 for update`, runtimeRepo).Scan(&held); err != nil {
+		t.Fatalf("hold the bot's judgement row: %v", err)
+	}
+	h.wakeWindow()
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_judgements where repo = $1 for update`)
+	groups, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the table of groups: %v", err)
+	}
+	defer func() { _ = groups.Rollback(ctx) }()
+	if _, err := groups.Exec(ctx, `lock table merge_bot_groups in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table of groups: %v", err)
+	}
+	if err := row.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record take its judgement row: %v", err)
+	}
+	var queued, open bool
+	testwait.Until(t, "the bot's next record to queue behind the hold of the table of groups", func() (withOutput[string], bool) {
+		h.alive()
+		var err error
+		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_judgements'))`, record).Scan(&open)
+		}
+		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
+	})
+	if !queued {
+		t.Fatalf("the bot's next record ended before it read the last group:\n%s", rawLines(h.process.linesMatching(recordFailed)))
+	}
+	var xid, later string
+	if err := pool.QueryRow(ctx, `select coalesce(backend_xid::text, ''), pg_current_xact_id()::text from pg_stat_activity where pid = $1`, record).Scan(&xid, &later); err != nil {
+		t.Fatalf("read the transaction id of the bot's next record: %v", err)
+	}
+	transaction := runtimeTransaction(t, xid, later)
+	if err := groups.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record read the table of groups: %v", err)
+	}
+	var status string
+	testwait.Until(t, "the bot's next record to end", func() (withOutput[string], bool) {
+		h.alive()
+		err := pool.QueryRow(reading, `select coalesce(pg_xact_status($1::text::xid8), '')`, transaction).Scan(&status)
+		return readWith(fmt.Sprintf("transaction %s: %q, error %v", transaction, status, err), h.process.Output), err == nil && status != "in progress"
+	})
+	if status != "committed" {
+		t.Fatalf("the bot's next record ended %q:\n%s", status, rawLines(h.process.linesMatching(recordFailed)))
+	}
+}
+
+func runtimeTransaction(t *testing.T, xid, later string) string {
+	t.Helper()
+	low, err := strconv.ParseUint(xid, 10, 32)
+	if err != nil {
+		t.Fatalf("the 32-bit id of the bot's next record, %q: %v", xid, err)
+	}
+	high, err := strconv.ParseUint(later, 10, 64)
+	if err != nil {
+		t.Fatalf("the later full transaction id, %q: %v", later, err)
+	}
+	full := high&^0xffffffff | low
+	if low > high&0xffffffff {
+		full -= 1 << 32
+	}
+	return strconv.FormatUint(full, 10)
 }

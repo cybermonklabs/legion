@@ -124,7 +124,7 @@ func (a *answer) input(refusal string) string {
 	switch {
 	case len(a.cites) > 0:
 		b.WriteString("\nThe items, each with its number:\n")
-	case !a.look.generalOnly():
+	case !a.look.generalOnly() && !a.catalogued:
 		b.WriteString("\nDispatch holds no item on this.\n")
 	}
 	used := b.Len()

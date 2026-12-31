@@ -63,6 +63,7 @@ go_test(
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",

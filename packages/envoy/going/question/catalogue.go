@@ -1,0 +1,581 @@
+package question
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	pickReadGroup = "read_group"
+	readChars     = 12000
+	readsChars    = 40000
+	recordChars   = 900
+	valueChars    = 300
+	heldChars     = 4000
+	labelRunes    = 110
+	shownValue    = 40
+	knownOffered  = 40
+	knownLabel    = 120
+	renderDepth   = 3
+	levelStandard = "standard"
+	levelFast     = "fast"
+)
+
+var readBounds = map[string]int{levelFast: 1, levelStandard: 4, "deep": 12}
+
+// NoRead is the option of a Reads' Groups that the question needs no read of the catalogue.
+const NoRead = "none"
+
+// Reads chooses, with typed decisions over the operations of its Catalogue, the reads of the
+// Dispatch API that an answer makes beside its own, and settles their values. Groups are the
+// options of the typed choice of the group of reads whose answers hold what the question asks,
+// with NoRead for covered. Choose is the operation, by name, that gives what the question asks
+// beyond what held says the reads so far hold, among the groups that group, an answer of that
+// choice, weighs: "" for none, and never one that left names. Fill is its call, each value settled
+// from the page, the question's words, the records the source knows or the route's own enums, or
+// why the question settles none, and the optional values it left out; optional says whether it
+// may give the values the route leaves optional. Every read either makes goes through source.
+type Reads interface {
+	Catalogue() goingapi.Catalogue
+	Groups(covered string) map[string]string
+	Choose(ctx context.Context, source ReadSource, group agentloop.Decision, held string, left []string) (string, error)
+	Fill(ctx context.Context, source ReadSource, operation string, optional bool) (call goingapi.Call, why string, left []string, err error)
+}
+
+// ReadSource is what choosing and filling a read needs of the answer that makes it, each as the
+// run's person. Read makes a read of the catalogue that settles a value of another, and says
+// whether it found what path names; a read past the answer's bound finds nothing. Known gives the
+// records the reads so far hold of a collection, such as "broadcasts", by the value of member, such
+// as "id", each with its name. Issue gives an issue's title, and whether the person may read it.
+// Projects are the projects the person may read, each as its key, a space and its name.
+type ReadSource interface {
+	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
+	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
+	Known(collection, member string) map[string]string
+	Issue(ctx context.Context, key string) (title string, found bool, err error)
+	Projects() []string
+}
+
+const readGroupAsk = "Which group of Dispatch's records holds what `request` asks for, where the reads Dispatch makes first do not give it? " +
+	"Those reads give one issue the request names or is asked on, with its comments, asks, messages, documents, history, sub-issues and blockers; " +
+	"lists, counts, tables and charts of issues and of asks; what a search of Dispatch's words finds; the projects; and which agent sessions work on which issues. " +
+	"Choose none when those give all that `request` asks for, or when general knowledge alone answers it."
+
+const readCovered = "None: the reads Dispatch makes first give all that `request` asks for, or general knowledge alone answers it."
+
+var (
+	wholeKey   = regexp.MustCompile(`^` + text.IssueKeyShape + `$`)
+	recordUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	nameFirst  = []string{"key", "title", "name", "label", "slug", "question", "state", "status"}
+	titleNames = []string{"title", "name", "label", "question", "slug", "email", "login", "body"}
+	labelVerbs = []string{"List", "Read", "Page", "Count", "Relay"}
+	threadKind = map[string]string{"comments": "comment", "asks": "ask", "messages": "message"}
+)
+
+func (a *answer) askReadGroup(questions map[string]agentloop.Question) {
+	if a.request.Reads != nil {
+		questions[pickReadGroup] = choice(a.request.Reads.Groups(readCovered), "%s", readGroupAsk)
+	}
+}
+
+type catalogueReader struct {
+	a         *answer
+	catalogue goingapi.Catalogue
+	bound     int
+	used      int
+	chars     int
+	known     map[string]map[string]map[string]string
+}
+
+func (a *answer) readCatalogue(ctx context.Context) error {
+	group := a.look.readGroup
+	if a.request.Reads == nil || group.Choice == "" || group.Choice == NoRead {
+		return nil
+	}
+	bound, held := readBounds[a.request.Level]
+	if !held {
+		bound = readBounds[levelStandard]
+	}
+	r := &catalogueReader{a: a, catalogue: a.request.Reads.Catalogue(), bound: bound, known: map[string]map[string]map[string]string{}}
+	var left []string
+	for tries := 0; tries < bound && r.used < bound && r.chars < readsChars; tries++ {
+		name, err := a.request.Reads.Choose(ctx, r, group, a.held(), left)
+		if err != nil || name == "" {
+			return err
+		}
+		left = append(left, name)
+		call, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		if err != nil {
+			return err
+		}
+		operation, _ := r.catalogue.Named(name)
+		label := r.label(operation, "")
+		if why != "" {
+			a.facts = append(a.facts, fmt.Sprintf("Dispatch did not make the read %q, because the question does not settle which record it is of: %s "+
+				"Say so in a few words and ask it, and never say that Dispatch holds nothing about it.", label, why))
+			continue
+		}
+		for _, note := range unsaid {
+			a.facts = append(a.facts, fmt.Sprintf("%s. So the read %q is of every one.", strings.TrimSuffix(note, "."), label))
+		}
+		if r.used >= bound {
+			break
+		}
+		if err := r.readCall(ctx, operation, call); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *answer) held() string {
+	var b strings.Builder
+	for _, fact := range a.facts {
+		b.WriteString(fact + "\n")
+	}
+	for _, cited := range a.cites {
+		b.WriteString(cut(strings.Join(strings.Fields(cited.text), " "), itemChars/4) + "\n")
+	}
+	return cut(b.String(), heldChars)
+}
+
+// Issue gives the title of an issue the person may read, read as the answer reads one.
+func (r *catalogueReader) Issue(ctx context.Context, key string) (string, bool, error) {
+	issue, found, err := r.a.issue(ctx, key)
+	return issue.Title, found && err == nil, err
+}
+
+// Projects are the projects the answer read, each as its key, a space and its name.
+func (r *catalogueReader) Projects() []string {
+	projects := make([]string, len(r.a.projects))
+	for at, project := range r.a.projects {
+		projects[at] = strings.TrimSpace(project.Key + " " + project.Name)
+	}
+	return projects
+}
+
+// Read makes a read that settles a value of the read chosen, and keeps one read of the bound for
+// that read itself.
+func (r *catalogueReader) Read(ctx context.Context, path string, values url.Values) (json.RawMessage, bool, error) {
+	operation, _, held := r.catalogue.Match(http.MethodGet, path, nil)
+	if !held || r.used+1 >= r.bound {
+		return nil, false, nil
+	}
+	target := path
+	if len(values) != 0 {
+		target += "?" + values.Encode()
+	}
+	body, status, err := r.get(ctx, r.label(operation, path), target, operation)
+	if err != nil || status/100 != 2 {
+		return nil, false, err
+	}
+	return body, true, nil
+}
+
+func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	return r.a.run.Decide(ctx, state, questions)
+}
+
+// Known gives up to forty of the records the reads so far hold of collection, by member.
+func (r *catalogueReader) Known(collection, member string) map[string]string {
+	held := r.known[collection][member]
+	offered := map[string]string{}
+	for _, value := range slices.Sorted(maps.Keys(held)) {
+		if len(offered) == knownOffered {
+			break
+		}
+		offered[value] = held[value]
+	}
+	return offered
+}
+
+func (r *catalogueReader) get(ctx context.Context, label, target string, operation goingapi.Operation) ([]byte, int, error) {
+	r.used++
+	read, err := r.a.run.Get(ctx, label, target)
+	var failed *agentwire.Error
+	if errors.As(err, &failed) && failed.Code == apicode.AgentCallFailed.FrameName() {
+		r.a.unread(label, "Dispatch could not answer it now")
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	switch status := read.Status; {
+	case status/100 == 2:
+		r.hold(operation, read.Body)
+		return read.Body, status, nil
+	case status == http.StatusNotFound || status == http.StatusGone:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		r.a.unread(label, "you may not read it")
+	case status/100 == 4 && status != http.StatusTooManyRequests:
+		r.a.unread(label, "Dispatch could not make it from the question's words")
+	default:
+		r.a.unread(label, fmt.Sprintf("Dispatch answered status %d", status))
+	}
+	return nil, read.Status, nil
+}
+
+func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Operation, call goingapi.Call) error {
+	label := r.label(operation, call.Path)
+	offset := 0
+	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
+		offset = held
+	}
+	for {
+		paged := call
+		shown := label
+		if offset > 0 {
+			paged.Query = maps.Clone(call.Query)
+			paged.Query["offset"] = strconv.Itoa(offset)
+			shown = fmt.Sprintf("%s, from row %d", label, offset+1)
+		}
+		body, status, err := r.get(ctx, shown, paged.Target(operation), operation)
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound || status == http.StatusGone {
+			r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q found nothing that the person may read.", label))
+			return nil
+		}
+		if status/100 != 2 {
+			return nil
+		}
+		r.a.catalogued = true
+		rows, total, counted := r.render(operation, label, body)
+		next := offset + rows
+		if !counted || rows == 0 || total <= next {
+			return nil
+		}
+		if !takes(operation, "offset") || r.used >= r.bound || r.chars >= readsChars {
+			r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q holds %d in all, and only part of it is given here: say so, and give no other number for all of them.", label, total))
+			return nil
+		}
+		offset = next
+	}
+}
+
+func takes(operation goingapi.Operation, key string) bool {
+	return slices.ContainsFunc(operation.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == key })
+}
+
+func (r *catalogueReader) label(operation goingapi.Operation, path string) string {
+	said := strings.NewReplacer("The caller's", "Your", "the caller's", "your", "The caller", "You", "the caller", "you").Replace(operation.Says())
+	verb, rest, _ := strings.Cut(said, " ")
+	switch {
+	case verb == "Reads":
+		said = "Read " + rest
+	case !slices.Contains(labelVerbs, verb):
+		runes := []rune(said)
+		if len(runes) > 1 && !unicode.IsUpper(runes[1]) {
+			runes[0] = unicode.ToLower(runes[0])
+		}
+		said = "Read " + string(runes)
+	}
+	var shown []string
+	_, values, _ := r.catalogue.Match(http.MethodGet, path, nil)
+	for _, segment := range strings.Split(operation.Pattern, "/") {
+		name, placeholder := strings.CutPrefix(segment, "{")
+		value, err := url.PathUnescape(values[strings.TrimSuffix(name, "}")])
+		if placeholder && err == nil && value != "" && len([]rune(value)) <= shownValue && !recordUUID.MatchString(value) {
+			shown = append(shown, value)
+		}
+	}
+	if len(shown) != 0 {
+		said += " (" + strings.Join(shown, ", ") + ")"
+	}
+	return cut(said, labelRunes)
+}
+
+func collectionOf(pattern string) string {
+	segments := strings.Split(pattern, "/")
+	for at := len(segments) - 1; at >= 0; at-- {
+		if segments[at] != "" && !strings.HasPrefix(segments[at], "{") {
+			return segments[at]
+		}
+	}
+	return ""
+}
+
+func (r *catalogueReader) render(operation goingapi.Operation, label string, body []byte) (rows, total int, counted bool) {
+	var value any
+	if decode(body, &value) != nil {
+		r.a.unread(label, "its answer did not read as JSON")
+		return 0, 0, false
+	}
+	collection := collectionOf(operation.Pattern)
+	items, listed := value.([]any)
+	object, isObject := value.(map[string]any)
+	if isObject {
+		items, listed = object["items"].([]any)
+		if number, isNumber := object["total"].(json.Number); isNumber {
+			if whole, err := number.Int64(); err == nil {
+				total, counted = int(whole), true
+			}
+		}
+	}
+	spent := 0
+	if !listed {
+		if isObject {
+			r.record(collection, label, object, &spent)
+		} else {
+			r.fact(fmt.Sprintf("The read %q answered: %s", label, cut(words(value, r.a.request.Now, 0), recordChars)), &spent)
+		}
+		return 0, 0, false
+	}
+	if len(items) == 0 {
+		r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q holds no record.", label))
+		return 0, total, counted
+	}
+	if isObject {
+		rest := maps.Clone(object)
+		for _, name := range []string{"items", "total", "limit", "offset"} {
+			delete(rest, name)
+		}
+		if len(rest) != 0 {
+			r.fact(fmt.Sprintf("The read %q also answered: %s", label, cut(words(rest, r.a.request.Now, 1), recordChars)), &spent)
+		}
+	}
+	for _, item := range items {
+		if spent >= readChars || r.chars >= readsChars {
+			r.a.facts = append(r.a.facts, fmt.Sprintf("Not every record the read %q answered is given here, as they are too long: say so.", label))
+			return len(items), total, counted
+		}
+		record, isRecord := item.(map[string]any)
+		if !isRecord {
+			r.fact(fmt.Sprintf("From the read %q: %s", label, cut(words(item, r.a.request.Now, 1), recordChars)), &spent)
+			continue
+		}
+		r.record(collection, label, record, &spent)
+	}
+	return len(items), total, counted
+}
+
+func (r *catalogueReader) fact(line string, spent *int) {
+	*spent += len(line)
+	r.chars += len(line)
+	r.a.facts = append(r.a.facts, line)
+}
+
+func (r *catalogueReader) record(collection, label string, record map[string]any, spent *int) {
+	line := fmt.Sprintf("A record from the read %q: %s", label, cut(words(record, r.a.request.Now, 0), recordChars))
+	item, linked := itemOf(collection, record)
+	if !linked {
+		r.fact(line, spent)
+		return
+	}
+	*spent += len(line)
+	r.chars += len(line)
+	r.a.cite(item, line)
+}
+
+func textOf(record map[string]any, name string) string {
+	held, _ := record[name].(string)
+	return strings.TrimSpace(held)
+}
+
+func titleOf(record map[string]any) string {
+	for _, name := range titleNames {
+		if held := textOf(record, name); held != "" {
+			return cut(held, knownLabel)
+		}
+	}
+	return ""
+}
+
+func itemOf(collection string, record map[string]any) (Item, bool) {
+	id, key, title := textOf(record, "id"), textOf(record, "key"), titleOf(record)
+	owner := textOf(record, "issue_key")
+	href := textOf(record, "href")
+	switch {
+	case strings.HasPrefix(href, "dispatch://") || strings.HasPrefix(href, "/") && !strings.HasPrefix(href, "//") && !strings.HasPrefix(href, "/api/"):
+		return Item{Kind: singularOf(collection), ID: firstOf(id, key, href), Title: title, Href: href}, true
+	case collection == "issues" && wholeKey.MatchString(key):
+		return Item{Kind: "issue", ID: key, Title: textOf(record, "title"), Href: issueHref(key)}, true
+	case collection == "agents" && textOf(record, "session_id") != "":
+		session := textOf(record, "session_id")
+		return Item{Kind: "session", ID: session, Title: title, Href: "/agents/" + url.PathEscape(session) + "/live"}, true
+	case collection == "artifacts" && textOf(record, "slug") != "" && (owner != "" || textOf(record, "project") != ""):
+		primary, _ := record["primary"].(bool)
+		artifact := artifactRead{ID: id, Project: textOf(record, "project"), Slug: textOf(record, "slug"), Name: textOf(record, "name"), Primary: primary}
+		if owner != "" {
+			artifact.IssueKey = &owner
+		}
+		return Item{Kind: "document", ID: artifact.Slug, Title: artifact.title(), Href: artifact.href()}, true
+	case threadKind[collection] != "" && id != "" && wholeKey.MatchString(owner):
+		kind := threadKind[collection]
+		return Item{Kind: kind, ID: id, Title: "a " + kind + " on " + owner, Href: "dispatch://" + owner + "/" + kind + "/" + id}, true
+	}
+	return Item{}, false
+}
+
+func firstOf(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func singularOf(collection string) string {
+	switch {
+	case strings.HasSuffix(collection, "ies"):
+		return strings.TrimSuffix(collection, "ies") + "y"
+	case strings.HasSuffix(collection, "s"):
+		return strings.TrimSuffix(collection, "s")
+	}
+	return collection
+}
+
+func words(value any, now time.Time, depth int) string {
+	switch typed := value.(type) {
+	case nil:
+		return "none"
+	case string:
+		if _, err := time.Parse(time.RFC3339Nano, typed); err == nil {
+			return when(typed, now)
+		}
+		return cut(strings.Join(strings.Fields(typed), " "), valueChars)
+	case json.Number:
+		return typed.String()
+	case bool:
+		return strconv.FormatBool(typed)
+	case []any:
+		if depth >= renderDepth {
+			return "a list"
+		}
+		parts := make([]string, 0, len(typed))
+		for _, member := range typed {
+			parts = append(parts, words(member, now, depth+1))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case map[string]any:
+		if depth >= renderDepth {
+			return "a record"
+		}
+		names := slices.Sorted(maps.Keys(typed))
+		slices.SortStableFunc(names, func(a, b string) int {
+			at, bt := slices.Index(nameFirst, a), slices.Index(nameFirst, b)
+			switch {
+			case at >= 0 && bt >= 0:
+				return at - bt
+			case at >= 0:
+				return -1
+			case bt >= 0:
+				return 1
+			}
+			return 0
+		})
+		parts := make([]string, 0, len(names))
+		for _, name := range names {
+			member := typed[name]
+			if empty(member) {
+				continue
+			}
+			parts = append(parts, name+": "+words(member, now, depth+1))
+		}
+		if depth == 0 {
+			return strings.Join(parts, "; ")
+		}
+		return "{" + strings.Join(parts, "; ") + "}"
+	}
+	return fmt.Sprint(value)
+}
+
+func empty(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		return len(typed) == 0
+	case map[string]any:
+		return len(typed) == 0
+	}
+	return false
+}
+
+func (r *catalogueReader) hold(operation goingapi.Operation, body []byte) {
+	var value any
+	if decode(body, &value) != nil {
+		return
+	}
+	r.holdIn(collectionOf(operation.Pattern), value, 0)
+}
+
+func (r *catalogueReader) holdIn(collection string, value any, depth int) {
+	if depth > renderDepth {
+		return
+	}
+	switch typed := value.(type) {
+	case []any:
+		for _, member := range typed {
+			record, isRecord := member.(map[string]any)
+			if !isRecord {
+				continue
+			}
+			r.holdRecord(collection, record)
+			r.holdIn(collection, record, depth+1)
+		}
+	case map[string]any:
+		for name, member := range typed {
+			if list, isList := member.([]any); isList {
+				if name == "items" {
+					r.holdIn(collection, list, depth)
+				} else {
+					r.holdIn(name, list, depth+1)
+				}
+			}
+		}
+	}
+}
+
+func (r *catalogueReader) holdRecord(collection string, record map[string]any) {
+	title := titleOf(record)
+	for name, member := range record {
+		if !idName(name) {
+			continue
+		}
+		var value string
+		switch typed := member.(type) {
+		case string:
+			value = strings.TrimSpace(typed)
+		case json.Number:
+			if _, err := typed.Int64(); err == nil {
+				value = typed.String()
+			}
+		}
+		if value == "" {
+			continue
+		}
+		if r.known[collection] == nil {
+			r.known[collection] = map[string]map[string]string{}
+		}
+		if r.known[collection][name] == nil {
+			r.known[collection][name] = map[string]string{}
+		}
+		r.known[collection][name][value] = title
+	}
+}
+
+func idName(name string) bool {
+	return slices.Contains([]string{"id", "key", "slug", "number", "login"}, name) || strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_key")
+}

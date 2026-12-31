@@ -38,10 +38,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).patchPriorityV2,
 		Going:    goingapi.Declared{People: []string{"owner"}},
 		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:    core.ScopeDeploymentForAPI,
-		IDs:      &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, core.RankInvalidRefusal, priorityWrittenRefusal},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, core.RankInvalidRefusal, priorityWrittenRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

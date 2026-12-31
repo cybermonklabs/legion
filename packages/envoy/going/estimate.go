@@ -63,7 +63,7 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 		chars := run.promptChars()
 		if a.pacer != nil {
 			var err error
-			if reservation, err = a.pacer.Reserve(ctx, chars, 0); err != nil {
+			if reservation, err = a.pacer.ReserveBy(ctx, time.Now().Add(ProseTime), chars, 0); err != nil {
 				run.paceRefused(err)
 				return "", err
 			}

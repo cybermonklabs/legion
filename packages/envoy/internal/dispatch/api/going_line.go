@@ -85,6 +85,6 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 }
 
 func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
-	line, decided := question.FirstLine(s.readLine(ctx, decide, request))
+	line, decided := question.FirstLine(changeplan.ReadLine(ctx, decide, request, s.SurviveChange))
 	return goingLine{Line: line, Decided: decided}
 }

@@ -253,7 +253,7 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return nil, err
 	}
-	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
 	}

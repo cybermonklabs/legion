@@ -85,6 +85,24 @@ type BroadcastTargetFieldsForTest struct {
 
 type BroadcastTargetForTest = broadcastTarget
 
+var BrokerDecisionCallForTest = brokerDecisionCall
+
+var BrokerDismissalCallForTest = brokerDismissalCall
+
+var BrokerGrantsCallForTest = brokerGrantsCall
+
+var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
+
+var BrokerPendingCallForTest = brokerPendingCall
+
+var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
+
+var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
+
+var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
+
+var BrokerSignInsCallForTest = brokerSignInsCall
+
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
 var CallerHeaderValueForTest = callerHeaderValue
@@ -160,12 +178,6 @@ var CheckStatesSettlerSettleForTest = (*checkStatesSettler).settle
 var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
 
 var ClosureBoundHitForTest = closureBoundHit
-
-const CodeNodeGoneForTest = codeNodeGone
-
-const CodeStateNotPermittedForTest = codeStateNotPermitted
-
-const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
 
 func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
@@ -286,6 +298,8 @@ func GoingRunGoneRemovedForTest(v *goingRunGone) bool { return v.removed }
 func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
+
+const GoingRunLeaseForTest = goingRunLease
 
 var GoingStepsForTest = goingSteps
 
@@ -699,6 +713,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
 
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
+
 var ServerActingPersonForTest = (*server).ActingPerson
 
 var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
@@ -789,7 +805,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 
@@ -987,6 +1003,8 @@ var ServerSettleOwedDeliveriesForTest = (*server).settleOwedDeliveries
 
 var ServerSettleRelayIntentForTest = (*server).settleRelayIntent
 
+var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
@@ -1036,6 +1054,8 @@ type StateTargetForTest = stateTarget
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
 var StepAnswerOfForTest = stepAnswerOf
+
+const StoredProblemRepresentationForTest = storedProblemRepresentation
 
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
@@ -1100,6 +1120,8 @@ var V1RouteForTest = v1Route
 var WithAPIVersionForTest = withAPIVersion
 
 var WithDecodedV2ForTest = withDecodedV2
+
+var WithMountForTest = withMount
 
 func WithMountedRouteForTest(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
 	return withMountedRoute(route, nil, loneCRs, handler)

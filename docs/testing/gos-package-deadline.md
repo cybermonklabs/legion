@@ -10,7 +10,7 @@ Every command that runs one of these packages whole, by name or in a pattern, pa
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/api/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/api/...
 ```
 
 Every test file of these packages has the `testhooks` build tag.
@@ -112,7 +112,7 @@ and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
@@ -172,7 +172,7 @@ without them each of those tests fails naming the services and the variables:
 ```sh
 cd packages/daemon
 LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
-  go test -race -timeout 30m ./internal/daemon/
+  go test $(../envoy/scripts/nats-server-stamp.sh) -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

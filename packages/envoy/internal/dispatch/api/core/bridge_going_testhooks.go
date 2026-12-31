@@ -3,14 +3,19 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+var AgentFrameCodesForTest = agentFrameCodes
 
 var AgentListenerEndForTest = (*AgentListener).end
 
@@ -167,8 +172,6 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingRowCheckRefusalForTest = goingRowCheckRefusal
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -203,6 +206,8 @@ func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 }
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
+
+var ServerGoingRowCheckRefusalForTest = (*Server).goingRowCheckRefusal
 
 const GoingWordsHiddenForTest = GoingWordsHidden
 
@@ -261,6 +266,32 @@ type PlanBackendFieldsForTest struct {
 type PlanHolderFieldsForTest struct {
 	Judged Judgement
 	Err    error
+}
+
+var AgentListenerReadPathForTest = (*AgentListener).readPath
+
+func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
+
+type AgentReadQueueForTest = AgentReadQueue
+
+func AgentReadQueueMuForTest(v *AgentReadQueue) *sync.Mutex { return &v.mu }
+
+func AgentReadQueueServingForTest(v *AgentReadQueue) int { return v.serving }
+
+var AgentReadQueueTakeForTest = (*AgentReadQueue).take
+
+func AgentReadQueueWaitingForTest(v *AgentReadQueue) []chan struct{} { return v.waiting }
+
+type GoingAgentResponseForTest = goingAgentResponse
+
+func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return &v.body }
+
+const GoingBoundContinueForTest = goingBoundContinue
+
+const GoingGrantIAPForTest = goingGrantIAP
+
+func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
+	return (&Server{}).GoingWorkerError(call, run, err)
 }
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {

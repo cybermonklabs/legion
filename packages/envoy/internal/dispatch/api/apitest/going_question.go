@@ -6,6 +6,8 @@ import (
 	"context"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
 type RecordedWriter struct {
@@ -14,11 +16,11 @@ type RecordedWriter struct {
 	Answer string
 }
 
-func (r *RecordedWriter) Write(_ context.Context, _, input string) (string, int, error) {
+func (r *RecordedWriter) Write(_ context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inputs = append(r.inputs, input)
-	return r.Answer, 1, nil
+	return changeplan.Written{Words: r.Answer, Tokens: 1}, nil
 }
 
 func (r *RecordedWriter) Since(from int) string {

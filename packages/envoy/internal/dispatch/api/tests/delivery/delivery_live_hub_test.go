@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -119,7 +120,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
 	}
 	conn := testserver.NewFakeLiveConn()
@@ -131,7 +132,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	success := delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRunJobs(t.Context(), rig.Database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
-	}, delivery.ListedWhileRunning()); err != nil {
+	}, delivery.JobsListing{}); err != nil {
 		t.Fatalf("finish the production job: %v", err)
 	}
 	deliverytest.ShipAsALinearHistory(t, rig.Database.Pool)
@@ -421,7 +422,7 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	t.Parallel()
 	var blind atomic.Bool
-	var dials apitest.ListenerDials
+	var dials relaytest.ListenerDials
 	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) {
 		dial := (*core.DeliveryHubDialForTest(hub))
 		(*core.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
@@ -446,7 +447,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-time.Hour)))
 	merge := latestChange(t, rig.Database)
 	var listening int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.Pids()).Scan(&listening); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.PIDs()).Scan(&listening); err != nil {
 		t.Fatalf("count the listener's backends: %v", err)
 	}
 	cursor, owes := rig.ChangeCursor(), rig.IntakeOwes()
@@ -1186,7 +1187,7 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 // view is open both do, and the subscribe after the drop starts a generation that follows both logs
 // again.
 //
-// The test reads only the hub's and the relay's own listeners, through their dial (listenerDials).
+// The test reads only the hub's and the relay's own listeners, through their dial (relaytest.ListenerDials).
 // The relay's listener dials once its generation's first cursor has awaited the event horizon
 // (firstRelayCursor), which an event write of this database open then holds back, so the wait for
 // it is the horizon's. After the drop the test waits for every goroutine of the hub and of the
@@ -1195,13 +1196,13 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub and the relay
 // in, read before and after the commits: neither runs a generation, and every goroutine of both has
 // returned. Every goroutine of either is a generation's, and only a subscribe starts a generation
-// (deliveryHub.Subscribe, eventStreamRelay.subscribe), so from that state no read and no dial can
+// (deliveryHub.Subscribe, events.EventStreamRelay.Subscribe), so from that state no read and no dial can
 // come, however long the test went on watching.
 func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	deps.Store = storetest.SecondProcess(t, database)
-	var hubDials apitest.ListenerDials
+	var hubDials relaytest.ListenerDials
 	rig := testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
 		(*core.DeliveryHubDialForTest(hub)) = hubDials.Wrap((*core.DeliveryHubDialForTest(hub)))
 	})
@@ -1216,14 +1217,12 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		core.DeliveryHubMuForTest(rig.Hub).Lock()
 		hubRunning := core.DeliveryHubGenerationForTest(rig.Hub) != nil
 		core.DeliveryHubMuForTest(rig.Hub).Unlock()
-		core.EventStreamRelayMuForTest(rig.Relay).Lock()
-		relayRunning := core.EventStreamRelayGenerationForTest(rig.Relay) != nil
-		core.EventStreamRelayMuForTest(rig.Relay).Unlock()
+		relayRunning := rig.Relay.StateForTest().Running
 		if hubRunning || relayRunning {
 			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
 		}
 		testwait.Returns(t, "every goroutine of the hub to have returned "+when, core.DeliveryHubRunningForTest(rig.Hub).Wait)
-		testwait.Returns(t, "every goroutine of the relay to have returned "+when, core.EventStreamRelayRunningForTest(rig.Relay).Wait)
+		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.Relay.AwaitIdleForTest)
 	}
 	idle := func(when string) {
 		t.Helper()
@@ -1250,14 +1249,14 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	first := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(first, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	first.Snapshot(t, "t")
-	apitest.WaitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
+	relaytest.WaitListening(t, database.Pool, "the hub's listener holding a LISTEN", &hubDials)
 	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
 		return testserver.RelaySubscribers(rig.Relay) > 0
 	})
-	apitest.WaitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", relayDials)
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)
-	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", core.EventStreamRelayRunningForTest(rig.Relay).Wait)
+	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.Relay.AwaitIdleForTest)
 	for _, conn := range allDials() {
 		if !conn.IsClosed() {
 			t.Fatalf("the listener connection to backend %d is still open after the last view's drop", conn.PgConn().PID())
@@ -1362,10 +1361,9 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 	}
 }
 
-func holdRelay(t *testing.T, relay *core.EventStreamRelayForTest) (letGo func()) {
+func holdRelay(t *testing.T, relay *events.EventStreamRelay) (letGo func()) {
 	t.Helper()
-	core.EventStreamRelayMuForTest(relay).Lock()
-	letGo = sync.OnceFunc(core.EventStreamRelayMuForTest(relay).Unlock)
+	letGo = relay.HoldForTest()
 	testcleanup.Add(t, letGo)
 	return letGo
 }
@@ -1429,7 +1427,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	rig.Hub.Close(conn)
 	testwait.Until(t, "the generation's listener, intake and work loop to return once its last view closed, its seed worker still in the relay's subscribe", func() ([]string, bool) {
 		left := goroutinesStartedBy(starter)
-		return left, len(left) == 1 && strings.Contains(left[0], "core.(*EventStreamRelay).Subscribe(")
+		return left, len(left) == 1 && strings.Contains(left[0], "events.(*EventStreamRelay).Subscribe(")
 	})
 	waited := apitest.WaitParkedIn(t, "the hub's wait", core.DeliveryHubWaitFuncForTest(rig.Hub), "core.(*DeliveryHub).Wait", "its seed worker was still held in the relay's subscribe")
 	letRelayGo()
@@ -1465,11 +1463,9 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 
 	since := rig.Mark()
 	letRelayGo := holdRelay(t, rig.Relay)
-	relayed := core.EventStreamRelayGenerationForTest(rig.Relay)
-	if relayed == nil {
+	if !rig.Relay.EndHeldForTest() {
 		t.Fatal("the relay runs no generation while the hub holds its feed")
 	}
-	core.EventStreamRelayEndLockedForTest(rig.Relay, relayed)
 	rig.WaitFor(t, since, "the intake's note that its feed closed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "feed closed"
 	})
@@ -2066,7 +2062,7 @@ func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	t.Run("the read after a LISTEN", func(t *testing.T) {
 		var blind atomic.Bool
 		recorded := make(chan struct{})
-		var dials apitest.ListenerDials
+		var dials relaytest.ListenerDials
 		rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) {
 			dial := dials.Wrap((*core.DeliveryHubDialForTest(hub)))
 			(*core.DeliveryHubDialForTest(hub)) = func(ctx context.Context) (*pgx.Conn, error) {
@@ -2656,7 +2652,8 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 // TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project
 // that does not exist is told what GET /api/v1/projects/{key}/legion/board answers it,
 // loadProject's PROJECT_NOT_FOUND with its words, once, rather than LEGION_NOT_CONFIGURED: what is
-// missing is the project, not its daemon.
+// missing is the project, not its daemon. The refusal ends the subscription, so a timeline on another
+// connection keeps the hub running while the test looks for a second frame.
 func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2665,6 +2662,7 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 	if routed.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
 	}
+	rig.Hub.Subscribe(testserver.NewFakeLiveConn(), testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("NOPE")))
 	if refusal := conn.Refusal(t, "b", answer.Code); refusal.Message != answer.Error {
