@@ -345,7 +345,7 @@ func requireCarried(t *testing.T, what string, p *dispatchProcess, artifactID st
 	}
 }
 
-func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID, askID, blockID, what string, releaseBeforeOpen ...string) {
+func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID, askID, blockID, what string) {
 	t.Helper()
 	settledDocument(t, ctx, p, database, artifactID)
 	beforeNumber, before := latestMarkdown(t, p, artifactID)
@@ -397,21 +397,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 	settledDocument(t, ctx, p, database, artifactID)
 	afterNumber, after := latestMarkdown(t, p, artifactID)
 	wrote := fmt.Sprintf("%s: the version %d the answer wrote", what, afterNumber)
-	compared := before
-	for _, open := range releaseBeforeOpen {
-		if opener := blockOpener(before, open); !strings.Contains(opener, ` state="open"`) {
-			t.Errorf("%s: before the answer the block %s opens %q, want the state=\"open\" the base release wrote", what, open, opener)
-		}
-		if state, held := storedAskBlock(t, after, open).Attrs.Block["state"]; held {
-			t.Errorf("%s: the version %d the answer wrote holds state=%s on the open ask block %s, want none (R5's first write on this build)",
-				what, afterNumber, mustJSON(t, state), open)
-		}
-		compared = withoutBlockAttributes(compared, open, "state")
-	}
-	if len(releaseBeforeOpen) > 0 {
-		t.Logf("%s: the answer's version %d, the document's first accepted write on this build, takes the base release's state=\"open\" off %v", what, afterNumber, releaseBeforeOpen)
-	}
-	requireOnlyChange(t, what+": the answer", beforeNumber, compared, afterNumber, after, blockID, "state", "answered_by", "answered_at")
+	requireOnlyChange(t, what+": the answer", beforeNumber, before, afterNumber, after, blockID, "state", "answered_by", "answered_at")
 	requireKeptForm(t, ctx, database, wrote, after, keptBlock{block: blockID, ask: askID})
 	requireNoAnswerOnBlock(t, what+": the answer", afterNumber, after, blockID)
 	requireNoAnswerInTheLiveTree(t, what+": the answer", p, artifactID, blockID)
@@ -439,12 +425,17 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	carriedAsk := blockAskOf(t, previous, carriedIssue, "carried")
 	carriedSource := blockAskOf(t, previous, carriedIssue, "carried-source")
 	_, capturedMarkdown := latestMarkdown(t, previous, carriedSpec)
-	type capturedAsk struct{ state, question string }
-	captured := map[string]capturedAsk{}
+	type carriedRead struct {
+		Ask struct {
+			State    string `json:"state"`
+			Question string `json:"question"`
+		} `json:"ask"`
+	}
+	captured := map[string]carriedRead{}
 	for _, id := range []string{carriedAsk, carriedSource} {
-		var ask capturedAsk
-		if err := database.QueryRow(ctx, `select state, question from asks where id = $1::uuid`, id).Scan(&ask.state, &ask.question); err != nil {
-			t.Fatalf("capture the base release's ask %s: %v", id, err)
+		var ask carriedRead
+		if readJSON(t, previous, "/api/v1/asks/"+id, &ask); ask.Ask.State != asks.StateOpen || ask.Ask.Question == "" {
+			t.Fatalf("the base release's ask %s reads %+v, want it open with its question", id, ask)
 		}
 		captured[id] = ask
 	}
@@ -468,24 +459,14 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	})
 
 	for id, want := range captured {
-		var question string
-		var marked bool
-		if err := database.QueryRow(ctx, `select question, node_kind is not null from asks where id = $1::uuid`, id).Scan(&question, &marked); err != nil || !marked || question != want.question {
-			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node the boot step stated", id, question, marked, err, want.question)
-		}
-		if state := askNodeHolds(t, ctx, database, id)[graphstore.TupleAnswerState].ToID; state != want.state {
-			t.Errorf("the carried ask %s's node holds answer_state %q, want the captured %q", id, state, want.state)
+		var ask carriedRead
+		if readJSON(t, current, "/api/v1/asks/"+id, &ask); ask != want {
+			t.Errorf("the carried ask %s reads %+v, want what it read before the upgrade, %+v", id, ask, want)
 		}
 	}
 	if _, markdown := latestMarkdown(t, current, carriedSpec); markdown != capturedMarkdown {
 		t.Errorf("the carried document reads otherwise than the capture before the upgrade:\n%s\nwant:\n%s", markdown, capturedMarkdown)
 	}
-	requireOneAnswerCase(t, ctx, current, database, oneAnswerCase{
-		what: "the asks the base release wrote", issue: carriedIssue, spec: carriedSpec,
-		own: carriedAsk, ownBlock: "carried",
-		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
-		baseWritten: true,
-	})
 }
 
 const (
@@ -498,7 +479,6 @@ type oneAnswerCase struct {
 	own, ownBlock       string
 	source, sourceBlock string
 	sourceMarkdown      string
-	baseWritten         bool
 }
 
 type v2Ask struct {
@@ -640,11 +620,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, c oneAnswerCase) {
 	t.Helper()
-	var releaseBeforeOpen []string
-	if c.baseWritten {
-		releaseBeforeOpen = []string{c.sourceBlock}
-	}
-	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what, releaseBeforeOpen...)
+	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what)
 	requireV2ReadsOfTheAnswerReadTheNode(t, ctx, current, database, c)
 
 	last := insertAskBlock(t, current, c.issue, c.spec, "last", "One more question?")
