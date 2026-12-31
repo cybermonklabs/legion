@@ -139,7 +139,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		}
 		lease := provisioning(repo)
 		if pod.Labels[labelWorkspace] == workspaceLattice {
-			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readLatticeCA)
+			readCA := readLatticeCA
+			if server, configured := latticeServerOf(pod.Spec), r.latticeServer(); server == "" || server != configured {
+				r.log.Info("sandbox runtime: the pod keeps its Lattice CA, since it uses another Lattice server than the configuration; the refresh writes only its token",
+					"sandbox", pod.Name, "podServer", server, "configuredServer", configured)
+				readCA = keepClientCA
+			}
+			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readCA)
 			continue
 		}
 		if gitCacheOf(pod.Spec) != "" {
@@ -180,6 +186,34 @@ func (r *Runtime) refreshClientCA(ctx context.Context, certificate clientCA) fun
 		held.ca = ca
 		return held
 	}
+}
+
+// keepClientCA reads no CA, so a refresh with it writes only the pod's tokens.
+func keepClientCA(*corev1.Secret) cacheCredentials { return cacheCredentials{} }
+
+// latticeServer is the Lattice server that the configuration names, or "" when it names none.
+func (r *Runtime) latticeServer() string {
+	if lattice := r.sandboxConfig.Lattice; lattice != nil {
+		return lattice.Server
+	}
+	return ""
+}
+
+// latticeServerOf reads the Lattice server that a pod's roles container started with. The pod
+// keeps that server for its life, and it needs the CA that trusts that server, whatever server
+// and CA source the configuration names now.
+func latticeServerOf(spec corev1.PodSpec) string {
+	for _, c := range spec.Containers {
+		if c.Name != runtime.IssuePodContainer {
+			continue
+		}
+		for _, e := range c.Env {
+			if e.Name == latticeServerVariable {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCache func(boot *corev1.Secret) cacheCredentials) {
