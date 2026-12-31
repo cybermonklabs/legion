@@ -176,8 +176,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	for _, repo := range []string{web, vault, oldWeb, oldVault} {
 		gone = append(gone, proxyRead{number(repo, "pulls", 888), ""}, proxyRead{number(repo, "issues", 888), ""})
 	}
-	before := answers(proxyListed, append(all, unread))
-	goneBefore := answers(proxyListed, gone)
+	before := answers(proxyListed, slices.Concat(all, gone, []proxyRead{unread}))
 	requireBefore := func(what, login string, reads []proxyRead) {
 		t.Helper()
 		for read, answer := range answers(login, reads) {
@@ -187,25 +186,21 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		}
 	}
 	for read, answer := range before {
-		if !strings.HasPrefix(answer, "200 ") {
-			t.Errorf("before VAULT is private: %s answers %q, want a 200", read, answer)
+		want := "200 "
+		if slices.Contains(gone, read) {
+			want = "404 "
+		}
+		if !strings.HasPrefix(answer, want) {
+			t.Errorf("before VAULT is private: %s answers %q, want a %s", read, answer, want)
 		}
 	}
-
-	for read, answer := range goneBefore {
-		if !strings.HasPrefix(answer, "404 ") {
-			t.Errorf("before VAULT is private: %s answers %q, want GitHub's 404", read, answer)
-		}
+	if ofCommit := before[proxyRead{runs(web, hiddenHead), ""}]; !strings.Contains(ofCommit, hiddenHead+".yaml") {
+		t.Errorf("before VAULT is private: the workflow runs of %s are %q, want one of the file that is named after it", hiddenHead, ofCommit)
 	}
 
 	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
-	for read, answer := range answers(proxyOutside, gone) {
-		if answer != goneBefore[read] {
-			t.Errorf("the outsider's read of %s, which GitHub does not have, answers %q, want GitHub's %q", read, answer, goneBefore[read])
-		}
-	}
 	requireBefore("the listed member once VAULT is private", proxyListed, all)
-	requireBefore("the outsider once VAULT is private", proxyOutside, open)
+	requireBefore("the outsider once VAULT is private", proxyOutside, slices.Concat(open, gone))
 	named := regexp.MustCompile(`acme/(vault|burrow|none)|no commit found for sha: [0-9a-f]+`)
 	for read, answer := range answers(proxyOutside, hidden) {
 		twin := proxyRead{missing[read], ""}

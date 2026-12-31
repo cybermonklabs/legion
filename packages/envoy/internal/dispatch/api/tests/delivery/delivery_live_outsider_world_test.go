@@ -4,7 +4,6 @@ package delivery_test
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -44,6 +44,8 @@ const (
 	loneSession  = "019a1c0b-7777-7000-8000-000000000004"
 
 	outsiderLeavingPull = 9084
+
+	noCredentialCheckInTheTest = 48 * time.Hour
 )
 
 var outsiderViews = map[string]string{
@@ -60,7 +62,6 @@ type outsiderViewWorld struct {
 	notices                     *apitest.NoticeHub
 	broker                      *ciphertokentest.StubBroker
 	vault, outage, plum         string
-	agentToken                  string
 	vaultMarkers, shownToListed []string
 	vaultJobs                   []string
 }
@@ -76,7 +77,7 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 	notices := apitest.NewNoticeHub(database)
 	broker := ciphertokentest.NewStubBroker(t)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock,
-		BrokerTokens: apitest.StubBrokerTokens(t, broker)}, nil)
+		BrokerTokens: apitest.StubBrokerTokens(t, broker), CredentialCheck: noCredentialCheckInTheTest}, nil)
 	world := &outsiderViewWorld{rig: rig, hub: rig.HubOnClock(clock), notices: notices, broker: broker}
 	apitest.SeedHubSettings(t, database)
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB", "VAULT")
@@ -168,7 +169,6 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 		world.failRun(t, run)
 	}
 	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
-	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
 
 	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "ocelot", "coypu", "Pangolin", "Axolotl", "Potoroo",
 		"#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088", "#9091", "#9092"}
@@ -399,19 +399,24 @@ func (world *outsiderViewWorld) openListed(t *testing.T) *outsiderPage {
 
 func (world *outsiderViewWorld) openSession(t *testing.T, session, title string) *outsiderPage {
 	t.Helper()
+	return world.openWithToken(t, "the session of the "+title, session, apitest.LiveNamedToken)
+}
+
+func (world *outsiderViewWorld) openWithToken(t *testing.T, who, session string, form func(jkt string) ciphertoken.Introspection) *outsiderPage {
+	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer := form(caller.Jkt)
 	answer.Session, answer.Person, answer.Projects = session, listedMember, []string{"HUB"}
 	token := "the-token-of-" + session
 	world.broker.Says(token, answer)
-	return world.open(t, "the session of the "+title, apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)))
+	return world.open(t, who, apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)))
 }
 
 func (world *outsiderViewWorld) openOutsiders(t *testing.T) []*outsiderPage {
 	t.Helper()
 	pages := []*outsiderPage{
 		world.open(t, "the outsider", apitest.AsUser(outsideMember)),
-		world.open(t, "the listed member's agent", apitest.WithBearer(world.agentToken)),
+		world.openWithToken(t, "the listed member's agent", apitest.BrokerTestSession, apitest.PersonScopedTokenAnswer),
 	}
 	for _, page := range pages {
 		page.takeFirstVerdicts(t)
@@ -513,15 +518,6 @@ func cameEach(page *outsiderPage) bool {
 
 func withoutTheLeavingPull(page *outsiderPage) bool {
 	return !page.shows("timeline", "sloe wine") && page.frames["measures"] > 0
-}
-
-func loseNextCheck(gate *storetest.StatementGate) (lost chan struct{}) {
-	lost = make(chan struct{})
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
-		_ = conn.Close(ctx)
-		close(lost)
-	})
-	return lost
 }
 
 func showsP0(title string) func(page *outsiderPage) bool {

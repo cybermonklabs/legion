@@ -314,8 +314,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 					})
 				case roundTripNoReplies:
 					t.Run(string(read.extra), func(t *testing.T) {
-						seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
-						testRoundTripAsksWithoutReplies(t, rig, seed, served, n, when, table, counts)
+						testRoundTripAsksWithoutReplies(t, rig, n, when, table, counts)
 					})
 				case roundTripDeletedPosts:
 					t.Run(string(read.extra), func(t *testing.T) {
@@ -363,8 +362,9 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 	}
 }
 
-func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, seed http.Handler, served *api.ServerForTest, n int, when string, table *strings.Builder, counts map[string]readCounts) {
+func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n int, when string, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
+	seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
 	question := func(i int) []string { return []string{fmt.Sprintf("Question %04d without a reply?", i)} }
 	issue := apitest.CreateInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
 	ask := apitest.CreateAnswerListAsk(t, seed, issue, question(0)[0])

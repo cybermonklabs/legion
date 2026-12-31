@@ -182,14 +182,15 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 // moves on, until a pull request of HUB's leaves the window. It is so too where the check of the open
 // pages that VAULT's change owes loses its connection, and where that check is still to come as the
 // clock moves on and the one of a view that the pull request leaves loses its own: each view is then
-// read again, and that read checks its readers.
+// read again, and that read checks its readers. In the last of these, the pages are sent their views
+// while the check that VAULT's change owes still waits. What HUB holds stays in each view.
 func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	t.Parallel()
-	turned := func(t *testing.T, world *outsiderViewWorld, _ *storetest.StatementGate, _ *notePause) {
+	turned := func(t *testing.T, world *outsiderViewWorld, _ *storetest.StatementGate, _ *notePause, _ []*outsiderPage) {
 		world.turnVault(t, model.ProjectPrivate)
 	}
 	for name, follows := range map[string]struct {
-		turn    func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause)
+		turn    func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause, outsiders []*outsiderPage)
 		drive   func(t *testing.T, world *outsiderViewWorld, listed *outsiderPage)
 		reached func(page *outsiderPage) bool
 	}{
@@ -214,8 +215,8 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 			reached: withoutTheLeavingPull,
 		},
 		"the check of the change fails": {
-			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, _ *notePause) {
-				lost := loseNextCheck(gate)
+			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, _ *notePause, _ []*outsiderPage) {
+				lost := testserver.LoseNextAccessCheck(gate)
 				world.turnVault(t, model.ProjectPrivate)
 				testwait.Receive(t, "the check of VAULT's change to lose its connection", lost)
 			},
@@ -223,16 +224,19 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 			reached: cameEach,
 		},
 		"the clock moves on and the check then fails": {
-			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause) {
+			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause, outsiders []*outsiderPage) {
 				change := notes.At(testserver.NoteIs("access check begin"))
 				world.makeVault(t, model.ProjectPrivate)
 				change.Wait(t, "of the check that VAULT's change owes")
 				expiry := notes.At(testserver.RecomputeBegin(core.DeliveryCauseExpiryForTest))
 				world.hub.Clock.Advance(11 * time.Minute)
 				expiry.Wait(t, "of a view that its oldest pull request leaves")
-				lost := loseNextCheck(gate)
+				lost := testserver.LoseNextAccessCheck(gate)
 				expiry.proceed()
 				testwait.Receive(t, "the check of that view's readers to lose its connection", lost)
+				for _, page := range outsiders {
+					page.takeWithout(t, world.vaultMarkers, "views read again while the check that VAULT's change owes waits", withoutTheLeavingPull)
+				}
 				change.proceed()
 			},
 			drive:   func(t *testing.T, world *outsiderViewWorld, _ *outsiderPage) { world.hub.SettlePastQuiet(t) },
@@ -251,15 +255,19 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				requireAllOf(t, page.who+"'s pipeline while VAULT is public", page.bodies["pipeline"], world.vaultJobs)
 			}
 			clear(listed.frames)
-			follows.turn(t, world, gate, notes)
+			for _, page := range outsiders {
+				page.taken = nil
+			}
+			follows.turn(t, world, gate, notes, outsiders)
 			follows.drive(t, world, listed)
 			listed.takeUntil(t, "views once "+name, follows.reached)
 			requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
 			for _, page := range outsiders {
-				came := map[string]bool{"": true}
-				for _, frame := range page.takeWithout(t, append([]string{"Ibex", "ibis"}, world.vaultMarkers...), "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
+				page.takeWithout(t, append([]string{"Ibex", "ibis"}, world.vaultMarkers...), "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
 					return follows.reached(page) && !page.shows("pipeline", "echidna")
-				}) {
+				})
+				came := map[string]bool{"": true}
+				for _, frame := range page.taken {
 					if !came[frame.view] && !frame.whole {
 						t.Errorf("the first %s that %s is sent after VAULT turned private is no snapshot: %.300s", frame.view, page.who, frame.sent)
 					}
@@ -268,6 +276,9 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				for view, body := range page.bodies {
 					requireNothingOfVault(t, page.who+"'s "+view+" once "+name, body, world.vaultMarkers)
 				}
+				for view, ofHub := range map[string]string{"timeline": "#9072", "measures": "Cherry outage", "pipeline": "plum suite"} {
+					requireAllOf(t, page.who+"'s "+view+" once "+name, page.bodies[view], []string{ofHub})
+				}
 			}
 		})
 	}
@@ -275,7 +286,8 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 
 // TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole: the outsider's page has the timeline of
 // a public VAULT and loses its socket. VAULT turns private, and the page comes back with what it holds.
-// It gets the timeline whole and without VAULT: a delta would say which of its rows went.
+// It gets the timeline whole, with HUB's rows and without VAULT's: a delta would say which of its rows
+// went.
 func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -305,6 +317,8 @@ func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T
 	after := client.Snapshot(t, "timeline")
 	requireNothingOfVault(t, "the answer to the resume", after.Body, world.vaultMarkers)
 	requireNothingOfVault(t, "what the answer to the resume says of its rows' revisions", revisions(after), world.vaultMarkers)
+	requireAllOf(t, "the answer to the resume", after.Body, []string{"#9072"})
+	requireAllOf(t, "what the answer to the resume says of its rows' revisions", revisions(after), []string{"#9072"})
 }
 
 // TestAReaderWhoJoinsWhileAViewIsMadeWaitsForItsOwnRead: VAULT is private, and the outsider's timeline
