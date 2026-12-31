@@ -693,6 +693,99 @@ func TestALatticeAskThatTheWatcherCannotReachAnswersInTwoSecondsAndStillSaves(t 
 	close(save.finish)
 }
 
+// TestALatticeSaveThatANewerPodSupersededStopsAndNamesLaterChanges: an unchanged save can answer
+// SUPERSEDED with exit 1. After that answer the launcher runs no more saves for that working copy,
+// and each later request answers local with the paths changed since. A task copy that a newer pod
+// did not take over still saves.
+func TestALatticeSaveThatANewerPodSupersededStopsAndNamesLaterChanges(t *testing.T) {
+	t.Parallel()
+	dir, task := latticeTestWorkspaces(t)
+	socketRoot := testtmp.Dir(t, "lattice-save-0123456789/sock")
+	var mu sync.Mutex
+	saves := map[string]int{}
+	var logs []string
+	run := latticeLoopRunner(func(c workspace.Command) workspace.Result {
+		mu.Lock()
+		defer mu.Unlock()
+		saves[c.Dir]++
+		if c.Dir == dir {
+			return workspace.Result{ExitCode: 1, Stdout: `{"state":"SUPERSEDED"}`}
+		}
+		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	socket, done := serveLattice(ctx, Config{Workspace: dir, WatchmanDir: socketRoot, containerInit: func() bool { return true }}, "https://lattice.example.test", run, func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		t.Logf(format, args...)
+	})
+	defer func() { cancel(); <-done }()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	ask := func(cwd string) (state, reason, uncovered string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"cwd": cwd})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/save", strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var answer struct {
+			State, Reason string
+			NotCovered    []string
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.State, answer.Reason, strings.Join(answer.NotCovered, "\n")
+	}
+	savesOf := func(dir string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return saves[dir]
+	}
+	if state, reason, uncovered := ask(dir); state != "local" || !strings.Contains(reason, "superseded") ||
+		!strings.Contains(uncovered, "demo-1 workspace changes since the last confirmed save") || !strings.Contains(uncovered, "/legion/scratch") {
+		t.Fatalf("the superseded save's answer = %s (%s), not covered %q", state, reason, uncovered)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "after-the-newer-pod.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, reason, uncovered := ask(dir); state != "local" || !strings.Contains(reason, "superseded") ||
+		!strings.Contains(uncovered, `"demo-1/after-the-newer-pod.txt"`) {
+		t.Fatalf("the answer after a later write = %s (%s), not covered %q; want local, superseded and the written path", state, reason, uncovered)
+	}
+	if got := savesOf(dir); got != 1 {
+		t.Fatalf("the superseded working copy ran %d save commands, want only the first", got)
+	}
+	if state, reason, uncovered := ask(task); savesOf(task) != 1 || state != "local" ||
+		!strings.Contains(reason, "issue workspace") || !strings.Contains(uncovered, `"demo-1/after-the-newer-pod.txt"`) {
+		t.Fatalf("the task copy's answer = %s (%s), not covered %q after %d task saves; want its own save and the issue workspace's superseded state", state, reason, uncovered, savesOf(task))
+	}
+	if got := savesOf(dir); got != 1 {
+		t.Fatalf("the task copy's save ran %d issue saves in all, want no new one", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	stopped := 0
+	for _, line := range logs {
+		if strings.Contains(line, "stopped") && strings.Contains(line, dir) && strings.Contains(line, "SUPERSEDED") {
+			stopped++
+		}
+	}
+	if stopped != 1 {
+		t.Fatalf("the launcher logged the stop %d times, want once with the workspace and the answer: %q", stopped, logs)
+	}
+}
+
 type latticeLoopRunner func(workspace.Command) workspace.Result
 
 func (r latticeLoopRunner) Run(_ context.Context, c workspace.Command) (workspace.Result, error) {

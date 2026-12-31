@@ -120,6 +120,42 @@ type latticeSaveQueue struct {
 	// settle, when the watcher runs, returns once the watcher has queued every change made before
 	// the call, or when ctx ends.
 	settle func(ctx context.Context)
+	// superseded holds each working copy whose save a newer pod superseded. The launcher runs no
+	// more saves there and answers each request from it.
+	superseded map[string]*latticeSuperseded
+}
+
+// latticeSupersededPaths caps the changed paths a superseded working copy's answer names.
+const latticeSupersededPaths = 256
+
+// latticeSuperseded is a working copy that a newer pod took over. Its answer is the superseded save's
+// answer plus each path the watcher saw change there since.
+type latticeSuperseded struct {
+	report  latticeSaveReport
+	changed []string
+	seen    map[string]bool
+	more    int
+}
+
+func (s *latticeSuperseded) note(name string) {
+	switch {
+	case s.seen[name]:
+	case len(s.changed) < latticeSupersededPaths:
+		s.seen[name] = true
+		s.changed = append(s.changed, name)
+	default:
+		s.seen[name] = true
+		s.more++
+	}
+}
+
+func (s *latticeSuperseded) answer() latticeSaveReport {
+	report := s.report
+	report.NotCovered = append(slices.Clone(report.NotCovered), s.changed...)
+	if s.more > 0 {
+		report.NotCovered = append(report.NotCovered, fmt.Sprintf("%d more changed paths", s.more))
+	}
+	return report
 }
 
 // latticeCookies lets a tool's save request wait for the watcher. Each request makes a cookie file
@@ -213,9 +249,20 @@ func (q *latticeSaveQueue) observe(step latticeStep, path string) {
 
 // enqueue adds a change or a tool's ask to dir's pending save. source says which, and path is the
 // changed path or the asking tool's directory. The launcher logs each new pending save and each
-// ask, so a trace of the queue names what started every save.
+// ask, so a trace of the queue names what started every save. A superseded working copy gets no
+// save: the change is added to its answer, and the returned batch is already done.
 func (q *latticeSaveQueue) enqueue(dir string, immediate bool, source, path string) *latticeSaveBatch {
 	q.mu.Lock()
+	if s := q.superseded[dir]; s != nil {
+		if rel, err := filepath.Rel(dir, path); !immediate && err == nil && rel != "." && filepath.IsLocal(rel) {
+			s.note(strconv.Quote(filepath.Base(dir) + "/" + filepath.ToSlash(rel)))
+		}
+		answered := &latticeSaveBatch{done: make(chan struct{}), report: s.answer()}
+		close(answered.done)
+		q.mu.Unlock()
+		q.observe(latticeQueued, path)
+		return answered
+	}
 	now := time.Now()
 	batch := q.pending[dir]
 	created := batch == nil
@@ -297,12 +344,12 @@ func (q *latticeSaveQueue) saveRound(ready []string, save func(string) latticeSa
 	for _, dir := range ready {
 		if dir != q.issue {
 			batch := q.begin(dir)
-			batch.report = save(dir)
+			batch.report = q.saveOrAnswer(dir, save)
 			copies = append(copies, batch)
 		}
 	}
 	root := q.begin(q.issue)
-	issue := save(q.issue)
+	issue := q.saveOrAnswer(q.issue, save)
 	for _, batch := range copies {
 		batch.report = batch.report.withIssue(issue)
 		close(batch.done)
@@ -311,6 +358,32 @@ func (q *latticeSaveQueue) saveRound(ready []string, save func(string) latticeSa
 		root.report = issue
 		close(root.done)
 	}
+}
+
+// saveOrAnswer saves dir, unless a newer pod superseded its saves. After a superseded save it stops
+// dir's saves: the later answers come from the watcher's record of the changes.
+func (q *latticeSaveQueue) saveOrAnswer(dir string, save func(string) latticeSaveReport) latticeSaveReport {
+	q.mu.Lock()
+	if s := q.superseded[dir]; s != nil {
+		defer q.mu.Unlock()
+		return s.answer()
+	}
+	q.mu.Unlock()
+	report := save(dir)
+	if !report.superseded {
+		return report
+	}
+	q.mu.Lock()
+	if q.superseded == nil {
+		q.superseded = make(map[string]*latticeSuperseded)
+	}
+	q.superseded[dir] = &latticeSuperseded{report: report, seen: make(map[string]bool)}
+	q.mu.Unlock()
+	if q.log != nil {
+		q.log("launcher: Lattice saves of %s stopped: a newer pod superseded them (%s). The launcher runs no more saves there; each save request answers local and names the paths changed since",
+			dir, report.said)
+	}
+	return report
 }
 
 func latticeWorkspaceDir(issue, path string) string {
@@ -565,6 +638,9 @@ type latticeSaveReport struct {
 	State      string   `json:"state"`
 	Reason     string   `json:"reason,omitempty"`
 	NotCovered []string `json:"notCovered"`
+	// superseded: a newer pod took over the working copy, and said is the save command's answer.
+	superseded bool
+	said       string
 }
 
 func localLatticeSave(reason string, uncovered ...string) latticeSaveReport {
@@ -617,6 +693,7 @@ func saveLatticeCopy(ctx context.Context, run workspace.Runner, issue, dir, serv
 		report.State = "stored"
 	case saved.State == "SUPERSEDED":
 		report = localLatticeSave("save superseded by a newer pod", uncovered...)
+		report.superseded, report.said = true, strings.TrimSpace(result.Stdout)
 	case saved.State == "LOCAL":
 		reason := strings.Join(strings.Fields(saved.PendingReason), " ")
 		if reason == "" {
