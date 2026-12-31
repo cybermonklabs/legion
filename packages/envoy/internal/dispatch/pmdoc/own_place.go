@@ -50,7 +50,7 @@ type PlacePart struct {
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
-// the named block where that holds the stretch. An end of a stretch that has no mark is no place inside a word.
+// the named block where that holds the stretch. An end of a stretch that has no mark cuts no word in two.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
