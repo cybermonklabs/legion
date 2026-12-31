@@ -952,9 +952,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	o := fakeRuntime(rt, built)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
+	var sup *supervisor
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	o.supervising = func(_ *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-		apply = facts
+	o.supervising = func(s *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup, apply = s, facts
 	}
 	d := startDaemon(t, cfg, o)
 	setDispatchStatus(t, board.base, issue.Key, "todo")
@@ -1220,6 +1221,11 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		t.Fatalf("A did not become idle with the result of its delivery %s recorded while its wait %s stands and B works: claim %s, pending delivery %s, wait %+v",
 			a.prompt.DeliveryID, waitID, aState, pending, aWait)
 	}
+	aMachine, found := sup.Machine(a.request.ClaimToken)
+	if !found {
+		t.Fatalf("A's claim %s has no machine in the supervisor", a.request.ClaimToken)
+	}
+	testwait.Returns(t, "A's machine's decisions in flight to end", aMachine.Wait)
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
 		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
 	var asked api.ClaimTaskResponse
