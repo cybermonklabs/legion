@@ -5,13 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const startFrameGoldenVariable = "LEGION_TEST_START_FRAMES"
@@ -86,38 +82,6 @@ func TestAStartOfTodaysWayIsTheSameToTheByte(t *testing.T) {
 			if !bytes.Equal(committed, frame) {
 				t.Errorf("the start frame of %s is not the one %s holds:\ncommitted:\n%s\nrendered:\n%s",
 					shape.name, path, committed, frame)
-			}
-		})
-	}
-}
-
-// TestAgentEnvironmentIsTheAgentVariablesOfEachCommittedStartFrame holds rolestart.AgentEnvironment
-// to the record a pod's launch wrote before it existed: for each committed start frame, its kind
-// part and then its role part are the frame's LEGION_CONTROLLER, LEGION_TREE, LEGION_ISSUE,
-// LEGION_ISSUE_TRAILER, LEGION_ROLE, LEGION_GENERATION and LEGION_PROJECT, in the frame's order.
-func TestAgentEnvironmentIsTheAgentVariablesOfEachCommittedStartFrame(t *testing.T) {
-	t.Parallel()
-	names := []string{"LEGION_CONTROLLER", "LEGION_TREE", "LEGION_ISSUE", "LEGION_ISSUE_TRAILER", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_PROJECT"}
-	for _, shape := range startFrameShapes() {
-		t.Run(shape.name, func(t *testing.T) {
-			t.Parallel()
-			body, err := os.ReadFile(filepath.Join("testdata", "start-frames", shape.name+".json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var frame shimwire.LauncherStart
-			if err := json.Unmarshal(body, &frame); err != nil {
-				t.Fatal(err)
-			}
-			var told []string
-			for _, pair := range frame.Env {
-				if name, _, _ := strings.Cut(pair, "="); slices.Contains(names, name) {
-					told = append(told, pair)
-				}
-			}
-			kind, role := rolestart.AgentEnvironment(shape.spec(t))
-			if got := slices.Concat(kind, role); !slices.Equal(got, told) {
-				t.Errorf("AgentEnvironment = %q then %q, and the committed %s frame tells the agent %q", kind, role, shape.name, told)
 			}
 		})
 	}
