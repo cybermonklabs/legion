@@ -133,6 +133,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		recipients = append(recipients, target)
 	}
 	if len(recipients) == 0 {
+		// The refusal names sessions by their titles, so a repeat has to ask again who may read them.
+		dropKeyedAnswer(r.Context())
 		core.WriteError(w, r, apicode.BroadcastEmpty,
 			"no selected session can receive this message: "+excludedSummary(excluded))
 		return
