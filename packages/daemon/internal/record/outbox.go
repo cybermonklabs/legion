@@ -228,6 +228,7 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TickNotice:                     ClassWake,
 	PodWaitHeldNotice:              ClassWake,
+	TreeStalledNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,

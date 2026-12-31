@@ -69,11 +69,7 @@ func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 	}
 }
 
-// TestDirectUpgradeHandsThePendingQuietTreeNoticeToItsArchitect upgrades a store from before the retirement of
-// the admission timers in one run: the retirement keeps the pending controller notice of a quiet tree, and the
-// release that tells the root's architect instead deletes it and clears its root's marker, so the next pass
-// tells the architect. The marker of a tree whose notice was delivered stays.
-func TestDirectUpgradeHandsThePendingQuietTreeNoticeToItsArchitect(t *testing.T) {
+func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	before := migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
@@ -140,12 +136,11 @@ func TestDirectUpgradeHandsThePendingQuietTreeNoticeToItsArchitect(t *testing.T)
 		admissionTimerNoticesDroppedVersion, quietTreeNoticeRecoveryVersion); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Errorf("the preserving upgrade recorded retirement and recovery in %v transactions, want one", got)
 	}
-	if got := notice(); len(got) != 0 {
-		t.Errorf("pending quiet-tree controller notice after the direct upgrade = %v, want none: the root's architect is told instead", got)
+	if got := notice(); !reflect.DeepEqual(got, originalNotice) {
+		t.Errorf("pending quiet-tree outbox row after the direct upgrade = %v, want %v", got, originalNotice)
 	}
-	if got := rowsAsText(t, store, `select coalesce(tree_stalled_told_at::text, 'null') from issues
-		where project = 'LEGION' and key = 'LEGION-208'`); !reflect.DeepEqual(got, []string{"null"}) {
-		t.Errorf("quiet-tree marker of the pending notice's root after the direct upgrade = %v, want null, so the next pass tells its architect", got)
+	if got := marker(); !reflect.DeepEqual(got, originalMarker) {
+		t.Errorf("quiet-tree marker after the direct upgrade = %v, want %v", got, originalMarker)
 	}
 	if got := deliveredMarker(); !reflect.DeepEqual(got, originalDelivered) {
 		t.Errorf("delivered tree's marker after the direct upgrade = %v, want %v", got, originalDelivered)
@@ -156,9 +151,6 @@ func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
-	if _, err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("upgrade the store before rollback: %v", err)
-	}
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, tree_stalled_told_at)
 		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'pending', 'admitted', 1, 'todo', 'A', 1, now() - interval '8 hours', now() - interval '8 hours'),
@@ -166,6 +158,9 @@ func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		 values ('controller_notice', 'LEGION-208', '{"kind":"tree-stalled","reason":"LEGION-208 has stopped"}', 0, now(), ''),
 		        ('controller_notice', 'LEGION-208', '{"kind":"tick","held":[]}', 0, now(), '')`)
+	if _, err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("upgrade the store before rollback: %v", err)
+	}
 
 	const outbox = `select id::text || ': ' || issue || ': ' || kind || ': ' || payload::text from outbox`
 	pending := rowsAsText(t, store, outbox+` where issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'`)

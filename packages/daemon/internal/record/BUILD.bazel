@@ -357,6 +357,7 @@ go_test(
         "task_lookups_test.go",
         "tick_slots_notice_test.go",
         "tree_generation_test.go",
+        "tree_stalled_notice_test.go",
         "tree_steps_test.go",
         "typed_refs_test.go",
         "verifying_beneath_test.go",
