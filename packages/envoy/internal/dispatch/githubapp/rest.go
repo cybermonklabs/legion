@@ -603,6 +603,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		if noAnswer {
 			err = &noAnswerError{err}
 		}
+		err = withStopCause(call.caller, err)
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err
 	}

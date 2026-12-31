@@ -1071,8 +1071,11 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
+		// A mint a permit refused or a send stop cut says nothing of the repository's
+		// installation: the next read mints again with the installation it holds.
 		var refused *restPermitRefusal
-		if !errors.As(err, &refused) {
+		stopped := sendStopEnded(ctx)
+		if !errors.As(err, &refused) && (stopped == nil || !errors.Is(err, stopped)) {
 			c.repositories.forget(name)
 		}
 		return "", cachedToken{}, err
@@ -1732,7 +1735,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	times.GitHub = c.RateLimitClock.Now().Sub(began)
 	if err != nil {
-		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
+		err = withStopCause(ctx, fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err)))
 		noteFailure(ctx, err)
 		return responseBody, response.StatusCode, response.Header, err
 	}

@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -89,6 +90,56 @@ func TestACallPastItsSendStopSendsNothing(t *testing.T) {
 	}
 	if got := stopped.Load(); got < 2 {
 		t.Fatalf("the stop told its caller of %d calls it kept from GitHub, want the REST call and the GraphQL query, each on its own context", got)
+	}
+}
+
+// A token mint a send stop cuts in flight keeps the repository's installation: the next mint of
+// the repository's token sends no second lookup of it, as a client with no stop sends none.
+func TestAMintItsSendStopCutKeepsTheRepositorysInstallation(t *testing.T) {
+	t.Parallel()
+	var lookups, mints atomic.Int64
+	minting := make(chan struct{}, 1)
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/installation":
+			lookups.Add(1)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+			_, _ = fmt.Fprint(w, `{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+			if mints.Add(1) == 1 {
+				minting <- struct{}{}
+				<-r.Context().Done()
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_stop_7","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.stop", PEM: pemText}, base)
+	if err != nil {
+		t.Fatalf("build the client: %v", err)
+	}
+	stop, end := context.WithCancelCause(context.Background())
+	t.Cleanup(func() { end(nil) })
+	go func() {
+		select {
+		case <-minting:
+			end(errTestStop)
+		case <-t.Context().Done():
+		}
+	}()
+	if _, err := client.RepositoryToken(WithSendStop(t.Context(), stop, nil), "acme", "web"); !errors.Is(err, errTestStop) {
+		t.Fatalf("the mint its send stop cut answered %v, want an error that names the stop's cause", err)
+	}
+	if _, err := client.RepositoryToken(t.Context(), "acme", "web"); err != nil {
+		t.Fatalf("mint acme/web's token with no stop: %v", err)
+	}
+	if got, minted := lookups.Load(), mints.Load(); got != 1 || minted != 2 {
+		t.Fatalf("GitHub was asked %d times for acme/web's installation and %d times for a token, want the installation once and a token twice", got, minted)
 	}
 }
 
