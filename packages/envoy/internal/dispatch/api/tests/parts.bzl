@@ -154,12 +154,13 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
@@ -587,8 +588,6 @@ _PARTS = {
             "DISPATCH_PRIORITIES_HEAVY",
             "DISPATCH_READS_ANALYZED",
             "DISPATCH_READS_QUERY_SALT",
-            "DISPATCH_RECORD_BASE",
-            "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",

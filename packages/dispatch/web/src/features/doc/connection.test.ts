@@ -177,6 +177,7 @@ class HandshakeSocket extends OpenSocket {
 interface ProviderHarness {
   connection: DocumentConnection;
   admissions: boolean[];
+  busy: boolean[];
   pending: PendingState[];
   refused: Promise<RefusalOutcome>[];
   outsideSchema(): number;
@@ -208,12 +209,14 @@ async function withProvider(
     let outsideSchemaAction: (() => void) | undefined;
     let deleted = 0;
     const admissions: boolean[] = [];
+    const busy: boolean[] = [];
     const pending: PendingState[] = [];
     const refused: Promise<RefusalOutcome>[] = [];
     const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
       deleteCount,
       onAdmission: (readOnly) => admissions.push(readOnly),
+      onBusy: (refused) => busy.push(refused),
       onDeletedSinceOpened() {
         deleted += 1;
       },
@@ -234,6 +237,7 @@ async function withProvider(
     });
     await body({
       admissions,
+      busy,
       connection,
       deletedSinceOpened: () => deleted,
       draw: (next) => random.mockReturnValue(next),
@@ -330,6 +334,30 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
     await waitFor(async () =>
       expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 2)])
     );
+  });
+});
+
+test("a page refused as busy says so until the server admits it, or it closes for another cause, and connects by itself", async () => {
+  const artifact = artifactId();
+  await withProvider(artifact, async ({ busy, socket: opened, synced }) => {
+    let socket = await opened(0);
+    await onFakeClock(async () => {
+      for (const [index, code] of [4503, 1006, 4503].entries()) {
+        expect(busy.at(-1) ?? false).toBe(index === 1);
+        socket.closeWith(code, code === 4503 ? "DOC_BUSY" : "");
+        expect(busy.at(-1)).toBe(code === 4503);
+        for (let waited = 0; waited < 30_000; waited += 500) {
+          if (OpenSocket.opened.length > index + 1) break;
+          await tick(500);
+        }
+        expect(OpenSocket.opened).toHaveLength(index + 2);
+        socket = OpenSocket.opened[index + 1] as OpenSocket;
+      }
+    });
+    expect(busy.at(-1)).toBe(true);
+    serveInYgoOrder(await opened(3), new Y.Doc(), "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    expect(busy.at(-1)).toBe(false);
   });
 });
 
@@ -2285,6 +2313,7 @@ test("a second tab on the document receives nothing of an update the server refu
     const other = connect(artifact, {
       deleteCount: undefined,
       onAdmission() {},
+      onBusy() {},
       onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},

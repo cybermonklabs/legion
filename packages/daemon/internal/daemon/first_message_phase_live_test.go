@@ -85,8 +85,8 @@ type firstMessagePhase struct {
 func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhase {
 	t.Helper()
 	r := startFirstMessageRig(t, script, title, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
-		map[string]any{"repo": liveRepo}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
+		map[string]any{"default_repository": liveRepo}, nil)
 	issue := firstMessageIssue(t, r, title, false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
