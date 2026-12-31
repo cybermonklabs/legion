@@ -1537,21 +1537,16 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"DATABASE_URL=postgres://nobody@127.0.0.1:1/never-read",
-		"DISPATCH_AGENT_TOKEN=shutdown-test-token",
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
-		"DISPATCH_LISTEN_FD=3",
-	}
+	cmd := dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), map[string]string{
+		"DATABASE_URL":                     "postgres://nobody@127.0.0.1:1/never-read",
+		"DISPATCH_AGENT_TOKEN":             "shutdown-test-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_NATS_DISABLED":           "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
+		"DISPATCH_LISTEN_FD":               "3",
+	})
 	cmd.ExtraFiles = []*os.File{notASocket}
 	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
@@ -1654,6 +1649,7 @@ type dispatchOptions struct {
 	Without         []string
 	HeldStderr      *os.File
 	Stderr          *os.File
+	BeforeStart     func(cmd *exec.Cmd, port int)
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1669,6 +1665,29 @@ func namedApplication(env map[string]string, application string) map[string]stri
 	}
 	named["DISPATCH_TEST_APPLICATION_NAME"] = application
 	return named
+}
+
+func dispatchCommand(t *testing.T, binary string, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	environment := homeEnvironment(home)
+	maps.Copy(environment, env)
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Dir, cmd.Env = home, environmentList(environment)
+	return cmd
+}
+
+func homeEnvironment(home string) map[string]string {
+	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+}
+
+func environmentList(environment map[string]string) []string {
+	list := make([]string, 0, len(environment))
+	for name, value := range environment {
+		list = append(list, name+"="+value)
+	}
+	slices.Sort(list)
+	return list
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1722,10 +1741,8 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if cmd.Dir == "" {
 		cmd.Dir = home
 	}
-	environment := map[string]string{
-		"HOME":                              home,
-		"XDG_CONFIG_HOME":                   home,
-		"XDG_DATA_HOME":                     home,
+	environment := homeEnvironment(home)
+	maps.Copy(environment, map[string]string{
 		"DATABASE_URL":                      databaseURL,
 		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
 		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
@@ -1736,7 +1753,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_TEST_HOOKS":               "1",
 		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
-	}
+	})
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -1779,10 +1796,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"
 	}
-	cmd.Env = make([]string, 0, len(environment)+1)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
+	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
@@ -1792,6 +1806,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if options.BeforeStart != nil {
+		options.BeforeStart(cmd, port)
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {

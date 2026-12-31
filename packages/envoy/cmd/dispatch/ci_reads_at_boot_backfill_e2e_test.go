@@ -5,9 +5,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -415,13 +415,9 @@ func bootReadsBackfillStep(t *testing.T) {
 	run := func(args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
 		from, seen := lastSeq(), len(github.counter.Requests())
-		home := t.TempDir()
-		cmd := exec.CommandContext(testwait.Context(t), binary, append(append([]string{"ci-backfill"}, args...), "--steady-hour", bootReadsOwner+"=5400")...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURL, "NATS_URLS=" + natsURL}
-		for name, value := range app {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
+		env := map[string]string{"DATABASE_URL": databaseURL, "NATS_URLS": natsURL}
+		maps.Copy(env, app)
+		cmd := dispatchCommand(t, binary, env, append(append([]string{"ci-backfill"}, args...), "--steady-hour", bootReadsOwner+"=5400")...)
 		output, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil {
 			t.Fatalf("run envoy-dispatch ci-backfill %s: %v", strings.Join(args, " "), err)

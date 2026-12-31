@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -348,12 +347,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 
 func (s *bootReadsServer) purge(seq uint64) string {
 	s.t.Helper()
-	home := s.t.TempDir()
 	token := writeFile(s.t, "operator-token", "boot-reads-operator\n")
-	cmd := exec.CommandContext(testwait.Context(s.t), s.binary, "ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-	out, err := cmd.CombinedOutput()
+	out, err := dispatchCommand(s.t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+		"ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token).CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("envoy-dispatch ci-purge --seq %d: %v\n%s", seq, err, out)
 	}

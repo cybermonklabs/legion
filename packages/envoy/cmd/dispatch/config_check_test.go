@@ -25,25 +25,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx := testwait.Context(t)
-	home := t.TempDir()
 	values := map[string]string{
-		"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"DISPATCH_WEB_DIST": home,
+		"DISPATCH_WEB_DIST": t.TempDir(),
 	}
 	maps.Copy(values, env)
-	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), args...)
-	cmd.Dir = home
-	for name, value := range values {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	return cmd
+	return dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), values, args...)
 }
 
 func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int, string, string) {
