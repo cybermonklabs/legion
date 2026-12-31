@@ -52,10 +52,19 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
-export function inboxApprovalDrawn(page: Page): Locator {
+export function inboxAnswerFootDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")
-    .filter({ has: page.getByTestId("pane-approval-question") })
+    .locator("[data-held-foot]")
+    .filter({ has: page.locator("[data-ask-answer], [data-ask-box-controls]") });
+}
+
+export function inboxApprovalCardDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .locator("article[data-ask-card]")
+    .filter({ has: page.locator("[data-ask-question]") })
+    .locator("[data-inbox-approval-content]")
     .getByRole("article", { exact: true, name: "Document" })
     .filter({ hasText: /\S/ });
 }
@@ -93,10 +102,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [
-            heading,
-            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
-          ]
+        ? [heading, inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first())]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))

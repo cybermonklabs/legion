@@ -386,7 +386,10 @@ paneTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
     const scroller = paneScroller(page);
-    await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
+    const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
+    await expect(scroller).toHaveCount(1);
+    await expect(card.getByTestId("inbox-pane-scroller")).toHaveCount(1);
+    await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();

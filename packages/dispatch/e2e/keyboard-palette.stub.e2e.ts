@@ -260,14 +260,16 @@ inboxTest(
       name: "Actions",
     });
     await expect(
-      actions.getByRole("option", { name: "Open the row's issue, document or thread" })
+      actions.getByRole("option", { name: "Open the row's ask or thread on its own page" })
     ).toHaveCount(1);
     await expect(actions.getByRole("option", { name: "Next row" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Previous row" })).toHaveCount(0);
 
     const input = page.getByRole("combobox", { name: "Search" });
     await input.fill("open the row");
-    const open = actions.getByRole("option", { name: "Open the row's issue, document or thread" });
+    const open = actions.getByRole("option", {
+      name: "Open the row's ask or thread on its own page",
+    });
     await expect(open).toHaveCount(1);
 
     await input.press("Enter");

@@ -9,7 +9,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import { prioritiesQuery, priorityHistoryQuery, prioritySummaryQuery } from "./queries";
+import {
+  listAllProjectDocuments,
+  prioritiesQuery,
+  priorityHistoryQuery,
+  prioritySummaryQuery,
+} from "./queries";
 
 const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -173,7 +178,17 @@ test("the priorities read holds a priority that is added between the count and t
   expect(asked.map((query) => query.get("offset"))).toEqual(["0", "199", "0", "199", "0", "199"]);
 });
 
-test("the priorities read fails when a priority moves up between the pages of each of its three walks", async () => {
+test("the priorities read holds the list as it stands after one change during its second walk", async () => {
+  const stood = Array.from({ length: 230 }, (_, index) => row(index));
+  const asked = servePriorities(stood, (rows, request) => (request === 3 ? rows.slice(1) : rows));
+
+  const read = await queryClient().fetchQuery(prioritiesQuery());
+
+  expect(read.items?.map(({ id }) => id)).toEqual(stood.slice(1).map(({ id }) => id));
+  expect(asked).toHaveLength(8);
+});
+
+test("the priorities read fails when a priority moves up between the pages of each of its walks", async () => {
   const stood = Array.from({ length: 230 }, (_, index) => row(index));
   const asked = servePriorities(stood, (rows, request) => [
     ...rows.slice(1, 100),
@@ -186,7 +201,7 @@ test("the priorities read fails when a priority moves up between the pages of ea
   await expect(queryClient().fetchQuery(prioritiesQuery())).rejects.toThrow(
     "The priorities kept changing while they were read. Try again."
   );
-  expect(asked).toHaveLength(6);
+  expect(asked).toHaveLength(8);
 });
 
 test("the priorities read fails when the list changes in each of its three walks", async () => {
@@ -259,4 +274,21 @@ test("a priority's history fails when an earlier act lands in each of its three 
   await expect(queryClient().fetchQuery(priorityHistoryQuery("p1"))).rejects.toThrow(
     "The history kept changing while it was read. Try again."
   );
+});
+
+test("a project's documents hold every one that stays when one is deleted between two pages", async () => {
+  const stood = Array.from({ length: 205 }, (_, index) => ({ id: `d${index + 1}` }));
+  const left = stood.filter(({ id }) => id !== "d3");
+  let documents = stood;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const answer = pageOf(documents, new URL(request.url).searchParams);
+      documents = left;
+      return Response.json(answer);
+    })
+  );
+
+  const read = await listAllProjectDocuments("CORE");
+
+  expect(read.map(({ id }) => id)).toEqual(left.map(({ id }) => id));
 });

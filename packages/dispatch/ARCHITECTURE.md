@@ -34,17 +34,21 @@ Each concern goes through one module (paths under `web/src/`):
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
   A walk that fails a check starts again, and after three walks the read fails, since a partial list would look complete.
-  Those checks miss a row that moves from a later page to an earlier one while another leaves and a third joins, within one walk: the walk lacks the row that moved and holds the one that left.
-  A project's documents come oldest first, so none of them moves.
+  Those checks miss three combinations of changes within one walk.
+  When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
+  When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
+  When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
+  A project's documents come oldest first, so none of them moves and a new one comes last.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
-  All reads of issues in a tab share four page slots, which bounds what one tab asks of the server.
+  When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
+  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
   Each read of another list has four of its own, so that reads which get no answer hold up no later one.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  It also compares the status and the rank of the row that two pages share.
+  It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
+  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
@@ -109,7 +113,7 @@ Each concern goes through one module (paths under `web/src/`):
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
-  `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+  `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
 - The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
   It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
@@ -194,6 +198,11 @@ The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
+
+The first script runs `web/src/first-route.ts` before any other module.
+It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
+It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
+Fetch hints in the page were tried in its place and downloaded each page script twice.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.

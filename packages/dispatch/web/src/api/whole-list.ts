@@ -64,7 +64,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
         }
       });
     let lastOrder: string | undefined;
-    for (let walk = 0; walk < WALKS; walk += 1) {
+    for (let walk = 0; walk < WALKS || (walk === WALKS && lastOrder !== undefined); walk += 1) {
       const first = await read(0);
       const offsets: number[] = [];
       for (let offset = limit - 1; offset + 1 < first.total; offset += limit - 1) {
