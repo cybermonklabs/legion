@@ -968,11 +968,6 @@ func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 		})
 		return pulls, err
 	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
 	return read.pulls, read.err
 }
 
