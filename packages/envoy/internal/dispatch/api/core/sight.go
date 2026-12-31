@@ -95,8 +95,8 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 	lazy.hold.Store(&viewer)
 }
 
-// ListedCredential is what caller's list covers, for the person that the request's viewer is. A request
-// that carries no viewer has no person to ask.
+// ListedCredential is what caller covers for the request's viewer. A request that carries none has no
+// person whose sight could narrow it.
 func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
 	viewer, held := ViewerFrom(ctx)
 	if !held {
