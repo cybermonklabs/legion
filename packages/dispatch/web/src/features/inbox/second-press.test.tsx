@@ -117,7 +117,7 @@ afterEach(() => {
   else Object.defineProperty(Event.prototype, "isTrusted", eventTrust);
 });
 
-function onePlace(free?: "after" | "before", firstVersion?: string) {
+function onePlace(free?: "after" | "before", firstVersion?: string, inPlace = false) {
   const { landing, sent } = outbox();
   let show: (askId: string | undefined) => void = () => {};
   let hold: (held: boolean) => void = () => {};
@@ -131,7 +131,14 @@ function onePlace(free?: "after" | "before", firstVersion?: string) {
     name = setVersion;
     if (askId === undefined) return null;
     const card = (
-      <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} version={version} />
+      <Card
+        askId={askId}
+        held={held}
+        key={inPlace ? "card" : askId}
+        landing={landing}
+        sent={sent}
+        version={version}
+      />
     );
     if (free === undefined) return card;
     const other = <SecondControl askId={askId} key={`free ${askId}`} />;
@@ -144,6 +151,11 @@ function onePlace(free?: "after" | "before", firstVersion?: string) {
     name: (version: string | undefined) => act(() => name(version)),
     sent,
     show: (askId: string | undefined) => act(() => show(askId)),
+    showNamed: (askId: string, version: string | undefined) =>
+      act(() => {
+        show(askId);
+        name(version);
+      }),
   };
 }
 
@@ -358,33 +370,71 @@ test.each(LIKE_PRESSES)(
   }
 );
 
-test.each([
-  ["mouse button", "[MouseLeft>]", "[/MouseLeft]", "[MouseLeft]"],
-  ["finger", "[TouchA>]", "[/TouchA]", "[TouchA]"],
-  ["Space key", "[Space>]", "[/Space]", "[Space]"],
-] as const)(
-  "a press whose %s went down on the older version and comes up on the newer one sends nothing, and the same press a second later sends it once",
-  async (_, down, up, whole) => {
-    const { name, sent } = onePlace(undefined, "v4");
-    const answer = screen.getByRole("button", { name: "Answer first" });
-    const user = userOnFakeClock();
-    const pressWith = async (keys: string) => {
-      if (keys.includes("Space")) await user.keyboard(keys);
-      else await user.pointer([{ coords: SPOT, keys, target: answer }]);
-    };
-    act(() => answer.focus());
-    await pressWith(down);
-    await tick(200);
-    name("v5");
-    await tick(100);
-    await pressWith(up);
-    expect(sent).toEqual([]);
+for (const [comesUp, upAfter] of [
+  ["on the newer one", 100],
+  ["more than a second after the newer one is drawn", 1_500],
+] as const) {
+  test.each([
+    ["mouse button", "[MouseLeft>]", "[/MouseLeft]", "[MouseLeft]"],
+    ["finger", "[TouchA>]", "[/TouchA]", "[TouchA]"],
+    ["Space key", "[Space>]", "[/Space]", "[Space]"],
+  ] as const)(
+    `a press whose %s went down on the older version and comes up ${comesUp} sends nothing, and the same press a second later sends it once`,
+    async (_, down, up, whole) => {
+      const { name, sent } = onePlace(undefined, "v4");
+      const answer = screen.getByRole("button", { name: "Answer first" });
+      const user = userOnFakeClock();
+      const pressWith = async (keys: string) => {
+        if (keys.includes("Space")) await user.keyboard(keys);
+        else await user.pointer([{ coords: SPOT, keys, target: answer }]);
+      };
+      act(() => answer.focus());
+      await pressWith(down);
+      await tick(200);
+      name("v5");
+      await tick(upAfter);
+      await pressWith(up);
+      expect(sent).toEqual([]);
 
-    await tick(1_000);
-    await pressWith(whole);
-    expect(sent).toEqual(["first v5"]);
-  }
-);
+      await tick(1_000);
+      await pressWith(whole);
+      expect(sent).toEqual(["first v5"]);
+    }
+  );
+}
+
+test("Enter held down on a held control from the older version sends nothing when it repeats more than a second after the newer one is drawn", async () => {
+  const { hold, name, sent } = onePlace(undefined, "v4");
+  hold(true);
+  const answer = screen.getByRole("button", { name: "Answer first" });
+  act(() => answer.focus());
+  setTimeout(() => {
+    name("v5");
+    hold(false);
+  }, 1_700);
+  await userOnFakeClock({ delay: 1_500 }).keyboard("{Enter>2/}");
+  expect(sent).toEqual([]);
+
+  await tick(1_000);
+  await enterOn("Answer first");
+  expect(sent).toEqual(["first v5"]);
+});
+
+test("a like press waits a second from a version drawn after a hold when the item took the place of another in the same card", async () => {
+  const { name, sent, showNamed } = onePlace(undefined, "v4", true);
+  await pressBeside(SPOT.clientX + 10);
+  await tick(2_000);
+  showNamed("second", undefined);
+  await tick(2_000);
+  name("v4");
+  await tick(300);
+  await press("Answer second");
+  expect(sent).toEqual([]);
+
+  await tick(1_000);
+  await press("Answer second");
+  expect(sent).toEqual(["second v4"]);
+});
 
 test.each(LIKE_PRESSES)(
   "a %s like an earlier press waits a second from a new version that comes after a hold, however long the hold",

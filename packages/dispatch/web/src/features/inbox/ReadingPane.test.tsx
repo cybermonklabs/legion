@@ -2546,12 +2546,17 @@ function movedTo5(ask: InboxRow): InboxRow {
   };
 }
 
-const MOVE_PRESSES = ["click", "click held down across the move", "Enter"] as const;
+const MOVE_PRESSES = [
+  "a click like an earlier press within a second",
+  "a click held down across the move",
+  "a click held down from the older version until more than a second after the new one is drawn",
+  "an Enter like an earlier press within a second",
+] as const;
 
 for (const control of ["Approve", "Send request for changes"] as const) {
   for (const cause of ["Dispatch refused it", "a read alone moved it"] as const) {
     test.each([...MOVE_PRESSES])(
-      `${control}: a %s like an earlier press, within a second after the request's new version is drawn because ${cause}, sends nothing, and a second later sends it once for that version`,
+      `${control}: %s, after the request's new version is drawn because ${cause}, sends nothing, and a second later sends it once for that version`,
       async (kind) => {
         const refused = cause === "Dispatch refused it";
         const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
@@ -2566,7 +2571,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
         const at = control === "Approve" ? 300 : 500;
         const user = userOnFakeClock();
         const whole = async (target = footButton(control)) => {
-          if (kind === "Enter") {
+          if (kind === "an Enter like an earlier press within a second") {
             act(() => target.focus());
             await user.keyboard("{Enter}");
             await tick(FRAME_WAIT_MS);
@@ -2592,7 +2597,8 @@ for (const control of ["Approve", "Send request for changes"] as const) {
           ]);
           await tick(FRAME_WAIT_MS);
         };
-        const held = kind === "click held down across the move";
+        const heldLong = kind.startsWith("a click held down from");
+        const held = heldLong || kind === "a click held down across the move";
         const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
         try {
           if (control !== "Approve") {
@@ -2629,7 +2635,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
               within(heldFoot()).getByRole("textbox", { name: "Reason (required)" })
             ).toHaveValue(CHANGES_REASON);
           }
-          await tick(100);
+          await tick(heldLong ? 1_500 : 100);
           if (held) await up();
           else await whole();
           const before = refused ? [null] : [];

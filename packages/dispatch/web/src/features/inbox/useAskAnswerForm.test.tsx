@@ -1768,8 +1768,13 @@ const EDITED_AT = "2026-10-09T00:00:00Z";
 const ANSWER_SPOT = { clientX: 300, clientY: 200 };
 
 for (const cause of ["Dispatch refused it", "a read alone brought it"] as const) {
-  test.each(["click", "click held down across the edit", "Enter"] as const)(
-    `Answer: a %s like an earlier press, within a second after the question's edit is drawn because ${cause}, sends nothing, and a second later answers the edit once`,
+  test.each([
+    "a click like an earlier press within a second",
+    "a click held down across the edit",
+    "a click held down from the older version until more than a second after the edit is drawn",
+    "an Enter like an earlier press within a second",
+  ] as const)(
+    `Answer: %s, after the question's edit is drawn because ${cause}, sends nothing, and a second later answers the edit once`,
     async (kind) => {
       jest.useFakeTimers();
       const refused = cause === "Dispatch refused it";
@@ -1785,11 +1790,15 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
           new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
         );
       }
+      const editRead = Promise.withResolvers<void>();
       const client = signedInClient();
       const drawn = (ask: Ask) => (
         <AskCard
           ask={ask}
-          getAskThread={async () => thread(edited, [])}
+          getAskThread={async () => {
+            if (refused) await editRead.promise;
+            return thread(edited, []);
+          }}
           initialThread={thread(open, [])}
         />
       );
@@ -1797,8 +1806,9 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
       const card = within(view.container);
       const user = userOnFakeClock();
       const answer = () => card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      const enter = kind === "an Enter like an earlier press within a second";
       const whole = async (target = answer()) => {
-        if (kind === "Enter") {
+        if (enter) {
           act(() => target.focus());
           await user.keyboard("{Enter}");
         } else {
@@ -1806,7 +1816,8 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
         }
         await tick(50);
       };
-      const held = kind === "click held down across the edit";
+      const heldLong = kind.startsWith("a click held down from");
+      const held = heldLong || kind === "a click held down across the edit";
       const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
       try {
         await user.pointer([
@@ -1822,7 +1833,7 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
         if (refused) {
           await whole();
           expect(sends()).toEqual([null]);
-        } else if (kind === "Enter") {
+        } else if (enter) {
           await user.keyboard("{Shift>}{Enter}{/Shift}");
         } else if (!held) {
           await user.pointer([
@@ -1836,11 +1847,13 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
         if (held) {
           await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft>]", target: answer() }]);
         }
-        if (!refused) rerender(drawn(edited));
+        expect(card.queryByRole("radio", { name: /^Later/ })).toBeNull();
+        if (refused) await act(async () => editRead.resolve());
+        else rerender(drawn(edited));
         expect(await card.findByRole("radio", { name: /^Later/ })).toBeInTheDocument();
         const words = box instanceof HTMLTextAreaElement ? box.value : "";
         expect(words.trim()).toBe("Ship it today.");
-        await tick(100);
+        await tick(heldLong ? 1_500 : 100);
         if (held) {
           await user.pointer([{ coords: ANSWER_SPOT, keys: "[/MouseLeft]", target: answer() }]);
           await tick(50);
