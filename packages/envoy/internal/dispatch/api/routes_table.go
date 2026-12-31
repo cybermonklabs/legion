@@ -113,6 +113,9 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 		case entry.AsOf != core.AsOfAnswersForAPI && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
+		if entry.AsOf == core.AsOfAnswersForAPI && route.AbsentFields == nil {
+			refused = append(refused, name+": a route of kind asOfAnswers stating no AbsentFields; one whose answer at a cut leaves out no member states an empty list")
+		}
 	}
 	sort.Strings(refused)
 	return refused
@@ -165,18 +168,18 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 		if route.Sight == core.SightProjectSettingsForAPI {
 			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
-		if !route.Decoded() {
+		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {
 			routes[index].Description += core.AsOfDescription(route.Read, route.AbsentFields)
 		}
 		if callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
 			routes[index].Description += core.ControllerRuleText
 		}
 	}
-	if faults := core.ApplyApprovePolicy(routes, core.ApproveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+	if faults := core.ApprovePolicyFaults(routes); len(faults) > 0 {
+		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := core.ApplyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+	if faults := core.DelegationPolicyFaults(routes); len(faults) > 0 {
+		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	if faults := applyRefusalForms(routes, s.Registries()); len(faults) > 0 {
 		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))

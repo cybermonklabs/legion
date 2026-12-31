@@ -462,14 +462,14 @@ export function isBroadcastInput(body: unknown): body is CreateBroadcastInput {
 }
 
 export function postedBroadcasts(page: Page): KeyedWrite<CreateBroadcastInput>[] {
-  return watchWrites(page, "POST", "/api/v1/broadcasts", isBroadcastInput);
+  return watchWrites(page, "POST", "/api/v2/broadcasts", isBroadcastInput);
 }
 
 export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastInput>[] {
   const sends: KeyedWrite<CreateBroadcastInput>[] = [];
   const owed = new Set<string | undefined>();
   const isBroadcastPost = (request: { method(): string; url(): string }) =>
-    request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts";
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts";
   page.on("request", (request) => {
     if (!isBroadcastPost(request)) return;
     const send = keyedWrite(request, isBroadcastInput);
@@ -494,7 +494,7 @@ export const QUEUED = (name: string) =>
 
 export async function refuseBroadcasts(page: Page): Promise<{ allow: () => void }> {
   let refusing = true;
-  await page.route("**/api/v1/broadcasts", (route) =>
+  await page.route("**/api/v2/broadcasts", (route) =>
     refusing && route.request().method() === "POST"
       ? route.fulfill({
           body: JSON.stringify({ code: "BROADCAST_EMPTY", error: BROADCAST_REFUSED }),
