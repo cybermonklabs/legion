@@ -769,6 +769,14 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
+exports_files(
+    [
+        "kind-broker.sh",
+        "kind-sandbox.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 all_files()
 
 # keep
