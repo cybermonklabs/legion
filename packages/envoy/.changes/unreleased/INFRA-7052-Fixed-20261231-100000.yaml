@@ -6,6 +6,10 @@ body: |-
   hub refused, and leaves the hold's row held. The stream command's own requests still end after 10 seconds
   each. The hold also takes a stream as absent on every server only if its connection to the hub held from
   the request to the end of the 10 seconds in which it reads the replies, and the hub still answers then.
+  Before the first restart, and after a restore's delete that got no answer, the hub's list of streams says
+  whether a stream is there, not one server's "not found". `buckets backup` reads each archive to its end
+  before it names it in the manifest, so an archive that arrived cut no longer lets `buckets recreate` delete
+  the bucket.
 time: 2026-12-31T10:00:00Z
 custom:
     Issue: INFRA-7052

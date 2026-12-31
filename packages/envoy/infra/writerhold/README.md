@@ -298,6 +298,9 @@ The residuals of this check:
   and the command stops, as with any other UNKNOWN.
 - A token of another issuer, subject or audience, or with a signature the issuer's keys do not
   verify, is refused, whatever its other claims say.
+- The hub also ends a login with `Authorization Violation` when the auth service does not answer it
+  in time (nats-server `auth_callout.go:621`), so the probe reads such a login as the hold's
+  refusal. The check of the broker and the report's hold-aware names stand beside the probe.
 
 ## Workflows and their commands
 

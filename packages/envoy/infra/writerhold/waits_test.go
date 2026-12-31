@@ -211,7 +211,7 @@ func TestTheRestartsReadOfAStreamEndsEarlyOnlyOnItsRefusal(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), limit)
 				defer cancel()
 				start := time.Now()
-				_, err = awaitStreamLed(ctx, nc, "after pod envoy-nats-1's restart", stream, streamRead, false)
+				err = awaitStreamLed(ctx, nc, "after pod envoy-nats-1's restart", stream, streamRead)
 				took = time.Since(start)
 			})
 			require.Equal(t, row.want, took, "the wait ended with %v", err)

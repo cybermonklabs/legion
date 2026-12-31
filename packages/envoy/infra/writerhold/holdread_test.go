@@ -397,8 +397,7 @@ func TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect(t *t
 	defer cancel()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := awaitStreamLed(ctx, nc, "after pod envoy-nats-0's restart", agents, streamRead, false)
-		ended <- err
+		ended <- awaitStreamLed(ctx, nc, "after pod envoy-nats-0's restart", agents, streamRead)
 	}()
 	testwait.Eventually(t, "the wait's first read answered under held's grant", func() bool { return nc.Stats().InMsgs > before })
 

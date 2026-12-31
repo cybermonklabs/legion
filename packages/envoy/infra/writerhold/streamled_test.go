@@ -78,9 +78,8 @@ const streamNotFound = `{"type":"io.nats.jetstream.api.v1.stream_info_response",
 // plain server: two reads unanswered, then no leader, then a copy behind, then a copy offline,
 // then led with every copy current, where the wait returns, at the sixth read. The control is the
 // held command's one read of a stream whose group answers nothing: UNKNOWN when its wait ends. A
-// group that never names a leader is UNKNOWN at the limit, naming the stream and why. Before the
-// first eviction an absent stream is absent and not waited for; after a restart the same answer is
-// waited on.
+// group that never names a leader is UNKNOWN at the limit, naming the stream and why, and so is one
+// that answers `stream not found` until then.
 func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
 	nc, err := testnats.ConnectSeed(t, url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
@@ -97,9 +96,7 @@ func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 		ledInfo(t, sessions, "n1", jetstream.PeerInfo{Name: "n2", Lag: 4}, n3),
 		ledInfo(t, sessions, "n1", n2, jetstream.PeerInfo{Name: "n3", Offline: true}),
 		ledInfo(t, sessions, "n1", n2, n3))
-	present, err := awaitStreamLed(ctx, nc, "after pod envoy-nats-2's restart", sessions, read, false)
-	require.NoError(t, err)
-	require.True(t, present)
+	require.NoError(t, awaitStreamLed(ctx, nc, "after pod envoy-nats-2's restart", sessions, read))
 	require.Equal(t, 6, led.count(), "the wait returned before the group was led with every copy current")
 
 	// The control: the held command's one read, of a stream whose group answers nothing.
@@ -116,18 +113,36 @@ func TestHoldTheRestartWaitsForEachStreamsGroup(t *testing.T) {
 	newLedResponder(t, url, roles, ledInfo(t, roles, ""))
 	limited, cancelLimited := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelLimited()
-	_, err = awaitStreamLed(limited, nc, "after pod envoy-nats-0's restart", roles, read, false)
+	err = awaitStreamLed(limited, nc, "after pod envoy-nats-0's restart", roles, read)
 	unknown := requireUnknown(t, err, StepRestart, roles, "no leader yet", "after pod envoy-nats-0's restart")
 	t.Logf("a group with no leader at the limit: %v", unknown)
 
-	// Absent before the first eviction is absent; after a restart it is waited on.
 	agents := kvStreamPrefix + bus.LegionAgentBucket
 	newLedResponder(t, url, agents, streamNotFound)
-	present, err = awaitStreamLed(ctx, nc, "before the first eviction", agents, read, true)
-	require.NoError(t, err)
-	require.False(t, present)
 	gone, cancelGone := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelGone()
-	_, err = awaitStreamLed(gone, nc, "after pod envoy-nats-1's restart", agents, read, false)
+	err = awaitStreamLed(gone, nc, "after pod envoy-nats-1's restart", agents, read)
 	requireUnknown(t, err, StepRestart, agents, "stream not found")
+}
+
+// Before the first eviction the hub's names say which protected streams are present, and one that
+// they list is waited for though its first answer is `stream not found`, which a member without a
+// copy gives while the stream's group has no leader. No other protected stream answers here, so a
+// read of one that the names do not list would run to the limit.
+func TestHoldTheRestartWaitsForAListedStreamThatAMemberAnswersNotFound(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", nil, true)
+	nc, err := testnats.ConnectSeed(t, url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	sessions := kvStreamPrefix + bus.SessionBucket
+	lists := newListResponder(t, url)
+	lists.streams = []jetstream.StreamInfo{{Config: jetstream.StreamConfig{Name: sessions}}}
+	led := newLedResponder(t, url, sessions, streamNotFound,
+		ledInfo(t, sessions, "n1", jetstream.PeerInfo{Name: "n2", Current: true}, jetstream.PeerInfo{Name: "n3", Current: true}))
+
+	present, err := Restart{Limit: 20 * time.Second}.presentStreams(t.Context(), nc)
+	require.NoError(t, err)
+	require.Equal(t, []string{sessions}, present, "the protected streams that the restart waits for after each eviction")
+	require.Equal(t, 2, led.count(), "the reads of the listed stream until its group was led")
 }

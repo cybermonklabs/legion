@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -145,32 +146,56 @@ func (r Restart) limit() time.Duration { return PlacementBound(r.Limit) }
 
 // presentStreams are the protected streams present before the first eviction, in
 // streamset.HoldStreams' order, each read until its group is led with every copy current, within
-// one pod's limit; an absent one is left out.
+// one pod's limit; one that STREAM.NAMES does not list is absent and left out. The names decide,
+// not `stream not found`: while a stream's group has no leader, a member without a copy answers
+// that of a stream that is there (nats-server jetstream_api.go:2165-2178).
 func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()
+	listed, err := awaitStreamNames(ctx, nc)
+	if err != nil {
+		return nil, err
+	}
 	var present []string
 	for _, name := range streamset.HoldStreams() {
-		found, err := awaitStreamLed(ctx, nc, "before the first eviction", name, streamRead, true)
-		if err != nil {
+		if !slices.Contains(listed, name) {
+			continue
+		}
+		if err := awaitStreamLed(ctx, nc, "before the first eviction", name, streamRead); err != nil {
 			return nil, err
 		}
-		if found {
-			present = append(present, name)
-		}
+		present = append(present, name)
 	}
 	return present, nil
 }
 
+// awaitStreamNames is STREAM.NAMES on nc, asked again restartPoll after a failed read until ctx
+// ends, which is UNKNOWN, as the hub's refusal of it is at once.
+func awaitStreamNames(ctx context.Context, nc *nats.Conn) ([]string, error) {
+	for {
+		names, err := streams.ListStreamNames(ctx, deniable{nc})
+		if err == nil {
+			return names, nil
+		}
+		if !loginDenied(err) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(restartPoll):
+				continue
+			}
+		}
+		return nil, unknownf(StepRestart, err, "which protected streams are present before the first eviction; the row stays held")
+	}
+}
+
 // awaitStreamLed reads stream name's info on nc until its group names a leader and every copy is
-// current and online (unled), each read limited to read and the next sent restartPoll later, and
-// reports whether the stream is present. A read with no answer, or with an error, is read again:
-// the group may be electing. With absentOK, `stream not found` is the stream absent (before the
-// first eviction); otherwise it too is read again, since the stream was present before the
-// restart. The end of ctx is UNKNOWN, naming the stream, when (after) and its last reading. A read
-// the hub refuses nc's login the right to send is UNKNOWN at once, naming the same and the refusal:
-// a login keeps the grant it was admitted with, so no later read on it is answered either.
-func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read time.Duration, absentOK bool) (bool, error) {
+// current and online (unled), each read limited to read and the next sent restartPoll later. A read
+// with no answer, with an error or with `stream not found` is read again, since the stream is
+// listed: the group may be electing. The end of ctx is UNKNOWN, naming the stream, when (after) and
+// its last reading. A read the hub refuses nc's login the right to send is UNKNOWN at once, naming
+// the same and the refusal: a login keeps the grant it was admitted with, so no later read on it is
+// answered either.
+func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read time.Duration) error {
 	behind := "no read of it answered"
 	for {
 		attempt, cancel := context.WithTimeout(ctx, read)
@@ -178,21 +203,19 @@ func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read
 		cancel()
 		switch {
 		case loginDenied(err):
-			return false, unknownf(StepRestart, err, "%s's group was not seen led with every copy current %s, since the hub refused the read of it; the row stays held", name, after)
+			return unknownf(StepRestart, err, "%s's group was not seen led with every copy current %s, since the hub refused the read of it; the row stays held", name, after)
 		case err != nil:
 			behind = "its last read: " + err.Error()
-		case !found && absentOK:
-			return false, nil
 		case !found:
 			behind = "it reads stream not found"
 		default:
 			if behind = unled(info); behind == "" {
-				return true, nil
+				return nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return false, unknownf(StepRestart, ctx.Err(), "%s's group was not led with every copy current %s within its limit: %s; the row stays held", name, after, behind)
+			return unknownf(StepRestart, ctx.Err(), "%s's group was not led with every copy current %s within its limit: %s; the row stays held", name, after, behind)
 		case <-time.After(restartPoll):
 		}
 	}
@@ -240,7 +263,7 @@ func (r Restart) restart(ctx context.Context, nc *nats.Conn, js jetstream.JetStr
 		return Restarted{}, err
 	}
 	for _, name := range present {
-		if _, err := awaitStreamLed(ctx, nc, "after pod "+pod+"'s restart", name, streamRead, false); err != nil {
+		if err := awaitStreamLed(ctx, nc, "after pod "+pod+"'s restart", name, streamRead); err != nil {
 			return Restarted{}, err
 		}
 	}

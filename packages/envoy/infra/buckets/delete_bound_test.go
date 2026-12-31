@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -21,7 +22,8 @@ import (
 )
 
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
-// subject. Each such request is counted, and dropRequest keeps it from the hub. Each hub answer to
+// subject. Each such request is counted, and dropRequest keeps it from the hub. cutSnapshots passes on
+// the first half of each piece of a stream's snapshot, whatever the subject. Each hub answer to
 // one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
 // the client for ever when dropAnswer is set; holding, which startAnswerRelay makes, is closed when
 // the relay first holds such an answer. Every publish the client sends is counted by its subject
@@ -37,6 +39,8 @@ type answerRelay struct {
 	dropAnswer  bool
 	dropRequest bool
 	requests    atomic.Int32
+
+	cutSnapshots bool
 
 	mu        sync.Mutex
 	replies   map[string]bool
@@ -156,6 +160,11 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 		if _, err := io.ReadFull(reader, body); err != nil {
 			return
 		}
+		if r.cutSnapshots && len(fields) == 5 && strings.HasPrefix(fields[3], "$JS.SNAPSHOT.ACK.") {
+			half := size / 2
+			line = strings.Join(append(fields[:4], strconv.Itoa(half)), " ") + "\r\n"
+			body = append(body[:half], "\r\n"...)
+		}
 		r.mu.Lock()
 		noted := r.replies[fields[1]]
 		r.mu.Unlock()
@@ -223,11 +232,11 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // cut run's leftover gets no answer within 5 s, and the restore stops instead of running again
 // (TestHoldARestoreCutOnceCompletesOnItsRerun). Here the relay holds the hub's answer to the delete of the cut
 // run's cleanup (deleteLeftover), and for 7 s from the moment it holds it, past the default and
-// inside the bound, the cleanup neither returns nor reads the stream back, which only a delete with
-// no answer within its bound does. The answer is then let through, and the cleanup completes with
-// the stream gone, having sent the delete once while the stream was there and never read it back.
+// inside the bound, the cleanup neither returns nor reads the hub's stream names, which only a delete
+// with no answer within its bound does. The answer is then let through, and the cleanup completes with
+// the stream gone, having sent the delete once while the stream was there and never read the names.
 // The control is the bound set on the JetStream context, which DeleteStream does not read (nats.go's
-// getJSContextOpts): the delete gave up at 5 s and the stream was read back.
+// getJSContextOpts): the delete gave up at 5 s and the names were read.
 func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	t.Parallel()
 	stream := "KV_delete_bound"
@@ -237,7 +246,6 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	relay := &answerRelay{hold: hold}
 	relayed, direct := relayedStream(t, stream, relay)
 	t.Cleanup(letThrough)
-	readBack := "$JS.API.STREAM.INFO." + stream
 
 	cleaned := make(chan error, 1)
 	go func() { cleaned <- deleteLeftover(context.Background(), shortLeftover(), relayed, stream) }()
@@ -246,8 +254,8 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 		"real socket to a real nats-server: no state of the code names the bound it waits, synctest cannot hold "+
 		"the server's sockets, and no later action shows that a timer which has not fired will not; the span "+
 		"outlasts the 5 s default by 2 s")
-	if reads := relay.sent(readBack); reads != 0 {
-		t.Fatalf("the cleanup read %s back %d times while its delete's answer was held 7 s: a delete inside its bound was given up on", stream, reads)
+	if reads := relay.sent(natsserver.JSApiStreams); reads != 0 {
+		t.Fatalf("the cleanup read the hub's stream names %d times while its delete's answer was held 7 s: a delete inside its bound was given up on", reads)
 	}
 	select {
 	case err := <-cleaned:
@@ -258,8 +266,8 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	if err := testwait.Receive(t, "the cleanup's return once its delete's answer was let through", cleaned); err != nil {
 		t.Fatalf("the cleanup of a leftover whose delete is answered after 7 s = %v, want it done", err)
 	}
-	if reads := relay.sent(readBack); reads != 0 {
-		t.Fatalf("the cleanup read %s back %d times: a delete answered within its bound was given up on", stream, reads)
+	if reads := relay.sent(natsserver.JSApiStreams); reads != 0 {
+		t.Fatalf("the cleanup read the hub's stream names %d times: a delete answered within its bound was given up on", reads)
 	}
 	if streamThere(t, direct, stream) {
 		t.Fatalf("%s is still there after its cleanup", stream)

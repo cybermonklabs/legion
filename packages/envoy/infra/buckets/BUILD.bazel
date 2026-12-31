@@ -12,11 +12,13 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/streams",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
         "@com_github_nats_io_jsm_go//:jsm_go",
         "@com_github_nats_io_jsm_go//api",
+        "@com_github_nats_io_jsm_go//backup",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

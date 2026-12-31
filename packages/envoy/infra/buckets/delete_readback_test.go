@@ -2,13 +2,22 @@ package buckets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // readBackWaits are production's waits with the restore's request bound at readBackBound.
@@ -24,9 +33,9 @@ func readBackWaits() waits {
 // getJSContextOpts), returns before the bound and fails each row.
 const readBackBound = 8 * time.Second
 
-// A restore's delete whose answer never comes is sent once and not again; the stream is read back
-// after the restore's request bound. Here the delete reaches the hub, which deletes the stream, and
-// only its answer is kept from the command: the read finds the stream gone, and the restore goes on.
+// A restore's delete whose answer never comes is sent once and not again; the hub's stream names are
+// read after the restore's request bound. Here the delete reaches the hub, which deletes the stream,
+// and only its answer is kept from the command: the names no longer list it, and the restore goes on.
 func TestARestoresUnansweredDeleteThatLandedReadsTheStreamGone(t *testing.T) {
 	t.Parallel()
 	stream := "KV_delete_landed"
@@ -51,8 +60,8 @@ func TestARestoresUnansweredDeleteThatLandedReadsTheStreamGone(t *testing.T) {
 }
 
 // A restore's delete that never reaches the hub, so no answer comes and the stream stays, is
-// UNKNOWN naming the stream once the read back, after the restore's request bound, finds it still
-// there, and the stop is one that may have left the stream (leftoverRemains), which restoreAll
+// UNKNOWN naming the stream once the hub's names, read after the restore's request bound, still list
+// it, and the stop is one that may have left the stream (leftoverRemains), which restoreAll
 // records as perhaps left. The delete is sent once.
 func TestARestoresUnansweredDeleteOfAStreamStillThereIsUnknown(t *testing.T) {
 	t.Parallel()
@@ -79,5 +88,123 @@ func TestARestoresUnansweredDeleteOfAStreamStillThereIsUnknown(t *testing.T) {
 	}
 	if !streamThere(t, direct, stream) {
 		t.Fatalf("%s is gone: the relay let the delete through", stream)
+	}
+}
+
+// While a stream's group has no leader, a member without a copy answers `stream not found` of a
+// stream that is there, so that answer does not show that a delete landed. The hub here answers it to
+// the stream's first read and its info to the second, and never answers the delete: UNKNOWN, since
+// its names still list the stream. The control is a hub whose names no longer list it.
+func TestARestoresUnansweredDeleteOfAListedStreamThatAMemberAnswersNotFoundIsUnknown(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_delete_leaderless"
+	for _, row := range []struct {
+		name   string
+		listed []string
+	}{
+		{"the names list it", []string{stream}},
+		{"control: the names do not list it", []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.StartConfig(t, "", nil, true)
+			hub, err := testnats.ConnectSeed(t, uri, "")
+			if err != nil {
+				t.Fatalf("connect the hub's stand-in: %v", err)
+			}
+			t.Cleanup(hub.Close)
+			names, err := json.Marshal(map[string]any{"total": len(row.listed), "offset": 0, "limit": 1024, "streams": row.listed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := []string{
+				`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
+				`{"config":{"name":"` + stream + `"},"state":{}}`,
+			}
+			for subject, answers := range map[string][]string{
+				fmt.Sprintf(natsserver.JSApiStreamDeleteT, stream): nil,
+				fmt.Sprintf(natsserver.JSApiStreamInfoT, stream):   info,
+				natsserver.JSApiStreams:                            {string(names)},
+			} {
+				if _, err := hub.Subscribe(subject, func(msg *natsgo.Msg) {
+					if len(answers) == 0 {
+						return
+					}
+					_ = msg.Respond([]byte(answers[0]))
+					if len(answers) > 1 {
+						answers = answers[1:]
+					}
+				}); err != nil {
+					t.Fatalf("answer %s: %v", subject, err)
+				}
+			}
+			if err := hub.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			nc, err := testnats.ConnectSeed(t, uri, "")
+			if err != nil {
+				t.Fatalf("connect the restore: %v", err)
+			}
+			t.Cleanup(nc.Close)
+
+			w := productionWaits(clock.Real())
+			w.request = time.Second
+			err = deleteNow(t.Context(), w, nc, stream, "delete "+stream+" before its restore")
+			if len(row.listed) == 0 {
+				if err != nil {
+					t.Fatalf("control: an unanswered delete of a stream that the names do not list = %v, want the restore to go on", err)
+				}
+				return
+			}
+			var remains *leftoverRemains
+			if !errors.As(err, &remains) || !strings.Contains(err.Error(), stream+" is still there") {
+				t.Fatalf("an unanswered delete of a stream that the names list = %v, want UNKNOWN naming %s as perhaps left", err, stream)
+			}
+		})
+	}
+}
+
+// The operator's connection connects again by itself, so pieces of a snapshot can be lost on their
+// way and its end marker still arrive, at which jsm.go ends the snapshot without an error. A backup
+// whose archive arrived cut is an error and leaves no manifest, since `buckets recreate` deletes what
+// a manifest covers. The control is the same backup with every piece whole.
+func TestABackupWhoseArchiveArrivedCutWritesNoManifest(t *testing.T) {
+	t.Parallel()
+	const bucket = "backup_cut"
+	for _, row := range []struct {
+		name string
+		cut  bool
+	}{
+		{"a cut archive", true},
+		{"control: a whole archive", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relayed, direct := relayedStream(t, "KV_"+bucket, &answerRelay{cutSnapshots: row.cut})
+			js, err := direct.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key := range 50 {
+				if _, err := js.Publish(fmt.Sprintf("$KV.%s.%d", bucket, key), []byte("kept")); err != nil {
+					t.Fatalf("store a record: %v", err)
+				}
+			}
+			dir := t.TempDir()
+			_, err = Backup(t.Context(), relayed, dir, []string{bucket}, io.Discard)
+			_, noManifest := os.Stat(filepath.Join(dir, ManifestFile))
+			if !row.cut {
+				if err != nil || noManifest != nil {
+					t.Fatalf("control: the backup of a whole archive = %v, its manifest %v; want both there", err, noManifest)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "KV_"+bucket+" did not arrive whole") {
+				t.Fatalf("the backup of an archive that arrived cut = %v, want an error that names it", err)
+			}
+			if !errors.Is(noManifest, os.ErrNotExist) {
+				t.Fatalf("the backup of an archive that arrived cut left a manifest (%v), by which recreate would delete the bucket", noManifest)
+			}
+		})
 	}
 }

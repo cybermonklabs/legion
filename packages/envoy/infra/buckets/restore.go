@@ -10,15 +10,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
+	jsmbackup "github.com/nats-io/jsm.go/backup"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -55,9 +58,11 @@ type snapshotMeta struct {
 }
 
 // Backup snapshots each of buckets' streams on nc into dir/<bucket> (jsm.go's
-// SnapshotToDirectory, which takes its replies under nc's inbox prefix), then writes dir's
-// manifest, and returns the done entry's outputs: each bucket's archive sha256, and the manifest's
-// absolute path (BackupManifestOutput), by which `buckets recreate` reads what the backup covered.
+// SnapshotToDirectory, which takes its replies under nc's inbox prefix), reads each archive to its
+// own end, since jsm.go ends a snapshot at the server's end marker and a reconnect of nc can have
+// lost pieces of it before that, then writes dir's manifest, and returns the done entry's outputs:
+// each bucket's archive sha256, and the manifest's absolute path (BackupManifestOutput), by which
+// `buckets recreate` reads what the backup covered.
 // It runs only inside a hold, as `buckets backup`, the first command of the buckets-recreate and
 // buckets-restore workflows, since a snapshot names its own deliver subject. A dir that already
 // holds a manifest is refused, so a backup never overwrites one.
@@ -82,6 +87,9 @@ func Backup(ctx context.Context, nc *nats.Conn, dir string, buckets []string, st
 		}
 		if _, err := stream.SnapshotToDirectory(ctx, bucketDir); err != nil {
 			return nil, fmt.Errorf("snapshot KV_%s: %w", bucket, err)
+		}
+		if _, err := jsmbackup.Verify(bucketDir); err != nil {
+			return nil, fmt.Errorf("the snapshot of KV_%s did not arrive whole: %w", bucket, err)
 		}
 		archive, err := readArchive(bucketDir)
 		if err != nil {
@@ -484,47 +492,40 @@ func deleteLeftover(ctx context.Context, w waits, nc *nats.Conn, stream string) 
 }
 
 // deleteNow deletes stream if it is there, what naming the delete in an error. The delete is sent
-// once, never again, and waited on for w.request. When no answer comes within it, the stream
-// is read back, within w.request too: absent means the delete landed, this one or another
-// before it, and the restore goes on. A stream still there, or a read that does not answer either,
-// is UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
-// will still land.
+// once, never again, and waited on for w.request. When no answer comes within it, the hub's stream
+// names are read, within w.request too: a stream that they do not list is gone, by this delete or
+// another before it, and the restore goes on. The stream's own `stream not found` would not show
+// that, since a member without a copy answers it while the stream's group has no leader. A stream
+// still listed, or names that are not read whole, is UNKNOWN naming the stream (a leftoverRemains),
+// since the command cannot say whether the delete will still land.
 func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string) error {
-	err := withRequestBound(ctx, w.request, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error { return js.DeleteStream(stream, bound) })
+	js, err := nc.JetStream()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	within, cancel := context.WithTimeout(ctx, w.request)
+	defer cancel()
+	// DeleteStream reads its bound from the call's own options alone, and else waits nats.go's 5 s.
+	err = js.DeleteStream(stream, nats.Context(within))
 	switch {
 	case err == nil, errors.Is(err, nats.ErrStreamNotFound):
 		return nil
 	case !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout):
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	readErr := withRequestBound(ctx, w.request, nc, func(js nats.JetStreamContext, bound nats.ContextOpt) error {
-		_, err := js.StreamInfo(stream, bound)
-		return err
-	})
+	reading, end := context.WithTimeout(ctx, w.request)
+	defer end()
+	names, readErr := streams.ListStreamNames(reading, nc)
 	switch {
-	case errors.Is(readErr, nats.ErrStreamNotFound):
+	case readErr == nil && !slices.Contains(names, stream):
 		return nil
 	case readErr == nil:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: err,
 			What: fmt.Sprintf("%s: the delete had no answer within %s, and %s is still there", what, w.request, stream)})
 	default:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: errors.Join(err, readErr),
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and the read of %s after it had none either", what, w.request, stream)})
+			What: fmt.Sprintf("%s: the delete had no answer within %s, and the hub's stream names, which would show whether %s is still there, were not read whole", what, w.request, stream)})
 	}
-}
-
-// withRequestBound runs request on a JetStream context of nc with bound, the option each of its
-// requests takes to end after wait at most, within ctx. The bound is passed on each call:
-// nats.go's DeleteStream and StreamInfo read their context from the call's options alone
-// (getJSContextOpts), never from the JetStream context's, and else wait its 5 s default.
-func withRequestBound(ctx context.Context, wait time.Duration, nc *nats.Conn, request func(js nats.JetStreamContext, bound nats.ContextOpt) error) error {
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	js, err := nc.JetStream()
-	if err != nil {
-		return err
-	}
-	return request(js, nats.Context(ctx))
 }
 
 // leftoverRemains is a restore stopped where a delete of its stream did not complete, so the
