@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "client_testhooks.go",
         "directory.go",
         "nohooks.go",
         "testhooks.go",
