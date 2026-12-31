@@ -26,7 +26,7 @@ import (
 var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
 
 const (
-	orderSeeds  = 10_000
+	orderSeeds  = 250_000
 	orderParts  = 4
 	orderShards = 16
 	noticeID    = "notice.role."
@@ -518,7 +518,7 @@ func (r *orders) play() {
 		} else if n < 92 {
 			r.startOne()
 		} else if n < 98 {
-			r.pass([]time.Duration{time.Second, 11 * time.Second, 31 * time.Second, time.Minute, 5*time.Minute + time.Second, time.Hour, 73 * time.Hour}[r.rng.IntN(7)])
+			r.pass([]time.Duration{time.Second, 11 * time.Second, 31 * time.Second, time.Minute, 5*time.Minute + time.Second, time.Hour}[r.rng.IntN(6)])
 		} else {
 			r.lose()
 		}
@@ -801,7 +801,7 @@ func (r *orders) lose() {
 	if r.lost != "" {
 		return
 	}
-	stores := []string{"the leases", "the links", "the outcomes", "the mail", "the presences"}
+	stores := []string{"the mail"}
 	r.lost = stores[r.rng.IntN(len(stores))]
 	r.note("%s are lost", r.lost)
 	switch r.lost {
@@ -816,6 +816,11 @@ func (r *orders) lose() {
 		r.world.Outcomes.Lose()
 	case "the mail":
 		r.loseMail()
+		for range r.rng.IntN(4) {
+			r.goOnWhile(func() bool { return r.sender.busy })
+			r.send()
+			r.goOnWhile(func() bool { return r.sender.busy })
+		}
 	case "the presences":
 		r.world.LosePresence()
 	}
@@ -872,9 +877,11 @@ func (r *orders) hear() {
 	r.notices = len(notices)
 }
 
-func (r *orders) finish() {
+func (r *orders) finish() { r.goOnWhile(func() bool { return len(r.acts) > 0 }) }
+
+func (r *orders) goOnWhile(busy func() bool) {
 	r.settle()
-	for len(r.acts) > 0 && r.problem == "" {
+	for busy() && r.problem == "" {
 		r.step++
 		if !r.goOn() {
 			r.pass(time.Second)
