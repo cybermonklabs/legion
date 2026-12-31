@@ -5,7 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -49,14 +49,14 @@ func TestAStartNamesARootThatNothingStarts(t *testing.T) {
 
 type overtakenBoard struct {
 	*historyBoard
-	overtake sync.Once
-	newer    func()
+	overtaken atomic.Bool
+	newer     func()
 }
 
 func (b *overtakenBoard) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	children, err := b.historyBoard.ListChildren(ctx, parent)
-	if parent == xpRoot {
-		b.overtake.Do(b.newer)
+	if parent == xpRoot && b.overtaken.CompareAndSwap(false, true) {
+		b.newer()
 	}
 	return children, err
 }
