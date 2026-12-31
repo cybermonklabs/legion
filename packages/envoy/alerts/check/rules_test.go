@@ -30,6 +30,7 @@ var (
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	waitingSeries  = filepath.Join("..", "..", "infra", "waitingmetrics", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -87,7 +88,7 @@ func (by *servedBy) carries(label, value string) bool {
 func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
 	series := make(map[string]*servedBy)
-	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}} {
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "waiting-items collector", file: waitingSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -148,7 +149,7 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 	case !named:
 		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
 	case !ok:
-		return []string{fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", rule, name, listenerSeries, probeSeries)}
+		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s) and the waiting-items collector (%s) serves", rule, name, listenerSeries, probeSeries, waitingSeries)}
 	}
 	return matcherProblems(rule, vs, name, by)
 }
@@ -176,10 +177,10 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 }
 
 // Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
-// equality, is one the listener or the probe serves. Each value a label matcher of it selects or
-// excludes is that label's value on a sample the program's list holds for the series, from its scrape,
-// where a sample without the label reads "", and each rule's thresholds are its parameters, each
-// compared at its production value. A matcher on a label the scrape adds, not the process
+// equality, is one the listener, the probe or the waiting-items collector serves. Each value a label
+// matcher of it selects or excludes is that label's value on a sample the program's list holds for the
+// series, from its scrape, where a sample without the label reads "", and each rule's thresholds are its
+// parameters, each compared at its production value. A matcher on a label the scrape adds, not the process
 // (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the list, which
 // holds the process's own labels only. A regular expression's values are the strings
 // labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
@@ -269,11 +270,11 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 }
 
 // The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
+// series every 60 s, the probe's every 10 s or the waiting-items collector's every 30 s, and each
+// rule has a group whose input passes its production threshold, where its alert fires after an
+// empty alert list at every evaluation before, and a group whose input stands at that threshold,
+// where its alert list is empty. A group shows where its input stands by a promql_expr_test of the
+// expression the rule compares with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -286,6 +287,16 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &tests); err != nil {
 		t.Fatalf("decode %s: %v", ruleTestsFile, err)
 	}
+	var collector ruleTests
+	collectorPath := filepath.Join("..", "waiting-items-collector.test.yaml")
+	collectorRaw, err := os.ReadFile(collectorPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", collectorPath, err)
+	}
+	if err := yaml.Unmarshal(collectorRaw, &collector); err != nil {
+		t.Fatalf("decode %s: %v", collectorPath, err)
+	}
+	tests.Tests = append(tests.Tests, collector.Tests...)
 	var problems []string
 	if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
 		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the committed render alone, %s", tests.RuleFiles, renderedFile))
@@ -618,7 +629,7 @@ func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[strin
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: no served-series list names its input series %s", g.Name, name))
 			continue
 		}
 		programs[by.program] = true
@@ -633,6 +644,8 @@ func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[strin
 		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
 	case programs["listener"] && interval != listenerInterval:
 		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
+	case programs["waiting-items collector"] && interval != 30*time.Second:
+		problems = append(problems, fmt.Sprintf("group %q: the waiting-items collector is scraped every 30s", g.Name))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

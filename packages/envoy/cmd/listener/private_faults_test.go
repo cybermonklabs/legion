@@ -655,10 +655,11 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		logs = &logtest.Buffer{}
 		rig.harness.config.logger = logging.NewWithWriter("test", logs)
 		rig.rebuildRoutes()
-		token = rig.namedToken(sessionID, "INFRA")
+		checked := time.Now().UnixMilli()
+		token = rig.namedTokenAt(sessionID, checked, "INFRA")
 		registering := token
 		if projects != nil {
-			registering = rig.personToken(sessionID, projects...)
+			registering = mailTokenAt(rig, sessionID, checked, projects...)
 		}
 		requireStatus(t, rig.call(t, http.MethodPost, registering, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", topics...)), http.StatusOK, "the registration while PRIV is public")
 		if !consumer {
