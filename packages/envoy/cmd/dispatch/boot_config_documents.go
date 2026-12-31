@@ -6,6 +6,8 @@ type documentsBootConfig struct {
 	SpecRoots       string
 	TextTreeFillOff bool
 	VersionPassOff  bool
+	// CreateHeldPlanFields is DISPATCH_CREATE_HELD_PLAN_FIELDS (pmdoc.CreateHeldPlanFields).
+	CreateHeldPlanFields bool
 }
 
 func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -15,6 +17,8 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
 	problems.invalid("DISPATCH_VERSION_PASS", err)
+	boot.CreateHeldPlanFields, err = strictOnOffSetting(env, "DISPATCH_CREATE_HELD_PLAN_FIELDS")
+	problems.invalid("DISPATCH_CREATE_HELD_PLAN_FIELDS", err)
 	return boot
 }
 
