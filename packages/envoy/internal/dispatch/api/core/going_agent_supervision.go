@@ -8,12 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
-func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (agentwire.HelloAnswer, *agentwire.Error) {
+func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (agentwire.HelloAnswer, *apirefusal.AgentRefusal) {
 	if req.Instance == "" {
-		return agentwire.HelloAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a hello names its instance")
+		return agentwire.HelloAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a hello names its instance")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -23,7 +25,7 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 	}
 	freed, _, err := goingrun.ReleaseInstance(a.storeContext(ctx), a.S.Deps.Store.Pool, a.instance, false)
 	if err != nil {
-		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
+		return agentwire.HelloAnswer{}, a.S.GoingAgentFailed(agentwire.CallHello, err)
 	}
 	a.instance = req.Instance
 	if freed != 0 {
@@ -32,10 +34,10 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 	return agentwire.HelloAnswer{Freed: freed}, nil
 }
 
-func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (agentwire.RenewAnswer, *agentwire.Error) {
+func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (agentwire.RenewAnswer, *apirefusal.AgentRefusal) {
 	answer := agentwire.RenewAnswer{Renewed: []agentwire.RenewedLease{}, Stopped: []string{}, Lost: []string{}}
 	if req.Instance == "" {
-		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "a renew names its instance")
+		return answer, GoingAgentRefusal(apicode.AgentBadRequest, "a renew names its instance")
 	}
 	a.renewed.Store(time.Now().UnixNano())
 	a.health.Store(&req.Health)
@@ -50,11 +52,11 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return answer, goingAgentFailed(agentwire.CallRenew, err)
+			return answer, a.S.GoingAgentFailed(agentwire.CallRenew, err)
 		}
 		stopped, err := a.goingRunStopped(ctx, named.Run)
 		if err != nil {
-			return answer, goingAgentFailed(agentwire.CallRenew, err)
+			return answer, a.S.GoingAgentFailed(agentwire.CallRenew, err)
 		}
 		if stopped {
 			answer.Stopped = append(answer.Stopped, named.Run)
@@ -74,7 +76,7 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			stopped, err := a.goingRunStopped(ctx, lease.Run)
 			if err != nil {
 				done()
-				return answer, goingAgentFailed(agentwire.CallRenew, err)
+				return answer, a.S.GoingAgentFailed(agentwire.CallRenew, err)
 			}
 			if stopped {
 				answer.Stopped = append(answer.Stopped, lease.Run)

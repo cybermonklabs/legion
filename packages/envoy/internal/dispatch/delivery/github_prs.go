@@ -15,9 +15,10 @@ import (
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
-// request or its repository no longer exists, or no longer reaches this token. A permanent
-// condition, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
+// request or its repository no longer exists, or no longer reaches this token. The reconcile takes
+// it as permanent, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
 // reconcile.completePartialPullRequest marks the row unfetchable rather than retrying it forever.
+// The work of an event is kept instead (fateOf), since the token can reach the pull request again.
 var ErrPullRequestNotFound = errors.New("pull request not found or gone")
 
 // FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the

@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"agent token included.",
 		Handler:  (&server{Server: s}).getTextModelSetting,
 		Resource: "text-model", Kind: core.KindSingletonForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: textModelSetting{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: textModelSetting{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
