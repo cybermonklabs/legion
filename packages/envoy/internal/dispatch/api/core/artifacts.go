@@ -1181,7 +1181,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1379,7 +1379,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var q Queryer = pool
 	if artifact.Kind == "doc" && options.Blocks && options.TaskIdentities && !options.Download && number > 1 {
 		var err error
-		snapshot, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		snapshot, err = pool.Snapshot(ctx)
 		if err != nil {
 			refuse(err)
 			return
@@ -1723,6 +1723,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	onLine := accesslog.StartEdit(r.Context())
+	onLine.AskOperations(len(input.Ops))
 	eventOwner := OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {

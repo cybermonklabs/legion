@@ -315,18 +315,11 @@ func (q Questions) beginning(value string) (text.Ref, int) {
 }
 
 func keyAt(body string, start int) (end int, ok bool) {
-	end = start + 1
-	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || text.IsDigitByte(body[end])) {
-		end++
-	}
-	if end-start < 2 || end-start > 10 || end+1 >= len(body) || body[end] != '-' ||
-		body[end+1] < '1' || body[end+1] > '9' {
+	length := text.IssueKeyPrefix(body[start:])
+	if length == 0 {
 		return 0, false
 	}
-	end += 2
-	for end < len(body) && text.IsDigitByte(body[end]) {
-		end++
-	}
+	end = start + length
 	return end, keyEnds(body, end)
 }
 

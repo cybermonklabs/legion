@@ -60,8 +60,8 @@ func StartLeaderlessMemberAs(t testing.TB, own, target, stream string) *Leaderle
 		answering      *Answering
 		answer         func(leaders []byte) ([]byte, error)
 	}{
-		{"$JS.API.STREAM.INFO." + stream, "test.leaderless.state", &m.states, m.stateWithoutLeader},
-		{"$JS.API.STREAM.MSG.GET." + stream, "test.leaderless.read", &m.reads, func([]byte) ([]byte, error) { return []byte(Unavailable), nil }},
+		{"$JS.API.STREAM.INFO." + stream, "test.leaderless.state." + stream, &m.states, m.stateWithoutLeader},
+		{"$JS.API.STREAM.MSG.GET." + stream, "test.leaderless.read." + stream, &m.reads, func([]byte) ([]byte, error) { return []byte(Unavailable), nil }},
 	} {
 		if _, err := conn.Subscribe(question.asked, func(request *natsgo.Msg) {
 			members, silent := m.takes(question.answering, question.subject+string(request.Data))
