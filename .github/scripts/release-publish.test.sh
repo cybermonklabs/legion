@@ -18,6 +18,9 @@ tar -czf "$work/example.tgz" -C "$work" package
 printf 'Both unreleased fragments\n' > "$work/notes"
 printf 'new archive\n' > "$work/package/provider"
 tar -czf "$work/new.tar.gz" -C "$work" package
+mkdir -p "$work/held-tag/package"
+printf '{"name":"example","version":"1.2.3","publishConfig":{"tag":"held"}}\n' > "$work/held-tag/package/package.json"
+tar -czf "$work/example-held.tgz" -C "$work/held-tag" package
 printf 'published bytes\n' > "$work/package/provider"
 tar -czf "$work/held/old.tar.gz" -C "$work" package
 printf 'different rebuilt bytes\n' > "$work/package/provider"
@@ -161,6 +164,7 @@ cat > "$work/bin/npm" <<'SH'
 printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
   'view --json')
+    if [ "$5" = dist-tags ]; then printf '%s\n' "$TAGS"; exit 0; fi
     case "$STATE" in
       published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
       different) echo '"sha512-different"' ;;
@@ -169,7 +173,7 @@ case "$1 $2" in
       crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
     esac ;;
   'publish --ignore-scripts')
-    [[ " $* " == *' --access public '* && " $* " == *' --provenance '* ]] || exit 2
+    [[ " $* " == *' --access public '* && " $* " == *' --provenance '* && " $* " == *" --tag $WANT_TAG "* ]] || exit 2
     printf 'npm %s\n' "${!#}" >> "$EFFECTS" ;;
   *) exit 2 ;;
 esac
@@ -186,6 +190,7 @@ exec "$REAL_GIT" "$@"
 SH
 chmod +x "$work/bin/"*
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
+held_integrity="sha512-$(openssl dgst -sha512 -binary "$work/example-held.tgz" | openssl base64 -A)"
 
 out='' rc=0
 : > "$work/err"
@@ -201,12 +206,13 @@ attempt() {
   out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
     GITHUB_SHA="$sha" RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" INTEGRITY="$integrity" OTHER="$other" \
+    TAGS="${TAGS-}" WANT_TAG="${WANT_TAG-latest}" RELEASE_NPM_TAG_WAIT=0 \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
 }
 reserve() { attempt release-create.sh --reserve "$1"; }
 publish() { attempt release-create.sh "$@"; }
-publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/example.tgz"; }
+publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/${1:-example}.tgz"; }
 guard() { attempt release-current-source.sh "$@"; }
 main_at() { git -C "$origin" update-ref refs/heads/main "$1"; }
 number=0
@@ -230,7 +236,7 @@ said() { grep -qF -- "$1" "$work/err"; }
 summary() { [ "$(<"$work/summary")" = "$1" ]; }
 
 if [[ $part =~ ^(all|reservation)$ ]]; then
-  for family in legion-v legion-envoy-v pi-envoy-v pi-legion-v pi-dispatch-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
+  for family in legion-v legion-cli-v legion-envoy-v pi-envoy-v pi-legion-v pi-dispatch-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
     suffix=''
     if [ "$family" = envoy-infra-aws-v ]; then suffix=-infra8591.1; fi
     early=${family}1.2.3$suffix late=${family}1.2.4$suffix
@@ -372,10 +378,40 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
 fi
 
 if [[ $part =~ ^(all|publication)$ ]]; then
+  main_at "$sha"
+  cli_tag=legion-cli-v3.4.5
+  git -C "$origin" update-ref "refs/tags/$cli_tag" "$sha"
+  guard legion-cli-v --tag "$cli_tag"
+  [ "$rc|$out" = '0|current=true' ]
+  guard legion-cli-v --tag legion-v3.4.5
+  refused
+  said 'is not a valid legion-cli-v release tag'
+
+  cat > "$work/bash-3-options" <<'SH'
+shopt() {
+  case "$*" in *inherit_errexit* | *lastpipe*) return 2 ;; esac
+  builtin shopt "$@"
+}
+declare() {
+  case "$*" in *-A*) return 2 ;; esac
+  builtin declare "$@"
+}
+SH
+  mkdir "$work/build-home"
+  # shellcheck disable=SC2016
+  env -i PATH="$PATH" HOME="$work/build-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$BASH" -c '
+    cd "$HOME"
+    if BASH_ENV="$1" GIT_SSH_COMMAND=fixture "$BASH" "$2" no-credential; then exit 1; fi
+    BASH_ENV="$1" "$BASH" "$2" no-credential
+  ' fixture "$work/bash-3-options" "$script_dir/release-push.sh" > "$work/tripwire"
+  grep -Fxq '::error::GIT_SSH_COMMAND is set' "$work/tripwire"
+  grep -Fxq 'no credential reachable' "$work/tripwire"
+
   main_at "$drifted"
   STATE=missing publish_npm
   succeeded
   effects "npm $work/example.tgz"
+  calls 2
   STATE=published publish_npm
   succeeded
   effects ''
@@ -384,6 +420,29 @@ if [[ $part =~ ^(all|publication)$ ]]; then
     [ "$rc" -ne 0 ]
     effects ''
   done
+  echo 'PASS: a package of floating commands publishes under latest'
+
+  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.2","held":"1.2.3"}' publish_npm example-held
+  succeeded
+  effects "npm $work/example-held.tgz"
+  [ "$out" = 'example@1.2.3 is under the npm dist-tag held; latest is 1.2.2.' ]
+  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.3","held":"1.2.3"}' publish_npm example-held
+  refused
+  said 'example@1.2.3 is held from floating updates, but the npm dist-tag latest names it.'
+  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  refused
+  said 'so whether latest names it is unknown'
+  [ "$(grep -c dist-tags "$work/calls")" = 12 ]
+  plain_integrity=$integrity integrity=$held_integrity
+  STATE=published TAGS='{"latest":"1.2.3","held":"1.2.4"}' publish_npm example-held
+  [ "$rc" -ne 0 ]
+  effects ''
+  said 'but the npm dist-tag latest names it'
+  STATE=published TAGS='{"latest":"1.2.2","held":"1.2.4"}' publish_npm example-held
+  succeeded
+  effects ''
+  integrity=$plain_integrity
+  echo 'PASS: a held package publishes under its dist-tag and fails when latest names it'
 
   for state in missing published offline crashed; do
     STATE=$state attempt release-npm-package-exists.sh example

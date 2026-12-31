@@ -31,6 +31,7 @@ for member in package/dist/envoy-channel.js \
     exit 1
   fi
 done
+.github/scripts/release-check-packed-legion-cli.sh claude-envoy packages/claude-envoy/*.tgz
 # The skills, read back out of the same tarball: the rules are in
 # packages/claude-envoy/scripts/check-packed-skills.sh, which tests/packed-skills.test.ts
 # runs over tarballs of its own. Without them every install loses its skills and

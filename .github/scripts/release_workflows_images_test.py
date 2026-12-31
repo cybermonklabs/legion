@@ -79,6 +79,18 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
+    def test_manual_image_builds_a_listed_cli_unstamped(self):
+        world = self.world("manual-cli")
+        world.cli = []
+        run = WorkflowRun("manual-cli", world, event="workflow_dispatch", source_commit=world.base_sha)
+        run.assert_published()
+        self.assertEqual(run.ledger("reserve", "attest", "cli-build", "cli-sums", "cli-carry", "cli-check"), [])
+        [worker] = run.ledger("worker-input")
+        [dist] = run.ledger("dist-input")
+        for build in (worker, dist):
+            self.assertIn("LEGION_CLI_VERSION=", build)
+        self.assertNotIn("legion-cli-v", run.planned.read_text())
+
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
