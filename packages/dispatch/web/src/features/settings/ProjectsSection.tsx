@@ -98,7 +98,7 @@ export function ProjectsSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
+            onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
           />
         </div>
@@ -156,7 +156,7 @@ export function ProjectsSection(): ReactNode {
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
+                onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
               />
             </div>

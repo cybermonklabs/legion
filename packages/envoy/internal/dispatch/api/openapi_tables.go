@@ -8,9 +8,9 @@ package api
 import (
 	"reflect"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -88,9 +88,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.ReferenceLinkRead{}):                "ReferenceLink",
 	reflect.TypeOf(core.ProposedExcerptRead{}):              "GraphExcerpt",
 
-	reflect.TypeOf(core.ArtifactReferencesRead{}): "ArtifactReferences",
-	reflect.TypeOf(core.MyReviewRead{}):           "MyReviewRow",
-	reflect.TypeOf(core.MyReviewsRead{}):          "MyReviewsResponse",
+	reflect.TypeOf(core.ArtifactReferencesRead{}):  "ArtifactReferences",
+	reflect.TypeOf(core.MyReviewRead{}):            "MyReviewRow",
+	reflect.TypeOf(core.MyReviewsRead{}):           "MyReviewsResponse",
+	reflect.TypeOf(core.Page[core.MyReviewRead]{}): "PageOfMyReviewRow",
 
 	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
 	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
@@ -107,9 +108,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
-	reflect.TypeOf(wire.PendingResponse{}):   "CredentialPendingResponse",
-	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
-	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
+	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
+	reflect.TypeOf(cipherwire.PendingEntry{}):      "CredentialPendingRow",
+	reflect.TypeOf(cipherwire.RecordSessionResp{}): "CredentialSession",
 
 	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
