@@ -160,9 +160,10 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 			defer m.runs.Done()
 			bounded, cancel := context.WithTimeout(m.root, tokenCommandLimit)
 			defer cancel()
+			started := m.now()
 			run.installations, run.err = m.execTokenCommand(bounded, app, request)
 			if run.err == nil && owner == "" {
-				m.recordOwners(role, run.installations)
+				m.recordOwners(role, run.installations, started)
 			}
 			m.mu.Lock()
 			close(run.done)
@@ -202,12 +203,12 @@ func (m *Manager) Close() {
 	m.runs.Wait()
 }
 
-func (m *Manager) recordOwners(role AppRole, installations map[string]releasedInstallation) {
+func (m *Manager) recordOwners(role AppRole, installations map[string]releasedInstallation, listedAt time.Time) {
 	owners := make(map[string]string, len(installations))
 	for owner, installation := range installations {
 		owners[owner] = installation.id
 	}
-	m.holdInstallations(role, owners)
+	m.hold(role, owners, listedAt)
 }
 
 func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (map[string]releasedInstallation, error) {
@@ -410,6 +411,7 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 		}
 		switch failed.ownerRefusal {
 		case brokerNoInstallation:
+			m.forgetInstallation(role, owner)
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
 		case brokerNarrowingRefused:
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
@@ -429,6 +431,7 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	}
 	installation, ok := installations[strings.ToLower(owner)]
 	if !ok {
+		m.forgetInstallation(role, owner)
 		return Lease{}, notInstalled
 	}
 	if repo := request.repository; !repo.IsZero() {
@@ -588,7 +591,19 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 	return answer.Data.Viewer.Login, nil
 }
 
+type checkedApp struct {
+	role        AppRole
+	slug, appID string
+}
+
 func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, token string) error {
+	checked := checkedApp{role: role, slug: slug, appID: appID}
+	m.mu.Lock()
+	known := m.checkedApps[checked]
+	m.mu.Unlock()
+	if known {
+		return nil
+	}
 	what := fmt.Sprintf("the %s App %s (GET /apps/%s)", role, slug, slug)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/apps/"+url.PathEscape(slug), nil)
 	if err != nil {
@@ -619,6 +634,9 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 	if id != appID {
 		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, m.tokenCommandField(role), id, slug, appID)
 	}
+	m.mu.Lock()
+	m.checkedApps[checked] = true
+	m.mu.Unlock()
 	return nil
 }
 

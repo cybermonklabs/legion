@@ -140,8 +140,13 @@ func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixtur
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
 	apitest.SeedExec(t, sight.Rig.Database, "the agent's reply", `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1`, message, agent, reply)
+		with reply as (
+			insert into messages (issue_key, author, body, target, in_reply_to)
+			select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1 returning *
+		)
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
+		select 'message', reply.id::text, 'message', 'project', 'live', reply.created_at, reply.author, 0, asked.project_key, asked.parties
+		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
 }
 
 func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {

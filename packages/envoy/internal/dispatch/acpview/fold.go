@@ -397,7 +397,7 @@ func (f *fold) messageState(l line) {
 	}
 	r.state = nil
 	if name != "saved" {
-		reason := map[string]string{"plan_mode": "This agent has no plan mode."}[u.Reason]
+		reason := map[string]string{"plan_mode": "This agent has no plan mode.", "program_died": "The agent's program ended three times while it had this message. The conversation does not have it."}[u.Reason]
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)

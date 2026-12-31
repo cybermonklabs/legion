@@ -1,6 +1,9 @@
 package contracts
 
-import "slices"
+import (
+	"encoding/json"
+	"slices"
+)
 
 const (
 	DispatchChildAdded    = "child.added"
@@ -40,4 +43,17 @@ func DispatchSecondIssueField(kind string) string {
 		return "issue"
 	}
 	return ""
+}
+
+var resultFields = []string{"issue", "verdict", "role", "commit_sha", "reason"}
+
+// HideDispatchResult takes out of the payload of a result event what tells of the result, for a reader who sees the check and not
+// the result. It keeps the check and the ids of results: Legion's daemon refuses a retraction that names no result, and every route
+// answers for such an id as for one that never existed. It reports a change.
+func HideDispatchResult(payload map[string]json.RawMessage) bool {
+	before := len(payload)
+	for _, field := range resultFields {
+		delete(payload, field)
+	}
+	return len(payload) != before
 }

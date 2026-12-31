@@ -182,7 +182,7 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 		{name: "move 5 under 12 is refused: Dispatch moves no closed issue",
 			writes: []apitest.RuleWrite{move("OTHR-5", "ACME-12")}, code: http.StatusConflict, refus: "ISSUE_CLOSED"},
 		{name: "move 1 under 2 is refused: a cycle",
-			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "PARENT_INPUT"},
+			writes: []apitest.RuleWrite{move("ACME-1", "ACME-2")}, code: http.StatusConflict, refus: "ISSUE_CYCLE"},
 		{name: "move 2 under 99 is refused: no such parent",
 			writes: []apitest.RuleWrite{move("ACME-2", "ACME-99")}, code: http.StatusBadRequest, refus: "PARENT_INPUT"},
 		{name: "move 2 under 3 is taken",

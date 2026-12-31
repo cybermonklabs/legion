@@ -791,11 +791,14 @@ func TestAMessageThatTheAgentRefused(t *testing.T) {
 		turnEnded("t1", "end_turn"),
 		fmt.Sprintf(refused, "plan_mode"),
 		strings.Replace(fmt.Sprintf(refused, "odd"), `"d1"`, `"d2"`, 1),
+		strings.Replace(fmt.Sprintf(refused, "program_died"), `"d1"`, `"d3"`, 1),
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
 user (message d1) (user ana@example.com) (refused This agent has no plan mode.)
   text: /plan do this
 user (message d2) (user ana@example.com) (refused odd)
+  text: /plan do this
+user (message d3) (user ana@example.com) (refused The agent's program ended three times while it had this message. The conversation does not have it.)
   text: /plan do this`)
 }
 

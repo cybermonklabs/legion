@@ -674,7 +674,7 @@ func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title
 		if text != "" {
 			body["spec"] = text
 		}
-		created := s.send("create "+label, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		created := s.send("create "+label, http.MethodPost, "/api/v2/issues", body, http.StatusCreated)
 		key := stringField(s.t, created, "key")
 		s.world.keys[label] = key
 		s.value(key, label)
@@ -1041,7 +1041,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		for _, relation := range []string{"links", "linked_from", "members"} {
+		for _, relation := range []string{"links", "linked_from", "members", "members,links,linked_from"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
 			})

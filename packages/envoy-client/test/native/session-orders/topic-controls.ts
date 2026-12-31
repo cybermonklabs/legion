@@ -122,11 +122,7 @@ export const TOPIC_CONTROLS: readonly Control[] = [
   {
     name: "81 the list is compared with the one from before the follows were gone",
     edits: [
-      [
-        "list-answer.ts",
-        "  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;\n",
-        "",
-      ],
+      ["list-answer.ts", "  if (lostList?.isGone && lostList.cameBy === stay) return [];\n", ""],
       [
         "session-news.ts",
         "(topic) => !news.followsGone && !removed.has(topic)",

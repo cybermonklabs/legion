@@ -65,6 +65,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":acpview"],
     race = "on",
+    shards = 6,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:2"],
     deps = [
@@ -73,6 +74,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legionacp",
