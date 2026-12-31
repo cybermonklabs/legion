@@ -3,12 +3,12 @@ import type {
   IssueDetails,
   StatusChangeAnswer,
   StatusChangeEntry,
-  StatusChangeInput,
 } from "@legion/contracts";
 import {
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
+  type StatusChangeOfTree,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -60,15 +60,16 @@ export async function issuesBeforeStatusChange(
 function statusChangeInput(
   context: CommandContext,
   options: readonly IssueStatusOption[]
-): StatusChangeInput {
+): StatusChangeOfTree {
   const { args, actor } = context;
-  return {
+  const change = {
     status: stringArg(args, "status"),
-    ...(options.includes("include_children") ? { include_children: true } : {}),
-    ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
   };
+  return options.includes("include_children")
+    ? { ...change, include_children: true }
+    : { ...change, unlink_children: true };
 }
 
 export async function checkStatusChange(

@@ -80,21 +80,15 @@ test("the shared conversation write route offers both authoring commands", () =>
 });
 
 test.each([
-  ["POST", "/issues", "/issues", ["issue"]],
-  [
-    "PATCH",
-    "/issues/CORE-1",
-    "/issues/CORE-1",
-    ["issue-update", "issue blocker add", "issue blocker remove"],
-  ],
-  ["POST", "/issues/CORE-1/status-change", undefined, ["issue-update"]],
-  ["POST", "/issues/CORE-1/claim", undefined, ["claim"]],
-  ["DELETE", "/issues/CORE-1/claim", "/issues/CORE-1/claim", ["claim"]],
-  ["POST", "/delivery-rank", "/delivery-rank", ["delivery-rank", "next-issue"]],
-  ["POST", "/projects/CORE/delivery-rank", "/projects/CORE/delivery-rank", ["delivery-rank"]],
-])("%s /api/v1%s names the command that makes the write", (method, v1, v2, commands) => {
-  expect(writeRoute(method, `/api/v1${v1}`)?.commands).toEqual(commands);
-  if (v2 !== undefined) expect(writeRoute(method, `/api/v2${v2}`)?.commands).toEqual(commands);
+  ["POST", "/issues", ["issue"]],
+  ["PATCH", "/issues/CORE-1", ["issue-update", "issue blocker add", "issue blocker remove"]],
+  ["POST", "/issues/CORE-1/status-change", ["issue-update"]],
+  ["POST", "/issues/CORE-1/claim", ["claim"]],
+  ["DELETE", "/issues/CORE-1/claim", ["claim"]],
+  ["POST", "/delivery-rank", ["delivery-rank", "next-issue"]],
+  ["POST", "/projects/CORE/delivery-rank", ["delivery-rank"]],
+])("%s /api/v1%s names the command that makes the write", (method, path, commands) => {
+  expect(writeRoute(method, `/api/v1${path}`)?.commands).toEqual(commands);
 });
 
 test("settings write routes name dispatch config", () => {

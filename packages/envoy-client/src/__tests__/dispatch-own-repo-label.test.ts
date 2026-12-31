@@ -6,10 +6,13 @@ const LONGEST_OWN = `repo:${"o".repeat(39)}/${"r".repeat(100)}`;
 const others = (count: number): string[] =>
   Array.from({ length: count }, (_, index) => `label-${index + 1}`);
 
-const { run, calls, patchBody } = useIssueUpdateCli("dispatch-own-repo-label", { labels: [OWN] });
+const { run, calls, forget, patchBody } = useIssueUpdateCli("dispatch-own-repo-label", {
+  labels: [OWN, LONGEST_OWN],
+});
 
-function update(labels: readonly string[], flag = "--label") {
-  return run(["issue-update", "--issue", "DSP-1", ...labels.flatMap((label) => [flag, label])]);
+function update(labels: readonly string[], more: readonly string[] = []) {
+  const flags = labels.flatMap((label) => ["--label", label]);
+  return run(["issue-update", "--issue", "DSP-1", ...flags, ...more]);
 }
 
 describe("dispatch issue-update --label with the issue's own repo: label", () => {
@@ -34,9 +37,9 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
       "--label[1] is 1 characters over the 40-character limit (41/40)",
     ],
     [
-      "a repo: label longer than a GitHub repository gives",
-      [`${LONGEST_OWN}r`],
-      "--label[0] is 106 characters over the 40-character limit (146/40)",
+      "a long repo: label that the issue does not have",
+      [OWN, `repo:example/${"r".repeat(60)}`],
+      "--label[1] is 33 characters over the 40-character limit (73/40)",
     ],
     ["twenty-one other labels", [OWN, ...others(21)], "--label has 21 items; the limit is 20"],
     [
@@ -49,12 +52,15 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
       [OWN, "repo:acme/other", ...others(20)],
       "--label has 21 items; the limit is 20",
     ],
-  ])("refuses %s before any request", async (_, labels, problem) => {
-    const { code, stdout } = await update(labels);
+  ])("refuses %s before any write", async (_, labels, problem) => {
+    for (const more of [[], ["--status", "done", "--reason", "Done."]]) {
+      const { code, stdout } = await update(labels, more);
 
-    expect(code).toBe(2);
-    expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
-    expect(calls()).toEqual([]);
+      expect(code).toBe(2);
+      expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
+      expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+      forget();
+    }
   });
 
   test.each([

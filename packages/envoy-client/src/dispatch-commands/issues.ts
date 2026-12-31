@@ -10,7 +10,8 @@ import type {
   IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -23,6 +24,7 @@ import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owne
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
+import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
 
@@ -69,6 +71,24 @@ import {
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+
+const labelKey = (label: string) => label.trim().toLowerCase();
+
+function labelProblems(labels: readonly string[], held: readonly string[]): string[] {
+  const flag = fieldFlag("dispatch_issue_update", "labels");
+  const heldRepos = held.map(labelKey).filter((label) => label.startsWith("repo:"));
+  const problems = labels.flatMap((label, index) =>
+    label.length > ISSUE_LABEL_MAX && !heldRepos.includes(labelKey(label))
+      ? [`${flag}[${index}] ${overCapMessage(label.length, ISSUE_LABEL_MAX)}`]
+      : []
+  );
+  const own = labels.map(labelKey).find((label) => heldRepos.includes(label));
+  const counted = labels.filter((label) => labelKey(label) !== own).length;
+  if (counted > MAX_ISSUE_LABELS) {
+    problems.push(`${flag} has ${counted} items; the limit is ${MAX_ISSUE_LABELS}`);
+  }
+  return problems;
+}
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
   switch (input.mode) {
@@ -311,6 +331,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
+  const problems = labelProblems(labels ?? [], before.labels ?? []);
+  if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);

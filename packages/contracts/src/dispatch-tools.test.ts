@@ -280,30 +280,6 @@ describe("zodSchemaApi", () => {
     expect(field.safeParse("none").success).toBe(false);
   });
 
-  test("a bound with an exemption refuses as the plain bound does, save for what it exempts", () => {
-    const problems = (field: z.ZodType, value: unknown) =>
-      field.safeParse(value, { reportInput: true }).error?.issues.map((issue) => ({
-        code: issue.code,
-        input: issue.input,
-        message: issue.message,
-      }));
-    const plain = schemaApi.string({ max: 3 });
-    const exempting = schemaApi.string({ max: 3, exempt: (value) => value.startsWith("x") });
-    expect(problems(exempting, "xxxx")).toBeUndefined();
-    for (const value of ["abc", "abcd", 4]) {
-      expect(problems(exempting, value), String(value)).toEqual(problems(plain, value));
-    }
-
-    const plainList = schemaApi.array(schemaApi.string(), { max: 2 });
-    const counting = schemaApi.array(schemaApi.string(), {
-      max: 2,
-      counted: (items) => items.filter((item) => item !== "x"),
-    });
-    expect(problems(counting, ["x", "a", "b"])).toBeUndefined();
-    expect(problems(counting, ["x", "a", "b", "c"])).toEqual(problems(plainList, ["a", "b", "c"]));
-    expect(problems(counting, "a")).toEqual(problems(plainList, "a"));
-  });
-
   test("takes every value of a literal set on a host whose own literal holds one value", () => {
     const oneValueLiteral = {
       ...z,

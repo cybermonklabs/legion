@@ -17,19 +17,6 @@ const CREATE_INHERITED_P0_RULE =
   "The new issue's project daemon must use dispatch_token_broker with controller_p0 on. " +
   "The architect must prove its session if the parent's project requires proven sessions.";
 
-const LONGEST_REPO_LABEL = "repo:".length + 39 + "/".length + 100;
-
-function mayBeImportedRepoLabel(label: unknown): boolean {
-  if (typeof label !== "string") return false;
-  const sent = label.trim();
-  return sent.length <= LONGEST_REPO_LABEL && sent.toLowerCase().startsWith("repo:");
-}
-
-function labelsBesideTheImported(labels: readonly unknown[]): readonly unknown[] {
-  const imported = labels.findIndex(mayBeImportedRepoLabel);
-  return labels.filter((_, index) => index !== imported);
-}
-
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -250,10 +237,7 @@ export const issueFieldWrites = ({
           )
           .optional(),
         labels: z
-          .array(z.string({ min: 1, max: ISSUE_LABEL_MAX, exempt: mayBeImportedRepoLabel }), {
-            max: MAX_ISSUE_LABELS,
-            counted: labelsBesideTheImported,
-          })
+          .array(z.string({ min: 1 }))
           .describe(
             `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. ` +
               "The issue's own imported repository label is exempt from both limits when you send it back. " +

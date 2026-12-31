@@ -156,7 +156,7 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 }
 
 func (f *issueFoldCLI) Serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/"+f.child {
+	if r.Method != http.MethodPatch || r.URL.Path != "/api/v2/issues/"+f.child {
 		f.rig.Handler.ServeHTTP(w, r)
 		return
 	}

@@ -273,6 +273,11 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly queryKey: string | undefined;
 };
 
+/** A status change that names what happens to the issue's children: without either name, Dispatch
+ *  answers the issue alone. */
+export type StatusChangeOfTree = StatusChangeInput &
+  ({ readonly include_children: true } | { readonly unlink_children: true });
+
 export class DispatchServiceError extends Error {
   override readonly name = "DispatchServiceError";
   readonly fromDispatch: boolean = true;
@@ -1872,7 +1877,7 @@ export class DispatchClient {
 
   async changeIssueStatus(
     issue: string,
-    input: StatusChangeInput
+    input: StatusChangeOfTree
   ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
     return this.#write(
       "PATCH",
@@ -1882,7 +1887,7 @@ export class DispatchClient {
     );
   }
 
-  async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
+  async dryRunStatusChange(issue: string, input: StatusChangeOfTree): Promise<void> {
     await this.#writingNothing(
       "PATCH",
       ["api", "v2", "issues", await this.#resolveIssue(issue)],
