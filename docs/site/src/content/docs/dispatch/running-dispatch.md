@@ -1131,6 +1131,52 @@ under the installation `app-<id>`), a call GitHub did not answer among them, wit
 `304 Not Modified`, which GitHub does not charge. A read of a repository that is named
 `rate_limit` is counted.
 
+### Actions job-log refusal collector
+
+Run `scripts/actions-refusal-reader/actions_refusal_collector.py watch` from a pinned Legion checkout, with `event-jobs` built from the same checkout (`bazel build //packages/envoy/cmd/event-jobs`).
+The host needs Python 3, and on the supervisor's `PATH`: `tq` with access to the public event-store views, `curl` and `agent-secrets`.
+The optional exception report delivery uses `gcloud` and `envoy`, also from `PATH`.
+
+```sh
+python3 -B scripts/actions-refusal-reader/actions_refusal_collector.py watch "$hour_end_utc" \
+  --state-dir "$collector_state_dir" --scanner "$event_jobs" \
+  --broker-profile "$collector_profile" --broker-reason "$collector_reason" \
+  --paced-owner "$paced_owner" --paced-installation "$paced_installation" \
+  --hourly-request-cap "$hourly_request_cap" \
+  --observed-owner "$owner" \
+  --recipient "$recipient" --evidence-prefix "$evidence_prefix"
+```
+
+Use the current collector's broker profile, approval reason, paced owner, installation and hourly request cap.
+Pass each recognized owner name with its own `--observed-owner` flag: a line that names none of them can be classed as a fixture.
+The collector refuses a blank owner name, which would match every line.
+Preserve check publisher display names with `--publisher-app ID=NAME`.
+Keep the current `--recipient` and `--evidence-prefix` together where the supervisor sends exception notices.
+Replace only the collector process.
+The Dispatch report writer is a separate process that writes each hour's `report.json` and shares the collector's ledger.
+Keep it running: the collector merges its Actions section into that file, and only then sends the exception notice and clears the hour's deferred record.
+Until the file exists, the collector logs that consolidation is pending.
+`--state-dir` is the running collector's directory: the Dispatch report writer writes `hourly/<hour>/report.json` there, and the lock `actions-collector.lock` and the ledger `actions-log-requests.sqlite3` are there.
+The collector stops when that directory lacks the lock file or the ledger.
+Stop the old collector before replacing it, and keep that directory on the same filesystem through replacement and rollback.
+Start `watch` at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
+The lock excludes a concurrent collector on that state, and an interrupted request keeps its reservation and remains unread.
+To roll back, stop this collector and start the previous script's command on the same directory.
+
+Each hour's `report.json` receives the Actions section from `actions-report.json`.
+Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected job's identifier, original report hour, and structured refusal records.
+The original report hour lets census readers count a reused result once.
+`records: null` means the scan is unavailable, and `scan_complete: false` means the records may be incomplete.
+The collector refuses to start when `--scanner` names no executable.
+A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed.
+It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
+Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
+After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
+A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
+The ledger keeps that result, so the collector does not download the log again.
+A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.
+Jobs outside the two intake sources use their producer's in-job records.
+
 ### Native cost receipts
 
 Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
@@ -1520,10 +1566,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 71 | 0 |
-| `worker` or `rooms,worker` | 140 | 49 |
-| `api,worker` or `all` | 144 | 52 |
+| `worker` or `rooms,worker` | 141 | 50 |
+| `api,worker` or `all` | 145 | 53 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1711,6 +1757,8 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+
+On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.

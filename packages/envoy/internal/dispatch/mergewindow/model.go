@@ -59,9 +59,8 @@ const (
 )
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
-// require a code owner's review and the code owners of the pull request's change were not read:
-// the base's CODEOWNERS file or the pull request's changed files at its head and base. No facts
-// row stores it.
+// require a code owner's review and the base's CODEOWNERS data or the pull request's changed
+// files at its head and base are missing or unread. No pull request facts row stores it.
 const UnreadCodeOwners = "code_owners"
 
 // UnreadReviewRules is a PullRequest.Unread entry the snapshot derives while no complete read of
