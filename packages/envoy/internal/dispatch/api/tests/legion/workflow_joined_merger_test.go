@@ -106,6 +106,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		mainMovesBeforeMerge bool
 		mergeLacksWork       bool
 		landHeld             string
+		// approveAtMovedBase reads the gate at the moved base before the carry is retracted, so the
+		// join holds a joined approval at both bases. reviewAddedBeforeMerge names a review of the
+		// join that a plan version adds once the gate kept the carry after the retraction, before a
+		// person merges.
+		approveAtMovedBase     bool
+		reviewAddedBeforeMerge string
 	}{
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", wantCarries: 5},
@@ -115,6 +121,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", wantCarries: 5},
 		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
+		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -1753,9 +1760,29 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main under the approved head",
 								map[string]string{"main-under-approved-head.txt": "main moved under the approved head\n"}))
 							setPreview(next)
+							if tc.approveAtMovedBase {
+								if _, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull); err != nil {
+									t.Fatal(err)
+								}
+								if n := joinedApprovals(next); n != 2 {
+									t.Fatalf("after the gate read %s at the moved base %s, %d joined approvals stand there and at the first base, want 2", next, currentBase, n)
+								}
+							}
 						}
 						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
 							retract(carried)
+						}
+						if tc.reviewAddedBeforeMerge != "" {
+							// The gate reads the head once more: the Verification check holds no result there
+							// now, so it ends the joined approval at each base and keeps the carry at the
+							// current one. Then a plan version adds a review of the join.
+							if _, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull); err != nil {
+								t.Fatal(err)
+							}
+							if n := liveApprovals(next); n != 0 {
+								t.Fatalf("after the retraction at %s, %d joined approvals stand, want none", next, n)
+							}
+							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(tc.reviewAddedBeforeMerge))...)
 						}
 						land(gate)
 						return
