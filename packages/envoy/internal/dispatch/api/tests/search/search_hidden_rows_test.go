@@ -340,6 +340,7 @@ type hiddenTwinWorld struct {
 	labels   map[string]string
 	cut      asof.Cut
 	meaning  hiddenRowsMeaningMode
+	sql      *hiddenRowsSQLProfile
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
@@ -351,7 +352,15 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	if meaning != hiddenRowsArmsOff {
 		filled = hiddenRowsVectorBaseFilled(t)
 	}
+	started := time.Now()
 	database := storetest.OpenFilled(t, filled)
+	var sql *hiddenRowsSQLProfile
+	if t.Name() == "TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers" {
+		sql = &hiddenRowsSQLProfile{statements: make(map[string]hiddenRowsSQLStat)}
+		database.Pool = storetest.Traced(t, database.Pool, hiddenRowsSQLTracer{}, nil)
+		t.Cleanup(func() { sql.report(t, side) })
+		t.Logf("HIDDEN SQL %s open-filled wall=%s", side, time.Since(started))
+	}
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
 	if meaning != hiddenRowsArmsOff {
@@ -362,7 +371,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
-		labels: map[string]string{}, meaning: meaning, walked: map[string]bool{}, read: map[string]bool{},
+		labels: map[string]string{}, meaning: meaning, sql: sql, walked: map[string]bool{}, read: map[string]bool{},
 	}
 	if meaning != hiddenRowsArmsOff {
 		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
@@ -692,10 +701,130 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 	})
 }
 
+type hiddenRowsSQLProfile struct {
+	mu         sync.Mutex
+	statements map[string]hiddenRowsSQLStat
+	requests   int
+}
+
+type hiddenRowsSQLRequest struct {
+	profile *hiddenRowsSQLProfile
+	calls   int
+}
+
+type hiddenRowsSQLStat struct {
+	calls int
+	wall  time.Duration
+}
+
+type hiddenRowsSQLKey struct{}
+type hiddenRowsSQLStartKey struct{}
+
+type hiddenRowsSQLStart struct {
+	query string
+	at    time.Time
+}
+
+type hiddenRowsSQLTracer struct{}
+
+func startHiddenRowsSQL(ctx context.Context, query string) context.Context {
+	if ctx.Value(hiddenRowsSQLKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hiddenRowsSQLStartKey{}, hiddenRowsSQLStart{query: query, at: time.Now()})
+}
+
+func endHiddenRowsSQL(ctx context.Context) {
+	start, ok := ctx.Value(hiddenRowsSQLStartKey{}).(hiddenRowsSQLStart)
+	if !ok {
+		return
+	}
+	elapsed := time.Since(start.at)
+	request := ctx.Value(hiddenRowsSQLKey{}).(*hiddenRowsSQLRequest)
+	profile := request.profile
+	profile.mu.Lock()
+	defer profile.mu.Unlock()
+	request.calls++
+	stat := profile.statements[start.query]
+	stat.calls++
+	stat.wall += elapsed
+	profile.statements[start.query] = stat
+}
+
+func (hiddenRowsSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return startHiddenRowsSQL(ctx, data.SQL)
+}
+
+func (hiddenRowsSQLTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	endHiddenRowsSQL(ctx)
+}
+
+func (hiddenRowsSQLTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(hiddenRowsSQLKey{}) == nil || data.Batch == nil || len(data.Batch.QueuedQueries) == 0 {
+		return ctx
+	}
+	label := fmt.Sprintf("batch[%d] %s", len(data.Batch.QueuedQueries), data.Batch.QueuedQueries[0].SQL)
+	return startHiddenRowsSQL(ctx, label)
+}
+
+func (hiddenRowsSQLTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (hiddenRowsSQLTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	endHiddenRowsSQL(ctx)
+}
+
+func (p *hiddenRowsSQLProfile) report(t *testing.T, side string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.requests != 84 || len(p.statements) == 0 {
+		t.Errorf("HIDDEN SQL %s: counted %d of 84 requests and %d statement groups", side, p.requests, len(p.statements))
+		return
+	}
+	queries := slices.Collect(maps.Keys(p.statements))
+	slices.SortFunc(queries, func(a, b string) int {
+		return cmp.Or(cmp.Compare(p.statements[b].wall, p.statements[a].wall), strings.Compare(a, b))
+	})
+	calls := 0
+	var wall time.Duration
+	for _, query := range queries {
+		stat := p.statements[query]
+		calls += stat.calls
+		wall += stat.wall
+	}
+	t.Logf("HIDDEN SQL %s total requests=%d groups=%d calls=%d wall=%s", side, p.requests, len(queries), calls, wall)
+	for _, query := range queries[:min(32, len(queries))] {
+		stat := p.statements[query]
+		text := strings.Join(strings.Fields(query), " ")
+		if len(text) > 360 {
+			text = text[:270] + " ... " + text[len(text)-85:]
+		}
+		t.Logf("HIDDEN SQL %s group calls=%d wall=%s sql=%q", side, stat.calls, stat.wall, text)
+	}
+}
+
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
-	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
+	handler := w.handler
+	var trace hiddenRowsSQLRequest
+	if w.sql != nil {
+		trace.profile = w.sql
+		w.sql.requests++
+		handler = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			w.handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), hiddenRowsSQLKey{}, &trace)))
+		})
+	}
+	started := time.Now()
+	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login), http.StatusOK)
+	if w.sql != nil {
+		w.sql.mu.Lock()
+		calls := trace.calls
+		w.sql.mu.Unlock()
+		if calls == 0 {
+			t.Errorf("HIDDEN SQL %s request %q had no traced operations", w.side, target)
+		}
+		t.Logf("HIDDEN SQL %s request wall=%s calls=%d target=%q", w.side, time.Since(started), calls, target)
+	}
 	var results []displaymodel.SearchResult
 	var total, reachable int
 	var capped bool
