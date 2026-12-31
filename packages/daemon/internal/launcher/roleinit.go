@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (c Config) fixedRoot() string {
@@ -577,6 +578,55 @@ func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAtt
 
 func CompiledOnPath(name string) string {
 	return lookpath.CompiledOn(os.Getenv("PATH"), name)
+}
+
+// EnterRoleWorkspace prepares recorded commits and changes into the role's working directory.
+func EnterRoleWorkspace(ctx context.Context, dir string, enter func(*syscall.SysProcAttr)) error {
+	dir, err := prepareRoleCheckout(ctx, dir, enter)
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("start the role in %s: %w", dir, err)
+	}
+	return nil
+}
+
+func prepareRoleCheckout(ctx context.Context, dir string, enter func(*syscall.SysProcAttr)) (string, error) {
+	head := os.Getenv(workspace.ReviewHeadEnv)
+	if head == "" {
+		return dir, nil
+	}
+	git := CompiledOnPath("git")
+	if git == "" {
+		return "", errors.New("review requires a compiled Git executable")
+	}
+	tools := map[string]string{"git": git}
+	worktree := os.Getenv(workspace.TaskWorktreeEnv)
+	if worktree != "" {
+		tools["jj"] = CompiledOnPath("jj")
+		if tools["jj"] == "" {
+			return "", errors.New("a task working copy requires a compiled Jujutsu executable")
+		}
+	}
+	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enter)
+	base := os.Getenv(workspace.ReviewBaseEnv)
+	if os.Getenv(workspace.ReviewCheckoutOnlyEnv) == "1" {
+		base = ""
+		if err := os.Unsetenv(workspace.ReviewBaseEnv); err != nil {
+			return "", err
+		}
+	}
+	dir, err := workspace.PreparePodCheckout(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable), worktree)
+	if err != nil {
+		return "", fmt.Errorf("prepare the recorded review commits: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
+	return dir, os.Setenv(workspace.ReviewGitExecEnv, git)
+}
+
+func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
+	return func() {}, cmd.Start()
 }
 
 func parseStatus(raw []byte) *syscall.WaitStatus {

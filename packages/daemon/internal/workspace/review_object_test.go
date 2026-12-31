@@ -507,6 +507,34 @@ func (r *reviewCommandLog) startStream(ctx context.Context, command Command) (*s
 	return starter.startStream(ctx, command)
 }
 
+func TestPodCheckoutRejectsMovedTaskHeadWithoutResettingIt(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.check"
+	want := pushRemoteBranch(t, run.remote, branch, "joined.txt")
+	task, err := ProvisionTask(t.Context(), t.Context(), run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, task.Dir, "git", "commit", "--allow-empty", "-m", "unpushed change")
+	before := strings.TrimSpace(runSetup(t, task.Dir, "git", "rev-parse", "HEAD"))
+	if before == want {
+		t.Fatal("the task's Git HEAD did not move")
+	}
+	dir, err := PreparePodCheckout(t.Context(), run, issue.Dir, "", want, "", branch)
+	var mismatch *TaskCheckoutUnavailable
+	if dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != want {
+		t.Fatalf("opening a task with an unpushed commit returned %q, %v, want a refusal for %s", dir, err, want)
+	}
+	if after := strings.TrimSpace(runSetup(t, task.Dir, "git", "rev-parse", "HEAD")); after != before {
+		t.Fatalf("the refused launch moved the task from %s to %s", before, after)
+	}
+}
+
 //nolint:paralleltest // changes the package's review staging root.
 func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
 	f := newReviewFixture(t)
@@ -515,7 +543,7 @@ func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
 	f.checkout(head)
 	setReviewStagingRoot(t, t.TempDir())
 	run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head, ""); err != nil {
+	if _, err := PreparePodCheckout(t.Context(), run, f.ws.Dir, base, head, "", ""); err != nil {
 		t.Fatalf("prepare with every Git through the runner: %v", err)
 	}
 	var ran []string
@@ -581,7 +609,7 @@ func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T
 		{gitBase, gitBase + "/" + f.ws.Repo.String()},
 	} {
 		run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) == 0 {
+		if _, err := PreparePodCheckout(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase, ""); err == nil || len(run.fetches) == 0 {
 			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want a refused fetch", missing, tc.gitBase, err, len(run.fetches))
 		}
 		fetch := run.fetches[0]
@@ -594,7 +622,7 @@ func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T
 		}
 	}
 	run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-	err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, "http://git.example.test")
+	_, err := PreparePodCheckout(t.Context(), run, f.ws.Dir, base, missing, "http://git.example.test", "")
 	if err == nil || !strings.HasPrefix(err.Error(), GitBaseURLVariable+" ") || !strings.Contains(err.Error(), "must be an https:// URL") || len(run.fetches) != 0 {
 		t.Fatalf("prepare under an http base = %v after %d fetches, want a refusal naming %s and no fetch", err, len(run.fetches), GitBaseURLVariable)
 	}
@@ -622,7 +650,7 @@ printf 'username=x-access-token\npassword=%s\n' "$FIXTURE_GIT_TOKEN"
 		"https_proxy=http://127.0.0.1:1",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + writeGitRoute(t, cache)})
 	run := NewPodRunner(procgroup.NoReaper, env, CommandTimeout, map[string]string{"git": f.git})
-	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head, ""); err != nil {
+	if _, err := PreparePodCheckout(t.Context(), run, f.ws.Dir, base, head, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := cache.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
