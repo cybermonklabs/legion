@@ -1,0 +1,10 @@
+# nats-mailrules-lost-base-adopts-low-row: a lost higher base allows a newer row to be adopted below a known same-log number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANewerLowRowWithALostBaseStillNeedsRepair
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -155,3 +155,3 @@
+ 			if f.RecordsCurrent && f.Finished != nil && out.Entry.LogID == f.Finished.LogID && out.Entry.Number <= f.Finished.Number {
+-				out.Status = "repair"
++				out.Status = "take_over"
+ 			} else {
