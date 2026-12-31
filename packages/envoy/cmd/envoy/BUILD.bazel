@@ -160,6 +160,10 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/envoyops:go_files",
     "//packages/envoy/envoyops/envoyopstest/seam:go_files",
     "//:dispatch_architecture",
+    "//packages/envoy/agentsocket:go_files",
+    "//packages/envoy/cmd/listener:go_files",
+    "//packages/envoy/listenerclient:go_files",
+    "//packages/envoy/listenerwire:go_files",
 ]
 
 # keep
@@ -184,6 +188,7 @@ go_test(
         "source_test.go",
         "startup_test.go",
         "topics_test.go",
+        "wiretypes_test.go",
     ],
     args = [
         "-test.skip",
