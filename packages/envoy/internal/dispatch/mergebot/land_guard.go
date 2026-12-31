@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -102,11 +103,13 @@ type rulesFailure struct {
 // as the one before, from five seconds up to a minute, as the merge window waits after a failed pass.
 var rulesRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
 
-// readRules reads the rules of repo's branch. After a read that fails, the bot asks again only at
-// the retry time that failure stored: until then readRules answers the failure and sends no
-// request, whichever step or guard of a landing asks. Each failure in a row stores a longer wait
-// (rulesRetry), as the window's read of the rules does (mergewindow.Evaluator.ReadBranchRules), and
-// a rate limit's answer sets the wait. A read that answers clears the failures.
+// readRules reads the rules of repo's branch, as the merge bot's GitHub call (GitHubCaller), so
+// GitHub's rate limit counts each read under the bot, the read before a staging start as each read
+// of a landing's guard. After a read that fails, the bot asks again only at the retry time that
+// failure stored: until then readRules answers the failure and sends no request, whichever step or
+// guard of a landing asks. Each failure in a row stores a longer wait (rulesRetry), as the window's
+// read of the rules does (mergewindow.Evaluator.ReadBranchRules), and a rate limit's answer sets the
+// wait. A read that answers clears the failures.
 func (b *Bot) readRules(ctx context.Context, repo, branch string) (mergewindow.GitHubReadinessRules, error) {
 	if branch == "" {
 		return mergewindow.GitHubReadinessRules{}, errNoDefaultBranch
@@ -115,7 +118,7 @@ func (b *Bot) readRules(ctx context.Context, repo, branch string) (mergewindow.G
 	if failed.err != nil && b.now().Before(failed.until) {
 		return mergewindow.GitHubReadinessRules{}, failed.err
 	}
-	rules, err := b.Rules.ReadBranchRules(ctx, repo, branch)
+	rules, err := b.Rules.ReadBranchRules(githubrate.WithCaller(ctx, GitHubCaller), repo, branch)
 	if err == nil {
 		delete(b.rulesFailures, repo)
 		return rules, nil
