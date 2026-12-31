@@ -86,7 +86,7 @@ func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T
 	if strings.Count(before, found) != 1 {
 		t.Fatalf("the document holds %q %d times, want once", found, strings.Count(before, found))
 	}
-	for _, room := range []string{"warm", "cold"} {
+	for _, room := range []string{"indexing", "warm", "cold"} {
 		after := strings.Replace(before, found, room+" "+found, 1)
 		edit := agentEditRow{ops: []model.EditOp{{Op: "replace", Find: found, With: room + " " + found}}}
 		if room == "cold" {
@@ -98,12 +98,28 @@ func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T
 		if answer := edit.edit(service, artifactID); answer.err != nil || !answer.wrote {
 			t.Fatalf("%s room: the edit answered %v and wrote a version: %t", room, answer.err, answer.wrote)
 		}
+		before = after
+		if room == "indexing" {
+			continue
+		}
 		work, _ := editWork(t, service)
 		if got := readForkReads(service).read - reads; got != 1 {
 			t.Errorf("%s room: the edit read the document's tree %d times, want once", room, got)
 		}
 		touched := map[string]bool{}
-		for _, ids := range []map[string]int{work.Read, work.Copied, work.ReadBackRendered} {
+		read := work.Read
+		if room == "cold" {
+			read = map[string]int{edited.ID(): read[edited.ID()]}
+			for id, times := range work.Read {
+				if times != 1 && id != edited.ID() {
+					t.Fatalf("cold room: the edit read block %s %d times, want once for the load", id, times)
+				}
+			}
+			if len(work.Read) != len(tree.Children) {
+				t.Errorf("cold room: the load read %d blocks, want the document's %d", len(work.Read), len(tree.Children))
+			}
+		}
+		for _, ids := range []map[string]int{read, work.Copied, work.ReadBackRendered} {
 			for id := range ids {
 				touched[id] = true
 			}
@@ -124,6 +140,5 @@ func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T
 		if got := latestVersionMarkdown(t, service, artifactID); got != after {
 			t.Errorf("%s room: the latest version is not the document with its one edit (%d bytes, want %d)", room, len(got), len(after))
 		}
-		before = after
 	}
 }
