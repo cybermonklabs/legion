@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -196,7 +195,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	})
 }
 
-func requireRunAttemptField(t *testing.T, deploy displaymodel.Deploy, want *int) {
+func requireRunAttemptField(t *testing.T, deploy model.Deploy, want *int) {
 	t.Helper()
 	wire, err := json.Marshal(deploy)
 	if err != nil {
@@ -1139,7 +1138,7 @@ func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	}
 	elsewhere := routeDeploy("renderer", 3)
 	elsewhere.Generation = &generation
-	for name, deploy := range map[string]displaymodel.Deploy{"at its own commit": generated, "at another commit": elsewhere} {
+	for name, deploy := range map[string]model.Deploy{"at its own commit": generated, "at another commit": elsewhere} {
 		if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), deploy); err != nil || created || repeat.ID != second.ID {
 			t.Fatalf("record generation 3 again %s = row %d, created %v, %v; want row %d, not created", name, repeat.ID, created, err, second.ID)
 		}
@@ -1173,7 +1172,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	}
 	type written struct {
 		project string
-		deploy  displaymodel.Deploy
+		deploy  model.Deploy
 		notify  bool
 	}
 	read := func() []written {
@@ -1206,7 +1205,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		}
 		return fmt.Sprint(*value)
 	}
-	appended := func(from int, deploy displaymodel.Deploy) {
+	appended := func(from int, deploy model.Deploy) {
 		t.Helper()
 		got := read()
 		if len(got) != from+2 {
@@ -1223,7 +1222,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 			}
 		}
 	}
-	stored := func(runID int64) displaymodel.Deploy {
+	stored := func(runID int64) model.Deploy {
 		t.Helper()
 		deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+` from deploys where source = 'delivery_run' and run_id = $1`, runID))
 		if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,7 +238,7 @@ func newHandoff(t *testing.T, hook string) *handoff {
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	app := &auth.AppConfig{ClientID: handoffClientID, PEM: pemText}
-	listenerApp, err := githubapp.New(app, webhook.URL(), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	listenerApp, err := githubapp.New(app, webhook.URL(), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), fake.Now)))
 	if err != nil {
 		t.Fatalf("the listener's App client: %v", err)
 	}

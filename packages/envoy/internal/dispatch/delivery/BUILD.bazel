@@ -127,7 +127,6 @@ go_library(
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -345,6 +344,7 @@ go_test(
         "takeover_fallback_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
+        "task_pull_read_inputs_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
         "uncredited_identity_test.go",
@@ -419,7 +419,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 16,  # keep
+    shards = 32,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
@@ -452,11 +452,11 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -495,6 +495,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/webhooktest",  # keep

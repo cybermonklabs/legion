@@ -28,8 +28,8 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"$JS.API.STREAM.PURGE." + stream,
 	}
 	for name, pair := range map[string][2]Permissions{
-		"WebhookListener":     {Listener("example-hub"), WebhookListener("example-hub")},
-		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
+		"WebhookListener":     {Listener("example-hub", nil), WebhookListener("example-hub", nil)},
+		"WebhookListenerHost": {ListenerHost("example-hub", nil), WebhookListenerHost("example-hub", nil)},
 	} {
 		base, grant := pair[0], pair[1]
 		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(redelivery)+len(created), "%s publish adds nothing to its listener set's", name)
@@ -69,8 +69,8 @@ func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *tes
 		"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
 	}
 	for name, grant := range map[string]Permissions{
-		"WebhookListener":     webhookListener(Listener("example-hub"), table),
-		"WebhookListenerHost": webhookListener(ListenerHost("example-hub"), table),
+		"WebhookListener":     webhookListener(Listener("example-hub", nil), table),
+		"WebhookListenerHost": webhookListener(ListenerHost("example-hub", nil), table),
 	} {
 		callStart := slices.Index(grant.Publish, want[0])
 		require.GreaterOrEqual(t, callStart, 0, "%s has no declared durable calls", name)
@@ -92,7 +92,7 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	require.NoError(t, err)
 	session, err := Session("ses_copy_epoch")
 	require.NoError(t, err)
-	listener := Listener("test-listener")
+	listener := Listener("test-listener", nil)
 	subscribes := func(g Permissions) bool {
 		return ciEventsAdmits(g.Subscribe, advisories[0]) || ciEventsAdmits(g.Subscribe, advisories[1])
 	}
@@ -100,15 +100,15 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	mutant.Subscribe = append(slices.Clone(listener.Subscribe), advisories[0])
 	require.True(t, subscribes(mutant), "the control must detect one leaked advisory")
 	for name, grant := range map[string]Permissions{
-		"Listener": listener, "ListenerHost": ListenerHost("test-hub"),
-		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch"), "Session": session,
+		"Listener": listener, "ListenerHost": ListenerHost("test-hub", nil),
+		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
 		if name != "Dispatch" {
 			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read the publisher's copy incarnation", name)
 		}
 	}
-	for _, grant := range []Permissions{WebhookListener("test-webhook"), WebhookListenerHost("test-hub")} {
+	for _, grant := range []Permissions{WebhookListener("test-webhook", nil), WebhookListenerHost("test-hub", nil)} {
 		require.Contains(t, grant.Publish, info)
 		for _, advisory := range advisories {
 			require.Contains(t, grant.Subscribe, advisory)

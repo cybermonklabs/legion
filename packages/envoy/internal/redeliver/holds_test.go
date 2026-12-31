@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
@@ -57,7 +58,7 @@ func TestSweepReportsOnlyTheHoldItWrites(t *testing.T) {
 			counter := githubrate.NewCounter()
 			counter.SetAccumulator(holds, false)
 			client, err := githubapp.New(&auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
-				githubapp.WithRateCounter(counter), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+				githubapp.WithRateCounter(counter), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 			if err != nil {
 				t.Fatal(err)
 			}

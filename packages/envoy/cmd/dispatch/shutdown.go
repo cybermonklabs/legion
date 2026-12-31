@@ -119,7 +119,17 @@ func (state *startupState) startLogLines() func() {
 	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
 	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
 	state.log.queue.Store(state.diagnostics)
+	if state.signals.Err() != nil {
+		state.stopWork()
+	} else {
+		context.AfterFunc(state.signals, state.stopWork)
+	}
 	return state.closeLogLines
+}
+
+func (state *startupState) stopWork() {
+	state.log.queue.Store(state.stopReport)
+	state.cancelWork(context.Cause(state.signals))
 }
 
 func (state *startupState) closeLogLines() {
@@ -133,7 +143,6 @@ func (state *startupState) closeLogLines() {
 }
 
 func (state *startupState) beginStop(exitDeadline time.Time) {
-	state.log.queue.Store(state.stopReport)
 	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
 		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
 	}

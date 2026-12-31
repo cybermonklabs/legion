@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -139,6 +141,9 @@ type LauncherHello struct {
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	// Orders names the orders of the controller that this launcher takes, such as
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -926,7 +931,7 @@ func validateWorkspaceMergedHeads(kind string, heads []string) error {
 		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
 	}
 	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
+		if !commitid.Valid(head) {
 			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
@@ -939,9 +944,11 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
 	case !f.OK && f.Error == "":
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Changed || f.Count != 0 || len(f.Commits) != 0):
+		return fmt.Errorf("%w: workspace-work-result refuses and still reports work", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !commitid.Valid(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -949,26 +956,19 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !commitid.Valid(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil
 }
 
-// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
-// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
-// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
-// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
-// merged head as malformed; the read again then fails and the first read's work stands, as when the
-// daemon refused to send it.
-var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-
 func cutForError(value string) string {
-	if len(value) <= 64 {
+	limit, _ := commitid.HexLength(commitid.SHA256)
+	if len(value) <= limit {
 		return value
 	}
-	return value[:64] + "…"
+	return value[:limit] + "…"
 }
 
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1411,6 +1411,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherSavedReport](trimmed)
 	case TypeLauncherSavedReportAnswer:
 		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherCancelTurn:
+		return decodeInto[LauncherCancelTurn](trimmed)
+	case TypeLauncherCancelTurnAnswer:
+		return decodeInto[LauncherCancelTurnAnswer](trimmed)
+	case TypeLauncherCompact:
+		return decodeInto[LauncherCompact](trimmed)
+	case TypeLauncherCompactAnswer:
+		return decodeInto[LauncherCompactAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

@@ -81,6 +81,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/limitstate",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/githubtest",

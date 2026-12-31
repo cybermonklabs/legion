@@ -9,5 +9,5 @@ depends_on:
   envoy: build
   envoy-eventline: build
   envoy-listener: build
-paths: [packages/envoy/internal/redeliver]
+paths: [packages/envoy/internal/redeliver, packages/envoy/cmd/dispatch/boot_config_redeliver.go, packages/envoy/cmd/dispatch/settings_redeliver.go]
 ---

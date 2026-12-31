@@ -135,6 +135,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 `unknown` never marks anything dead by itself.
 A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
+Where the launcher runs the agent's program itself (a role in `acp_roles`), it kills every process of that agent at once, without the stop grace.
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
 Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).

@@ -172,6 +172,8 @@ event_recipients_written server content
 event_write_ids project content
 events link content
 file_text owned content
+file_text_backlog_turn server content
+file_text_search_owed server content
 github_connections none repositories
 github_pending_links none repositories
 github_rate_limits none repositories
@@ -198,6 +200,7 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
@@ -444,6 +447,8 @@ workflow_step_fill server repositories
 workflow_step_groups asker repositories
 workflow_step_order project repositories
 workflow_task_attempt_inputs open repositories
+workflow_task_attempt_keys link repositories
+workflow_task_attempt_keys_fill server repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories

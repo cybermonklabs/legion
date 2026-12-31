@@ -203,7 +203,7 @@ func (c *Client) buildREST() error {
 			return nil, err
 		}
 		if call.bounded == nil {
-			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			call.bounded = githubrate.WithRoute(call.bounded, call.route)
 			githubreads.NoteSent(call.caller)
 		}

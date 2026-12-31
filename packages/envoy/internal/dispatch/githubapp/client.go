@@ -107,7 +107,7 @@ var RequestTimeout = 20 * time.Second
 const LimitRecordTimeout = 5 * time.Second
 
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+	return c.RateLimitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
 func (c *Client) limitInForce(ctx context.Context, scope string, shared bool) (limitstate.Limit, bool, error) {
@@ -297,7 +297,8 @@ func (c *ttlCache[K, V]) forget(key K) {
 // github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
 // a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
 // cancel client's AppIDScope), InstallationScope's and its windows' (WindowScope), GraphQLScope,
-// GraphQLInstallationScope's, UserScope's and GraphQLUserScope's.
+// UserScope's, and the GraphQL scope of an installation and of a user (`graphql:installation:<id>`,
+// `graphql:user:<id>`).
 type Limits interface {
 	Held(ctx context.Context, scope string) ([]limitstate.Limit, error)
 	InForce(ctx context.Context, scopes ...string) (limit limitstate.Limit, found bool, err error)
@@ -461,18 +462,13 @@ func WindowInstallation(limitScope string) (int64, bool) {
 // It holds a limit met with a token this client did not mint and that names no GitHub user, which
 // names no installation (TokenScope): that limit holds every installation's queries, more than
 // GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
-// minted is held for that installation: a primary limit under GraphQLInstallationScope and a
-// secondary limit under InstallationScope. After a secondary refusal Dispatch also pauses the
-// App's installation queries under this scope for GitHub's indicated wait. This is a precaution,
-// not an assumption that GitHub counts all installations together. User tokens do not read or
-// record this scope.
+// minted is held for that installation: a primary limit under the installation's own GraphQL scope,
+// `graphql:installation:<id>`, which holds that installation's queries alone and leaves its REST
+// calls and every other installation's queries going, and a secondary limit under
+// InstallationScope. After a secondary refusal Dispatch also pauses the App's installation queries
+// under this scope for GitHub's indicated wait. This is a precaution, not an assumption that GitHub
+// counts all installations together. User tokens do not read or record this scope.
 const GraphQLScope = "graphql"
-
-// GraphQLInstallationScope is the scope of the GraphQL queries made with installation id's
-// token, which GitHub budgets as that installation's points (recordGraphQLLimit names the
-// sources). A limit on it holds that installation's queries alone, and leaves its REST calls and
-// every other installation's queries going.
-func GraphQLInstallationScope(id int64) string { return graphQLScope(InstallationScope(id)) }
 
 // UserScope is the scope of every call made with a user access token of the GitHub user whose
 // numeric id is id (UserCredential): `user:<id>`. GitHub budgets such a token's REST calls as that
@@ -482,15 +478,11 @@ func GraphQLInstallationScope(id int64) string { return graphQLScope(Installatio
 // met: the user's rate history survives the rotation.
 func UserScope(id int64) string { return userScopePrefix + strconv.FormatInt(id, 10) }
 
-// GraphQLUserScope is the scope of the GraphQL queries made with a user access token of the GitHub
-// user whose numeric id is id: `graphql:user:<id>`, which holds that user's queries alone.
-func GraphQLUserScope(id int64) string { return graphQLScope(UserScope(id)) }
-
 // Credential is the token a repository read is made with, and so the scope GitHub budgets it
 // under: an installation token this client minted (InstallationCredential), held and recorded
 // under its installation's scopes as every installation call is, or a person's user access token
-// (UserCredential), held and recorded under its numeric user's scopes alone (UserScope,
-// GraphQLUserScope). The zero value names no token.
+// (UserCredential), held and recorded under its numeric user's scopes alone: UserScope, and
+// `graphql:user:<id>` for its queries. The zero value names no token.
 type Credential struct {
 	token string
 	user  int64
@@ -577,17 +569,6 @@ func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
 
-// WithRateLimitClock sets the clock the client reads a rate-limited answer's wait against
-// (rateLimitAt): the moment GitHub names, a Retry-After date or x-ratelimit-reset, less the
-// clock's reading. The write of that limit to the shared ledger is bounded on it too
-// (limitRecordContext). Without it the client reads clock.Real(), which is what a deployment
-// does; a test passes a clock whose moment is the one its stand-in for GitHub stamps those
-// moments from, so the wait is exact, and on which the write's bound falls only where the test
-// moves it.
-func WithRateLimitClock(c clock.Clock) Option {
-	return func(client *Client) { client.limitClock = c }
-}
-
 // WithRequestTimeout bounds each API call in the REST transport (buildREST) and
 // in send (GraphQL). A timeout that is not positive keeps the default. Without it
 // the client reads RequestTimeout at each call. A test whose stand-in holds a
@@ -595,15 +576,6 @@ func WithRateLimitClock(c clock.Clock) Option {
 // test's release or the caller's context then ends that call.
 func WithRequestTimeout(timeout time.Duration) Option {
 	return func(c *Client) { c.requestTimeout = timeout }
-}
-
-// WithRequestDeadline ends each API call the client sends at deadline, a test's give-up or no end
-// (clock.Deadline), in place of the client's own bound after the call began. Each cached lookup's
-// shared fetch, which holds those calls, ends at the same deadline in place of its own
-// (sharedFetchContext). The zero value keeps both bounds, which is what a deployment runs. It is
-// for a test whose stand-in for GitHub holds a call for as long as the test's own waits last.
-func WithRequestDeadline(deadline clock.Deadline) Option {
-	return func(c *Client) { c.requestDeadline = deadline }
 }
 
 // WithUserAgent sends agent as the User-Agent of every request the client sends: the installation
@@ -618,6 +590,15 @@ func WithUserAgent(agent string) Option {
 
 // Client reads GitHub as an App or with externally issued repository installation tokens.
 // A nil client answers ErrNoAppKey.
+//
+// RateLimitClock, clock.Real() from New, is the clock the client reads a rate-limited answer's wait
+// against (rateLimitAt): the moment GitHub names, a Retry-After date or x-ratelimit-reset, less the
+// clock's reading. The write of that limit to the shared ledger is bounded on it too
+// (limitRecordContext).
+//
+// RequestDeadline, when set, ends each API call the client sends, in place of the client's own bound
+// after the call began, and each cached lookup's shared fetch, which holds those calls, in place of
+// that fetch's own bound (sharedFetchContext). The zero value keeps both bounds.
 type Client struct {
 	app              auth.AppConfig
 	key              *rsa.PrivateKey
@@ -631,10 +612,10 @@ type Client struct {
 	rate             *githubrate.Counter
 	rateApp          string
 	conditional      *ConditionalReads
-	limitClock       clock.Clock
+	RateLimitClock   clock.Clock
 	appScope         string
 	requestTimeout   time.Duration
-	requestDeadline  clock.Deadline
+	RequestDeadline  clock.Deadline
 	userAgent        string
 
 	mu                sync.Mutex
@@ -645,18 +626,6 @@ type Client struct {
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
 	installationRepos *ttlCache[int64, []string]
-}
-
-// RequestDeadline is the end a test gave each API call the client sends (WithRequestDeadline): the
-// zero value where none was given, and for a nil *Client, the valid "no app credentials yet"
-// state main keeps where no App key is configured. Nothing in this package reads it; its reader,
-// cmd/dispatch's settings tests, which read it off each client main builds, comes with #4445's
-// cmd/dispatch piece.
-func (c *Client) RequestDeadline() clock.Deadline {
-	if c == nil {
-		return clock.Deadline{}
-	}
-	return c.requestDeadline
 }
 
 func (c *Client) callTimeout() time.Duration {
@@ -678,7 +647,7 @@ func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 }
 
 func (c *Client) sharedFetchContext(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
-	return c.requestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
+	return c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
 }
 
 const installationsCacheKey = "installations"
@@ -708,7 +677,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		base:           strings.TrimSuffix(base, "/"),
 		now:            time.Now,
 		rateApp:        app.ClientID,
-		limitClock:     clock.Real(),
+		RateLimitClock: clock.Real(),
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
@@ -743,7 +712,7 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 	c := &Client{
 		base:             strings.TrimSuffix(base, "/"),
 		now:              time.Now,
-		limitClock:       clock.Real(),
+		RateLimitClock:   clock.Real(),
 		appScope:         AppScope,
 		installationOf:   map[string]mintedToken{},
 		holds:            map[holdView]map[string]*rememberedHold{},
@@ -1282,8 +1251,9 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 //
 // The token's own scope holds queries only for limits that also hold REST, such as secondary
 // limits. Neither a REST primary hold on that scope nor a REST window's hold stops queries.
-// GraphQLInstallationScope holds queries for one installation. GraphQLScope holds them for the App
-// when the client does not know the installation or an installation query met a secondary limit.
+// An installation's GraphQL scope (`graphql:installation:<id>`) holds queries for that installation.
+// GraphQLScope holds them for the App when the client does not know the installation or an
+// installation query met a secondary limit.
 // A query held before sending returns a held *RateLimitError. A GraphQL refusal can arrive with
 // HTTP 200; the client records it and returns a rate error rather than treating it as success.
 // A 403 or 429 whose status, headers or errors entries name a limit, and a 200 whose errors
@@ -1366,10 +1336,10 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		return nil, 0, nil, times, held
 	}
 	if slots, ok := c.limits.(graphQLSlots); ok && installationID != 0 {
-		waitCtx, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
-		began := c.limitClock.Now()
+		waitCtx, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+		began := c.RateLimitClock.Now()
 		release, err := slots.TakeGraphQLSlot(waitCtx, installationID, bool(lane))
-		times.Wait = c.limitClock.Now().Sub(began)
+		times.Wait = c.RateLimitClock.Now().Sub(began)
 		cancel()
 		if err != nil {
 			err = fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
@@ -1416,7 +1386,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if unfinished {
 		limited, secondary = c.cutOffGraphQLLimit(status, header, body)
 	} else {
-		limited, secondary = readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, c.limitNow())
+		limited, secondary = GraphQLRateLimit(status, header, body, c.limitNow())
 	}
 	if limited == nil {
 		return body, status, header, times, nil
@@ -1805,7 +1775,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		return nil, 0, nil, err
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1819,17 +1789,17 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	}
 	githubreads.NoteSent(ctx)
 	times.Sent = true
-	began := c.limitClock.Now()
+	began := c.RateLimitClock.Now()
 	response, err := c.http.Do(request)
 	if err != nil {
-		times.GitHub = c.limitClock.Now().Sub(began)
+		times.GitHub = c.RateLimitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	times.GitHub = c.limitClock.Now().Sub(began)
+	times.GitHub = c.RateLimitClock.Now().Sub(began)
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)

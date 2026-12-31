@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -176,8 +177,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		{"pull request rows", `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`, nil},
 		{"head rows", `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`, nil},
 		{"run rows", `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78`, nil},
-		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, AttributionEventType}},
-		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, DeployedEventType}},
+		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssuePullRequestAttributionChanged.Type()}},
+		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssueDeployed.Type()}},
 		{"deploys of run 77", `select count(*) from deploys where run_id = 77`, nil},
 		{"deploys of run 78", `select count(*) from deploys where run_id = 78`, nil},
 	} {

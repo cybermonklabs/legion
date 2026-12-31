@@ -24,27 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store reads and writes github_rate_limits on a pool.
+// Store reads and writes github_rate_limits on a pool. SetBy is the process each row it writes names
+// as the one that set its hold (set_by), githubrate.ProcessName from New.
 type Store struct {
+	SetBy string
 	pool  *store.Pool
-	setBy string
 }
 
-// Option configures a Store New builds.
-type Option func(*Store)
-
-// SetBy names the process a Store's writes record as the one that set each hold (set_by), in
-// place of githubrate.ProcessName, for a test that runs two Dispatch processes in one binary.
-func SetBy(name string) Option { return func(s *Store) { s.setBy = name } }
-
-// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it
-// writes unless SetBy names another.
-func New(pool *store.Pool, options ...Option) *Store {
-	s := &Store{pool: pool, setBy: githubrate.ProcessName()}
-	for _, option := range options {
-		option(s)
-	}
-	return s
+// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it writes.
+func New(pool *store.Pool) *Store {
+	return &Store{SetBy: githubrate.ProcessName(), pool: pool}
 }
 
 // TakeGraphQLSlot acquires the installation's lane on the same pool all local clients share.
@@ -249,7 +238,7 @@ func (s *Store) record(ctx context.Context, scope string, wait time.Duration, ca
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.setBy), nil)
+	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.SetBy), nil)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -293,7 +282,7 @@ const strikeEnd = `now() + greatest(make_interval(secs => $2),
 
 // Strike records a shared hold with doubling backoff and returns its committed deadline.
 func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy), nil)
+	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy), nil)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}

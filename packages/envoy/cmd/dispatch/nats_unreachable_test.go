@@ -38,13 +38,38 @@ import (
 
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
+const readyWithin = 30 * time.Second
+
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lose func(t *testing.T, srv *testnats.Server) (restore func())
+	}{
+		{"it refuses each connection", func(t *testing.T, srv *testnats.Server) func() {
+			srv.Stop(t)
+			return func() { srv.Start(t) }
+		}},
+		{"it answers nothing", func(t *testing.T, srv *testnats.Server) func() {
+			thaw := srv.Freeze(t)
+			t.Cleanup(thaw)
+			return thaw
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireServesAndConnectsLater(t, row.lose)
+		})
+	}
+}
+
+func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *testnats.Server) (restore func())) {
+	t.Helper()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	srv.Stop(t)
+	restore := lose(t, srv)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
@@ -57,7 +82,11 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		Env:           githubAppEnv(t, github.URL),
 	})
 
-	process.waitHealthy(t)
+	started := time.Now()
+	waitReadyz(t, process)
+	if took := time.Since(started); took > readyWithin {
+		t.Errorf("/readyz first answered 200 %s after the start while NATS is down, want it within %s:\n%s", took.Round(time.Millisecond), readyWithin, process.Output.String())
+	}
 	if status, health := process.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz while NATS is down = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
@@ -66,7 +95,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
 
-	srv.Start(t)
+	restore()
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS && health.MissingStreams != nil && len(*health.MissingStreams) == 0
 	})
@@ -217,7 +246,7 @@ func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 
 func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agentViewFrame {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	for {
 		var frame agentViewFrame

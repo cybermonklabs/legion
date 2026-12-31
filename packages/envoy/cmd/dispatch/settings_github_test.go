@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -112,37 +111,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("a leftover DISPATCH_APP_ID beside app.json: client %q from %q, %v; want app.json's App and no refusal", clientID, source, err)
 		}
 	},
-	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-			t.Errorf("unset: VerdictAppID = %q, want empty, which trusts no tester or architect run", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
-			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 05341240 "}); boot.VerdictAppID != "5341240" {
-			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
-		}
-		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
-			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-	},
-	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-		logged := &logtest.Recorder{}
-		logtest.SetDefault(t, logged)
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243"}); boot.VerdictAppID != "" {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID alone: VerdictAppID = %q, want empty", boot.VerdictAppID)
-		}
-		warned := 0
-		for _, record := range logged.Records() {
-			if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
-				warned++
-			}
-		}
-		if warned != 1 {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
-		}
-	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {
@@ -153,27 +121,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_NAME": "Table App"}), t.TempDir())
 		if err != nil || app.Name != "Table App" {
 			t.Errorf("app %+v, %v", app, err)
-		}
-	},
-	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": " Iv1.from-the-table "})
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
-		}
-	},
-	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_ID": " 4343 "})
-		if _, appID := cancelAppSigns(t, values, &key.PublicKey); appID != 4343 {
-			t.Errorf("the cancel App's calls carry App ID %d, want 4343", appID)
-		}
-	},
-	"DISPATCH_CANCEL_APP_PEM_B64": func(t *testing.T) {
-		key, pemText := githubtest.Key(t)
-		values := cancelEnvironment(base64.StdEncoding.EncodeToString([]byte(pemText)), nil)
-		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
-			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
 		}
 	},
 	"DISPATCH_GITHUB_API_BASE": func(t *testing.T) {
@@ -251,6 +198,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Error("unset or blank: the router holds a link client secret")
 			}
 		}
+	},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "example/widgets"}, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
+	},
+	"DISPATCH_GITHUB_READ_REPOSITORY": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ"}, "DISPATCH_GITHUB_READ_REPOSITORY")
+	},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE": func(t *testing.T) {
+		refusedWith(t, map[string]string{
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
+			"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
+		}, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
 	},
 })
 

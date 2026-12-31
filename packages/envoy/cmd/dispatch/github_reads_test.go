@@ -15,11 +15,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -165,7 +165,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
-		for _, read := range githubreads.Reads() {
+		for _, read := range githubreadstest.Reads() {
 			if read == githubreads.CIReconcile {
 				if entry := answer.reads[string(read)]; entry.State != "off" || entry.At != nil || entry.Cause != nil {
 					missing = append(missing, fmt.Sprintf("%s is %+v, not off with at and cause null", read, entry))
@@ -182,10 +182,10 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]dispatchlog.Line, bool) {
-		lines := process.linesMatching(logLine("dispatch architecture: scheduled source", "repo", "acme/arch"))
-		return lines, slices.ContainsFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })
-	})
+	source := logLine("dispatch architecture: scheduled source", "repo", "acme/arch")
+	process.awaitLoggedLine(t, source)
+	process.awaitLinesQueuedSoFar(t)
+	lines := process.linesMatching(source)
 	var scheduled struct {
 		PassAt   time.Time `json:"pass_at"`
 		Project  string    `json:"project"`

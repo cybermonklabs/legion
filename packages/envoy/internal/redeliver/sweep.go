@@ -705,6 +705,13 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		return decision, true, &struckLimit{limited: limited, hold: struck}
 	}
 	s.paid(ctx, guid)
+	var cut *githubapp.ResponseReadError
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) && !errors.As(err, &cut) {
+		// Stopped while its request was open, with no answer of GitHub's read: GitHub refused
+		// nothing, so the delivery goes back to the next sweep at once, not after a back-off
+		// (INFRA-7885).
+		return decision, true, errors.Join(err, s.giveBackClaim(guid, unsent, claim, claimRevision))
+	}
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
 	var refused *githubapp.StatusError

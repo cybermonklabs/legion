@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -203,7 +204,7 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 			stored := func() (rows string) {
 				if err := r.pool.QueryRow(r.ctx, `select format('attempts [%s], close events %s',
 					(select string_agg(to_jsonb(c)::text, ', ') from pull_request_closes c),
-					(select count(*) from events where type = $1))`, PullRequestClosedEventType).Scan(&rows); err != nil {
+					(select count(*) from events where type = $1))`, model.IssuePullRequestClosed.Type()).Scan(&rows); err != nil {
 					t.Errorf("read the close's rows: %v", err)
 				}
 				return rows
