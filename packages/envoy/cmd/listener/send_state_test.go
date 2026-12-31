@@ -738,6 +738,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	awaitWake(t, wakes, wakeKindAgent, cleanlyStopped)
 
 	const pastHorizon = "ses_wake_past_horizon"
+	rig.harness.sessions.StopWatch()
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
 	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
