@@ -15,6 +15,7 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 		t.Run(build.subtestName(), func(t *testing.T) {
 			t.Parallel()
 			shape := requireAdmittedShape(t, build)
+			storedMemoryRun(shape.name).Add(1)
 			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 			server := memory.start(t)
 			peak := server.peakAboveIdle(t, func() {
