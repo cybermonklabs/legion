@@ -216,7 +216,24 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 		}
 	}
 	logPhase("roots recorded")
+	var observedDue owedPassDue
+	var observed bool
+	reportOwedPass := func() {
+		due, owed := r.owedPasses.due()
+		if observed && due == observedDue {
+			return
+		}
+		observed, observedDue = true, due
+		var fireAt time.Duration
+		if owed {
+			fireAt = due.ended.Add(due.rest).Sub(start)
+		}
+		t.Logf("experiment admission debt %s clock=%dns owed=%t count=%d rest=%dns due=%dns",
+			t.Name(), time.Since(start).Nanoseconds(), owed, due.count, due.rest.Nanoseconds(), fireAt.Nanoseconds())
+	}
+	reportOwedPass()
 	settled(t, r.d, "admit all experiment roots into slots through "+issues[len(issues)-1].key, func(s api.State) bool {
+		reportOwedPass()
 		for _, issue := range issues {
 			if !slices.Contains(s.Admission.Active, issue.key) {
 				return false
@@ -314,6 +331,12 @@ func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
 func reportExperimentDispatchRequests(r *personHandoverRig, start time.Time) {
 	t := r.t
 	t.Cleanup(func() {
+		t.Logf("experiment admission origin %s %s", t.Name(), start.UTC().Format(time.RFC3339Nano))
+		for _, line := range dispatchlog.ServerLinesEitherForm(r.logs.String()) {
+			if line.Message == "admission: pass" || line.Message == "admission: slot taken" {
+				t.Logf("experiment admission log %s %s", t.Name(), line.Raw)
+			}
+		}
 		var requests, missingTiming int
 		for _, line := range dispatchlog.ServerLines(r.scratch.output.String()) {
 			if line.Message != "dispatch: request" {
