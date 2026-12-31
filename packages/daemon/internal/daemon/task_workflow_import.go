@@ -208,9 +208,12 @@ var errReleasedImportWaits = errors.New("the task import waits for the end of a 
 // recorded for it, and, where that release stopped the claim (its own stop, no recorded end, or the daemon's stop of
 // a Sandbox it left), when a boot ended that release or a later one after it deleted the issue's Sandbox. The stop
 // line may lack its end when the release was interrupted or could not read its claims; the deleted Sandbox still
-// ended the process. A later release's deletion speaks for the Sandbox the first one left only where no role of the
-// issue started after the first release: such a start may have made a Sandbox of the issue on another cluster, and
-// the later release may have deleted that one. store.CapturedClaim.Custody decides from it.
+// ended the process. A later release's deletion speaks for the Sandbox the first one left where the later release
+// ran in the cluster and namespace the first one recorded and read the issue's Sandbox in: a Sandbox is named for its
+// issue, so that release deleted the left Sandbox, or the left Sandbox was gone before it. Where either release
+// recorded no cluster, it speaks only where no role of the issue started after the first release: such a start may
+// have made a Sandbox of the issue on another cluster, and the later release may have deleted that one.
+// store.CapturedClaim.Custody decides from it.
 func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, generation uint64) (store.ReleaseEnd, error) {
 	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (store.ReleaseEnd, error) {
 		var end store.ReleaseEnd
@@ -219,6 +222,7 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 			return end, err
 		}
 		var listing store.ProjectRelease
+		var listingView api.ProjectReleaseResponse
 		for _, release := range releases {
 			view, err := api.ProjectReleaseResponseOf(release)
 			if err != nil {
@@ -231,7 +235,7 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 				if held < 0 {
 					continue
 				}
-				end.Stop, listing = releaseStopOf(view.Result.Claims[held].Ended), release
+				end.Stop, listing, listingView = releaseStopOf(view.Result.Claims[held].Ended), release, view
 				if end.Stop == store.ReleaseStopOther {
 					return end, nil
 				}
@@ -242,10 +246,13 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 				}) {
 				continue
 			}
-			if release.ID != listing.ID {
+			if release.ID != listing.ID && !sameReleaseCluster(listing, listingView, release, c.Issue) {
 				started, err := store.IssueStartedAfterTx(ctx, tx, c.Issue, terminalSource, listing.StartedAt)
-				if err != nil || started {
+				if err != nil {
 					return end, err
+				}
+				if started {
+					continue
 				}
 			}
 			at := release.FinishedAt
@@ -257,6 +264,13 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 		}
 		return end, nil
 	})
+}
+
+func sameReleaseCluster(listing store.ProjectRelease, listingView api.ProjectReleaseResponse, later store.ProjectRelease, issue string) bool {
+	return listing.Cluster != "" && later.Cluster == listing.Cluster &&
+		slices.ContainsFunc(listingView.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+			return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == issue
+		})
 }
 
 func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {

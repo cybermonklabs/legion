@@ -164,7 +164,13 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	}
 	p.newRuntime = sandboxRuntime(reads.client, &opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
-	p.clusterCheck = boot.clusterCheck
+	cluster := new(string)
+	p.cluster = cluster
+	p.clusterCheck = func(ctx context.Context) error {
+		read, err := boot.clusterCheck(ctx)
+		*cluster = read
+		return err
+	}
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
 		if err != nil {
@@ -199,7 +205,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 }
 
 type sandboxBoot struct {
-	clusterCheck func(context.Context) error
+	clusterCheck func(context.Context) (string, error)
 	probe        sandbox.ImageProbe
 }
 
@@ -208,13 +214,17 @@ func sandboxBootOf(cfg config.Config, reads sandboxReads) (sandboxBoot, error) {
 	if err != nil {
 		return sandboxBoot{}, err
 	}
-	clusterCheck := func(ctx context.Context) error {
+	clusterCheck := func(ctx context.Context) (string, error) {
 		checking, cancel := context.WithTimeout(ctx, cfg.SlowCommandTimeout)
 		defer cancel()
 		if err := sandbox.CheckInstalled(checking, reads.client, agentSandbox); err != nil {
-			return err
+			return "", err
 		}
-		return sandbox.CensusLegacyIssueSandboxes(ctx, reads.client, reads.opts.Namespace, reads.opts.Project, reads.opts.IssueDisks(), reads.opts.Log)
+		cluster, err := sandbox.InstalledCluster(checking, reads.client, agentSandbox, reads.opts.Namespace)
+		if err != nil {
+			return "", err
+		}
+		return cluster, sandbox.CensusLegacyIssueSandboxes(ctx, reads.client, reads.opts.Namespace, reads.opts.Project, reads.opts.IssueDisks(), reads.opts.Log)
 	}
 	return sandboxBoot{clusterCheck: clusterCheck, probe: probe}, nil
 }

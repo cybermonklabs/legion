@@ -50,6 +50,28 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 	return errors.Join(errs...)
 }
 
+// InstalledCluster names the cluster and namespace that rc and namespace reach: the UID the cluster gave the Sandbox
+// CRD ref names, a slash, and namespace. Two clusters never give a CRD one UID, so a release that records it names its
+// cluster. It is empty where the CRD carries no UID.
+func InstalledCluster(ctx context.Context, rc *rest.Config, ref InstallRef, namespace string) (string, error) {
+	c, err := clientsOf(requestConfig(rc))
+	if err != nil {
+		return "", err
+	}
+	return installedCluster(ctx, c.dyn, ref, namespace)
+}
+
+func installedCluster(ctx context.Context, dyn dynamic.Interface, ref InstallRef, namespace string) (string, error) {
+	crd, err := dyn.Resource(crdGVR).Get(ctx, ref.CRD, metav1.GetOptions{})
+	if err != nil {
+		return "", refusal(fault.KubeGetCRD, "the Sandbox CRD "+ref.CRD, err)
+	}
+	if crd.GetUID() == "" {
+		return "", nil
+	}
+	return string(crd.GetUID()) + "/" + namespace, nil
+}
+
 func refusal(op fault.Op, piece string, err error) error {
 	switch fault.Kubernetes(op, err).Class {
 	case fault.Gone:
