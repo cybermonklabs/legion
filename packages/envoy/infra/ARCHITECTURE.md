@@ -17,6 +17,17 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
+- `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
+  It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config`, as the kubelet writes it.
+  So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
+  A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
+  The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
+  The doc comment of `OfPods` names the two cases in which a server far above the range is still left out.
+  A StatefulSet that changes during the reads is an error too, and another call can pass.
+  It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
+  Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
+  The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
+
 ## Component contracts
 
 - Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.
@@ -51,7 +62,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
-  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
@@ -62,10 +73,15 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
+- `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
+  It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.
+  A finding is a report, not a refusal, so it exits zero, while a reading that is not complete exits one and says nothing of the consumers.
+
 - The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
   The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
   A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
-  Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
+  `barrier-read` also refuses where the hub's own `auth.conf` sets a lower level, since a server that restarts would take that one.
+  Except in a hold that is `held`, it also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The census reads writer holds through the broker, not its database.

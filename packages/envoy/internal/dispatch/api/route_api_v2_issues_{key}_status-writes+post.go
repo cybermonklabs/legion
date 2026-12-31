@@ -55,7 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
-			parentStatusConflictRefusal,
+			parentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -71,7 +71,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type issueStatusWriteInput struct {
-	Status      *string      `json:"status" required:"true"`
+	Status      *string      `json:"status" closedset:"issue_status" required:"true"`
 	ExpectedSeq *int64       `json:"expected_sequence" required:"true"`
 	WriteID     string       `json:"write_id" required:"true"`
 	Actor       *model.Actor `json:"actor"`
