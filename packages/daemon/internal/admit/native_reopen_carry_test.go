@@ -15,7 +15,7 @@ import (
 
 // Dispatch accepts a verified close after the plan's work is delivered. R22 allows the person's
 // reopen to start the requested change without restarting the completed tasks.
-func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
+func TestANativeReopenAfterVerifiedCloseStartsOnlyTheRequestedWork(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root = "LEGION-898"
@@ -86,10 +86,6 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		}
 	}
 	if carried := storedPlanAt(t, pool, root, 4); carried != nil {
-		for _, task := range carried.Tasks {
-			if task.State != record.TaskDone {
-				t.Fatalf("the next change of %s holds task %s at %s, want no task of the plan in force run again", root, task.Task, task.State)
-			}
-		}
+		t.Fatalf("the next change of %s has a plan before its requested work is planned: %+v", root, carried.Version)
 	}
 }

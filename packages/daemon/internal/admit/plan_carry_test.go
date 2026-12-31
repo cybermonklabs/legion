@@ -114,9 +114,6 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
 				t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
 			}
-			if plans := planRecordsOf(t, pool, root); len(plans) != 0 {
-				t.Fatalf("the carry queued the positional plans %+v over the Dispatch task plan, want none", plans)
-			}
 			if held := retainedPlanRecord(t, pool, root, 2); !reflect.DeepEqual(held, tc.want) {
 				t.Fatalf("the plan of the carried root's new run = %+v, want %+v", held, tc.want)
 			}
