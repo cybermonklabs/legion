@@ -1008,7 +1008,7 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
 	}
 	if !outcome.Silent {
-		if t.Prompt != nil && !t.shown && !outcome.unwritten {
+		if t.Prompt != nil && !outcome.unwritten && !t.shown {
 			t.Show()
 		}
 		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})

@@ -890,7 +890,8 @@ function ReadersTree({
     if (selected === null) return;
     const line = lineOf.get(selected);
     if (line !== undefined) {
-      if (line.stored === undefined || line.failed !== undefined) lines.reopen(line.key);
+      const waits = unsaved(line) && !lines.sending.has(line.key);
+      if (line.stored === undefined || line.failed !== undefined || waits) lines.reopen(line.key);
       return;
     }
     const row = tree.rows.get(selected);
@@ -1046,10 +1047,10 @@ function ReadersTree({
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           if (line.text.trim() === "") return;
-          held.leave(key);
           const after = kinds(item.parent);
           const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
           const next = held.open({ after: key, parent: item.parent }, nextKind);
+          held.leave(key);
           setSelected(next);
           return;
         }
