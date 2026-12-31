@@ -880,7 +880,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	for _, summary := range parentsFirst(summaries) {
 		hold := !caughtUp
 		if nativeListing {
-			hold = (hold && !summary.OrdinaryRead) || a.HoldsIssue(summary.Key)
+			hold = hold && !summary.OrdinaryRead
 		}
 		var outcome summaryOutcome
 		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
