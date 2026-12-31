@@ -189,6 +189,7 @@ func PhraseFilled(server Server, clock Clock) storetest.Filled {
 		if err != nil {
 			return err
 		}
+		delete(corpus.Needles, corpus.Posts[0]) // PLANT
 		return keepCensus(ctx, database, PhraseKey, corpus)
 	}}
 }
