@@ -7,7 +7,14 @@ import {
   askTranscriptSchema,
 } from "../../../../shared/ask";
 import { type Selection, selectionParams } from "../../../../shared/contract";
-import { ActivityReadError, fetchActivity, readActivityResponse, untilWarm } from "../../api";
+import {
+  ActivityReadError,
+  fetchActivity,
+  noteAccessRefusal,
+  readActivityResponse,
+  refusesAccess,
+  untilWarm,
+} from "../../api";
 
 // The request may have reached the server, so the caller cannot tell whether it took effect.
 export class AskNoResponseError extends Error {}
@@ -43,31 +50,29 @@ async function request<T>(
   return readActivityResponse(response, schema, invalid, init.signal);
 }
 
+/** A question that a withdrawal ended is a refusal too, though the read of its status succeeded. */
+async function job(url: string, init: RequestInit, repeatable = false): Promise<AskJob> {
+  const answer = await request(url, init, askJobSchema, invalidJob, repeatable);
+  if (answer.status === "failed" && refusesAccess(answer.error.code)) noteAccessRefusal();
+  return answer;
+}
+
 export function startAsk(selection: Selection, input: AskInput): Promise<AskJob> {
-  return request(
-    `/api/ask?${selectionParams(selection)}`,
-    { method: "POST", headers: jsonContent, body: JSON.stringify(input) },
-    askJobSchema,
-    invalidJob
-  );
+  return job(`/api/ask?${selectionParams(selection)}`, {
+    method: "POST",
+    headers: jsonContent,
+    body: JSON.stringify(input),
+  });
 }
 
 export function readAsk(id: string, signal: AbortSignal): Promise<AskJob> {
-  return request(
-    `/api/ask/status?${new URLSearchParams({ id })}`,
-    { signal },
-    askJobSchema,
-    invalidJob,
-    true
-  );
+  return job(`/api/ask/status?${new URLSearchParams({ id })}`, { signal }, true);
 }
 
 export function cancelAsk(id: string): Promise<AskJob> {
-  return request(
+  return job(
     `/api/ask/cancel?${new URLSearchParams({ id })}`,
     { method: "POST", headers: jsonContent },
-    askJobSchema,
-    invalidJob,
     true
   );
 }

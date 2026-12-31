@@ -50,11 +50,31 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
+/** Whether an Activity error code says access was withdrawn or could not be verified. */
+export function refusesAccess(code: string) {
+  return code === "access_denied" || code === accessUnverified;
+}
+
 export function isAccessRefusal(error: unknown) {
-  return (
-    error instanceof ActivityReadError &&
-    (error.code === "access_denied" || error.code === accessUnverified)
-  );
+  return error instanceof ActivityReadError && refusesAccess(error.code);
+}
+
+const refusalWatchers = new Set<() => void>();
+
+/**
+ * Calls `onRefusal` each time an Activity read is refused because access was withdrawn or could not
+ * be verified, whichever part of the page sent it; returns the function that stops it.
+ */
+export function watchAccessRefusals(onRefusal: () => void): () => void {
+  refusalWatchers.add(onRefusal);
+  return () => {
+    refusalWatchers.delete(onRefusal);
+  };
+}
+
+/** Tells each watcher that an Activity read was refused for access. */
+export function noteAccessRefusal() {
+  for (const onRefusal of [...refusalWatchers]) onRefusal();
 }
 
 // The service answers 503 "warming" while it reads its data into memory after it starts or builds
@@ -190,8 +210,12 @@ export async function readActivityResponse<T>(
       if (result.success) return result.data;
     } else {
       const error = errorSchema.safeParse(body);
-      if (error.success)
-        throw new ActivityReadError(error.data.error.message, error.data.error.code);
+      if (error.success) {
+        const { code, message } = error.data.error;
+        // Each read that a withdrawal can refuse parses its answer here, page reads and Ask alike.
+        if (refusesAccess(code)) noteAccessRefusal();
+        throw new ActivityReadError(message, code);
+      }
     }
     if (response.headers.has(revisionHeader))
       for (const observe of activityRevisions) observe(null);

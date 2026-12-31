@@ -25,7 +25,7 @@ import {
   type Selection,
   selectionParams,
 } from "../../../../shared/contract";
-import { ActivityReadError, isAccessRefusal } from "../../api";
+import { ActivityReadError, isAccessRefusal, refusesAccess } from "../../api";
 import { Answer, AskSelection, duration } from "./answer";
 import { AskNoResponseError, cancelAsk, isBusy, readAsk, startAsk } from "./api";
 
@@ -339,13 +339,18 @@ export function AskDrawer({
             if (!isRunning(next) && document.activeElement === cancelButton.current) {
               send.current?.focus();
             }
-            update(key, (current) => {
-              if (current.accessRefusals !== accessRefusals) return current;
-              const active = current.turns.at(-1);
-              return active?.job?.id === job.id && !active.cancelling && !active.unavailable
-                ? updateLast(current, { job: next })
-                : current;
-            });
+            update(
+              key,
+              (current) => {
+                if (current.accessRefusals !== accessRefusals) return current;
+                const active = current.turns.at(-1);
+                return active?.job?.id === job.id && !active.cancelling && !active.unavailable
+                  ? updateLast(current, { job: next })
+                  : current;
+              },
+              // A question that a withdrawal ended refuses the saved answers as a refused read does.
+              next.status === "failed" && refusesAccess(next.error.code)
+            );
           }
         } catch (error) {
           if (!controller.signal.aborted && isBusy(error)) {
@@ -417,6 +422,12 @@ export function AskDrawer({
   }
 
   async function start(data: AskInput) {
+    // The new question shows its own answer or refusal, so the check of saved answers says no more.
+    setVisit((current) =>
+      current.error === undefined || current.check
+        ? current
+        : { key: current.key, open: current.open }
+    );
     try {
       const next = await startAsk(selection, data).catch((error: unknown) => {
         // The server keeps a finished question for a limited time and loses it on a restart.
@@ -472,12 +483,16 @@ export function AskDrawer({
       const next = await cancelAsk(job.id);
       if (!isRunning(next) && document.activeElement === cancelButton.current)
         send.current?.focus();
-      update(key, (current) => {
-        const active = current.turns.at(-1);
-        if (active?.job?.id !== job.id || active.unavailable) return current;
-        const checked = next.status !== "complete" || current.accessRefusals === accessRefusals;
-        return updateLast(current, { job: checked ? next : active.job, cancelling: false });
-      });
+      update(
+        key,
+        (current) => {
+          const active = current.turns.at(-1);
+          if (active?.job?.id !== job.id || active.unavailable) return current;
+          const checked = next.status !== "complete" || current.accessRefusals === accessRefusals;
+          return updateLast(current, { job: checked ? next : active.job, cancelling: false });
+        },
+        next.status === "failed" && refusesAccess(next.error.code)
+      );
     } catch (error) {
       const discard = refusesSavedAnswers(error);
       const unavailable = discard || isUnavailableJob(error);

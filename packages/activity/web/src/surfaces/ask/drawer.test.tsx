@@ -473,6 +473,59 @@ test.each([
   }
 );
 
+// Fails if a question that a withdrawal ended leaves the earlier answers of its scope on screen.
+test.each([
+  { code: "access_denied", discards: true },
+  { code: accessUnverified, discards: true },
+  // Control: another failure keeps them.
+  { code: "source_unavailable", discards: false },
+])(
+  "a follow-up that ends with $code discards the saved answers: $discards",
+  async ({ code, discards }) => {
+    let following = false;
+    replaceFetch(({ path }) => {
+      if (!following) return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+      return path === "/api/ask"
+        ? json({ id: secondJob, status: "reading", elapsedMs: 100 })
+        : json({
+            id: secondJob,
+            status: "failed",
+            elapsedMs: 300,
+            error: { code, message: accessMessage },
+          });
+    });
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+    following = true;
+    ask("Which of those issues merged?", "Send follow-up");
+    expect((await page.findByRole("alert")).textContent).toBe(accessMessage);
+    expect(page.queryByText(answer.text) !== null).toBe(!discards);
+  }
+);
+
+// Fails if the refusal of the saved answers' check stays on screen above the next question's own.
+test("a question asked after the saved answers are refused shows the refusal once", async () => {
+  let held = false;
+  replaceFetch(() =>
+    held
+      ? json({ error: { code: "access_denied", message: accessMessage } }, 403)
+      : json({ id: firstJob, status: "complete", elapsedMs: 900, answer })
+  );
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText(answer.text);
+  held = true;
+  page.request({ selection }, false);
+  page.request({ selection });
+  expect((await page.findByRole("alert")).textContent).toBe(accessMessage);
+  ask("How many issues are in scope?");
+  await waitFor(() =>
+    expect(page.getByRole("status").textContent).toBe("Ask could not start this question.")
+  );
+  expect(page.getAllByText(accessMessage)).toHaveLength(1);
+});
+
 test("a late Ask cancel response cannot restore an answer after the same scope is refused", async () => {
   const cancelling = Promise.withResolvers<void>();
   const cancelResponse = Promise.withResolvers<Response>();
