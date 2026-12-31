@@ -392,6 +392,19 @@ gapnearcontrols() { local mo s r; near_gap_copies || return 1
   echo "controls that broke their rule: $(grep -cE ' exit=1 broken=\[(AtLeastOnce|GapEntryCaused)\] ' "$work/gapnearcontrols.out") of 12"
   [ "$(grep -cE ' exit=1 broken=\[(AtLeastOnce|GapEntryCaused)\] ' "$work/gapnearcontrols.out")" = 12 ] || r=1
   traces "$work"/nk/gap-copy-*.batch.*.0x91.brief; return $r; }
+# The orders with a gap after a restore of the log: VARIANT MODE and the runs that must be green. Each other one must
+# be red. "gap-silent" is the control: it has to lose the message, and to write no gap where nothing is lost.
+GAPRESTORED="gap-copy batch rsRestoredLostListToldOrder,rsRestoredHeldNeedlessOrder
+gap-copy single-own rsRestoredLostListToldOrder,rsRestoredHeldNeedlessOrder
+gap-copy-gap-silent batch rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder
+gap-copy-gap-silent single-own rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder"
+gaprestored() { local v mo want run a
+  a=$(awk '/^module /{on = ($2 == "wayALossNearOrders")} on && /^ +run rs[A-Za-z]+Order /{print $2}' $d/way_a_loss_near.qnt | xargs)
+  while read -r v mo want; do for run in ${want//,/ }; do [[ " $a " == *" $run "* ]] || { echo "BAD $run stands in no source"; return 1; }; done; done <<< "$GAPRESTORED"
+  near_gap_copies || return 1
+  while read -r v mo want; do printf '%s\t%s\t%s\t%s\n' "$work/nk/$v-$mo/way_a_loss_near.qnt" wayALossNearOrders "$v.$mo" "${a// /|}"; done <<< "$GAPRESTORED" | work_off > "$work/gaprestored.got" 2>&1
+  while read -r v mo want; do echo "$v.$mo $want $a"; done <<< "$GAPRESTORED" | judge_table "$work/gaprestored.got" && return 0
+  while read -r v mo want; do WHY=60 why "$v.$mo"; done <<< "$GAPRESTORED"; return 1; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -474,6 +487,7 @@ for want in "$@"; do
     gapnearkept) step gapnearkept gapnearkept || rc=1 ;;
     gapnearrestored) step gapnearrestored gapnearrestored || rc=1 ;;
     gapnearcontrols) step gapnearcontrols gapnearcontrols || rc=1 ;;
+    gaprestored) step gaprestored gaprestored || rc=1 ;;
     topfault) step topfault topfault || rc=1 ;;
     nearkept) step nearkept nearkept || rc=1 ;;
     nearrestored) step nearrestored nearrestored || rc=1 ;;

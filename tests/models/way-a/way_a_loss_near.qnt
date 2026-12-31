@@ -99,3 +99,38 @@ module wayALossNear {
   val restoredSeen: bool = log.id > 1
   val restoredLossSeen: bool = log.id > 1 and rs.cutTo >= 0
 }
+
+
+
+
+module wayALossNearOrders {
+  import wayA.* from "./way_a"
+  import wayARuns.* from "./way_a"
+  import wayAReadService.* from "./way_a"
+
+
+  action rsTakenAfterRestore: bool = reconnect("r2").then(readIds("r2")).then(r2Takes).then(rsNewOwnerRound)
+
+
+
+
+  action rsRestoredLostList: bool =
+    rsRestoredWhole.then(rsCopy("s2")).then(wk("r1")).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2"))
+      .then(logCut(3)).then(publish("B")).then(rsNextForBoth("B")).then(rsTakenAfterRestore)
+  run rsRestoredLostListToldOrder =
+    rsRestoredLostList.expect(rsNoStop and GapEntryCaused and GapOnce and NoRepeat and log.id == 2 and bkt.pseq == 5
+      and SESSIONS.forall(s => rsOneGapAt(s, 4)))
+  run rsRestoredLostListUnseenOrder =
+    rsRestoredLostList.expect(not(AtLeastOnce) and not(bkt.sign) and log.id == 2 and bkt.pseq == 5)
+
+
+
+
+  action rsRestoredHeld: bool = rsRestoredWhole.then(publish("B")).then(rsCopy("s1")).then(rsTakenAfterRestore)
+  val rsNothingLost: bool = ghost.cutLogs == Set() and held("s1", ent(3).uid)
+  run rsRestoredHeldNeedlessOrder =
+    rsRestoredHeld.expect(rsNoStop and rsNothingLost and GapEntryCaused and GapOnce and rsOneGapAt("s1", 3)
+      and rsGapsOf("s2") == Set() and log.id == 2 and bkt.pseq == 4)
+  run rsRestoredHeldNoGapOrder =
+    rsRestoredHeld.expect(rsNoStop and rsNothingLost and rsNoGaps and log.id == 2 and bkt.pseq == 4)
+}
