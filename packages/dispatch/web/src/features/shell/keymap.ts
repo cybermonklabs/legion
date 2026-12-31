@@ -294,6 +294,7 @@ export interface KeymapOptions {
 export interface Keymap {
   actions(): KeymapAction[];
   describe(): KeyBindingDescription[];
+  dropPending(): void;
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
@@ -549,6 +550,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return [...described.values()];
     },
+    dropPending: clearPending,
     effectOf(event) {
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {

@@ -83,6 +83,20 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
+- Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
+  A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
+  The hold is about that field, so an answer box that goes holds the keys although its document stays.
+  What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
+  Escape and Tab excuse alone what happens to the cursor in the same task, since they lead out of a text.
+  The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
+  The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Tab, opens another page or presses the pointer outside the document.
+  A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood, or on a button or a link, which takes the focus.
+  A focus set by script on a control or in another field ends nothing.
+  Where Tab is typing by the rules of the editor or the answer box, in a list or a table, it is held too, and Control+M and then Tab ends the hold, as it leaves the text at other times.
+  A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
+  The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
+  `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
@@ -130,7 +144,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Page design
 
 - Give each screen one primary element and place the surrounding controls after it.
-  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
