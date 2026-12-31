@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { captureCommand, ghAnswer } from "./commands.ts";
+import { field, stringField } from "./json.ts";
 import {
   type ArchitectureFile,
   architectureFile,
@@ -7,13 +8,15 @@ import {
   gitObject,
   trackedBlob,
 } from "./judge-architecture-source.ts";
-import { field, stringField } from "./json.ts";
 
 const remoteDeadlineMs = 30_000;
 const responseByteLimit = 16 * 1024 * 1024;
 const blobByteLimit = 1024 * 1024;
 
-export async function readGitHubArchitecture(repository: string, cut?: string): Promise<ArchitectureFile[]> {
+export async function readGitHubArchitecture(
+  repository: string,
+  cut?: string
+): Promise<ArchitectureFile[]> {
   const started = performance.now();
   const read = async (source: string, suffix: string): Promise<unknown> => {
     const remaining = Math.ceil(remoteDeadlineMs - (performance.now() - started));
@@ -97,7 +100,9 @@ export async function readGitHubArchitecture(repository: string, cut?: string): 
   for (const entry of entries) {
     const path = stringField(entry, "path");
     if (!path) {
-      throw new Error(`GitHub returned an unreadable path in the architecture tree of ${repository}`);
+      throw new Error(
+        `GitHub returned an unreadable path in the architecture tree of ${repository}`
+      );
     }
     if (!architecturePath.test(path)) continue;
     if (paths.has(path)) {
@@ -112,7 +117,12 @@ export async function readGitHubArchitecture(repository: string, cut?: string): 
       field(entry, "sha")
     );
     const size = field(entry, "size");
-    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > blobByteLimit) {
+    if (
+      typeof size !== "number" ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      size > blobByteLimit
+    ) {
       throw new Error(`GitHub did not give a supported size for ${path} in ${repository}`);
     }
     bytes += size;
@@ -141,7 +151,9 @@ export async function readGitHubArchitecture(repository: string, cut?: string): 
         .update(data)
         .digest("hex");
     if (!data || data.byteLength !== size || hash !== blob) {
-      throw new Error(`GitHub returned bytes that do not match the blob for ${path} in ${repository}`);
+      throw new Error(
+        `GitHub returned bytes that do not match the blob for ${path} in ${repository}`
+      );
     }
     const text = data.toString("utf8");
     files.push(architectureFile(repository, { path, revision, date, blob, text }, cut));

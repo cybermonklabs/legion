@@ -1,8 +1,8 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { judgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
-import { requestMicros } from "./judge-request.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 
 export { judgeActivity } from "./wake-queue.ts";
@@ -143,7 +143,9 @@ export async function listWork(
       revision: entry.revision as JsonValue,
       mode,
       arrived,
-      ...(typeof found.revision_arrived === "string" && { revision_arrived: found.revision_arrived }),
+      ...(typeof found.revision_arrived === "string" && {
+        revision_arrived: found.revision_arrived,
+      }),
       ...(typeof found.request_seq === "number" && { request_seq: found.request_seq }),
       ...(observedAt && { observed_at: observedAt }),
       ...(typeof found.observation_source === "string" && {

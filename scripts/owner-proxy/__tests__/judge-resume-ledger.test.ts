@@ -422,7 +422,16 @@ test("a resumed act puts its disclosure on its own line and preserves the saved 
     };
     git("init", "-q");
     git("remote", "add", "origin", "https://github.com/example/repo.git");
-    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "Fixture");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "Fixture"
+    );
     const verdict = {
       verdict: "act",
       action: "approve",

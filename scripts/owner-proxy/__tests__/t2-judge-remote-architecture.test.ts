@@ -12,7 +12,8 @@ const initialComponentRevision = "2".repeat(40);
 const updatedComponentRevision = "3".repeat(40);
 const rootText = "## Design principles\n\n- Keep the rollback path readable.\n";
 const initialComponentText = "## Design principles\n\n- Drain a worker before restart.\n";
-const updatedComponentText = "## Design principles\n\n- Record every active lease before moving the queue.\n";
+const updatedComponentText =
+  "## Design principles\n\n- Record every active lease before moving the queue.\n";
 const date = "2026-04-01T01:00:00Z";
 const historicalCut = "2026-04-02T01:00:00Z";
 const api = `repos/${repository}`;
@@ -34,15 +35,19 @@ function architectureReplies(
     revision,
   });
   const root = review(rootText, rootRevision);
-  const component = phase === "updated"
-    ? review(updatedComponentText, updatedComponentRevision)
-    : review(initialComponentText, initialComponentRevision);
+  const component =
+    phase === "updated"
+      ? review(updatedComponentText, updatedComponentRevision)
+      : review(initialComponentText, initialComponentRevision);
   const replies: Record<string, unknown> = {
     [api]: {
       full_name: phase === "wrong-repo" ? "example/other" : repository,
       default_branch: "main",
     },
-    [`${api}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: head } },
+    [`${api}/git/ref/heads/main`]: {
+      ref: "refs/heads/main",
+      object: { type: "commit", sha: head },
+    },
     [`${api}/git/commits/${snapshot}`]: {
       sha: snapshot,
       tree: { sha: tree },
@@ -51,18 +56,36 @@ function architectureReplies(
     [`${api}/git/trees/${tree}?recursive=1`]: {
       sha: tree,
       truncated: phase === "truncated",
-      tree: phase === "truncated" ? [] : [
-        { path: rootPath, mode: "100644", type: "blob", sha: root.receipt.sha, size: root.receipt.size },
-        { path: "worker", mode: "040000", type: "tree", sha: "8".repeat(40) },
-        { path: componentPath, mode: "100644", type: "blob", sha: component.receipt.sha, size: component.receipt.size },
-      ],
+      tree:
+        phase === "truncated"
+          ? []
+          : [
+              {
+                path: rootPath,
+                mode: "100644",
+                type: "blob",
+                sha: root.receipt.sha,
+                size: root.receipt.size,
+              },
+              { path: "worker", mode: "040000", type: "tree", sha: "8".repeat(40) },
+              {
+                path: componentPath,
+                mode: "100644",
+                type: "blob",
+                sha: component.receipt.sha,
+                size: component.receipt.size,
+              },
+            ],
     },
   };
   if (phase === "historical") {
     const query = new URLSearchParams({ sha: head, until: historicalCut, per_page: "1" });
     replies[`${api}/commits?${query}`] = [{ sha: snapshot }];
   }
-  for (const [path, { receipt, revision }] of [[rootPath, root], [componentPath, component]] as const) {
+  for (const [path, { receipt, revision }] of [
+    [rootPath, root],
+    [componentPath, component],
+  ] as const) {
     const query = new URLSearchParams({ sha: snapshot, path, per_page: "1" });
     replies[`${api}/commits?${query}`] = [{ sha: revision, commit: { committer: { date } } }];
     replies[`${api}/git/blobs/${receipt.sha}`] =
@@ -90,14 +113,24 @@ async function fixture(directory: string, wrongCheckout = false) {
   const configPath = join(directory, "owner-proxy.yaml");
   const repliesPath = join(directory, "replies.json");
   const calls = join(directory, "calls.jsonl");
-  await writeFile(configPath, JSON.stringify({
-    owner: { email: "owner@example.test", github: "fixture" },
-    ledger: join(directory, "ledger.md"),
-    report_to: `file:${join(directory, "reports.jsonl")}`,
-    model: "fixture-model",
-    kinds: { approvals: "shadow", questions: "shadow", code_owner_reviews: "off", deployments: "off" },
-  }));
-  await writeFile(join(bin, "gh"), `#!${process.execPath}
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      owner: { email: "owner@example.test", github: "fixture" },
+      ledger: join(directory, "ledger.md"),
+      report_to: `file:${join(directory, "reports.jsonl")}`,
+      model: "fixture-model",
+      kinds: {
+        approvals: "shadow",
+        questions: "shadow",
+        code_owner_reviews: "off",
+        deployments: "off",
+      },
+    })
+  );
+  await writeFile(
+    join(bin, "gh"),
+    `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const args = Bun.argv.slice(2);
 const names = ["api", "--hostname", "github.com", "--method", "GET", "--include"];
@@ -109,12 +142,21 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify(route) + "\\n");
 const replies = await Bun.file(${JSON.stringify(repliesPath)}).json();
 if (!Object.hasOwn(replies, route)) throw new Error("Unexpected GitHub route " + route);
 console.log("HTTP/2.0 200 OK\\nContent-Type: application/json\\n\\n" + JSON.stringify(replies[route]));
-`, { mode: 0o700 });
-  const module = new URL("../../../skills/owner-proxy/scripts/lib/judge-instructions.ts", import.meta.url);
+`,
+    { mode: 0o700 }
+  );
+  const module = new URL(
+    "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts",
+    import.meta.url
+  );
   const config = new URL("../../../skills/owner-proxy/scripts/lib/config.ts", import.meta.url);
   const read = async (phase: Parameters<typeof architectureReplies>[0]) => {
     await writeFile(repliesPath, JSON.stringify(architectureReplies(phase)));
-    return Bun.spawnSync([process.execPath, "--eval", `
+    return Bun.spawnSync(
+      [
+        process.execPath,
+        "--eval",
+        `
       import { readJudgeInstructions } from ${JSON.stringify(module.href)};
       import { loadConfig } from ${JSON.stringify(config.href)};
       const result = await readJudgeInstructions(
@@ -123,12 +165,15 @@ console.log("HTTP/2.0 200 OK\\nContent-Type: application/json\\n\\n" + JSON.stri
         { checkout: process.cwd(), repository: ${JSON.stringify(repository)} }
       );
       console.log(JSON.stringify(result));
-    `], {
-      cwd: checkout,
-      env: { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(":") },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    `,
+      ],
+      {
+        cwd: checkout,
+        env: { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(":") },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
   };
   return { read, calls };
 }
@@ -176,24 +221,34 @@ test("the shared policy reader binds GitHub architecture without a local checkou
 });
 
 test.each([
-  { phase: "truncated", lastCall: `${api}/git/trees/${"6".repeat(40)}?recursive=1`, reason: "truncated" },
+  {
+    phase: "truncated",
+    lastCall: `${api}/git/trees/${"6".repeat(40)}?recursive=1`,
+    reason: "truncated",
+  },
   { phase: "wrong-repo", lastCall: api, reason: "expected repository" },
   {
     phase: "corrupt-blob",
     lastCall: `${api}/git/blobs/${fileReceipt(rootText).sha}`,
     reason: "bytes that do not match the blob",
   },
-] as const)("an unverified GitHub snapshot supplies no digest ($phase)", async ({ phase, lastCall, reason }) => {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
-  try {
-    const { read, calls } = await fixture(directory, phase === "wrong-repo");
-    const result = await read(phase);
-    expect(result.exitCode).not.toBe(0);
-    expect(result.stdout.toString()).toBe("");
-    expect(result.stderr.toString()).toContain(reason);
-    const trace = (await Bun.file(calls).text()).trim().split("\n").map((line) => JSON.parse(line));
-    expect(trace.at(-1)).toBe(lastCall);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+] as const)(
+  "an unverified GitHub snapshot supplies no digest ($phase)",
+  async ({ phase, lastCall, reason }) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
+    try {
+      const { read, calls } = await fixture(directory, phase === "wrong-repo");
+      const result = await read(phase);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toContain(reason);
+      const trace = (await Bun.file(calls).text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(trace.at(-1)).toBe(lastCall);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
-});
+);

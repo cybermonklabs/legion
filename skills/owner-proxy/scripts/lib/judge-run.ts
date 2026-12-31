@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
 import { stringField } from "./json.ts";
 import { readLoggedJudgeArgument } from "./judge-files.ts";
-import { cancelledJudgeEntry, finalJudgeEntry, firstJudgeEntry, recordJudgeRetry } from "./judge-records.ts";
 import { prepareJudgeInputs } from "./judge-inputs.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
 import {
@@ -12,16 +11,17 @@ import {
   readRevisionJudgement,
   verifyRevisionFact,
 } from "./judge-model.ts";
+import {
+  cancelledJudgeEntry,
+  finalJudgeEntry,
+  firstJudgeEntry,
+  recordJudgeRetry,
+} from "./judge-records.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
 import { firstVerdictForPacket } from "./judge-saved-facts.ts";
 import { judgeInStages, LateStageUnavailable, REVISION_PROMPT } from "./judge-stages.ts";
 import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
-import {
-  JUDGE_TIMEOUT_MS,
-  type JudgeJob,
-  matchesWork,
-  stopIsCurrent,
-} from "./judge-work.ts";
+import { JUDGE_TIMEOUT_MS, type JudgeJob, matchesWork, stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 import { appendVerdict } from "./record.ts";
 

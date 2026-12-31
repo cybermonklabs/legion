@@ -28,14 +28,22 @@ console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
       FIXTURE_CALLS: calls,
       ...attestDispatchFixture(dir, "http://127.0.0.1:32111"),
     };
-    const refused = await captureKeyedDispatchCreate(path, "unattested", { body: "refused" }, {
-      env: { ...env, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined },
-      timeoutMs: 10_000,
-      keyedOutcome: true,
-    });
+    const refused = await captureKeyedDispatchCreate(
+      path,
+      "unattested",
+      { body: "refused" },
+      {
+        env: { ...env, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined },
+        timeoutMs: 10_000,
+        keyedOutcome: true,
+      }
+    );
     expect(refused).toMatchObject({ code: 77, dispatchRefusal: { destination: path } });
     expect(await Bun.file(calls).exists()).toBe(false);
-    const requests = Array.from({ length: 4 }, (_, i) => ({ key: `comment-${i}`, body: { body: `direct-${i}` } }));
+    const requests = Array.from({ length: 4 }, (_, i) => ({
+      key: `comment-${i}`,
+      body: { body: `direct-${i}` },
+    }));
     for (const { key, body } of requests) {
       const result = await captureKeyedDispatchCreate(path, key, body, {
         env,
@@ -44,7 +52,10 @@ console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
       });
       expect(result.code, result.stderr).toBe(0);
     }
-    const observed = (await readFile(calls, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
+    const observed = (await readFile(calls, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
     expect(observed).toEqual(requests);
   } finally {
     await rm(dir, { recursive: true, force: true });

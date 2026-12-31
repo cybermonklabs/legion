@@ -36,7 +36,9 @@ export function finalJudgeEntry(input: {
   const { job, config, result, mode, judgedRevision, finished, cost } = input;
   const { verdict, ...prior } = result;
   const finalVerdict =
-    verdict.verdict === "act" ? { ...verdict, act_text: withAttribution(verdict.act_text) } : verdict;
+    verdict.verdict === "act"
+      ? { ...verdict, act_text: withAttribution(verdict.act_text) }
+      : verdict;
   const sampleDraw = Math.random();
   return newEntry({
     ...judgeFields(job),

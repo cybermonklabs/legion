@@ -1,7 +1,11 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
-import { DISPATCH_QUESTION_SUBJECT, type DispatchItem, decisionEvidenceCut } from "./judge-packet.ts";
+import {
+  DISPATCH_QUESTION_SUBJECT,
+  type DispatchItem,
+  decisionEvidenceCut,
+} from "./judge-packet.ts";
 import { latestQuestionRequest, requestMicros, sameRequestArrival } from "./judge-request.ts";
 import type { JudgeWork } from "./judge-work.ts";
 
@@ -41,7 +45,8 @@ function savedFactReads(reads: string): unknown[] {
 
 export function savedDispatchRequestMatches(first: ProxyEntry, item: DispatchItem): boolean {
   if (
-    (first.revision_arrived !== undefined && !sameRequestArrival(first.revision_arrived, item.arrived)) ||
+    (first.revision_arrived !== undefined &&
+      !sameRequestArrival(first.revision_arrived, item.arrived)) ||
     (item.kind === "approvals" &&
       (item.request_seq === undefined ||
         (first.request_seq !== undefined && first.request_seq !== item.request_seq)))
@@ -56,12 +61,13 @@ export function savedDispatchRequestMatches(first: ProxyEntry, item: DispatchIte
         : undefined;
     return (
       reads.length > 0 &&
-      reads.every((facts) =>
-        sameRequestArrival(
-          field(facts, "revision_arrived") ?? first.revision_arrived ?? legacyArrival,
-          item.arrived
-        ) &&
-        (item.kind === "questions" || field(facts, "request_seq") === item.request_seq)
+      reads.every(
+        (facts) =>
+          sameRequestArrival(
+            field(facts, "revision_arrived") ?? first.revision_arrived ?? legacyArrival,
+            item.arrived
+          ) &&
+          (item.kind === "questions" || field(facts, "request_seq") === item.request_seq)
       )
     );
   } catch {
@@ -100,7 +106,11 @@ export function requireSavedQuestionFacts(
 
 export function firstVerdictForPacket(latest: ProxyEntry, work: JudgeWork, item?: JudgedItem) {
   const dispatch = item?.kind === "questions" || item?.kind === "approvals" ? item : undefined;
-  if (dispatch && latest.type === "verdict_before" && !savedDispatchRequestMatches(latest, dispatch))
+  if (
+    dispatch &&
+    latest.type === "verdict_before" &&
+    !savedDispatchRequestMatches(latest, dispatch)
+  )
     throw new Error("The saved first verdict does not match the current Dispatch request");
   if (latest.type !== "verdict_before") return;
   if (work.kind === "questions") {

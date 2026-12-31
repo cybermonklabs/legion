@@ -405,29 +405,38 @@ describe("one owner-proxy wake", () => {
       previous: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 41 },
       renewed: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 42 },
     },
-  ])("one normal wake queues a renewed $kind request without changing its native revision", async ({
-    kind,
-    previous,
-    renewed,
-  }) => {
-    const original = { ...first, ...previous, kind };
-    const current = { ...first, ...renewed };
-    const run = fixture({
-      records: [
-        ...fakeRecords,
-        { ...original, type: "found", id: "found-previous-request", at },
-        { ...original, type: "verdict", id: "verdict-previous-request", at },
-      ],
-      source: { kind },
-      waiting: [{ ok: true, count: 1, items: [current] }],
-    });
-    expect((await run.execute()).work).toMatchObject([
-      { ...renewed, kind, item: first.item, arrived: first.arrived, revision: first.revision, reason: "changed" },
-    ]);
-    expect(run.records.findLast(({ type }) => type === "found")).toMatchObject({
-      ...renewed, kind, arrived: first.arrived, revision: first.revision,
-    });
-  });
+  ])(
+    "one normal wake queues a renewed $kind request without changing its native revision",
+    async ({ kind, previous, renewed }) => {
+      const original = { ...first, ...previous, kind };
+      const current = { ...first, ...renewed };
+      const run = fixture({
+        records: [
+          ...fakeRecords,
+          { ...original, type: "found", id: "found-previous-request", at },
+          { ...original, type: "verdict", id: "verdict-previous-request", at },
+        ],
+        source: { kind },
+        waiting: [{ ok: true, count: 1, items: [current] }],
+      });
+      expect((await run.execute()).work).toMatchObject([
+        {
+          ...renewed,
+          kind,
+          item: first.item,
+          arrived: first.arrived,
+          revision: first.revision,
+          reason: "changed",
+        },
+      ]);
+      expect(run.records.findLast(({ type }) => type === "found")).toMatchObject({
+        ...renewed,
+        kind,
+        arrived: first.arrived,
+        revision: first.revision,
+      });
+    }
+  );
 
   test.each(["found", "verdict"] as const)(
     "binds an older %s approval only while it waits for a judge",
@@ -449,7 +458,9 @@ describe("one owner-proxy wake", () => {
         expect(run.records.filter(({ type }) => type === "found")).toEqual([]);
         return;
       }
-      expect(result.work).toMatchObject([{ ...request, item: original.item, arrived: original.arrived }]);
+      expect(result.work).toMatchObject([
+        { ...request, item: original.item, arrived: original.arrived },
+      ]);
       expect(run.records.findLast(({ type }) => type === "found")).toMatchObject(request);
     }
   );

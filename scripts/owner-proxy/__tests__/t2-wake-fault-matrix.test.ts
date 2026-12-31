@@ -13,7 +13,7 @@ import {
   type WakeRuntime,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { assertCreateFault, type MatrixFault as Fault } from "./fixtures/t2-create-matrix.ts";
-import { matrixServer, type MatrixResponse, readMatrixJSON } from "./fixtures/t2-matrix-http.ts";
+import { type MatrixResponse, matrixServer, readMatrixJSON } from "./fixtures/t2-matrix-http.ts";
 
 const at = "2026-12-30T09:00:00.000Z";
 const next = "2026-12-30T09:05:00.000Z";
@@ -146,7 +146,10 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
       let route: Operation;
       if (hasQuery(url, { ...inboxQuery, view: "keys" })) {
         route = traces.inbox.includes("waiting") ? "gap" : "waiting";
-        if (route === "gap" && (operation !== "gap" || !offeredGap || traces.inbox.includes("gap"))) {
+        if (
+          route === "gap" &&
+          (operation !== "gap" || !offeredGap || traces.inbox.includes("gap"))
+        ) {
           return reject();
         }
       } else if (hasQuery(url, inboxQuery)) route = "full";
@@ -180,7 +183,9 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
     const id = Number(event[1]);
     traces.detail.push(id);
     const detail = eventDetail(id, kind);
-    return id === 11 ? reply("event detail", detail, { ...detail, payload: null }) : { body: detail };
+    return id === 11
+      ? reply("event detail", detail, { ...detail, payload: null })
+      : { body: detail };
   });
   const read: DispatchRead = async (_config, path) => {
     if (elapsed >= deadlineMs) lateOperations.push(path);
@@ -202,13 +207,15 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
       deadlineMs,
       now: new Date(now),
       records: [...records],
-      sources: [{
-        kind: source.kind,
-        mode: () => "shadow",
-        waiting: () => source.readWaiting(scope),
-        full: () => source.readFull(scope),
-        fromEvent: (row) => source.fromEvents?.(row, scope) ?? Promise.resolve(null),
-      }],
+      sources: [
+        {
+          kind: source.kind,
+          mode: () => "shadow",
+          waiting: () => source.readWaiting(scope),
+          full: () => source.readFull(scope),
+          fromEvent: (row) => source.fromEvents?.(row, scope) ?? Promise.resolve(null),
+        },
+      ],
       alwaysAsk: [],
       dispatch: {
         ...dispatchReplaySource(scope.config),
@@ -219,7 +226,12 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
         if (elapsed >= deadlineMs) lateOperations.push(fields.type);
         const record = { ...fields, id: `record-${records.length}`, at: now };
         records.push(record);
-        if (!recovering && operation === "gap" && fault === "at deadline" && fields.type === "source_read") {
+        if (
+          !recovering &&
+          operation === "gap" &&
+          fault === "at deadline" &&
+          fields.type === "source_read"
+        ) {
           elapsed = deadlineMs;
         }
         return record;
@@ -233,8 +245,11 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
   }
 
   const expectedInbox: Operation[] =
-    operation === "gap" ? ["waiting", "gap"]
-    : operation === "full" ? ["waiting", "full"] : ["waiting"];
+    operation === "gap"
+      ? ["waiting", "gap"]
+      : operation === "full"
+        ? ["waiting", "full"]
+        : ["waiting"];
   const partialEvent =
     (operation === "event detail" && fault !== "at deadline") ||
     (operation === "event index" && fault === "malformed");
@@ -253,22 +268,33 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
     expect(traces.detail.sort((a, b) => a - b)).toEqual(firstDetails);
     expect(firstWake.cursor).toBe(operation === "gap" ? 12 : 10);
     if (fault === "at deadline") {
-      expect(firstWake).toMatchObject({ deadline_exceeded: true, wake: null, work: [], reports: [] });
+      expect(firstWake).toMatchObject({
+        deadline_exceeded: true,
+        wake: null,
+        work: [],
+        reports: [],
+      });
       expect(lateOperations).toEqual([]);
       if (operation === "gap") {
         expect(records.filter(({ type }) => type === "found")).toEqual([]);
-        expect(records).toContainEqual(expect.objectContaining({
-          type: "source_read",
-          observations: expect.objectContaining({
-            path: "gap",
-            items: [first, second].map((id) => expect.objectContaining({ item: ref(id) })),
-          }),
-        }));
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            type: "source_read",
+            observations: expect.objectContaining({
+              path: "gap",
+              items: [first, second].map((id) => expect.objectContaining({ item: ref(id) })),
+            }),
+          })
+        );
       }
     } else {
       expect(firstWake.work.map(({ item }) => item)).toEqual(intact ? [ref(second)] : []);
-      const cause = fault === "503" ? /HTTP 503/ : fault === "lost response"
-        ? /socket hang up|ECONNRESET/i : /ask arrival|no valid type|invalid detail/;
+      const cause =
+        fault === "503"
+          ? /HTTP 503/
+          : fault === "lost response"
+            ? /socket hang up|ECONNRESET/i
+            : /ask arrival|no valid type|invalid detail/;
       const failures = firstWake.reports.filter(({ type }) => type === "source_unreadable");
       expect(failures).toHaveLength(1);
       expect(failures[0]?.message).toMatch(cause);
@@ -287,15 +313,19 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
       if (operation === "waiting" || operation === "full") {
         const status = firstWake.sources[source.kind];
         expect(operation === "full" ? status?.reconcile : status).toMatchObject({
-          ok: false, count: intact ? 1 : 0,
+          ok: false,
+          count: intact ? 1 : 0,
         });
       }
-      if (operation === "full") expect(records.at(-1)).toMatchObject({ full: false, full_sources: [] });
+      if (operation === "full")
+        expect(records.at(-1)).toMatchObject({ full: false, full_sources: [] });
     }
-    expect(records.filter(({ type }) => type === "event_wait").map(({ event_id }) => event_id))
-      .toEqual(partialEvent ? [11] : []);
-    expect(records.filter(({ type }) => type === "handled").map(({ event_id }) => event_id))
-      .toEqual(partialEvent ? [12, 1011] : []);
+    expect(
+      records.filter(({ type }) => type === "event_wait").map(({ event_id }) => event_id)
+    ).toEqual(partialEvent ? [11] : []);
+    expect(
+      records.filter(({ type }) => type === "handled").map(({ event_id }) => event_id)
+    ).toEqual(partialEvent ? [12, 1011] : []);
     if (partialEvent) {
       expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
         cursor: 10,
@@ -321,37 +351,50 @@ async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fa
       expect(traces.index).toEqual(isEvent ? [10, 1010] : operation === "gap" ? [12] : [10]);
     }
     expect(traces.detail.sort((a, b) => a - b)).toEqual(
-      isEvent ? partialEvent ? [11] : [11, 12, 1011] : []
+      isEvent ? (partialEvent ? [11] : [11, 12, 1011]) : []
     );
     expect(recovered.cursor).toBe(isEvent ? 1011 : operation === "gap" ? 14 : 10);
     expect(recovered.work.map(({ item }) => item).sort()).toEqual([ref(first), ref(second)].sort());
-    const revision = kind === "approval" ? { documents: [{ artifact_id: artifact, version: 2 }] } : at;
-    const found = records.filter(({ type }) => type === "found").sort((a, b) => String(a.item).localeCompare(String(b.item)));
+    const revision =
+      kind === "approval" ? { documents: [{ artifact_id: artifact, version: 2 }] } : at;
+    const found = records
+      .filter(({ type }) => type === "found")
+      .sort((a, b) => String(a.item).localeCompare(String(b.item)));
     expect(found).toHaveLength(2);
-    expect(found).toMatchObject([second, first].map((id) => ({
-      item: ref(id), revision, project: "PROBE", found_by: discovery[operation],
-    })));
+    expect(found).toMatchObject(
+      [second, first].map((id) => ({
+        item: ref(id),
+        revision,
+        project: "PROBE",
+        found_by: discovery[operation],
+      }))
+    );
     const status = recovered.sources[source.kind];
-    if (operation === "gap") expect(status).toMatchObject({
-      waiting_read: { ok: true, count: 0, emptyConfirmed: true },
-      gap_read: { ok: true, count: fault === "at deadline" ? 0 : intact ? 1 : 2 },
-    });
+    if (operation === "gap")
+      expect(status).toMatchObject({
+        waiting_read: { ok: true, count: 0, emptyConfirmed: true },
+        gap_read: { ok: true, count: fault === "at deadline" ? 0 : intact ? 1 : 2 },
+      });
     if (operation === "full") {
       expect(status?.reconcile).toMatchObject({ ok: true, count: intact ? 1 : 2 });
       expect(records.at(-1)).toMatchObject({ full: true, full_sources: [source.kind] });
     }
     if (operation === "waiting") expect(status).toMatchObject({ ok: true, count: intact ? 1 : 2 });
     if (isEvent) {
-      const handled = records.filter(({ type }) => type === "handled").map(({ event_id }) => event_id);
+      const handled = records
+        .filter(({ type }) => type === "handled")
+        .map(({ event_id }) => event_id);
       expect(handled).toEqual(partialEvent ? [12, 1011, 11] : [11, 12, 1011]);
       const cursor = records.findLast(({ type }) => type === "cursor");
       expect(cursor).toMatchObject({ cursor: 1011 });
       expect(cursor?.pending_events).toBeUndefined();
-      expect(records.filter(({ type }) => type === "owner_answer")).toMatchObject([{
-        event_id: 1011,
-        item: ref(closed),
-        owner_answer: { user: owner.email, text: "Owner answered" },
-      }]);
+      expect(records.filter(({ type }) => type === "owner_answer")).toMatchObject([
+        {
+          event_id: 1011,
+          item: ref(closed),
+          owner_answer: { user: owner.email, text: "Owner answered" },
+        },
+      ]);
     }
   } finally {
     await server.stop();

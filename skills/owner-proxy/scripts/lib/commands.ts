@@ -63,7 +63,7 @@ export function captureKeyedDispatchCreate(
 async function captureProcess(
   command: string[],
   options: CaptureOptions,
-  ledger = false,
+  ledger = false
 ): Promise<CommandResult> {
   checkWakeDeadline();
   const cmd = [...command];

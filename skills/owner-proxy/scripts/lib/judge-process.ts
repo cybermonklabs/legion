@@ -58,7 +58,12 @@ export async function claimAndLaunchJudge(job: JudgeJob, ledger: Ledger, previou
   job.started = new Date().toISOString();
   await storeJob(job);
   const claim = await ledger.append(
-    newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone: job.standalone }),
+    newEntry({
+      ...judgeFields(job),
+      type: "judging",
+      state: "judging",
+      standalone: job.standalone,
+    }),
     { ifLatest: previous }
   );
   try {

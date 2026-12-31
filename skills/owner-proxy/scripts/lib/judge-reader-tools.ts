@@ -2,9 +2,9 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
 import { withheldSearch, withoutCurrentAsk } from "./decision-read-evidence.ts";
+import { dispatchGet } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
-import { dispatchGet } from "./dispatch-ask.ts";
 
 export interface DecisionEvidence {
   kind: "answer" | "review" | "principle";

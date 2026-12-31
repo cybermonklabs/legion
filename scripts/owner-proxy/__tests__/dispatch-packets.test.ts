@@ -390,7 +390,7 @@ test.each([
   }
 });
 
-test("binds a renewed approval to its projected request when scoped event history is missing", async () => {
+function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial" = "stable") {
   const issue = "EXAMPLE-12";
   const id = "843b4aec-2804-42a5-9459-c60603000001";
   const artifact = "843b4aec-2804-42a5-9459-c60603000003";
@@ -410,8 +410,10 @@ test("binds a renewed approval to its projected request when scoped event histor
     entry_id: "found-after-handback",
     reason: "changed",
   } satisfies WorkItem;
-  const config = { owner: { email: "owner@example.com" } } as ProxyConfig;
-  let mode: "stable" | "move" | "dated-old" | "partial" = "stable";
+  const config = {
+    path: `fixture:${crypto.randomUUID()}`,
+    owner: { email: "owner@example.com" },
+  } as ProxyConfig;
   let liveReads = 0;
   const read = async (_config: ProxyConfig, path: string, cut?: string) => {
     const { pathname, searchParams } = new URL(path, "http://fixture");
@@ -453,6 +455,11 @@ test("binds a renewed approval to its projected request when scoped event histor
         throw new Error(`Unexpected read ${path}`);
     }
   };
+  return { work, config, read, opened, renewed, readCount: () => liveReads };
+}
+
+test("binds a renewed approval to its projected request when scoped event history is missing", async () => {
+  const { work, config, read, opened, renewed, readCount } = renewedApprovalFixture();
   const packet = await prepareDispatchPackets(work, config, read);
   try {
     const facts = JSON.parse(await readFile(join(packet, "facts.json"), "utf8"));
@@ -463,17 +470,17 @@ test("binds a renewed approval to its projected request when scoped event histor
       evidence_at: opened,
     });
     expect(facts.facts.cannotRead).toBeUndefined();
-    expect(liveReads).toBe(2);
+    expect(readCount()).toBe(2);
   } finally {
     await rm(packet, { recursive: true, force: true });
   }
-  mode = "move";
-  liveReads = 0;
-  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow("revision moved");
-  mode = "dated-old";
-  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow("does not bind");
-  mode = "partial";
-  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow(
-    "invalid approval request binding"
-  );
+});
+
+test.each([
+  ["move", "revision moved"],
+  ["dated-old", "does not bind"],
+  ["partial", "invalid approval request binding"],
+] as const)("rejects a renewed approval with an invalid %s projection", async (mode, reason) => {
+  const { work, config, read } = renewedApprovalFixture(mode);
+  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow(reason);
 });

@@ -219,7 +219,11 @@ export class WakeState {
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
     };
-    if (!alreadyFound || gainedRequestBinding || (fields.owner_wait && existing.owner_wait !== true)) {
+    if (
+      !alreadyFound ||
+      gainedRequestBinding ||
+      (fields.owner_wait && existing.owner_wait !== true)
+    ) {
       await this.append({ ...fields, type: "found", state: "waiting" });
     }
   }

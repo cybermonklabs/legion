@@ -50,14 +50,19 @@ export async function readRepositoryPrinciples(
   const remote = await git("remote", "get-url", "origin");
   const origin =
     remote.code === 0
-      ? githubOrigin.exec(remote.stdout.trim())?.[1]?.replace(/\.git$/i, "").toLowerCase()
+      ? githubOrigin
+          .exec(remote.stdout.trim())?.[1]
+          ?.replace(/\.git$/i, "")
+          .toLowerCase()
       : undefined;
   if (origin !== repository) {
     try {
       return repositoryPrinciples(repository, await readGitHubArchitecture(repository, cut));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`The checkout does not identify the expected repository ${repository}. ${reason}`);
+      throw new Error(
+        `The checkout does not identify the expected repository ${repository}. ${reason}`
+      );
     }
   }
   const gitRead = async (source: string, ...args: string[]) => {
@@ -79,7 +84,13 @@ export async function readRepositoryPrinciples(
   if (!gitObject.test(snapshot))
     throw new Error(`No readable architecture revision in ${repository}`);
 
-  const entries = await gitRead("the architecture tree", "ls-tree", "-rtz", "--full-tree", snapshot);
+  const entries = await gitRead(
+    "the architecture tree",
+    "ls-tree",
+    "-rtz",
+    "--full-tree",
+    snapshot
+  );
   const files: ArchitectureFile[] = [];
   for (const entry of entries.split("\0")) {
     const separator = entry.indexOf("\t");

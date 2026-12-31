@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { type PrepareJudgePackets, prepareJudgePacket, readJudgeFacts } from "./judge-files.ts";
-import { claimAndLaunchJudge, judgeDirectory, loadJudgeJob, type RunningJudge } from "./judge-process.ts";
+import {
+  claimAndLaunchJudge,
+  judgeDirectory,
+  loadJudgeJob,
+  type RunningJudge,
+} from "./judge-process.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,

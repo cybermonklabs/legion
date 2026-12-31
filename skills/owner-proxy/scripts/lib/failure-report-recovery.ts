@@ -112,7 +112,8 @@ export async function recoverReportJournal(
       savedDestination !== destination &&
       typeof row.delivery_queued_at !== "string" &&
       !recorded.has(deliveryKey)
-    ) continue;
+    )
+      continue;
     recovery.checkpoints.set(deliveryKey, { destination: savedDestination, deliveryBody });
     if (recorded.has(deliveryKey)) continue;
     recovered.set(deliveryKey, {
@@ -127,7 +128,8 @@ export async function recoverReportJournal(
         item: text(failure?.item),
         session: text(failure?.session),
         recoveredReport: text(failure?.recoveredReport),
-        recoveredFrom: failure?.recoveredFrom === "source_unreadable" ? "source_unreadable" : undefined,
+        recoveredFrom:
+          failure?.recoveredFrom === "source_unreadable" ? "source_unreadable" : undefined,
         sourceFailure: text(failure?.sourceFailure),
         batchMembers: Array.isArray(failure?.batchMembers)
           ? failure.batchMembers.filter((id): id is string => typeof id === "string")

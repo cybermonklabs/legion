@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  describeDispatchItem,
   type DispatchItem,
+  describeDispatchItem,
   dispatchArgument,
   dispatchFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";

@@ -202,7 +202,8 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       if (!existing) {
         commits.push(receipt);
         if (key) attempts.set(key, receipt);
-        if (!comment && commits.length === 1) docs.put("PROBE", body.name ?? "", body.content ?? "");
+        if (!comment && commits.length === 1)
+          docs.put("PROBE", body.name ?? "", body.content ?? "");
       }
       if (inject && fault === "lost response") return null;
       if (inject && fault === "malformed") {
@@ -214,7 +215,11 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
         cut = true;
       }
       const wireReceipt = { id: receipt.id, ...receipt.body, ...(!comment && { kind: "doc" }) };
-      return { body: typed ? { status: existing ? "replayed" : "created", receipt: wireReceipt } : wireReceipt };
+      return {
+        body: typed
+          ? { status: existing ? "replayed" : "created", receipt: wireReceipt }
+          : wireReceipt,
+      };
     }
     if (comment && method === "GET" && pathname === reportPath && !search) {
       historyReads++;
@@ -253,7 +258,12 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       };
       const patch = ops[0];
       if (!patch || ops.length !== 1) return { status: 422, body: "Expected one document insert" };
-      const edit = await docs.docEdit({ project: "PROBE", slug: daySlug, token: match.document, ...patch });
+      const edit = await docs.docEdit({
+        project: "PROBE",
+        slug: daySlug,
+        token: match.document,
+        ...patch,
+      });
       return edit.ok ? { body: { ok: true } } : { status: 409, body: edit.text };
     }
     const document = !comment && method === "GET" && docs.answer(`${pathname}${search}`);
@@ -273,7 +283,11 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
   const probe = join(directory, "wake-probe.ts");
   async function wake(later: boolean): Promise<ProbeResult> {
     const processResult = Bun.spawn([process.execPath, probe], {
-      env: { ...env, FIXTURE_PHASE: later ? "later" : "first", OMP_SESSION_ID: later ? replacement : owner },
+      env: {
+        ...env,
+        FIXTURE_PHASE: later ? "later" : "first",
+        OMP_SESSION_ID: later ? replacement : owner,
+      },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -349,11 +363,13 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     if (comment) {
       expect(post?.body.body).toContain(failure.item);
       expect(post?.body.body).toContain(`<!-- owner-proxy-report:${post?.key} -->`);
-      expect(stopped.journal).toMatchObject([{
-        type: "report",
-        delivery_key: observation?.report_occurrence,
-        failure: { ...failure, at, session: owner },
-      }]);
+      expect(stopped.journal).toMatchObject([
+        {
+          type: "report",
+          delivery_key: observation?.report_occurrence,
+          failure: { ...failure, at, session: owner },
+        },
+      ]);
     }
 
     recovering = true;
@@ -366,7 +382,9 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     expect(resumed.reads).toEqual(["empty waiting"]);
     expect(unexpected).toEqual([]);
     expect(server.errors).toEqual([]);
-    expect(commits).toEqual([{ id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body }]);
+    expect(commits).toEqual([
+      { id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body },
+    ]);
     const visibleDay = !comment && fault === "at deadline";
     expect(posts).toEqual(visibleDay ? [post] : [post, post]);
     if (comment) {
