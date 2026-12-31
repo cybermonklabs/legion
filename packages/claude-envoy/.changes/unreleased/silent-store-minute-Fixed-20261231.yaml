@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In Claude Code, a message or a command that the session's records hold up for a minute is late after
+  that minute. Before, a record file that did not answer at all counted only from the fifth second.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-8612

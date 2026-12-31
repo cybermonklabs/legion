@@ -135,8 +135,8 @@ async function withTree(
         : Response.json({ comment, replaced_session: null, replies: [] });
     }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
-    http.get("/api/v1/users", () => Response.json([])),
-    http.get("/api/v1/projects/:project/architecture", () =>
+    http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+    http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
     http.get("/api/v1/asks/:id", ({ params }) => {
@@ -1604,5 +1604,41 @@ test("the menu of a post offers Write beside it with Enter, and Write under it w
       return found;
     });
     expect(levelOf(line)).toBe(levelOf(row(POST)));
+  });
+});
+
+test("in a zoom, Enter on the post that is open writes under it, its menu offers no Write beside it, and Shift+Tab keeps a new row and a row that stands right under it in sight", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const lineDrawn = () => document.querySelector<HTMLElement>("[data-tree-line]");
+    await pressMenu(row(POST), "zoom", user);
+    await waitFor(() => expect(levelOf(row(POST))).toBe(1));
+    const bullet = row(POST).querySelector<HTMLElement>("[data-tree-bullet]");
+    act(() => bullet?.click());
+    const offered = [...document.querySelectorAll("[data-tree-menu-act]")].map((each) => [
+      each.getAttribute("data-tree-menu-act"),
+      each.querySelector("kbd")?.textContent ?? null,
+    ]);
+    act(() => bullet?.click());
+    expect(offered.map(([each]) => each)).not.toContain("beside");
+    expect(offered).toContainEqual(["write", "Enter"]);
+
+    act(() => row(POST).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(lineDrawn(), "Enter opened no row that shows").not.toBeNull());
+    expect(levelOf(lineDrawn() as HTMLElement)).toBe(2);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(lineDrawn(), "Shift+Tab took the new row out of sight").not.toBeNull();
+    expect(levelOf(lineDrawn() as HTMLElement)).toBe(2);
+    await user.keyboard("A reply in the zoom.{Escape}");
+    const reply = "comment/c-new-0";
+    await waitFor(() => expect(drawnRows()).toContain(reply));
+    await waitFor(() => expect(lineDrawn()).toBeNull());
+    expect(store.sent[0]?.body).toMatchObject({ under: POST_ADDRESS });
+    act(() => row(reply).focus());
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(row(reply).textContent).toContain(TREE_WORDS.reports.topLevel));
+    expect(levelOf(row(reply))).toBe(2);
+    expect(store.sent).toHaveLength(1);
   });
 });

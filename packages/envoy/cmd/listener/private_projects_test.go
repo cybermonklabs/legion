@@ -111,7 +111,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
 		}
 		t.Cleanup(client.Close)
-		conn, private.operatorMade = client.Connection, client.StreamsOperatorMade()
+		conn, private.missingIsUnread = client.Connection, client.StreamsOperatorMade()
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
@@ -797,9 +797,9 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		}
 		return js
 	}
-	put := func(js natsgo.JetStreamContext, key string) *natsgo.StreamInfo {
+	put := func(js natsgo.JetStreamContext, key, value string) *natsgo.StreamInfo {
 		t.Helper()
-		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte("1 committed")); err != nil {
+		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte(value)); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 		info, err := js.StreamInfo(stream)
@@ -829,12 +829,12 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		}
 	}
 
-	put(js, "AA")
-	kept := put(js, bus.PrivateProjectsSyncedKey)
-	listed := put(js, "BB")
+	put(js, "AA", "1 committed")
+	kept := put(js, bus.PrivateProjectsSyncedKey, "2026-12-21T00:00:00Z")
+	listed := put(js, "BB", "1 committed")
 	requireRead("AA", "BB")
 	server.CutStream(t, stream, func(int64) int64 { return int64(kept.State.Bytes) })
-	again := put(admin(), "CC")
+	again := put(admin(), "CC", "1 committed")
 	if !again.Created.Equal(listed.Created) || again.State.FirstSeq != listed.State.FirstSeq ||
 		again.State.LastSeq != listed.State.LastSeq || again.State.Msgs != listed.State.Msgs {
 		t.Fatalf("control: the stream of %v holds %+v, want that of %v with the counters of %+v", again.Created, again.State, listed.Created, listed.State)
@@ -888,10 +888,11 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	for _, tc := range []struct {
-		setting string
-		acts    bool
-	}{{"", true}, {"1", false}} {
-		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, tc.setting), func(t *testing.T) {
+		setting   string
+		endpoints bool
+		acts      bool
+	}{{"", false, true}, {"1", false, false}, {"", true, false}} {
+		t.Run(fmt.Sprintf("%s=%q, the endpoints for Dispatch %t", bus.StreamsOperatorMadeEnvVar, tc.setting, tc.endpoints), func(t *testing.T) {
 			lookup := func(key string) (string, bool) {
 				if key == bus.StreamsOperatorMadeEnvVar {
 					return tc.setting, true
@@ -903,7 +904,7 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
+			private := privateProjectsFor(config.Service{}, tc.endpoints, client, logging.New("test"), lookup)
 			private.refresh(t.Context())
 			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
 				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
@@ -932,7 +933,7 @@ func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(
 	requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's list of sessions")
 	bucket := createUnsyncedBucket(t, rig.harness.client.JS())
 	requireUnknown("legion-pub-pub-2-architect", "a bucket with no completion marker")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	rig.read(t)
@@ -1001,7 +1002,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	rig.private.refresh(t.Context())
 	requireGauges("an unsynced bucket after a synced listing", 0, 1)
 	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	rig.read(t)
