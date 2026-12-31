@@ -1,10 +1,12 @@
 package workspace
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -47,6 +50,7 @@ const reviewChunkObjects = 1024
 var (
 	errReviewTooLarge      = errors.New("the review reader's bound")
 	errReviewObjectMissing = errors.New("missing from the workspace's object store")
+	errReviewObjectChanged = errors.New("changed or became unreadable while it was read")
 )
 
 func reviewTooLarge(what string, limit int64, unit string) error {
@@ -72,27 +76,34 @@ type reviewObjectStore struct {
 	repo     ghrepo.Repository
 	format   reviewFormat
 	limits   reviewBounds
+	clock    Clock
+	log      func(string)
 
 	verified    map[string]bool
 	commits     map[string]reviewCommit
+	streams     map[string]*streamCommand
 	readBytes   int64
 	readObjects int
 	entries     int
 }
 
-// reviewFormat is the object format of the repository a review reads: Git's name for it and the
-// bytes of one object id, 20 for SHA-1 and 32 for SHA-256. The store hashes every object it reads
-// in its own metadata repository of that format, fetches into it from origin, which Git refuses
-// across formats, and reads commit and tree bodies whose ids have that width.
 type reviewFormat struct {
 	name  string
 	bytes int
 }
 
 var (
-	reviewSHA1   = reviewFormat{"sha1", 20}
-	reviewSHA256 = reviewFormat{"sha256", 32}
+	reviewSHA1   = reviewFormatNamed(commitid.SHA1)
+	reviewSHA256 = reviewFormatNamed(commitid.SHA256)
 )
+
+func reviewFormatNamed(name string) reviewFormat {
+	width, ok := commitid.HexLength(name)
+	if !ok {
+		return reviewFormat{}
+	}
+	return reviewFormat{name, width / 2}
+}
 
 // valid says whether oid is a whole object id of this format: lower-case hex of its width.
 func (f reviewFormat) valid(oid string) bool {
@@ -220,8 +231,8 @@ func newReviewStore(ctx context.Context, run Runner, root string, format reviewF
 	}
 	store := &reviewObjectStore{
 		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
-		format: format, limits: reviewLimits,
-		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
+		format: format, limits: reviewLimits, clock: clock.Real(), log: func(line string) { fmt.Fprintln(os.Stderr, line) },
+		verified: make(map[string]bool), commits: make(map[string]reviewCommit), streams: make(map[string]*streamCommand),
 	}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format="+format.name, metadata); err != nil {
 		store.close()
@@ -251,7 +262,46 @@ func newReviewStaging(root string) (string, error) {
 }
 
 func (store *reviewObjectStore) close() {
+	store.endStreams()
 	_ = os.RemoveAll(store.metadata)
+}
+
+func (store *reviewObjectStore) streamGit(ctx context.Context, objects string, args ...string) (*streamCommand, error) {
+	key := objects + "\x00" + strings.Join(args, "\x00")
+	if stream := store.streams[key]; stream != nil {
+		return stream, nil
+	}
+	starter, ok := store.run.(streamStarter)
+	if !ok {
+		return nil, nil
+	}
+	argv := slices.Concat(reviewGit, args)
+	stream, err := starter.startStream(ctx, Command{Argv: argv, Env: append(store.env(objects), "GIT_FLUSH=1"), Dir: store.metadata, Timeout: store.run.Timeout()})
+	if err != nil || stream == nil {
+		return nil, err
+	}
+	store.streams[key] = stream
+	return stream, nil
+}
+
+func (store *reviewObjectStore) exchange(ctx context.Context, stream *streamCommand, request string, answer func(*bufio.Reader) error) error {
+	err := stream.exchange(ctx, request, answer)
+	if err != nil {
+		stream.end()
+		for key, held := range store.streams {
+			if held == stream {
+				delete(store.streams, key)
+			}
+		}
+	}
+	return err
+}
+
+func (store *reviewObjectStore) endStreams() {
+	for key, stream := range store.streams {
+		stream.end()
+		delete(store.streams, key)
+	}
 }
 
 func (store *reviewObjectStore) own() string {
@@ -322,7 +372,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 			chunkBytes += sizes[end]
 			end++
 		}
-		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], chunkBytes)
+		bodies, err := store.readChunk(ctx, store.objects, kind, oids[start:end], sizes[start:end], chunkBytes)
 		if err != nil {
 			return err
 		}
@@ -340,13 +390,70 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 	return nil
 }
 
-func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
-	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch-check")
-	if err != nil {
-		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
+func (store *reviewObjectStore) readPackedReviewCommits(ctx context.Context, oids []string) error {
+	const (
+		kind                 = "commit"
+		packHeaderBytes      = 12
+		maxObjectHeaderBytes = 10
+	)
+	if len(oids) == 0 {
+		return nil
 	}
-	stderr := strings.TrimSpace(result.Stderr)
-	lines := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
+	for _, oid := range oids {
+		if !store.format.valid(oid) {
+			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
+		}
+	}
+	sizes, err := store.sizes(ctx, kind, oids)
+	if err != nil {
+		return err
+	}
+	own := store.own()
+	for start := 0; start < len(oids); {
+		end, chunkBytes := start, int64(0)
+		packLimit := int64(packHeaderBytes + store.format.bytes)
+		for end < len(oids) && sizes[end] <= store.limits.objectBytes-chunkBytes {
+			size := sizes[end]
+			chunkBytes += size
+			zlibBound := size + (size >> 12) + (size >> 14) + (size >> 25) + 13
+			packLimit += maxObjectHeaderBytes + zlibBound
+			end++
+		}
+		chunk := oids[start:end]
+		pack, err := store.gitOKBounded(ctx, store.objects, strings.Join(chunk, "\n")+"\n", packLimit,
+			"pack-objects", "--stdout", "--no-reuse-object", "--no-reuse-delta", "--window=0", "--compression=0")
+		if errors.Is(err, errCommandStdoutTooLarge) {
+			return reviewTooLarge("the review commit pack bytes", packLimit, "bytes")
+		}
+		if err != nil {
+			return fmt.Errorf("pack review %s objects: %w", kind, err)
+		}
+		if _, err := store.gitOK(ctx, own, string(pack.stdoutBytes), "index-pack", "--stdin"); err != nil {
+			return fmt.Errorf("verify review %s objects: %w", kind, err)
+		}
+		bodies, err := store.readChunk(ctx, own, kind, chunk, sizes[start:end], chunkBytes)
+		if err != nil {
+			return err
+		}
+		for i, body := range bodies {
+			oid := chunk[i]
+			commit, err := parseReviewCommit(store.format, oid, body)
+			if err != nil {
+				return &reviewObjectError{kind, oid, err}
+			}
+			store.commits[oid] = commit
+			store.verified[oid] = true
+		}
+		start = end
+	}
+	return nil
+}
+
+func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
+	lines, stderr, err := store.objectHeaders(ctx, kind, oids)
+	if err != nil {
+		return nil, err
+	}
 	if len(lines) != len(oids) {
 		return nil, fmt.Errorf("read review %s objects: Git answered %d of %d: %s", kind, len(lines), len(oids), stderr)
 	}
@@ -389,6 +496,38 @@ func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []s
 	return sizes, nil
 }
 
+func (store *reviewObjectStore) objectHeaders(ctx context.Context, kind string, oids []string) ([]string, string, error) {
+	request := strings.Join(oids, "\n") + "\n"
+	stream, err := store.streamGit(ctx, store.objects, "cat-file", "--batch-check")
+	if err != nil {
+		return nil, "", fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	if stream != nil {
+		lines := make([]string, 0, len(oids))
+		err := store.exchange(ctx, stream, request, func(out *bufio.Reader) error {
+			for range oids {
+				line, err := streamLine(out)
+				if err != nil {
+					return err
+				}
+				lines = append(lines, line)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, "", fmt.Errorf("read review %s objects: %w", kind, err)
+		}
+		if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasSuffix(line, " missing") }) {
+			return lines, "", nil
+		}
+	}
+	result, err := store.gitOK(ctx, store.objects, request, "cat-file", "--batch-check")
+	if err != nil {
+		return nil, "", fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	return strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n"), strings.TrimSpace(result.Stderr), nil
+}
+
 func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyBytes int64) int64 {
 	var number [20]byte
 	for i, oid := range oids {
@@ -398,9 +537,16 @@ func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyByte
 	return bodyBytes
 }
 
-func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
+func (store *reviewObjectStore) readChunk(ctx context.Context, objects, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
+	stream, err := store.streamGit(ctx, objects, "cat-file", "--batch")
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	if stream != nil {
+		return store.readStreamedChunk(ctx, stream, kind, oids, sizes)
+	}
 	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
-	result, err := store.gitOKBounded(ctx, store.objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
+	result, err := store.gitOKBounded(ctx, objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
 	}
@@ -409,10 +555,10 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids
 	}
 	out := result.stdoutBytes
 	bodies := make([][]byte, len(oids))
-	var frame [96]byte // a 64-digit id, a space, "commit", a space and a size's digits
+	var header []byte
 	for i, oid := range oids {
 		headerEnd := bytes.IndexByte(out, '\n')
-		header := append(frame[:0], oid...)
+		header = append(header[:0], oid...)
 		header = append(header, ' ')
 		header = append(header, kind...)
 		header = strconv.AppendInt(append(header, ' '), sizes[i], 10)
@@ -429,6 +575,40 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids
 	}
 	if len(out) != 0 {
 		return nil, fmt.Errorf("read review %s objects: Git answered more than was asked", kind)
+	}
+	return bodies, nil
+}
+
+func (store *reviewObjectStore) readStreamedChunk(ctx context.Context, stream *streamCommand, kind string, oids []string, sizes []int64) ([][]byte, error) {
+	bodies := make([][]byte, len(oids))
+	changed := ""
+	err := store.exchange(ctx, stream, strings.Join(oids, "\n")+"\n", func(out *bufio.Reader) error {
+		for i, oid := range oids {
+			header, err := streamLine(out)
+			if err != nil {
+				return err
+			}
+			if header != oid+" "+kind+" "+strconv.FormatInt(sizes[i], 10) {
+				changed = oid
+				return errReviewObjectChanged
+			}
+			body := make([]byte, sizes[i]+1)
+			if _, err := io.ReadFull(out, body); err != nil {
+				return err
+			}
+			if body[sizes[i]] != '\n' {
+				changed = oid
+				return errReviewObjectChanged
+			}
+			bodies[i] = body[:sizes[i]]
+		}
+		return nil
+	})
+	if changed != "" {
+		return nil, &reviewObjectError{kind, changed, fmt.Errorf("changed or became unreadable while it was read: %s", stream.stderr.String())}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
 	return bodies, nil
 }
@@ -454,11 +634,10 @@ func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oi
 	if write {
 		args = append(args, "-w")
 	}
-	result, err := store.gitOK(ctx, store.own(), strings.Join(paths, "\n")+"\n", args...)
+	hashes, err := store.hashObjects(ctx, paths, args)
 	if err != nil {
 		return fmt.Errorf("verify review %s objects: %w", kind, err)
 	}
-	hashes := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
 	if len(hashes) != len(oids) {
 		return fmt.Errorf("verify review %s objects: Git hashed %d of %d", kind, len(hashes), len(oids))
 	}
@@ -468,4 +647,31 @@ func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oi
 		}
 	}
 	return nil
+}
+
+func (store *reviewObjectStore) hashObjects(ctx context.Context, paths, args []string) ([]string, error) {
+	request := strings.Join(paths, "\n") + "\n"
+	stream, err := store.streamGit(ctx, store.own(), args...)
+	if err != nil {
+		return nil, err
+	}
+	if stream == nil {
+		result, err := store.gitOK(ctx, store.own(), request, args...)
+		if err != nil {
+			return nil, err
+		}
+		return strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n"), nil
+	}
+	hashes := make([]string, 0, len(paths))
+	err = store.exchange(ctx, stream, request, func(out *bufio.Reader) error {
+		for range paths {
+			line, err := streamLine(out)
+			if err != nil {
+				return err
+			}
+			hashes = append(hashes, line)
+		}
+		return nil
+	})
+	return hashes, err
 }

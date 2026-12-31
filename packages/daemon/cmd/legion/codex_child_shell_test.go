@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,40 +23,10 @@ import (
 
 func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	t.Parallel()
-	binary := os.Getenv("LEGION_TEST_CODEX")
-	if binary == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
-			t.Fatal("the namespace test target did not supply the pinned Codex executable")
-		}
-		t.Skip("set LEGION_TEST_CODEX to the native Codex binary from .codex-pin")
-	}
-	binary, err := filepath.Abs(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		t.Fatalf("the namespace test requires the pinned Bun executable: %v", err)
-	}
-	bun, err = filepath.Abs(bun)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binary, bun := codexFixturePrograms(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	tempParent := os.Getenv("TEST_TMPDIR")
-	if tempParent == "" {
-		tempParent = "/var/tmp"
-	}
-	tempRoot, err := os.MkdirTemp(tempParent, "legion-codex-child-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tempRoot) })
-	root, err := filepath.EvalSymlinks(tempRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root, write := codexFixtureRoot(t)
 	workspace, proofDir := filepath.Join(root, "repo"), filepath.Join(root, "proof-output")
 	for _, dir := range []string{workspace, proofDir} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -70,25 +39,10 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if output, err := version.CombinedOutput(); err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("codex-cli 0.171.0")) {
 		t.Fatalf("this fixture requires Codex 0.171.0: %v: %s", err, output)
 	}
-	sandbox := exec.CommandContext(ctx, binary, "sandbox", "/bin/true")
-	sandbox.Env = env
-	if output, err := sandbox.CombinedOutput(); err != nil {
-		t.Fatalf("this machine cannot start the sandbox of Codex, which needs unprivileged user namespaces: %v: %s", err, output)
-	}
+	requireCodexSandbox(t, ctx, binary, env)
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
-	}
-	write := func(name, body string, mode os.FileMode) string {
-		t.Helper()
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-		return path
 	}
 	boot := write("private/boot", "fixture-boot\n", 0o600)
 	projection := filepath.Join(root, "operator-projection")
@@ -282,39 +236,10 @@ if (mode === "register" && args.length === 1) {
 		t.Fatal(err)
 	}
 	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway, proofDir)
-	client, bridge := net.Pipe()
-	defer client.Close()
-	defer bridge.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := client.SetDeadline(deadline); err != nil {
-			t.Fatal(err)
-		}
-	}
 	worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	worker.Dir = workspace
 	worker.Env = append(append(env, testMainEnv+"=1", "LEGION_BOOT_TOKEN_FILE="+boot), install.Environment(home, prompt, runtime.SpawnSpec{Generation: 1})...)
-	worker.WaitDelay = 2 * time.Second
-	var diagnostics bytes.Buffer
-	worker.Stdout, worker.Stderr = bridge, &diagnostics
-	input, err := worker.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_, _ = io.Copy(input, bridge)
-		_ = input.Close()
-	}()
-	done := make(chan error, 1)
-	go func() {
-		err := worker.Run()
-		defer bridge.Close()
-		if err != nil {
-			err = fmt.Errorf("native worker: %w: %s", err, diagnostics.String())
-		}
-		done <- err
-	}()
-	rig := &nativeBridgeRig{t: t, conn: client, frames: json.NewDecoder(client), done: done}
-	rig.negotiate()
+	rig := startCodexFixtureWorker(t, ctx, worker)
 	rig.start("initial-gateway", "fixture-gateway-before-rotation")
 	rig.end("initial-gateway", "completed")
 	backingFile := write("operator-projection/..fixture-new/token", "fixture-rotated\n", 0o600)
@@ -368,11 +293,7 @@ if (mode === "register" && args.length === 1) {
 	if proof, err := os.ReadFile(filepath.Join(workspace, "proof-marker")); err != nil || string(proof) != "fixture-write" {
 		t.Fatalf("delegated shell did not write the repository: %q, %v", proof, err)
 	}
-	rig.send(map[string]string{"type": "shutdown"})
-	_ = client.Close()
-	if err := rig.wait(); err != nil {
-		t.Fatalf("shut down native worker: %v", err)
-	}
+	stopCodexFixtureWorker(t, rig)
 	checkCodexBunStarts(t, bunStarts, workspace, "control", "register", "lifecycle", "mcp")
 }
 
@@ -424,26 +345,6 @@ func checkCodexShellResult(t *testing.T, path string, want []bool) {
 
 func codexFixtureQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, args any) map[string]any {
-	encoded, _ := json.Marshal(args)
-	if tool, namespace, ok := body.tool(toolName); ok && tool.Type == "function" {
-		item := map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": id, "name": toolName, "arguments": string(encoded)}
-		if namespace != "" {
-			item["namespace"] = namespace
-		}
-		return item
-	}
-	// Code Mode can invoke deferred MCP tools absent from the exec description.
-	if tool, namespace, ok := body.tool("exec"); ok && tool.Type == "custom" {
-		item := map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": id, "name": "exec", "input": "text(await tools." + symbol + "(" + string(encoded) + "));"}
-		if namespace != "" {
-			item["namespace"] = namespace
-		}
-		return item
-	}
-	return nil
 }
 
 const codexFixtureShellProbe = `import json, os, socket, sys, urllib.request

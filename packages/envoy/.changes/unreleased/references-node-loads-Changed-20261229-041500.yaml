@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A references read sends its node loads in one round trip, whatever kinds of node its edges reach
+  and however many of them: before, each kind took a round trip of its own, and the node that a
+  lens, a finding or a risk stands on took more. This holds for `GET /api/v1/references`,
+  `GET /api/v2/references`, `GET /api/v1/reference-targets`, `GET /api/v2/reference-targets` and
+  the other reads that resolve graph nodes outside a transaction. No answer changes.
+time: 2026-12-29T04:15:00.000000000Z
+custom:
+    Issue: references-node-loads

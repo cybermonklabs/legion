@@ -12,8 +12,10 @@ import (
 // which the broker's rows store as the JSON object request #> '{session,extra}' and a minted
 // grant's extra column hold. Only Claims.WriteExtra writes them and only ReadClaims reads them.
 // The SQL that reads a stored claim by its path (oauthstore.KeyHoldsReadToken, the store's
-// endSignInTokensSQL, and the triggers of migration 0048 that keep a token's account and
-// creation time unchanged) spells the same keys, so none of them changes.
+// endSignInTokensSQL, the triggers of migration 0048 that keep a token's account and
+// creation time unchanged, and keep_oauth_token_facts of migration 0075) spells the same keys, so
+// none of them changes. keep_oauth_token_facts keeps what a deleted token was issued for, so a new
+// claim that says who used a token, or for which person, service or projects, needs a new version of it.
 const (
 	// ClaimSession is the session the token's writes are recorded as.
 	ClaimSession = "session"
@@ -44,8 +46,8 @@ const (
 	ClaimCredentialCreatedAt = "credential_created_at"
 	// ClaimAsOf is a narrowed token's cut.
 	ClaimAsOf = "as_of"
-	// ClaimHeldFor is the person who held the session name when a machine's trade under it was
-	// offered the enrolled-key rule.
+	// ClaimHeldFor is the person who held the session name, or whom the machine that held it acted
+	// for, when a machine's trade under it was offered the enrolled-key rule.
 	ClaimHeldFor = "held_for"
 	// ClaimCI is the run a result entry's token, and the result grant its trade wrote, carry: the
 	// JSON object CIRun declares.
@@ -72,6 +74,27 @@ const (
 	ClaimActorUID          = "actor_uid"
 	ClaimOwner             = "owner"
 	ClaimBindingGeneration = "binding_generation"
+	// ClaimPath is the session's mail path that the token's request was told: the key the token
+	// answer's ExtraPath names it under too.
+	ClaimPath = ExtraPath
+	// ClaimPathProblem is the problem that the token's request was told beside ClaimPath.
+	ClaimPathProblem = ExtraPathProblem
+	// ClaimPrograms is what the session's program can run, as the token's request said it.
+	ClaimPrograms = FormPaths
+	// ClaimMember is the word member of the token's rights: the key a request asks for it under too.
+	ClaimMember = FormMember
+	// ClaimPersonSignInID is the row of the person's sign-in on a machine that minted the token.
+	ClaimPersonSignInID = "person_signin_id"
+	// ClaimRegistration is the registration of the pod's or the pane's session that admitted the
+	// token's request.
+	ClaimRegistration = "session_registration"
+	// ClaimBindingID is the actor binding that minted the token.
+	ClaimBindingID = "binding_id"
+	// ClaimLegionOwner is the owner of a session whose name a project's Legion daemon holds. It is
+	// a key of its own beside ClaimOwner, an actor's: a reader refuses ClaimOwner without a binding
+	// generation as malformed, and a broker of an earlier release, which ignores a key that it does
+	// not know, would answer 500 for every token that held this owner under that key.
+	ClaimLegionOwner = "legion_owner"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -93,6 +116,8 @@ const (
 //   - Introspectors is a []string here and its names joined by one space when stored, in the order
 //     the setting names them. A nil Introspectors is a token bound to no account, which holds no
 //     claim.
+//   - Programs is a []string here and its paths joined by one space when stored. A nil Programs is a
+//     token whose request did not say, which holds no claim.
 //   - PersonPod is stored only when true; every other string only when set, CI and Act only when non-nil.
 //
 // WriteExtra is the one writer and ReadClaims the one reader. No code reads a claim by its key or
@@ -132,11 +157,13 @@ type Claims struct {
 	// AsOf is a narrowed token's cut, "" for a token that names none.
 	AsOf string `json:"as_of,omitempty"`
 	// HeldFor is the person who held the session name when a machine's trade under it was offered
-	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
-	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
-	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
-	// on. Nothing else reads it: it gives the token none of the person's authority. "" for every
-	// other token.
+	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key), or, where a
+	// machine held it, the person that machine acted for: the one its exchange entry named, or the
+	// one of the pane registration under which it took the name. The token names no person, and
+	// introspection holds every use of it to this person's Dispatch hold, as it holds that person's
+	// own tokens, so a token minted before a hold is refused from the hold on. A token that has it
+	// gets no word Member. Nothing else reads it: it gives the token none of the person's authority.
+	// "" for every other token, one under the name of a machine that acts for nobody among them.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
@@ -161,6 +188,40 @@ type Claims struct {
 	ActorUID          string   `json:"actor_uid,omitempty"`
 	Owner             string   `json:"owner,omitempty"`
 	BindingGeneration int64    `json:"binding_generation,omitempty"`
+	// Path and PathProblem are what the token's request was told of its session's mail path
+	// (sessionpath.Told), both "" where it was told nothing. A word of a later broker is kept as it
+	// is, so whoever judges the token refuses it.
+	Path string `json:"envoy_path,omitempty"`
+	// PathProblem is the problem told beside Path.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// Programs are the paths that the session's program can run, nil where the request did not say.
+	Programs []string `json:"envoy_paths,omitempty"`
+	// Member is the word member of the token's rights (native.TokenAnswer), "" where the token's
+	// request did not ask for it or nobody can tell.
+	//
+	// The word grants nothing by itself: the sign-in at the hub compares a full with Dispatch's answer
+	// about the person, and compares nothing for a token without a person. So a token has no word where
+	// the sign-in could not compare it: a machine that writes with the key that a person, or a person's
+	// machine, enrolled for the session gets none, since the introspection does not name that person. An
+	// actor gets none either, because its renewal has no form to ask in, and its context id would change
+	// there.
+	//
+	// A person about whom Dispatch gives no answer gets a refusal in place of a token without the word:
+	// such a token counts as a limited person's, so each outage of Dispatch would take the public
+	// projects from colleagues.
+	Member string `json:"envoy_member,omitempty"`
+	// PersonSignInID is the id of the person's sign-in on a machine that minted the token, ""
+	// for every other token.
+	PersonSignInID string `json:"person_signin_id,omitempty"`
+	// Registration is the registration that admitted the token's request, as the JSON list of its
+	// kind, what holds it and the session, or "" for a token that rests on none.
+	Registration string `json:"session_registration,omitempty"`
+	// BindingID is the id of the actor binding that minted the token, "" for every other token.
+	BindingID string `json:"binding_id,omitempty"`
+	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
+	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
+	// (Authority).
+	LegionOwner string `json:"legion_owner,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
@@ -271,6 +332,18 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		delete(extra, ClaimBindingGeneration)
 	}
+	putString(extra, ClaimPath, c.Path, false)
+	putString(extra, ClaimPathProblem, c.PathProblem, false)
+	if c.Programs == nil {
+		delete(extra, ClaimPrograms)
+	} else {
+		extra[ClaimPrograms] = strings.Join(c.Programs, " ")
+	}
+	putString(extra, ClaimMember, c.Member, false)
+	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
+	putString(extra, ClaimRegistration, c.Registration, false)
+	putString(extra, ClaimBindingID, c.BindingID, false)
+	putString(extra, ClaimLegionOwner, c.LegionOwner, false)
 }
 
 // putString sets key to value when value is set or always holds, and deletes it otherwise.
@@ -369,6 +442,21 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 	} else if c.ActorUID != "" || c.Owner != "" {
 		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing from an actor binding"))
 	}
+	readString(extra, ClaimPath, &c.Path, &bad)
+	readString(extra, ClaimPathProblem, &c.PathProblem, &bad)
+	if value, held := extra[ClaimPrograms]; held && value != nil {
+		words, ok := value.(string)
+		if !ok {
+			bad.add(ClaimPrograms, fmt.Errorf("is a %T, not a string", value))
+		} else {
+			c.Programs = append([]string{}, strings.Fields(words)...)
+		}
+	}
+	readString(extra, ClaimMember, &c.Member, &bad)
+	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
+	readString(extra, ClaimRegistration, &c.Registration, &bad)
+	readString(extra, ClaimBindingID, &c.BindingID, &bad)
+	readString(extra, ClaimLegionOwner, &c.LegionOwner, &bad)
 	if len(bad.Claims) > 0 {
 		return c, &bad
 	}

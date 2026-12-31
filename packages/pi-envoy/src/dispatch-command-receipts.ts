@@ -1,39 +1,47 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { lazySchema } from "@legion/contracts/lazy-schema";
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
 
-const address = z.object({
-  session_id: z.string().min(1),
-  message_id: z.string().min(1),
-  attempt: z.number().int().positive(),
-});
-const markedReceipt = address.extend({
-  command_outcome: z.enum(["not_sent", "refused"]).optional(),
-  state: z.enum([
-    "refuse",
-    "spent",
-    "answered",
-    "shell-launching",
-    "shell-started",
-    "shell-refused",
-    "shell-too-late",
-  ]),
-});
-const receipt = z.union([
+const address = /* @__PURE__ */ lazySchema("address", () =>
+  z.object({
+    session_id: z.string().min(1),
+    message_id: z.string().min(1),
+    attempt: z.number().int().positive(),
+    host_records: z.literal(true).optional(),
+  })
+);
+const markedReceipt = /* @__PURE__ */ lazySchema("markedReceipt", () =>
   address.extend({
-    state: z.literal("pending"),
-    body: z.string(),
-    mode: z.enum(["aside", "steer"]),
-    confirmed_at_ms: z.number().int().nonnegative(),
-  }),
-  markedReceipt,
-]);
+    command_outcome: z.enum(["not_sent", "refused"]).optional(),
+    state: z.enum([
+      "refuse",
+      "spent",
+      "answered",
+      "shell-launching",
+      "shell-started",
+      "shell-refused",
+      "shell-too-late",
+    ]),
+  })
+);
+const receipt = /* @__PURE__ */ lazySchema("receipt", () =>
+  z.union([
+    address.extend({
+      state: z.literal("pending"),
+      body: z.string(),
+      mode: z.enum(["aside", "steer"]),
+      confirmed_at_ms: z.number().int().nonnegative(),
+    }),
+    markedReceipt,
+  ])
+);
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
 
@@ -53,23 +61,20 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-const lateReceipt = markedReceipt.extend({
-  state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
-});
+export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {
+  return { ...address, state: kind === "shell" ? "shell-launching" : "spent", host_records: true };
+}
+
+const lateReceipt = /* @__PURE__ */ lazySchema("lateReceipt", () =>
+  markedReceipt.extend({
+    state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
+  })
+);
 
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");
   return join(sessionDirectory(env, address.session_id), "late-command-receipts", name);
-}
-
-export function recordLateCommandReceipt(
-  env: NodeJS.ProcessEnv,
-  mark: z.infer<typeof lateReceipt>
-): void {
-  const file = lateReceiptFile(env, mark);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeAtomically(file, `${JSON.stringify(mark)}\n`);
 }
 
 export function readLateCommandReceipt(env: NodeJS.ProcessEnv, want: CommandAddress) {

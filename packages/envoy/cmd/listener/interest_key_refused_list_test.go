@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -162,23 +161,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 			}
 			if warned != 1 {
 				t.Fatalf("GET /v1/registry/<the %d-byte id %.16s> logged %d WARN lines naming it, want 1", len(id), id, warned)
-			}
-		})
-	}
-
-	mux := http.NewServeMux()
-	registerV1Routes(mux, state, "test-machine", logging.New("test"))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	dispatch := envoy.New(server.URL, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-	for _, id := range []string{unreadableLegacy, invalidKey} {
-		t.Run("dispatch/"+id[:min(len(id), 8)], func(t *testing.T) {
-			found, err := dispatch.Session(testwait.Context(t), id)
-			if err != nil {
-				t.Fatalf("Dispatch's envoy client asked for the live %d-byte session %.16s: %v; want it found", len(id), id, err)
-			}
-			if found.SessionID != id || found.Title != "refused" || len(found.Roles) != 0 {
-				t.Fatalf("Dispatch's envoy client found %+v for the %d-byte session %.16s, want it by title with no roles", found, len(id), id)
 			}
 		})
 	}

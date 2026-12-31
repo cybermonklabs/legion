@@ -32,6 +32,7 @@ interface SweptBox {
 
 interface PageAnswers {
   readonly start: undefined;
+  readonly startAtFocus: undefined;
   readonly focus: TabStop | null;
   readonly box: { readonly description: string; readonly id: number | null };
   readonly overflow: { readonly tall: boolean; readonly wide: boolean };
@@ -331,6 +332,10 @@ function askIn<K extends PageRequest>(
           window.getSelection()?.collapse(document.body, 0);
           return undefined;
         }
+        case "startAtFocus": {
+          walks[WALK] = { ids: new WeakMap(), next: 0 };
+          return undefined;
+        }
         case "focus": {
           const reading = await settled(
             focusReading,
@@ -382,15 +387,23 @@ const HELD_PRESSES = 8;
 
 const BODY_PRESSES = 2;
 
+const TEXT_THAT_KEEPS_TAB = '.ProseMirror[contenteditable="true"]:focus';
+
 export async function walkTabStops(
   page: Page,
-  { bound }: { readonly bound: number }
+  {
+    bound,
+    from = "the page's start",
+  }: { readonly bound: number; readonly from?: "the page's start" | "the focus" }
 ): Promise<readonly TabStop[]> {
-  await askPage(page, "start");
+  await askPage(page, from === "the focus" ? "startAtFocus" : "start");
   const stops: TabStop[] = [];
   let held: number | null = null;
   let presses = 0;
   for (let pressed = 1; pressed <= bound; pressed += 1) {
+    if ((await page.locator(TEXT_THAT_KEEPS_TAB).count()) > 0) {
+      await page.keyboard.press("Control+m");
+    }
     await page.keyboard.press("Tab");
     const stop = await askPage(page, "focus", `the focus after Tab ${pressed}`);
     const id = stop === null ? null : stop.id;

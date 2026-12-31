@@ -13,6 +13,8 @@ import (
 	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 type CheckRun struct {
@@ -56,7 +58,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 }
 
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
-	annotations, err := c.CheckRunAnnotations(ctx, token, owner, repo, id)
+	annotations, err := c.checkRunAnnotations(ctx, token, owner, repo, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +77,12 @@ type CheckRunAnnotation struct {
 
 // CheckRunAnnotations lists every annotation of check run id of owner/repo, in GitHub's order, via
 // GET /repos/{owner}/{repo}/check-runs/{id}/annotations.
+// It rejects a missing page so callers can prove no other failure was reported.
 func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo string, id int64) ([]CheckRunAnnotation, error) {
+	return c.checkRunAnnotations(ctx, token, owner, repo, id, true)
+}
+
+func (c *Client) checkRunAnnotations(ctx context.Context, token, owner, repo string, id int64, complete bool) ([]CheckRunAnnotation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -86,7 +93,8 @@ func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo str
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var annotations []CheckRunAnnotation
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: 100, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	walk := pageWalk{perPage: 100, items: &items, consecutive: complete, complete: complete}
+	err := c.walkPages(path, walk, func(target string, number int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
 			err = checkRepositoryStatus(status, body, repoFull, target)
@@ -102,10 +110,13 @@ func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo str
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		items = len(page)
+		if complete && page == nil {
+			return nil, false, fmt.Errorf("check-run annotations page %d is missing", number)
+		}
 		for _, annotation := range page {
 			annotations = append(annotations, CheckRunAnnotation{Level: annotation.Level, Message: annotation.Message})
 		}
-		return response, len(page) == 0, nil
+		return response, !complete && items == 0, nil
 	})
 	if err != nil {
 		return nil, err
@@ -123,6 +134,27 @@ type checkRunOutput struct {
 	Summary string `json:"summary"`
 }
 
+type checkRunCreation struct {
+	CompletedAt string         `json:"completed_at,omitempty"`
+	Conclusion  *string        `json:"conclusion,omitempty"`
+	ExternalID  string         `json:"external_id"`
+	HeadSHA     string         `json:"head_sha"`
+	Name        string         `json:"name"`
+	Output      checkRunOutput `json:"output"`
+	Status      string         `json:"status"`
+}
+
+type checkRunOutputUpdate struct {
+	Output checkRunOutput `json:"output"`
+}
+
+type checkRunCompletion struct {
+	CompletedAt string         `json:"completed_at"`
+	Conclusion  string         `json:"conclusion"`
+	Output      checkRunOutput `json:"output"`
+	Status      string         `json:"status"`
+}
+
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
@@ -134,13 +166,16 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	if status != "completed" && status != "in_progress" {
 		return 0, fmt.Errorf("unsupported check-run status %q", status)
 	}
-	payload := map[string]any{
-		"name": run.Name, "head_sha": run.HeadSHA, "status": status, "external_id": run.ExternalID,
-		"output": checkRunOutput{Title: run.Title, Summary: run.Summary},
+	payload := checkRunCreation{
+		ExternalID: run.ExternalID,
+		HeadSHA:    run.HeadSHA,
+		Name:       run.Name,
+		Output:     checkRunOutput{Title: run.Title, Summary: run.Summary},
+		Status:     status,
 	}
 	if status == "completed" {
-		payload["conclusion"] = run.Conclusion
-		payload["completed_at"] = c.now().UTC().Format(time.RFC3339)
+		payload.CompletedAt = c.now().UTC().Format(time.RFC3339)
+		payload.Conclusion = &run.Conclusion
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, payload)
 	if err != nil {
@@ -160,7 +195,7 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
-		map[string]any{"output": checkRunOutput{Title: title, Summary: summary}})
+		checkRunOutputUpdate{Output: checkRunOutput{Title: title, Summary: summary}})
 	return err
 }
 
@@ -169,8 +204,12 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
-		map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": c.now().UTC().Format(time.RFC3339),
-			"output": checkRunOutput{Title: title, Summary: summary}})
+		checkRunCompletion{
+			CompletedAt: c.now().UTC().Format(time.RFC3339),
+			Conclusion:  conclusion,
+			Output:      checkRunOutput{Title: title, Summary: summary},
+			Status:      "completed",
+		})
 	return err
 }
 
@@ -225,7 +264,9 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	return runs, nil
 }
 
-// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
+// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`). It and the raw
+// CI reads below answer GitHub's body and status as GitHub answered them, except a refusal GitHub
+// answered with a rate limit, which is its *RateLimitError.
 func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
 }
@@ -257,16 +298,17 @@ func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string,
 // page GitHub names in Link, at most maxPages pages. filter=latest lists only the runs of the
 // suite's newest attempt, which is what the repair counts. Each page is read as ReadWithin reads it,
 // within PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB, and
-// visit gets GitHub's body and status, or the read's error. A page that is not a 200, a read that
-// failed, or visit's stop ends the listing, and so does maxPages, with no error.
+// visit gets GitHub's body and status, or the read's error; a page GitHub refused with a rate limit
+// is its *RateLimitError, as for the raw CI reads. A page that is not a 200, a read that failed, or
+// visit's stop ends the listing, and so does maxPages, with no error.
 func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo string, suite int64, maxPages int, visit func(body []byte, status int, err error) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
-	var items int
-	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+		body, status, err = c.ciReadAnswer(body, status, header, err)
 		stop, visitErr := visit(body, status, err)
 		if visitErr != nil {
 			return nil, false, visitErr
@@ -274,38 +316,82 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 		if err != nil || status != http.StatusOK || stop {
 			return nil, true, nil
 		}
-		items = 0
-		if replayedPage(response) {
-			var page struct {
-				Runs []struct{} `json:"check_runs"`
-			}
-			if json.Unmarshal(body, &page) == nil {
-				items = len(page.Runs)
-			}
-		}
 		return response, false, nil
 	})
 }
 
-const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
+
+type statusContextVariables struct {
+	Context string `json:"context"`
+	Name    string `json:"name"`
+	OID     string `json:"oid"`
+	Owner   string `json:"owner"`
+}
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
-// no filter by context, so one context can sit pages deep there.
+// no filter by context, so one context can sit pages deep there. The query asks for its own cost
+// (rateLimit cost), so the request's receipt is priced from its own answer, not from the change in
+// the installation's observed total, which another caller's queries move too. A query GitHub
+// answered with the requested status while asking for a wait before the next query, as it answers
+// the query that spends the last point, is that answer; the client has recorded the wait for the
+// next query.
 func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
-	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
-		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
-	})
+	ctx, held := githubreads.Hold(ctx)
+	defer held.Keep()
+	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, statusContextVariables{Context: statusContext, Name: repo, OID: sha, Owner: owner})
 	if err != nil {
-		return nil, 0, err
+		if !statusAnsweredAtLimit(body, status, err) {
+			return nil, 0, err
+		}
+		held.Drop()
 	}
 	return body, status, nil
 }
 
+func statusAnsweredAtLimit(body []byte, status int, err error) bool {
+	limited, ok := AsRateLimit(err)
+	return ok && !limited.Held && status/100 == 2 &&
+		readGraphQLLimitEvidence(status, body).kind == githubrate.NoLimit && answersStatusContext(body)
+}
+
+func answersStatusContext(body []byte) bool {
+	var answer struct {
+		Data struct {
+			Repository struct {
+				Object struct {
+					Status struct {
+						Context struct {
+							Name        string    `json:"context"`
+							State       string    `json:"state"`
+							Description string    `json:"description"`
+							TargetURL   string    `json:"targetUrl"`
+							CreatedAt   time.Time `json:"createdAt"`
+						} `json:"context"`
+					} `json:"status"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	found := answer.Data.Repository.Object.Status.Context
+	return found.Name != "" && found.State != "" && !found.CreatedAt.IsZero()
+}
+
 func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
-	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
+	body, status, header, err := c.ReadWithin(ctx, token, path, limit)
+	return c.ciReadAnswer(body, status, header, err)
+}
+
+func (c *Client) ciReadAnswer(body []byte, status int, header http.Header, err error) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
+	}
+	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
+		return nil, 0, limited
 	}
 	return body, status, nil
 }

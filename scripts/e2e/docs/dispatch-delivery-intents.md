@@ -8,8 +8,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
-So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
-Under Bazel, the script sets `LOOPBACK_LIBPQ` to the absolute path of the declared PostgreSQL client's `libpq.so.5` before the first guard call and puts that file's directory first in `LD_LIBRARY_PATH` for its dependencies.
+So the run builds nothing and unpacks no dependency install, and the Dispatch server writes its log as `dispatch.log` in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
+The `loopback_libpq` tool supplies the absolute path of the declared PostgreSQL client library in `LOOPBACK_LIBPQ`.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
 Runs on any Linux host with `bun`, `curl`, `python3` and libpq (for [`lib/held-port.py`](lib/held-port.md), [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
@@ -43,7 +43,7 @@ Each item below names an input and its default, then what it means.
 
 - `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — `TEST_UNDECLARED_OUTPUTS_DIR` under `bazel test`, else unset
 
-  when set, save the Dispatch server log as `dispatch.log` in this directory, on a pass or failure; the run fails if it cannot save the log
+  when set, the Dispatch server writes its log as `dispatch.log` in this directory while the run goes, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
 
 - `DELIVERY_INTENTS_E2E_CASE` — unset, which runs every case
 
@@ -72,7 +72,11 @@ each of the nine or so starts the driver makes serves on a copy of that one list
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
+The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
+It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed buckets before starting the listener.
+The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
+The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
+It starts the real listener with that issuer's audience and principal.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
@@ -110,7 +114,7 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
-  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); no `dispatch-outbox` row stands in `duty_holds` when the server starts, the log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered this server process` (one queue writes both lines, in the order the server logged them), and neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's own row stands in `server_processes`; after the registration the hold's row and its line appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
   The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
   The case judges what it read inside the window before the create's answer:
   a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
@@ -120,7 +124,7 @@ Each item below names a case and how it is driven, then what each session's cons
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time
 
-- `broadcast` — the person broadcasts to both sessions (`POST /api/v1/broadcasts`)
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v2/broadcasts`)
 
   one copy each
 
@@ -154,7 +158,7 @@ one that expects none waits until the restarted server reports that it holds the
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer, the listener and every server the driver started.
+The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer and the listener, and, with no evidence directory, `logs/dispatch.log`, the log of every server the driver started.
 It is removed when the run passes and named when it fails.
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json` and the run-created listener identity token.
 Shell tracing stops before the listener token, agent token and signing key are generated.
@@ -163,7 +167,7 @@ If the database cannot be dropped, cleanup warns; that warning alone does not ch
 
 **The timing run.**
 `--timing` runs no case.
-It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`):
+It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`dispatch: request`, `elapsed_ms`):
 at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
 It then sends a burst of 10 and a burst of 40 direct messages at once to that same session, each on a server started just before it: the server before it gets `SIGTERM`, which hands the outbox's publisher hold back, and the burst waits for the new server's `/healthz` to report `outbox_publisher`, so its relay runs from the burst's first create.
 Before each burst it prints a `pools:` line, each pool's open and idle connections to the run's database from `pg_stat_activity` (a separate pool names itself by its `application_name`, such as `dispatch-relay`; `(no name)` is the shared pool with any other pool that names none), and after it a `burst:` line: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.

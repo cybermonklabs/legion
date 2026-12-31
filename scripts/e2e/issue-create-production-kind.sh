@@ -89,7 +89,7 @@ else
     fail "the control's Dispatch did not build"
   ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
-  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_features.go" ||
+  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
   note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi
@@ -110,10 +110,10 @@ docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --shm-size
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
-  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec "$pg" pg_isready -U postgres >/dev/null
+docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null || fail "Postgres $pg did not accept TCP connections within 90s"
 docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'create database broker' >/dev/null ||
   fail "could not create the broker's database"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")

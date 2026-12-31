@@ -464,6 +464,7 @@ test("record the broker walkthrough's raw footage", async ({ browser }) => {
           await expect(row).toBeVisible();
           mark("inbox");
           await sleep(3_500);
+          await row.evaluate((link) => link.removeAttribute("target"));
           await clickVisibly(page, row);
           await expect(broker.requestReason(page)).toBeVisible();
           await expect(broker.signedIn(page)).toBeVisible();

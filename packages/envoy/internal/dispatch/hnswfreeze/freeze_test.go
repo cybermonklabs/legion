@@ -14,7 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +38,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	var output logtest.Buffer
@@ -45,7 +47,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 	if !strings.Contains(output.String(), "HNSW freeze work lock held; skipping pass") || strings.Contains(output.String(), "outcome=") || w.inventoried {
 		t.Fatalf("orphan work lock was not a nonblocking skip: %s", output.String())
 	}
-	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	w.Pass(ctx)
@@ -112,14 +114,14 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	first := output.String()
 	var runs []string
 	inventoryAfterRuns := false
-	for line := range strings.Lines(first) {
-		switch msg, _ := horizontest.Field(line, "msg"); msg {
+	for _, line := range dispatchlog.ServerLinesEitherForm(first) {
+		switch line.Message {
 		case "dispatch: HNSW freeze":
-			table, _ := horizontest.Field(line, "table")
-			if outcome, _ := horizontest.Field(line, "outcome"); outcome != "error" {
+			table, _ := line.Field("table")
+			if outcome, _ := line.Field("outcome"); outcome != "error" {
 				t.Fatalf("the cut-short pass logged a run that did not fail on its ended context:\n%s", first)
 			}
-			if errText, _ := horizontest.Field(line, "error"); !strings.HasSuffix(errText, "context canceled") {
+			if errText, _ := line.Field("error"); !strings.HasSuffix(errText, "context canceled") {
 				t.Fatalf("a run after the cut must name the shutdown's error, got %q:\n%s", errText, first)
 			}
 			runs = append(runs, table)
@@ -259,15 +261,15 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 	<-ended
 	done := false
-	for line := range strings.Lines(output.String()) {
-		if msg, _ := horizontest.Field(line, "msg"); msg != "dispatch: HNSW freeze" {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+		if line.Message != "dispatch: HNSW freeze" {
 			continue
 		}
-		outcome, _ := horizontest.Field(line, "outcome")
+		outcome, _ := line.Field("outcome")
 		if outcome != "done" {
 			t.Fatalf("a run under the database's 1 s transaction_timeout did not complete:\n%s", output.String())
 		}
-		table, _ := horizontest.Field(line, "table")
+		table, _ := line.Field("table")
 		done = done || table == "public.slow_lock"
 	}
 	if !done {
@@ -330,13 +332,13 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 	w.Pass(ctx)
 	outcomes := map[string]string{}
 	var inventory []string
-	for line := range strings.Lines(output.String()) {
-		switch msg, _ := horizontest.Field(line, "msg"); msg {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+		switch line.Message {
 		case "dispatch: HNSW freeze":
-			table, _ := horizontest.Field(line, "table")
-			outcomes[table], _ = horizontest.Field(line, "outcome")
+			table, _ := line.Field("table")
+			outcomes[table], _ = line.Field("outcome")
 		case "dispatch: HNSW freeze inventory":
-			raw, _ := horizontest.Field(line, "tables")
+			raw, _ := line.Field("tables")
 			var listed []struct {
 				Table string `json:"table"`
 			}

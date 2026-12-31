@@ -28,7 +28,7 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -206,7 +206,7 @@ test("the answer's Send comes back enabled with its error", async () => {
     expect(send).toHaveFocus();
 
     refused.reject(new ApiError(400, { code: "ANSWER_INPUT", error: "The answer was refused" }));
-    expect(await view.findByRole("alert")).toHaveTextContent("Could not save your answer.");
+    expect(await view.findByRole("alert")).toHaveTextContent("The answer was refused");
     expect(heldNotDisabled(send, "Answer")).toBe(false);
     expect(send).toHaveTextContent("Answer");
     expect(send).toHaveFocus();
@@ -677,10 +677,10 @@ function renderInboxReply(
       },
     });
     useQuery({
-      ...myRepliesCountQuery(),
+      ...myInboxCountQuery(),
       queryFn: async () => {
         countReads += 1;
-        return 0;
+        return { asks_waiting: 0, by_type: {}, needs_you: 0, threads_unread: 0 };
       },
     });
     return null;

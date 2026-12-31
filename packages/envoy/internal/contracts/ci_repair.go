@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,26 +15,24 @@ const GithubCheckRun = "check_run"
 
 const GithubCheckSuite = "check_suite"
 
-const githubCIToken = "ci"
-
-const GithubCIRepair = "repair"
-
-func GithubCIRepairSubject(owner, repo string) string {
-	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
-}
-
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
 // Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
-	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	prefix := GithubTopicPrefix + "*.*." + GithubCIKind + "."
 	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
 	}
 	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
+}
+
+// CILaneKind reports whether an answer on the CI lane can be of this kind: a CI event that Dispatch
+// reads, or the cover of a lane start.
+func CILaneKind(kind string) bool {
+	return kind == GithubLaneStartCoverKind || slices.Contains(dispatchCIEvents, kind)
 }
 
 const CIRepairSource = "dispatch-repair"
@@ -262,10 +261,15 @@ var errNotRepair = errors.New("contracts: the payload is no CI-lane repair messa
 func DecodeCIRepair(payload []byte) (CIRepair, error) {
 	var r CIRepair
 	if err := json.Unmarshal(payload, &r); err != nil {
-		return CIRepair{}, fmt.Errorf("%w: %w", errNotRepair, err)
+		return CIRepair{}, fmt.Errorf("%w: %w", errNotRepair, DecodeFault(err))
 	}
-	if !r.Repair || r.Kind == "" || !strings.Contains(r.Repo, "/") {
-		return CIRepair{}, fmt.Errorf("%w: repair %t, kind %q, repo %q", errNotRepair, r.Repair, r.Kind, r.Repo)
+	switch {
+	case !r.Repair:
+		return CIRepair{}, fmt.Errorf("%w: it is not marked as one", errNotRepair)
+	case r.Kind == "":
+		return CIRepair{}, fmt.Errorf("%w: it names no kind", errNotRepair)
+	case !strings.Contains(r.Repo, "/"):
+		return CIRepair{}, fmt.Errorf("%w: its repo names no owner", errNotRepair)
 	}
 	switch r.Reason {
 	case RepairOverdue, RepairBodyOmitted, RepairUnresolved, RepairSuiteShort, RepairReadFailed, RepairColdStart:
@@ -274,7 +278,7 @@ func DecodeCIRepair(payload []byte) (CIRepair, error) {
 			return CIRepair{}, fmt.Errorf("%w: a replay names no delivery or parked message", errNotRepair)
 		}
 	default:
-		return CIRepair{}, fmt.Errorf("%w: reason %q", errNotRepair, r.Reason)
+		return CIRepair{}, fmt.Errorf("%w: it was read for no reason a repair has", errNotRepair)
 	}
 	if len(r.Body) > 0 && string(r.Body) == "null" {
 		r.Body = nil

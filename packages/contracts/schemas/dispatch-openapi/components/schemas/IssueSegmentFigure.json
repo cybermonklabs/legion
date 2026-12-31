@@ -2,7 +2,10 @@
   "properties": {
     "computed_at": {
       "format": "date-time",
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "issue_key": {
       "type": "string"
@@ -14,8 +17,10 @@
       "type": "string"
     },
     "minutes": {
-      "format": "double",
-      "type": "number"
+      "type": [
+        "null",
+        "number"
+      ]
     },
     "open": {
       "minimum": 0,

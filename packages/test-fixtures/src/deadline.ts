@@ -1,6 +1,39 @@
+import { jest } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const BUN_DEFAULT_GUARD_MS = 5_000;
+
+let realm: (() => number) | undefined;
+
+function uptimeMs(): number | undefined {
+  try {
+    const seconds = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+    return Number.isFinite(seconds) ? seconds * 1_000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function wallNow(): number {
+  if (!jest.isFakeTimers()) return performance.timeOrigin + performance.now();
+  realm ??= runInNewContext("() => Date.now()") as () => number;
+  return realm();
+}
+
+function offsetFromPerformance(): number | undefined {
+  const uptime = uptimeMs();
+  return uptime === undefined ? undefined : performance.timeOrigin + performance.now() - uptime;
+}
+
+let clockOffset = jest.isFakeTimers() ? undefined : offsetFromPerformance();
+
+function monotonicNow(): number {
+  const uptime = uptimeMs();
+  if (uptime === undefined) return wallNow();
+  clockOffset ??= wallNow() - uptime;
+  return clockOffset + uptime;
+}
 
 export interface Runner {
   readonly inBunTest: boolean;
@@ -73,9 +106,7 @@ export function useRowGuard(ms: number): void {
   }
   rowGuardMs = ms;
   if (newestMark !== undefined) {
-    if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-    const { at } = deadlineFor(newestMark, "the row-deadline preload");
-    markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
+    rearm(rowDeadline(newestMark, "the row-deadline preload"), true);
   }
 }
 
@@ -85,14 +116,8 @@ export function restartRowGuard(ms: number): void {
       `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
     );
   }
-  if (newestMark !== undefined) newestMark = performance.now();
+  if (newestMark !== undefined) newestMark = monotonicNow();
   useRowGuard(ms);
-}
-
-interface Alarm {
-  readonly cell: Int32Array;
-  passed: boolean;
-  readonly reached: Promise<void>;
 }
 
 type WaitAsyncResult =
@@ -108,34 +133,72 @@ const atomics = Atomics as unknown as {
   ) => WaitAsyncResult;
 };
 
-function alarmAfter(ms: number): Alarm {
-  const cell = new Int32Array(new SharedArrayBuffer(4));
-  const reached = Promise.withResolvers<void>();
-  const alarm: Alarm = { cell, passed: false, reached: reached.promise };
-  const waited = atomics.waitAsync(cell, 0, 0, Math.max(0, ms));
-  if (!waited.async) {
-    if (waited.value === "timed-out") {
-      alarm.passed = true;
-      reached.resolve();
-    }
-    return alarm;
+class Alarm {
+  private readonly cell = new Int32Array(new SharedArrayBuffer(4));
+  private readonly done = Promise.withResolvers<void>();
+  private expired = false;
+  readonly reached = this.done.promise;
+
+  constructor(
+    private at: number,
+    private reason: string
+  ) {
+    this.wait();
   }
-  void waited.value.then((outcome) => {
-    if (outcome !== "timed-out") return;
-    alarm.passed = true;
-    reached.resolve();
-  });
-  return alarm;
+
+  get passed(): boolean {
+    return this.expired;
+  }
+
+  get source(): string {
+    return this.reason;
+  }
+
+  move(at: number, source: string): void {
+    this.at = at;
+    this.reason = source;
+    this.wait();
+  }
+
+  stop(): void {
+    const pending = Atomics.notify(this.cell, 0) > 0;
+    if (!pending || monotonicNow() >= this.at) this.reach();
+  }
+
+  private reach(): void {
+    this.expired = true;
+    this.done.resolve();
+  }
+
+  private wait(): void {
+    const waited = atomics.waitAsync(this.cell, 0, 0, Math.max(0, this.at - monotonicNow()));
+    if (!waited.async) {
+      if (waited.value === "timed-out") this.reach();
+      return;
+    }
+    void waited.value.then((outcome) => {
+      if (outcome === "timed-out") this.reach();
+    });
+  }
 }
 
 let markAlarm: Alarm | undefined;
 
+function rearm({ at, source }: Deadline, carry: boolean): void {
+  if (markAlarm !== undefined) {
+    markAlarm.stop();
+    if (!markAlarm.passed && carry && Number.isFinite(at)) {
+      markAlarm.move(at, source);
+      return;
+    }
+  }
+  markAlarm = Number.isFinite(at) ? new Alarm(at, source) : undefined;
+}
+
 export function markRow(): void {
   rowGuardMs = undefined;
-  newestMark = performance.now();
-  if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = deadlineFor(newestMark, "the row-deadline preload");
-  markAlarm = Number.isFinite(at) ? alarmAfter(at - newestMark) : undefined;
+  newestMark = monotonicNow();
+  rearm(rowDeadline(newestMark, "the row-deadline preload"), false);
 }
 
 export function realTimeDeadline(caller: string): {
@@ -147,37 +210,82 @@ export function realTimeDeadline(caller: string): {
   if (!runner.inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const { at, source } = deadlineFor(newestMark ?? 0, caller);
+  const now = monotonicNow();
+  const { at, source } = rowDeadline(newestMark ?? now, caller);
   const never = new Promise<void>(() => undefined);
   if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAfter(at) : markAlarm;
-  return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  const alarm = newestMark === undefined ? new Alarm(at, source) : markAlarm;
+  return {
+    passed: () => alarm?.passed === true,
+    reached: alarm?.reached ?? never,
+    get source() {
+      return alarm?.source ?? source;
+    },
+  };
 }
 
-export function deadlineFor(start: number, caller: string): Deadline {
+export function bazelDeadlineEndMs(caller: string): number | undefined {
+  const end = process.env["LEGION_DEADLINE_END"];
+  if (end === undefined) return undefined;
+  if (!/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
+    throw notWholeSeconds(end, caller);
+  }
+  return Number(end) * 1_000;
+}
+
+function notWholeSeconds(end: string | undefined, caller: string): Error {
+  return new Error(
+    `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so ${caller} has no deadline`
+  );
+}
+
+export function useBazelDeadline(caller: string, marginMs = 0): void {
+  const end = bazelDeadlineEndMs(caller);
+  if (end === undefined) throw notWholeSeconds(end, caller);
+  process.env["LEGION_PROOF_DEADLINE_MS"] = String(end - marginMs);
+}
+
+export function bazelBudgetLeftMs(start: number, caller: string): number | undefined {
+  const end = bazelDeadlineEndMs(caller);
+  return end === undefined ? undefined : end - (start + monotonicNow() - performance.now());
+}
+
+function rowDeadline(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
-  if (runner.inBunTest) {
-    const guard = rowGuardMs ?? runner.guardMs;
-    if (guard === 0) {
+  const end = bazelDeadlineEndMs(caller);
+  const endSource = "at the end of the target's budget (LEGION_DEADLINE_END)";
+  const guard = rowGuardMs ?? runner.guardMs;
+  if (guard === 0) {
+    if (end === undefined) {
       return {
         at: Number.POSITIVE_INFINITY,
         left: Number.POSITIVE_INFINITY,
         source: "with no deadline (bun test --timeout 0)",
       };
     }
-    const margin = Math.max(1_000, guard / 20);
-    const counted =
-      newestMark === undefined
-        ? ", counted from the wait's own start because no row-deadline preload took a mark"
-        : "";
-    const at = (newestMark ?? start) + guard - margin;
-    return {
-      at,
-      left: newestMark === undefined ? guard - margin : at - start,
-      source:
-        `${margin} ms before the row's guard of ${guard} ms ` +
-        `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
-    };
+    return { at: end, left: end - start, source: `${endSource} (bun test --timeout 0)` };
+  }
+  const margin = Math.max(1_000, guard / 20);
+  const counted =
+    newestMark === undefined
+      ? ", counted from the wait's own start because no row-deadline preload took a mark"
+      : "";
+  const at = (newestMark ?? start) + guard - margin;
+  const guardSource =
+    `${margin} ms before the row's guard of ${guard} ms ` +
+    `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`;
+  if (end !== undefined && end < at) {
+    return { at: end, left: end - start, source: `${endSource}, sooner than ${guardSource}` };
+  }
+  return { at, left: at - start, source: guardSource };
+}
+
+export function deadlineFor(start: number, caller: string): Deadline {
+  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
+  if (runner.inBunTest) {
+    const shift = monotonicNow() - performance.now();
+    const { at, left, source } = rowDeadline(start + shift, caller);
+    return { at: at - shift, left, source };
   }
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {

@@ -4,12 +4,20 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
-import { legacyPinnedIds, pinnedAgentSessions, useAgentPinWrite, usePinnedAgents } from "./pins";
+import { writesOf } from "../writes/write-store";
+import {
+  type AgentPinWriteOptions,
+  legacyPinnedIds,
+  pinnedAgentSessions,
+  useAgentPinWrite,
+  usePinnedAgents,
+} from "./pins";
 
 test("the pins are the sessions with a pinned_at, oldest pin first", () => {
   const states: UserAgentStates = {
@@ -80,11 +88,11 @@ function heldAgentStateReads() {
   return { asked, getMyAgentState };
 }
 
-function renderPins(client: QueryClient) {
+function renderPins(client: QueryClient, options?: AgentPinWriteOptions) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return renderHook(
     () => ({
-      pin: useAgentPinWrite(),
+      pin: useAgentPinWrite(options),
       pinned: usePinnedAgents(),
       states: useQuery(userAgentStateQuery()).data,
     }),
@@ -181,6 +189,40 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
     reads.getMyAgentState.mockRestore();
   }
 });
+
+for (const [unasked, name] of [
+  [false, "a reload takes up the write of a pin that the reader pressed"],
+  [true, "a reload leaves the write of an unasked pin to the browser's old key"],
+] as const) {
+  test(name, async () => {
+    const client = signedInClient();
+    const reads = heldAgentStateReads();
+    const putAgentState = answerAgentStates().mockImplementation(
+      () => new Promise<UserAgentState>(() => {})
+    );
+    const hook = renderPins(client, { unasked });
+    const writes = writesOf(client);
+    let after: ReturnType<typeof reloadWith>["writes"] | undefined;
+    try {
+      act(() => void hook.result.current.pin("planner-session", true));
+      await waitFor(() => expect(writes.rows()[0]?.sent).toBe(true));
+      const key = writes.rows()[0]?.key ?? "";
+      const kept = keptWriteOf(key);
+      hook.unmount();
+      writes.clear();
+
+      after = reloadWith(key, kept).writes;
+      expect(after.rows().map((row) => row.key)).toEqual(unasked ? [] : [key]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${key}`) === null).toBe(unasked);
+    } finally {
+      hook.unmount();
+      writes.clear();
+      after?.clear();
+      putAgentState.mockRestore();
+      reads.getMyAgentState.mockRestore();
+    }
+  });
+}
 
 function agentStateEvent(sessionId: string, login: string): DispatchEvent {
   return {

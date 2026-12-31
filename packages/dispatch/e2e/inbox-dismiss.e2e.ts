@@ -27,6 +27,7 @@ import {
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
@@ -38,7 +39,6 @@ import {
 } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -72,7 +72,7 @@ async function seedInbox(): Promise<Seeded> {
 
 async function inboxPage(context: BrowserContext, address = "/"): Promise<Page> {
   const page = await context.newPage();
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
   await holdReadMarks(page);
   await page.goto(address);
   return page;
@@ -131,7 +131,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
@@ -252,9 +252,11 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await selectRow(page, agentRowId(seeded.agent));
     await page.mouse.move(0, 0);
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
-      0
-    );
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    await expect(more).toHaveCount(1);
+    await expect(readingView(page).locator("[data-ask-card-head] [data-ask-more]")).toHaveCount(1);
+    await expect(more).toHaveAttribute("data-ask-more", "");
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");

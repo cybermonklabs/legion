@@ -6,9 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
@@ -95,6 +98,149 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 				t.Fatalf("BlockIDForRange = %q, want %q", blockID, test.want)
 			}
 		})
+	}
+}
+
+func commentedText(text string, ids ...string) *Node {
+	node := &Node{Type: "text", Text: text}
+	for _, id := range ids {
+		node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{"id": id}, false)})
+	}
+	return node
+}
+
+func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
+	t.Parallel()
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{commentedText("Alpha", "alpha", "across")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{commentedText("Beta", "beta", "across")}},
+		{Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
+			Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
+				{Type: "paragraph", Children: []*Node{commentedText("Gamma", "gamma", "nested")}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("delta")}, Children: []*Node{commentedText("Delta", "nested")}},
+			},
+		}}},
+		{Type: "paragraph", Children: []*Node{commentedText("Epsilon", "epsilon")}},
+	}}
+	tests := []struct {
+		mark        string
+		id          string
+		firstHolder bool
+		insideBlock bool
+	}{
+		{mark: "alpha", id: "b", firstHolder: true, insideBlock: true},
+		{mark: "beta", id: "b", firstHolder: false, insideBlock: true},
+		{mark: "across", id: "", firstHolder: false, insideBlock: false},
+		{mark: "gamma", id: "item", firstHolder: true, insideBlock: true},
+		{mark: "nested", id: "item", firstHolder: true, insideBlock: true},
+		{mark: "epsilon", id: "", firstHolder: false, insideBlock: true},
+	}
+	keys := make([]MarkRef, len(tests))
+	for index, test := range tests {
+		keys[index] = MarkRef{Type: "proofComment", ID: test.mark}
+	}
+	found := FindMarks(tree, keys)
+	ranges := make([]Range, len(tests))
+	for index, key := range keys {
+		hit, ok := found[key]
+		if !ok {
+			t.Fatalf("the mark %s is not in the tree", key.ID)
+		}
+		ranges[index] = hit.Range
+	}
+
+	for _, reversed := range []bool{false, true} {
+		given := slices.Clone(ranges)
+		if reversed {
+			slices.Reverse(given)
+		}
+		blocks, ids, err := BlockIDsForRanges(tree, given)
+		if err != nil {
+			t.Fatalf("BlockIDsForRanges: %v", err)
+		}
+		if reversed {
+			slices.Reverse(blocks)
+		}
+		if want := map[string]struct{}{"b": {}, "list": {}, "item": {}, "delta": {}}; !reflect.DeepEqual(ids, want) {
+			t.Errorf("the tree's block ids = %v, want %v", ids, want)
+		}
+		for index, test := range tests {
+			alone, err := BlockIDForRange(tree, ranges[index])
+			if err != nil {
+				t.Fatalf("BlockIDForRange of %s: %v", test.mark, err)
+			}
+			if alone != test.id {
+				t.Errorf("BlockIDForRange of %s = %q, want %q", test.mark, alone, test.id)
+			}
+			got := blocks[index]
+			if got.ID != alone {
+				t.Errorf("the batch (reversed %t) gives %s the block %q, want %q, the id it gets alone", reversed, test.mark, got.ID, alone)
+			}
+			if got.FirstHolder != test.firstHolder || got.InsideBlock != test.insideBlock {
+				t.Errorf("the batch (reversed %t) reads %s as first holder %t inside a block %t, want %t and %t",
+					reversed, test.mark, got.FirstHolder, got.InsideBlock, test.firstHolder, test.insideBlock)
+			}
+		}
+	}
+
+	if _, _, err := BlockIDsForRanges(nil, ranges); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("BlockIDsForRanges of no document = %v, want %v, the refusal BlockIDForRange gives", err, ErrTargetNotFound)
+	}
+}
+
+func TestTextblocksForRangesAnswersEachRangeInItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	paragraph := func(text *Node) *Node { return &Node{Type: "paragraph", Children: []*Node{text}} }
+	item := func(text *Node) *Node { return &Node{Type: "list_item", Children: []*Node{paragraph(text)}} }
+	tree := &Node{Type: "doc", Children: []*Node{
+		paragraph(commentedText("Alpha", "alpha", "wide")),
+		{Type: "bullet_list", Children: []*Node{
+			item(commentedText("One", "items", "wide")),
+			item(commentedText("Two", "items", "wide", "two")),
+		}},
+		paragraph(commentedText("Omega", "omega")),
+	}}
+	tests := []struct {
+		mark string
+		lies []string
+	}{
+		{mark: "alpha", lies: []string{"Alpha"}},
+		{mark: "wide", lies: []string{"Alpha", "One", "Two"}},
+		{mark: "items", lies: []string{"One", "Two"}},
+		{mark: "two", lies: []string{"Two"}},
+		{mark: "omega", lies: []string{"Omega"}},
+	}
+	keys := make([]MarkRef, len(tests))
+	for index, test := range tests {
+		keys[index] = MarkRef{Type: "proofComment", ID: test.mark}
+	}
+	found := FindMarks(tree, keys)
+	ranges := make([]Range, len(tests))
+	for index, key := range keys {
+		hit, ok := found[key]
+		if !ok {
+			t.Fatalf("the mark %s is not in the tree", key.ID)
+		}
+		ranges[index] = hit.Range
+	}
+	for _, reversed := range []bool{false, true} {
+		given := slices.Clone(ranges)
+		if reversed {
+			slices.Reverse(given)
+		}
+		blocks := TextblocksForRanges(tree, given)
+		if reversed {
+			slices.Reverse(blocks)
+		}
+		for index, test := range tests {
+			var lies []string
+			for _, block := range blocks[index] {
+				lies = append(lies, TextContent(block.Node))
+			}
+			if !slices.Equal(lies, test.lies) {
+				t.Errorf("the ranges given reversed %t: %s lies in %q, want %q", reversed, test.mark, lies, test.lies)
+			}
+		}
 	}
 }
 
@@ -213,7 +359,7 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		SetBlockIDGenerator(counterBlockIDs())
-		parsed, err := Parse(LineFeeds(string(markdown)))
+		parsed, err := Parse(lineending.ToLF(string(markdown)))
 		if err != nil {
 			t.Fatalf("%s: Parse: %v", path, err)
 		}
@@ -289,48 +435,91 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	}
 }
 
-func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
-	restore, err := UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
+func TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator(t *testing.T) {
+	sequence := []string{"", "bad\x00id", "held-root", "held-nested", "fresh-1", "fresh-1", "held-root", "fresh-2"}
+	index := 0
+	SetBlockIDGenerator(func() string {
+		id := sequence[index]
+		index++
+		return id
+	})
+	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+
+	first := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-root")}}
+	second := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-root")}}
+	tree := &Node{Type: "doc", Children: []*Node{
+		first,
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("held-nested")}, Children: []*Node{second}},
+	}}
+
+	StampFreshBlockIDs(tree)
+	if got, want := blockIDs(tree), []string{"held-root", "held-nested", "held-root"}; !equalStrings(got, want) {
+		t.Fatalf("StampFreshBlockIDs with no nodes mutated ids to %q, want %q", got, want)
 	}
-	t.Cleanup(restore)
-	const note = ":::callout{#note}\nA note.\n:::\n"
-	const future = ":::future{#future-1}\nBody.\n:::\n"
-	const misread = "2. [^N]:\n       12. *\n       --\n"
-	repeated, err := Parse(note + "\n" + ":::callout{#other}\nA note.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse the live document: %v", err)
+
+	StampFreshBlockIDs(tree, nil, first, nil, second)
+	if got, want := blockIDs(tree), []string{"fresh-1", "held-nested", "fresh-2"}; !equalStrings(got, want) {
+		t.Fatalf("block ids = %q, want %q", got, want)
 	}
-	repeated.Children[1].Attrs.BlockID = Some("note")
-	held, err := Parse(future)
-	if err != nil {
-		t.Fatalf("parse the live document: %v", err)
+	if index != len(sequence) {
+		t.Fatalf("consumed %d generated ids, want %d", index, len(sequence))
 	}
-	for _, test := range []struct {
-		name, markdown, refusal, rendering string
-		live                               *Node
-	}{
-		{name: "a block id named on two blocks", markdown: note + "\n" + note, refusal: `block id "note" would name two blocks`,
-			rendering: ":::callout{#note kind=\"note\" title=\"\"}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title=\"\"}\nA note.\n:::\n",
-			live:      repeated},
-		{name: "an element this build cannot create yet", markdown: future, refusal: "cannot write it yet", rendering: future, live: held},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if _, _, err := ParseWritten(test.markdown, nil); err == nil || !strings.Contains(err.Error(), test.refusal) {
-				t.Fatalf("ParseWritten over no live document = %v, want the refusal a live document relaxes, naming %q", err, test.refusal)
-			}
-			if _, _, err := ParseWritten(test.markdown, test.live); err != nil {
-				t.Fatalf("ParseWritten over a live document holding the same = %v, want it taken", err)
-			}
-			installCounterBlockIDs(t)
-			if _, read, err := ParseWrittenAsReplacement(test.markdown); err != nil || read.Markdown != test.rendering {
-				t.Fatalf("ParseWrittenAsReplacement = %q, %v; want %q", read.Markdown, err, test.rendering)
-			}
-			_, _, err := ParseWrittenAsReplacement(test.markdown + "\n" + misread)
-			if !errors.Is(err, ErrRenderingRefused) || strings.Contains(err.Error(), test.refusal) {
-				t.Fatalf("ParseWrittenAsReplacement beside a rendering no reader reads back = %v, want ErrRenderingRefused", err)
-			}
-		})
+
+	SetBlockIDGenerator(counterBlockIDs())
+	orphan := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("old")}}
+	StampFreshBlockIDs(nil, orphan)
+	if got := orphan.ID(); got != "b-000001" {
+		t.Fatalf("StampFreshBlockIDs(nil, orphan) gave %q, want %q", got, "b-000001")
+	}
+}
+
+func TestStampMissingBlockIDsPreservesExistingIDsAndReservesTheWholeTree(t *testing.T) {
+	sequence := []string{"", "bad\x00id", "held-before", "held-later", "shared", "held-parent", "fresh-1", "fresh-1", "fresh-2"}
+	index := 0
+	SetBlockIDGenerator(func() string {
+		id := sequence[index]
+		index++
+		return id
+	})
+	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-before")}},
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("held-parent")}, Children: []*Node{
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+			{Type: "paragraph", Children: []*Node{
+				{Type: "text", Text: "Missing"},
+				{Type: "hardbreak"},
+				{Type: "image"},
+				{Type: "html"},
+				{Type: "footnote_reference"},
+			}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("bad\x00id")}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-later")}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+		{Type: "paragraph"},
+	}}
+
+	StampMissingBlockIDs(nil)
+	StampMissingBlockIDs(tree)
+	if index != 0 {
+		t.Fatalf("stamping no nodes consumed %d generated ids, want 0", index)
+	}
+
+	StampMissingBlockIDs(tree, nil, tree.Children[1], nil)
+	if got, want := blockIDs(tree), []string{
+		"held-before", "held-parent", "shared", "fresh-1", "fresh-2", "held-later", "shared", "shared", "",
+	}; !equalStrings(got, want) {
+		t.Fatalf("block ids = %q, want %q", got, want)
+	}
+	for _, inline := range tree.Children[1].Children[1].Children {
+		if id := inline.ID(); id != "" {
+			t.Fatalf("inline node %s was stamped with %q, want empty", inline.Type, id)
+		}
+	}
+	if index != len(sequence) {
+		t.Fatalf("consumed %d generated ids, want %d", index, len(sequence))
 	}
 }

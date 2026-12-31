@@ -126,7 +126,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 	revert := revertSet(t)
 	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
 	if err := store.migrate(ctx, revert); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (22012)", err)
+		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (%s)", err, pgerrcode.DivisionByZero)
 	}
 	if kind := textTreesKind(t, store); kind != "p" {
 		t.Errorf("after the failed revert text_trees is of kind %q, want the partitioned parent p", kind)
@@ -152,7 +152,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 		three["migrations/"+strconv.Itoa(revertVersion(t)+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
 	}
 	if err := control.migrate(ctx, three); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (22012)", err)
+		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (%s)", err, pgerrcode.DivisionByZero)
 	}
 	definition, _, held := textTreesLegacyCheck(t, control)
 	if kind := textTreesKind(t, control); kind != "r" || !held {
@@ -316,10 +316,10 @@ func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitio
 }
 
 // A real revert keeps the three partitioning migrations' up files beside its forward migration:
-// pgmigrate.CheckEdits, which CI's edit check runs over Dispatch's store under StatementRule with
-// both sets read by pgmigrate.Load, refuses a head that lacks a version its base holds ("keep the
-// file"). With this build's set as the base and revertSet as the head it refuses nothing. The
-// control is a head that leaves out M1's files, up and down, which it refuses.
+// pgmigrate.CheckEdits, which CI's edit check runs over Dispatch's store with both sets read by
+// pgmigrate.Load, refuses a head that lacks a version its base holds ("keep the file"). With this
+// build's set as the base and revertSet as the head it refuses nothing. The control is a head that
+// leaves out M1's files, up and down, which it refuses.
 func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	t.Parallel()
 	base, err := pgmigrate.Load(migrationsThrough(t, math.MaxInt), "migrations")
@@ -330,7 +330,7 @@ func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the revert's set: %v", err)
 	}
-	check := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, base, head)
+	check := pgmigrate.CheckEdits("dispatch", base, head)
 	for _, refusal := range check.Refusals {
 		t.Errorf("the edit check refuses the revert's set: %v", refusal)
 	}
@@ -338,14 +338,18 @@ func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 		t.Errorf("control: the edit check compared %d of this build's files and found %d unchanged, want every one compared and unchanged", check.Compared, check.Unchanged)
 	}
 
+	controlBase, err := pgmigrate.Load(pgmigrate.WithoutBaselines(migrationsThrough(t, math.MaxInt), "migrations"), "migrations")
+	if err != nil {
+		t.Fatalf("control: load this build's set without its baselines: %v", err)
+	}
 	dropped := revertSet(t)
 	delete(dropped, "migrations/20261221081300_text_trees_legacy_check.up.sql")
 	delete(dropped, "migrations/20261221081300_text_trees_legacy_check.down.sql")
-	short, err := pgmigrate.Load(dropped, "migrations")
+	short, err := pgmigrate.Load(pgmigrate.WithoutBaselines(dropped, "migrations"), "migrations")
 	if err != nil {
 		t.Fatalf("control: load the set without M1's files: %v", err)
 	}
-	refused := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, base, short).Refusals
+	refused := pgmigrate.CheckEdits("dispatch", controlBase, short).Refusals
 	if len(refused) != 1 || !strings.Contains(refused[0].Error(), "keep the file") {
 		t.Errorf("control: the edit check over a head without M1's up file answered %v, want one refusal saying to keep the file", refused)
 	}

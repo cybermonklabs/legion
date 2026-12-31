@@ -3,12 +3,15 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "storetest",
     srcs = [
+        "deletes.go",
+        "relay.go",
         "replaced_subjects.go",
         "storetest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/pgmigrate",

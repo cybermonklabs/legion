@@ -1,0 +1,13 @@
+# nats-session-path-client-announced-servers-hide-a-refusal: a refused client goes on to the servers that the hub announced, and the last one's failure hides the refusal.
+# package: ./internal/bus/
+# must fail: TestAServersRefusalIsNotHiddenByTheServersThatItAnnounces
+--- a/packages/envoy/internal/bus/connect.go
++++ b/packages/envoy/internal/bus/connect.go
+@@ -366,7 +366,6 @@
+ 		}
+ 		if oneByOne {
+ 			next.Servers = pools[try%len(pools)]
+-			next.IgnoreDiscoveredServers = true
+ 			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
+ 		}
+ 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext

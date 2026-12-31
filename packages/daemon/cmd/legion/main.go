@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,11 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
@@ -60,9 +59,13 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
+	roleRules := cmd.Flags().Bool("role-rules", false, "print the value of the label org.cybermonklabs.envoy.role-rules that this build's image has to carry")
+	cmd.MarkFlagsMutuallyExclusive("contracts", "role-rules")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
+		} else if *roleRules {
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
 			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
@@ -197,7 +200,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, awaitingSummary(state.Issues))
 	fmt.Fprintln(stdout, checksSummary(openChecks(state.Issues)))
-	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
@@ -273,18 +275,21 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 }
 
 func admissionRankLine(rank api.AdmissionRankView) string {
-	if rank.ReadAt == nil {
+	setting := strings.ReplaceAll(string(rank.Setting), "_", " ")
+	switch {
+	case rank.ReadAt != nil:
+		line := fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
 		if rank.Unread != nil {
-			return "rank: not read yet: " + rank.Unread.Reason
+			line += "; unread: " + rank.Unread.Reason
 		}
+		return line
+	case rank.Unread != nil:
+		return "rank: not read yet: " + rank.Unread.Reason
+	case rank.Setting != "":
+		return fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
+	default:
 		return "rank: not read yet"
 	}
-	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
-		rank.ReadAt.UTC().Format(time.RFC3339Nano))
-	if rank.Unread != nil {
-		line += "; unread: " + rank.Unread.Reason
-	}
-	return line
 }
 
 func waitingLineLines(waiting []string, issues map[string]api.Issue) []string {
@@ -473,93 +478,6 @@ func checksSummary(checks []issueCheck) string {
 		len(checks), oldest.issue, oldest.check.PullRequest, merge, oldest.check.Role, look, oldest.check.NextWakeAt.UTC().Format(time.RFC3339))
 }
 
-type issueMergeWait struct {
-	issue string
-	wait  api.MergeWaitView
-	pull  *api.PullRequestView
-	own   *api.PullRequestView
-}
-
-func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
-	var waits []issueMergeWait
-	for key, issue := range issues {
-		if issue.MergeWait != nil {
-			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
-				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
-				}
-			}
-			if pull == nil {
-				pull = issue.PullRequest
-				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-					pull = &issue.PullRequests[i].PullRequestView
-				}
-			}
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
-		}
-	}
-	slices.SortFunc(waits, func(a, b issueMergeWait) int {
-		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
-	})
-	return waits
-}
-
-func olderHead(a, b *time.Time) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	}
-	return a.Compare(*b)
-}
-
-func mergeWaitsSummary(waits []issueMergeWait) string {
-	if len(waits) == 0 {
-		return "merge waits: none"
-	}
-	oldest := waits[0]
-	head := oldest.wait.WaitsOn
-	if len(head) > 7 {
-		head = head[:7]
-	}
-	number := "#unrecorded"
-	if pull := oldest.pull; pull != nil {
-		number = "#" + strconv.Itoa(pull.Number)
-		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
-			number = pull.Repo + number
-		}
-	}
-	var reading string
-	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
-	switch {
-	case state != "" && at != nil:
-		reading = "GitHub said " + state + ", read " + at.UTC().Format(time.RFC3339)
-	case state != "":
-		reading = "GitHub said " + state + ", read time not recorded"
-	case at != nil:
-		reading = "read " + at.UTC().Format(time.RFC3339) + " with no merge state"
-	default:
-		reading = "no read recorded for this head"
-	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
-		len(waits), oldest.issue, number, head, reading)
-}
-
 type issueRound struct {
 	issue string
 	round string
@@ -672,9 +590,7 @@ func heldSummary(held []api.HeldOutboxRow) string {
 type entryBehind struct {
 	issue, task  string
 	role         legionclaim.Role
-	numbered     bool
 	entry, given int64
-	arms         []record.ArchitectStallArm
 }
 
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
@@ -682,22 +598,14 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
-			if len(issue.ArchitectStalls) == 0 {
-				continue
-			}
-			row := entryBehind{issue: key, role: legionclaim.RoleArchitect, arms: issue.ArchitectStalls}
-			if entry, given, works := architectEntry(issue); works {
-				row.numbered, row.entry, row.given = true, entry, given
-			}
-			behind = append(behind, row)
 			continue
 		}
 		if phaseWorkerBehind(issue.PhaseEntryRole, issue.PhaseEntry, issue.GivenEntry) {
-			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
+			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, entry: issue.PhaseEntry, given: issue.GivenEntry})
 		}
 		for _, task := range issue.Tasks {
 			if phaseWorkerBehind(task.PhaseEntryRole, task.PhaseEntry, task.GivenEntry) {
-				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole, numbered: true,
+				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole,
 					entry: task.PhaseEntry, given: task.GivenEntry})
 			}
 		}
@@ -709,40 +617,21 @@ func phaseWorkerBehind(role legionclaim.Role, entry, given int64) bool {
 	return role != "" && role != legionclaim.RoleArchitect && entry != given
 }
 
-func architectEntry(issue api.Issue) (entry, given int64, works bool) {
-	if issue.PhaseEntryRole == legionclaim.RoleArchitect {
-		return issue.PhaseEntry, issue.GivenEntry, true
-	}
-	for _, task := range issue.Tasks {
-		if task.PhaseEntryRole == legionclaim.RoleArchitect {
-			return task.PhaseEntry, task.GivenEntry, true
-		}
-	}
-	return 0, 0, false
-}
-
 func entrySummary(issues map[string]api.Issue) string {
 	behind := entriesBehind(issues)
 	if len(behind) == 0 {
-		return "roles not given their phase entry, and roots a wake names: none"
+		return "roles not given their phase entry: none"
 	}
 	named := make([]string, len(behind))
 	for i, row := range behind {
-		parts := make([]string, 0, 2+len(row.arms))
-		if row.numbered {
-			parts = append(parts, fmt.Sprintf("entry %d", row.entry), fmt.Sprintf("given %d", row.given))
-		}
-		for _, arm := range row.arms {
-			parts = append(parts, arm.Words())
-		}
+		numbers := fmt.Sprintf("entry %d, given %d", row.entry, row.given)
 		if row.task != "" {
-			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, numbers)
 		} else {
-			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, numbers)
 		}
 	}
-	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
-		len(behind), strings.Join(named, "; "))
+	return fmt.Sprintf("roles not given their phase entry: %d — %s", len(behind), strings.Join(named, "; "))
 }
 
 func wakesWaitingSummary(wakes []api.WakeWaiting) string {
@@ -962,10 +851,13 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
 	}
-	address := net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
-	if _, err := get(ctx, "http://"+address+"/healthz", ""); err != nil {
+	base := "http://" + net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
+	if cfg, err := config.LoadForLookup(entry.ConfigPath, nil); err == nil && cfg.APITLSRequested() {
+		base = cfg.DaemonURL
+	}
+	if _, err := get(ctx, base+"/healthz", ""); err != nil {
 		fmt.Fprintf(stderr, "legion %s: pid %d is alive but %s did not answer: %v\n",
-			team, entry.PID, address, err)
+			team, entry.PID, base, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s: running — pid %d, port %d, healthy, started %s\n",

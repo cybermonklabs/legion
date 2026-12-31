@@ -15,10 +15,10 @@ type wantToken struct {
 }
 
 const (
-	setsModes           = "it sets the modes of a transaction, and read write can make a read at a cut read-write"
-	setsReadOnly        = "it sets transaction_read_only, and off can make a read at a cut read-write"
-	setsDefaultReadOnly = "it sets default_transaction_read_only, and off can make a read at a cut read-write"
-	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
+	setsModes           = "it sets the modes of a transaction, and read write can make a transaction read-write"
+	setsReadOnly        = "it sets transaction_read_only, and off can make a transaction read-write"
+	setsDefaultReadOnly = "it sets default_transaction_read_only, and off can make a transaction read-write"
+	endsTransaction     = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction"
 )
 
 // A TokenReader gives what asof.Bind reads of a statement: each token's kind, its span and its depth of
@@ -32,10 +32,9 @@ const (
 // each one literal; $1events and 1.from, each one token scan.l refuses; e'\uD800', a first half
 // of a surrogate pair with no second, refused at its literal's start and read to the end.
 //
-// LeavesReadOnly gives each of its reasons, in asof.Bind's words, for the first statement of a
-// text that is one, and nothing for a text whose statements are none: a set of another
-// parameter, a rollback to a savepoint, and a rollback or a set transaction inside a literal, a
-// comment or parentheses.
+// LeavesReadOnly gives each of its reasons for the first statement of a text that is one, and
+// nothing for a text whose statements are none: a set of another parameter, a rollback to a
+// savepoint, and a rollback or a set transaction inside a literal, a comment or parentheses.
 //
 // Reading a run of space is one step of the lexer, and reading plain SQL allocates nothing
 // (testing.AllocsPerRun).
@@ -363,6 +362,11 @@ func TestTokensDistinguishUnicodeNamesFromStrings(t *testing.T) {
 			}
 			if name, ok := token.Name(tc.text); ok {
 				t.Errorf("Name(%q) returned %q, want no identifier", tc.text, name)
+			}
+			reader := Tokens(tc.text)
+			reader.Next()
+			if kind := reader.lexer.tok.kind; kind != sqlUnicodeEscape {
+				t.Errorf("the lexer read %q as token kind %d, want %d, a Unicode-escaped token", tc.text, kind, sqlUnicodeEscape)
 			}
 		})
 	}

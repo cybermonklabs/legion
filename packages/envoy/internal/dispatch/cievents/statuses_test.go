@@ -30,13 +30,12 @@ type testStatus struct {
 	by                  *sender
 }
 
-func (s testStatus) rest() map[string]any {
-	status := map[string]any{"id": s.id, "state": s.state, "context": s.context, "created_at": githubTime(s.created),
-		"target_url": "https://example.invalid/" + s.context, "description": s.state + " " + s.context, "creator": nil}
-	if s.by != nil {
-		status["creator"] = map[string]any{"login": s.by.login, "id": s.by.id}
+func (s testStatus) rest() contracts.StatusListEntry {
+	createdAt, _ := githubTime(s.created).(string)
+	return contracts.StatusListEntry{
+		ID: &s.id, State: &s.state, Context: &s.context, CreatedAt: &createdAt,
+		TargetURL: new(new("https://example.invalid/" + s.context)), Description: new(new(s.state + " " + s.context)),
 	}
-	return status
 }
 
 func (s testStatus) delivery(t *testing.T, seq uint64) Message {
@@ -57,7 +56,7 @@ func (s testStatus) served() cievidence.Status {
 
 func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boundary uint64, readAt time.Time, seq uint64) Message {
 	t.Helper()
-	listed := make([]map[string]any, len(statuses))
+	listed := make([]contracts.StatusListEntry, len(statuses))
 	for i, s := range statuses {
 		listed[i] = s.rest()
 	}
@@ -302,11 +301,11 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
 	failure := testStatus{sha, "ci/legacy", "failure", 0, stamp(60), accountB}
 	noID := failure.rest()
-	delete(noID, "id")
+	noID.ID = nil
 	applyEach(t, pool, repairOf(t, contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{noID}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
 	}, seq.take()))
 	want := failure.served()
 	want.ID = held.id

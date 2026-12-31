@@ -2,10 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
 
-function TestHarness(): ReactNode {
-  const upload = useArtifactUpload({ issue: "CORE-1" });
+function TestHarness({ refusal }: { readonly refusal: string | null }): ReactNode {
+  const upload = useArtifactUpload({ issue: "CORE-1" }, { refusal });
   return (
     <ArtifactDropZone upload={upload}>
       <ArtifactUploadRow upload={upload} />
@@ -26,8 +27,15 @@ export function renderWith(ui: ReactNode): Rendered {
   };
 }
 
-export function renderHarness(): Rendered {
-  return renderWith(<TestHarness />);
+export function renderHarness({
+  onNewIssuePage = false,
+  refusal = null,
+}: {
+  readonly onNewIssuePage?: boolean;
+  readonly refusal?: string | null;
+} = {}): Rendered {
+  const harness = <TestHarness refusal={refusal} />;
+  return renderWith(onNewIssuePage ? <NoTooltips>{harness}</NoTooltips> : harness);
 }
 
 export const UPLOADED = {

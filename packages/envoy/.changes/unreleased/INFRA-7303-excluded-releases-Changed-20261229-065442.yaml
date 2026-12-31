@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's rollback guides say where the builds with #13801's admission regression may not serve:
+  Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
+  Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
+  These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
+  Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
+  A missing or incomplete record allows no such build, also after the first repaired release.
+  Where no release with #6846 serves, this rule forbids none of these builds.
+  The owner-lock rule of "Two builds at once" names these builds as the ones that can lock an issue before they find that it exists.
+  The rollback floor remains legion-envoy-v56.2.3 (d9a8040c67e0).
+time: 2026-12-29T06:54:42Z
+custom:
+  Issue: INFRA-7303

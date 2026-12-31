@@ -215,7 +215,7 @@ func TestARoleToldAStaleDaemonURLGetsANewGenerationInTheSamePod(t *testing.T) {
 	r2 := restarted()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, loc)[0]
@@ -257,7 +257,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 	r2 := secondRuntime(t, g, func(o *Options) { o.AgentSecrets = broker })()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -374,7 +374,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	r2 := secondRuntime(t, g, servingAddedOwner)()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -536,7 +536,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	r2 := secondRuntime(t, g, func(*Options) {})()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	want := (movedAddress{ghVolumeName + " holds a repository directory", repositoryDirectory, "the owner directories alone"}).String()
@@ -663,7 +663,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	r2 := secondRuntime(t, g, servingRenamed(stateB...))()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
@@ -727,7 +727,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 	for _, loc := range []runtime.Locator{testerLoc, reviewerLoc} {
 		g.connectRunning(loc.Claim, loc.Sandbox.Generation)
 		g.eventually("the "+string(loc.Claim)+" launcher to report its child to the restarted daemon", func() bool {
-			state, connected := r2.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+			state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 			return connected && state.Child != nil
 		})
 	}
@@ -863,7 +863,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 			r2 := secondRuntime(t, g, func(o *Options) { o.AgentSecrets = &now })()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			want := (movedAddress{agentSecretsTokenVolume, enrollmentName(brokerTokenProjection(&before)), enrollmentName(brokerTokenProjection(&now))}).String()
@@ -931,7 +931,7 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 			for _, loc := range []runtime.Locator{testerLoc, reviewerLoc} {
 				g.connectRunning(loc.Claim, loc.Sandbox.Generation)
 				g.eventually("the "+string(loc.Claim)+" launcher to report its child to the restarted daemon", func() bool {
-					state, connected := r2.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+					state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 					return connected && state.Child != nil
 				})
 			}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The pod's test PostgreSQL serves again after a kill of its container that damaged its
+  cluster. A start whose crash recovery fails now replaces the cluster with a new empty
+  one and says so in the server's log. Before, every later start failed the same way.
+time: 2026-12-30T02:20:00Z
+custom:
+  Issue: INFRA-7304

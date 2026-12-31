@@ -21,6 +21,7 @@ import {
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
+import { answerFormOf } from "./answer-form-element";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
@@ -46,6 +47,7 @@ interface InboxOwnSend {
   readonly onAskSendStart: (press: AskPress, takesRow: boolean) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
+  readonly onAskSendHandedOn: (press: AskPress) => void;
   readonly composerHold: (thread: string) => WritePress | undefined;
   readonly viewStop: () => HTMLElement | null;
 }
@@ -68,7 +70,7 @@ export function useInboxComposerHold(thread: string | undefined): WritePress | u
   return thread === undefined ? undefined : host?.composerHold(thread);
 }
 
-export function askSendReadKey(action: "answer" | "reply", askId: string) {
+export function askSendReadKey(action: "answer" | "reply" | "review", askId: string) {
   return ["inbox-ask-send", action, askId] as const;
 }
 
@@ -148,6 +150,7 @@ export function useInboxOwnSend({
   const sentHere = useRef(new Map<string, SendMark>());
   const refusedHere = useRef(new Set<string>());
   const heldPastRead = useRef(new Set<string>());
+  const reviewedHere = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
   const renderedHost = useRef<InboxOwnSend | null>(null);
@@ -269,6 +272,7 @@ export function useInboxOwnSend({
     for (const row of rows) {
       sentHere.current.delete(row);
       heldPastRead.current.delete(row);
+      reviewedHere.current.delete(row);
     }
   };
   const endAskSend = (
@@ -288,6 +292,11 @@ export function useInboxOwnSend({
     endAskSend(press, (row) => refusedHere.current.add(row));
   const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
+  const onAskSendHandedOn = (press: AskPress) => {
+    reviewedHere.current.add(press.ask.id);
+    endAskSend(press, (row) => reviewedHere.current.add(row));
+    release();
+  };
 
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);
@@ -362,6 +371,12 @@ export function useInboxOwnSend({
     holdPastRead: (id: string) => {
       if (ownSendOut(id) === true) heldPastRead.current.add(id);
     },
+    reviewLanded: (id: string): boolean => reviewedHere.current.has(id),
+    forgetReviewsOutside: (drawn: ReadonlySet<string>) => {
+      for (const id of reviewedHere.current) {
+        if (!drawn.has(id)) reviewedHere.current.delete(id);
+      }
+    },
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
       renderedHost.current = {
@@ -381,6 +396,7 @@ export function useInboxOwnSend({
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
+        onAskSendHandedOn,
         composerHold: (thread) => {
           for (const id of composerRows(thread)) {
             const mark = sentHere.current.get(id);
@@ -397,7 +413,8 @@ export function useInboxOwnSend({
         ([id, mark]) =>
           `${id}:${objectId(mark)}:${mark.settledAt ?? "-"}:${keepsSend(id, mark) ? 1 : 0}`
       );
-      const state = [paneId ?? "", ...pending, "|", ...marks].join(" ");
+      const reviews = [...reviewedHere.current];
+      const state = [paneId ?? "", ...pending, "|", ...marks, "|", ...reviews].join(" ");
       const kept = keptHost.current;
       if (kept !== null && kept.state === state) return kept.host;
       const rendered = () => renderedHost.current as InboxOwnSend;
@@ -408,6 +425,7 @@ export function useInboxOwnSend({
         onAskSendStart: (press, takesRow) => committed().onAskSendStart(press, takesRow),
         onAskSendRefused: (press) => committed().onAskSendRefused(press),
         onAskSendLanded: (press, readBack) => committed().onAskSendLanded(press, readBack),
+        onAskSendHandedOn: (press) => committed().onAskSendHandedOn(press),
         composerHold: (thread) => rendered().composerHold(thread),
         viewStop: () => committed().viewStop(),
       };
@@ -428,16 +446,11 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
   return list === null || row === null ? -1 : [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
 }
 
-export function landWhereRowStood(
-  list: HTMLElement,
+export function landAmongRows(
+  remaining: readonly HTMLElement[],
   ordinal: number,
   stops: "controls" | "rows"
-): void {
-  if (ordinal < 0) {
-    focusOwnStop(list);
-    return;
-  }
-  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+): HTMLElement | null {
   const next = remaining[ordinal];
   const earlier = remaining.slice(0, ordinal).reverse();
   const walk = next === undefined ? earlier : [next, ...earlier];
@@ -448,7 +461,20 @@ export function landWhereRowStood(
           const controls = focusableIn(candidate).filter((control) => !takesText(control));
           return candidate === next ? controls : controls.reverse();
         });
-  if (!landFirstInSight(candidates)) focusOwnStop(list);
+  return landFirstInSight(candidates);
+}
+
+export function landWhereRowStood(
+  list: HTMLElement,
+  ordinal: number,
+  stops: "controls" | "rows"
+): void {
+  if (ordinal < 0) {
+    focusOwnStop(list);
+    return;
+  }
+  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+  if (landAmongRows(remaining, ordinal, stops) === null) focusOwnStop(list);
 }
 
 export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
@@ -463,7 +489,7 @@ function landAfterOwnSend(
   viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
+  if (lost === null || answerFormOf(lost) !== form || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
@@ -500,7 +526,7 @@ export function useSendFormRef({
   const ordinal = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const form = formRef.current;
-    if (!form?.contains(document.activeElement)) return;
+    if (form === null || answerFormOf(document.activeElement) !== form) return;
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);

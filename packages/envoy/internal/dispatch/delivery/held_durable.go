@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -38,6 +37,18 @@ const intakeFallbackRetry = 15 * time.Minute
 
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
+func untilLost(ctx context.Context, hold *duty.Hold) (context.Context, context.CancelFunc) {
+	held, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-hold.Lost():
+			cancel()
+		case <-held.Done():
+		}
+	}()
+	return held, cancel
+}
+
 type intakeHoldToken struct {
 	subject string
 	start   uint64
@@ -75,12 +86,11 @@ type bindThrottle struct {
 	mu            sync.Mutex
 	standby       time.Time
 	standbyReason string
-	everyDecision bool
 }
 
 func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) {
 	t.mu.Lock()
-	if !t.everyDecision && t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
+	if t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
 		t.mu.Unlock()
 		return
 	}
@@ -90,32 +100,33 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	nats           *bus.Client
-	leases         DurableLeases
-	holder         uuid.UUID
-	throttle       *bindThrottle
-	config         func(*intakeTuning) natsgo.ConsumerConfig
-	name           string
-	tuning         *intakeTuning
-	key            func(*natsgo.Msg) (string, *contracts.Envelope, bool)
-	handle         func(delivery *intakeDelivery, message intakeMessage)
-	beforeTakeOver func(ctx context.Context) error
-	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
-	createdAtTip   func(ctx context.Context) error
-	missed         func(missed, after, at uint64)
+	durableHooks
+
+	nats        *bus.Client
+	leases      DurableLeases
+	holder      uuid.UUID
+	throttle    *bindThrottle
+	config      func(*intakeTuning) natsgo.ConsumerConfig
+	name        string
+	tuning      *intakeTuning
+	fencedHold  bool
+	key         func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	handle      func(delivery *intakeDelivery, message intakeMessage)
+	fallback    func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdPast func(ctx context.Context, recorded uint64) error
+	missed      func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool
 	recorded    intakeHoldToken
+	oldEnd      oldEnd
 	subject     string
 	resumeAt    uint64
 	refusedAt   time.Time
 	onFallback  bool
 	subscribing func()
 	bound       func()
-	boundHook   func()
 	bindEvery   time.Duration
-	attemptHook func()
 	clock       intakeClock
 	holdClock   clock.Clock
 
@@ -129,7 +140,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
-		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
+		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}
@@ -168,9 +179,7 @@ func (d *heldDurable) run(ctx context.Context) {
 		if d.subject != "" {
 			return false
 		}
-		if d.attemptHook != nil {
-			d.attemptHook()
-		}
+		d.runBeforeAttempt()
 		switch left := d.attempt(ctx); {
 		case left > 0:
 			lapse.Reset(left)
@@ -179,13 +188,8 @@ func (d *heldDurable) run(ctx context.Context) {
 		}
 		return true
 	}
-	attempted := func() {
-		if hook := d.tuning.attempted.Load(); hook != nil {
-			(*hook)(d)
-		}
-	}
 	if attempt() {
-		attempted()
+		d.tuning.runAfterAttempt(d)
 	}
 	for {
 		var lost <-chan struct{}
@@ -200,19 +204,17 @@ func (d *heldDurable) run(ctx context.Context) {
 			tried := attempt()
 			binds.Next()
 			if tried {
-				attempted()
+				d.tuning.runAfterAttempt(d)
 			}
 		case <-lapse.C():
 			if attempt() {
-				attempted()
+				d.tuning.runAfterAttempt(d)
 			}
 		case <-checks.C():
 			checks.Took()
 			d.check(ctx)
 			checks.Next()
-			if hook := d.tuning.checked.Load(); hook != nil {
-				(*hook)()
-			}
+			d.tuning.runAfterCheck()
 		case <-lost:
 			d.tuning.log.Warn(intakeHoldLost, "name", d.name)
 			d.stopDeliveringWithin(intakeHoldMargin)
@@ -258,6 +260,11 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 	return d.holdClock.WithDeadline(parent, deadline)
 }
 
+func (d *heldDurable) reportStandby(name, message string) {
+	d.tuning.runBeforeStandbyReport(d.throttle)
+	d.throttle.reportStandby(d.tuning.log, name, message)
+}
+
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
 const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
@@ -274,7 +281,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		}
 		return 0
 	case left > 0:
-		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
+		d.reportStandby(d.name, heldElsewhere)
 		return left
 	}
 	ttl, renew, _ := d.tuning.holdSchedule()
@@ -289,7 +296,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return 0
 	}
 	if hold == nil {
-		d.throttle.reportStandby(d.tuning.log, d.name, holdChangedSinceRead)
+		d.reportStandby(d.name, holdChangedSinceRead)
 		return 0
 	}
 	d.hold, d.settled, d.recorded = hold, new(atomic.Bool), parseIntakeHoldToken(token)
@@ -301,7 +308,7 @@ func (d *heldDurable) boundElsewhere(info *natsgo.ConsumerInfo) bool {
 	if !info.PushBound || info.Config.DeliverSubject == d.recorded.subject {
 		return false
 	}
-	d.throttle.reportStandby(d.tuning.log, info.Config.Durable, "dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go")
+	d.reportStandby(info.Config.Durable, "dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go")
 	return true
 }
 
@@ -319,7 +326,11 @@ func (d *heldDurable) fenced() bool {
 	d.mu.Lock()
 	delivery := d.delivering
 	d.mu.Unlock()
-	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+	return delivery != nil && fencedOut(delivery.handling)
+}
+
+func fencedOut(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), duty.ErrFenced)
 }
 
 func (d *heldDurable) check(ctx context.Context) {
@@ -335,6 +346,7 @@ func (d *heldDurable) check(ctx context.Context) {
 	case info.Config.DeliverSubject == d.subject:
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
+			d.recordFloor(ctx)
 		}
 		switch {
 		case d.fenced():
@@ -351,6 +363,20 @@ func (d *heldDurable) check(ctx context.Context) {
 	}
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject = ""
+}
+
+func (d *heldDurable) recordFloor(ctx context.Context) {
+	if d.resumeAt <= d.recorded.start {
+		return
+	}
+	floor := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
+	write, end := d.withinHold(ctx, intakeHoldRenew)
+	defer end()
+	if err := d.hold.SetToken(write, floor.String()); err != nil {
+		d.tuning.log.Warn("dispatch delivery: record the NATS consumer's floor", "name", d.name, "start_seq", d.resumeAt, "error", err)
+		return
+	}
+	d.recorded = floor
 }
 
 func (d *heldDurable) recordLoss(ctx context.Context) {
@@ -410,9 +436,7 @@ func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hol
 			retry.Next()
 		}
 	}
-	if before := d.tuning.beforeRelease.Load(); before != nil {
-		(*before)()
-	}
+	d.tuning.runBeforeRelease()
 	select {
 	case <-hold.Lost():
 	default:

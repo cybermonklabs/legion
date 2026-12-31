@@ -5,14 +5,11 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_resolve_comment = dispatchToolEntry{
-	next: &tool_dispatch_reopen_comment,
-	tool: DispatchTool{
-		Name:        "dispatch_resolve_comment",
-		Description: "Pass the first comment to resolve its thread. A reply ID resolves only that reply, which reopen-comment cannot undo. You can resolve someone else's comment on an open issue or a project document. Use dispatch reopen-comment to reopen a thread. To close an ask itself, use dispatch resolve-ask.",
-		Arguments: []ToolField{
-			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
-		},
-		Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+var _ = declareTool(1000, DispatchTool{
+	Name:        "dispatch_resolve_comment",
+	Description: "Pass the first comment to resolve its thread. A reply ID resolves only that reply, which reopen-comment cannot undo. You can resolve someone else's comment on an open issue or a project document. Use dispatch reopen-comment to reopen a thread. To close an ask itself, use dispatch resolve-ask.",
+	Arguments: []ToolField{
+		{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 	},
-}
+	Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+})

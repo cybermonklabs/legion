@@ -15,6 +15,7 @@ The project uses `config.Project{}`, with no experiment override.
 - `LEGION_E2E_SIZE_V16_BINARY`: the absolute path of Dispatch built at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the version-16 build of the release before, which creates `size` and stores it as its total minutes followed by one `m` (`size="90m"`).
 
 - `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of Dispatch built with schema 18, before the raise that creates `size`.
+  The driver starts it again on the database that the writer build migrated, so build it from the source of `legion-envoy-v51.5.9` or later: every earlier release reads tables that later migrations drop.
 
 - `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of Dispatch built with schema 19, the first version that creates `size`.
 
@@ -77,7 +78,7 @@ for version in 18 19; do
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
   go -C packages/envoy build -tags testhooks -overlay "$scratch/overlay-$version.json" -o "$scratch/dispatch-$version" ./cmd/dispatch
 done
-go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
+go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \
   LEGION_E2E_SIZE_READER_BINARY="$scratch/dispatch-18" \
@@ -213,7 +214,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
   This control is the editor's test, not the driver: `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/manifest-schema.test.ts` in `packages/proof-editor`, after `bun install --frozen-lockfile` at the root, must fail at the test named above, whose editor no longer throws on `setBlockAttributes("task", { size: 90 })`.
 
 - Refuse a size-only change in the running-task comparison: let `compareVersion` in `packages/daemon/internal/workflow/plan_given.go` refuse a later version that changes no task (`plan.ChangedTasks` empty) while a task of the plan runs, with `intake.PlanRefused`.
-  The daemon's plan reads no size, so a size-only version changes no task, and `plan.RunningChange` alone is never reached for it.
+  The daemon's plan reads no size, so a size-only version changes no task.
   Version 1's registration must still pass and version 2's acceptance assertion must fail.
 
 Each control of the driver uses the same real database/process/registration path and its own evidence directory.

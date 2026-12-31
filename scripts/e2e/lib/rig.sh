@@ -50,7 +50,6 @@ pinned_bun() {
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2
-  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
@@ -164,6 +163,41 @@ start_kept() {
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
 
+read_entry_fields() {
+  [ -z "${entry_fields:-}" ] || return 0
+  [ -r "$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq" ] ||
+    fail "a read of Dispatch's log needs $root/packages/dispatch/e2e/acceptance/dispatch-lines.jq, which this tree does not hold"
+  entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+}
+
+dispatch_listening_port() {
+  local _port
+  read_entry_fields
+  _port=$(jq -Rrn "$entry_fields"'first(inputs | line_fields | select(.message == "dispatch: listening")
+    | .addr | strings | capture("^127\\.0\\.0\\.1:(?<port>[0-9]+)$").port) // empty' "$1") || return 1
+  [ -n "$_port" ] || return 1
+  printf '%s\n' "$_port"
+}
+
+dispatch_log_lines() {
+  _dispatch_log_fields "$1" "message=$2" "${@:3}"
+}
+
+dispatch_log_level_lines() {
+  _dispatch_log_fields "$1" "severity=$2" "${@:3}"
+}
+
+_dispatch_log_fields() {
+  local _log=$1
+  shift
+  read_entry_fields
+  # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+  jq -Rr "$entry_fields"'[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] as $want
+    | . as $line
+    | json_line_fields as $fields
+    | select(all($want[]; ($fields[.key] | if type == "string" then . else tojson end) == .value))
+    | $line' "$_log" --args "$@"
+}
 report_address() {
   local _match
   _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
@@ -219,7 +253,7 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  listing=$(printf '%s\0' "${entries[@]}" | uniq -z | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
   [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
@@ -270,9 +304,9 @@ start_process() {
 
 provision_fixture_buckets() {
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the operator-managed buckets"
   fi
 }
 

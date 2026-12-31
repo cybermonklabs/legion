@@ -7,7 +7,7 @@ import type {
   BlockSchemaElement,
   BlockTypeSchema,
 } from "@legion/contracts";
-import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
+import { blockPointersProblem, PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -19,7 +19,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
-import { withBlockIdSpec } from "./editor/schema/block-ids.js";
+import { blockIdOf, withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
 import {
@@ -70,6 +70,11 @@ export function elementVersions(
   );
 }
 
+export function createsImageLinks(schema: BlockSchema): boolean {
+  const image = schema.nodes?.find((node) => node.name === "image");
+  return creatable(schema.version, image?.attribute_versions?.link);
+}
+
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
@@ -83,10 +88,16 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
     const value: unknown = node.attrs[attributeName];
+    const stagedIssueNeed =
+      name === "plan_task" &&
+      attributeName === "needs" &&
+      schema.version < (attribute.issue_tree_creatable_since ?? 0) &&
+      Array.isArray(value) &&
+      blockPointersProblem(value) !== undefined;
     if (
       value !== undefined &&
       value !== null &&
-      !creatableValue(schema.version, attribute, value)
+      (stagedIssueNeed || !creatableValue(schema.version, attribute, value))
     ) {
       return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
     }
@@ -217,7 +228,8 @@ function parseAttribute(
   name: string,
   attribute: BlockAttributeSchema,
   value: string,
-  written = false
+  written = false,
+  attrs?: Readonly<Record<string, string>>
 ): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
@@ -262,7 +274,15 @@ function parseAttribute(
       return values;
     }
     case "block[]":
-      return parseBlockPointers(typeName, name, value);
+      return parseBlockPointers(
+        {
+          type: typeName,
+          attribute: name,
+          attrs,
+          issueTreeCreatableSince: attribute.issue_tree_creatable_since,
+        },
+        value
+      );
   }
 }
 
@@ -305,7 +325,8 @@ function directiveAttrs(
             name,
             attribute,
             value,
-            written && creatable(version, attribute)
+            written && creatable(version, attribute),
+            !written || (attribute.issue_tree_creatable_since ?? 0) <= version ? attrs : undefined
           );
   }
   for (const name of Object.keys(attrs ?? {})) {
@@ -336,12 +357,24 @@ function attributeText(
   return String(value);
 }
 
+let writingClipboard = false;
+
+export function writingClipboardMarkdown<T>(write: () => T): T {
+  const outer = writingClipboard;
+  writingClipboard = true;
+  try {
+    return write();
+  } finally {
+    writingClipboard = outer;
+  }
+}
+
 function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
   const attributes: Record<string, string> = {};
-  const blockId = node.attrs.blockId;
-  if (typeof blockId !== "string" || blockId === "")
+  const blockId = blockIdOf(node);
+  if (blockId !== null) attributes.id = blockId;
+  else if (!writingClipboard)
     throw new Error(`typed block ${JSON.stringify(type.name)} is missing blockId`);
-  attributes.id = blockId;
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (value === undefined || value === null || definition.markdown === false) continue;
@@ -370,13 +403,25 @@ function parsedDomAttrs(
   version: number,
   documentRef: string | undefined
 ): Record<string, unknown> | false {
-  const attributes: Record<string, unknown> = {};
+  const rawAttributes: Record<string, string> = Object.create(null);
   for (const [name, definition] of Object.entries(type.attributes)) {
     if (definition.server) continue;
     const value = dom.getAttribute(domAttributeName(name));
-    if (value === null) continue;
+    if (value !== null) rawAttributes[name] = value;
+  }
+  const attributes: Record<string, unknown> = {};
+  for (const [name, definition] of Object.entries(type.attributes)) {
+    const value = rawAttributes[name];
+    if (value === undefined) continue;
     try {
-      attributes[name] = parseAttribute(type.name, name, definition, value, true);
+      attributes[name] = parseAttribute(
+        type.name,
+        name,
+        definition,
+        value,
+        true,
+        (definition.issue_tree_creatable_since ?? 0) <= version ? rawAttributes : undefined
+      );
     } catch {
       return false;
     }

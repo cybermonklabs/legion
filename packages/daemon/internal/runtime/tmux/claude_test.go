@@ -1,18 +1,28 @@
 package tmux
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -287,4 +297,123 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if !strings.Contains(modelled, " --model checker-model ") {
 		t.Errorf("Launch with the model checker-model = %s, want it to hold --model checker-model", modelled)
 	}
+}
+
+func TestClaudeModelKeyCommandReachesARealTmuxPaneOnLaunchAndResume(t *testing.T) {
+	t.Parallel()
+	claude := testbin.Claude(t)
+	var mu sync.Mutex
+	requests := []string{}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasSuffix(req.URL.Path, "/messages") {
+			http.NotFound(w, req)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, req.Header.Get("X-Api-Key"))
+		mu.Unlock()
+		modelfake.WriteAnthropicText(w, "stand-in", "done")
+	}))
+	t.Cleanup(gateway.Close)
+	plugin := t.TempDir()
+	r := newRig(t, func(o *Options) {
+		o.Launchers[runtime.BackendClaude] = NewClaudeLauncher(ClaudeLaunch{Binary: claude, PluginDir: plugin, Bun: "/bin/true"})
+	})
+	spec := r.spec("LEGION-391", "LEGION-391", claim.RoleImplementer)
+	spec.Backend = runtime.BackendClaude
+	spec.Model = "stand-in"
+	spec.Env["ANTHROPIC_BASE_URL"] = gateway.URL
+	spec.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+	spec.Env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"] = "0"
+	spec.Env["NO_PROXY"] = "127.0.0.1"
+	counter := shellprefix.Literal(filepath.Join(t.TempDir(), "calls"))
+	const marker = "synthetic-tmux-model-credential-"
+	keyCommand := "n=0\nif [ -f " + counter + " ]; then n=$(cat " + counter + "); fi\n" +
+		"n=$((n+1))\nprintf '%s\\n' \"$n\" > " + counter + "\nprintf '" + marker + "%s\\n' \"$n\"\n"
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
+	ctx := testwait.Context(t)
+	start, err := r.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(t *testing.T, loc runtime.Locator, resume bool) {
+		t.Helper()
+		shim := descendant(t, panePid(t, loc), "legion")
+		pointer := procEnviron(t, shim)[runtime.ClaudeModelKeyCommandFileVariable]
+		if pointer == "" {
+			t.Fatal("the tmux shim did not receive the model key command file pointer")
+		}
+		raw, err := os.ReadFile(pointer)
+		if err != nil || string(raw) != keyCommand {
+			t.Fatalf("the tmux pane's private file did not hold the configured helper command: %v", err)
+		}
+		native := descendant(t, shim, "claude")
+		for key, value := range procEnviron(t, native) {
+			if key == runtime.ClaudeModelKeyCommandFileVariable || strings.Contains(value, marker) {
+				t.Errorf("the native Claude environment contains the file pointer or a credential value")
+			}
+		}
+		argv := procCmdline(native)
+		if slices.Contains(argv, "--resume") != resume || !slices.Contains(argv, "--settings") {
+			t.Error("the tmux Claude process did not start with the requested session mode and helper settings")
+		}
+		mu.Lock()
+		before := len(requests)
+		mu.Unlock()
+		conn := r.stream.await(t, spec.Claim)
+		promptCtx, cancel := context.WithTimeout(ctx, testwait.Bounded(t, 30*time.Second, 10*time.Second))
+		defer cancel()
+		seen := map[string]bool{}
+		const maxTurns = 8
+		for turn := 1; turn <= 2 || turn <= maxTurns && len(seen) < 2; turn++ {
+			if err := conn.Prompt(promptCtx, runtime.NewSend(fmt.Sprintf("delivery-%d", turn)), "Say done."); err != nil {
+				t.Fatal(err)
+			}
+			for done := false; !done; {
+				select {
+				case event := <-conn.events:
+					done = event == shimwire.TypePromptResult
+				case <-promptCtx.Done():
+					t.Fatalf("waiting for the tmux prompt result: %v", promptCtx.Err())
+				}
+			}
+			mu.Lock()
+			for _, key := range requests[before:] {
+				if !strings.HasPrefix(key, marker) {
+					t.Error("a tmux model request used a credential other than the launch helper output")
+					continue
+				}
+				seen[key] = true
+			}
+			before = len(requests)
+			mu.Unlock()
+		}
+		if len(seen) < 2 {
+			t.Errorf("tmux sent %d distinct helper credentials, want at least two", len(seen))
+		} else {
+			t.Logf("tmux sent %d distinct helper credentials", len(seen))
+		}
+	}
+	t.Run("launch", func(t *testing.T) { verify(t, start, false) })
+	resumeCtx, cancel := context.WithTimeout(ctx, testwait.Bounded(t, 20*time.Second, 10*time.Second))
+	defer cancel()
+	if err := r.rt.Stop(resumeCtx, start); err != nil {
+		t.Fatalf("stop the Claude pane before resuming: %v", err)
+	}
+	transcripts, err := filepath.Glob(filepath.Join(ClaudeConfigDir(r.stateDir, spec.Claim), "projects", "*", "*.jsonl"))
+	if err != nil || len(transcripts) != 1 {
+		t.Fatalf("tmux launch left %d Claude transcripts: %v", len(transcripts), err)
+	}
+	spec.Generation++
+	spec.ResumeSessionFile = transcripts[0]
+	r.daemon.mu.Lock()
+	registration := r.daemon.claims[spec.BootToken]
+	registration.generation = spec.Generation
+	r.daemon.claims[spec.BootToken] = registration
+	r.daemon.mu.Unlock()
+	resumed, err := r.rt.Resume(resumeCtx, &start, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("resume", func(t *testing.T) { verify(t, resumed, true) })
 }
