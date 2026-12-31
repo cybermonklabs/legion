@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -119,85 +121,102 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
-	tour := witnessedTour(t)
+	const halves = 2
+	var found sync.Mutex
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
-	for _, step := range testserver.TourSteps() {
-		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
-			continue
-		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			tour, request := step.SetupMethod(t, tour)
-			if request.As.Login == "" {
-				sentByAToken = append(sentByAToken, step.NameMethod())
-				return
-			}
-			key := uuid.NewString()
-			first := tour.Send(t, route, request, key)
-			requireWritten(t, "the first send", first, step.Status)
-			settleWrites(t, tour.Served)
-			var before []byte
-			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			restore := func() {
-				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
-					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
-			}
-			hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
-			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
-			defer restore()
-			again := tour.Send(t, route, request, key)
-			if after := countWritten(t, tour.Database); after != written {
-				t.Errorf("the repeat wrote: %s, before it %s", after, written)
-			}
-
-			takesAProject := route.Pattern == "/api/v2/projects"
-			if takesAProject {
-				if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
-					t.Errorf("the repeat answers %d %s, want 404 %s", again.Code, again.Body.String(), apicode.ProjectNotFound.Name())
-				}
-			}
-			fresh := again
-			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
-				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
-					stillTaken = append(stillTaken, step.NameMethod())
-					return
-				}
-			}
-			if fresh != again || takesAProject {
-				refused[route.Pattern]++
-				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
-					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
-						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
-				}
-				restore()
-				back := tour.Send(t, route, request, key)
-				if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
-					apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
-					t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
-						back.Code, back.Body.String(), first.Code, first.Body.String())
-				}
-				return
-			}
-			sending := tour.Request(t, route, request, key)
-			sent := sending.URL.String()
-			if sending.Body != nil {
-				var body bytes.Buffer
-				if _, err := body.ReadFrom(sending.Body); err != nil {
-					t.Fatal(err)
-				}
-				sent += body.String()
-			}
-			for _, name := range hidden {
-				if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
-					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
-				}
-			}
-		})
+	note := func(add func()) {
+		found.Lock()
+		defer found.Unlock()
+		add()
 	}
+	t.Run("steps", func(t *testing.T) {
+		for half := range halves {
+			t.Run(fmt.Sprintf("half %d of %d", half+1, halves), func(t *testing.T) {
+				t.Parallel()
+				tour := witnessedTour(t)
+				for at, step := range testserver.TourSteps() {
+					if at%halves != half {
+						continue
+					}
+					route := tour.StepRoute(t, step)
+					if !core.KeyedMethodForTest(route) {
+						continue
+					}
+					t.Run(step.NameMethod(), func(t *testing.T) {
+						tour, request := step.SetupMethod(t, tour)
+						if request.As.Login == "" {
+							note(func() { sentByAToken = append(sentByAToken, step.NameMethod()) })
+							return
+						}
+						key := uuid.NewString()
+						first := tour.Send(t, route, request, key)
+						requireWritten(t, "the first send", first, step.Status)
+						settleWrites(t, tour.Served)
+						var before []byte
+						if err := tour.Database.Pool.QueryRow(t.Context(),
+							`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+							t.Fatal(err)
+						}
+						restore := func() {
+							apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
+								set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+						}
+						hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
+						apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
+						defer restore()
+						again := tour.Send(t, route, request, key)
+						if after := countWritten(t, tour.Database); after != written {
+							t.Errorf("the repeat wrote: %s, before it %s", after, written)
+						}
+
+						takesAProject := route.Pattern == "/api/v2/projects"
+						if takesAProject {
+							if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
+								t.Errorf("the repeat answers %d %s, want 404 %s", again.Code, again.Body.String(), apicode.ProjectNotFound.Name())
+							}
+						}
+						fresh := again
+						if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
+							if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
+								note(func() { stillTaken = append(stillTaken, step.NameMethod()) })
+								return
+							}
+						}
+						if fresh != again || takesAProject {
+							note(func() { refused[route.Pattern]++ })
+							if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+								t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
+									again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
+							}
+							restore()
+							back := tour.Send(t, route, request, key)
+							if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
+								apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
+								t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
+									back.Code, back.Body.String(), first.Code, first.Body.String())
+							}
+							return
+						}
+						sending := tour.Request(t, route, request, key)
+						sent := sending.URL.String()
+						if sending.Body != nil {
+							var body bytes.Buffer
+							if _, err := body.ReadFrom(sending.Body); err != nil {
+								t.Fatal(err)
+							}
+							sent += body.String()
+						}
+						for _, name := range hidden {
+							if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
+								t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
+							}
+						}
+					})
+				}
+			})
+		}
+	})
 	slices.Sort(sentByAToken)
 	slices.Sort(stillTaken)
 	if !slices.Equal(sentByAToken, stepsSentByAToken) {
