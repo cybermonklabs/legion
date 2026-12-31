@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -102,6 +104,24 @@ func (rig *privacyRig) append(t *testing.T, event model.Event) int64 {
 	rig.write(t, "append "+event.Type, func(tx pgx.Tx, broker *events.Broker, _ model.Actor) error {
 		written, err := broker.Append(t.Context(), tx, event)
 		event = written
+		return err
+	})
+	return event.ID
+}
+
+func (rig *privacyRig) appendUndecodable(t *testing.T, name string, event model.Event, payload string) int64 {
+	t.Helper()
+	if _, err := model.DecodeEventPayload(event.Type, []byte(payload)); err == nil {
+		t.Fatalf("%s decodes: %s", name, payload)
+	}
+	rig.write(t, "store "+name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+		event.Actor = by
+		written, err := broker.Append(t.Context(), tx, event)
+		if err != nil {
+			return err
+		}
+		event = written
+		_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, payload)
 		return err
 	})
 	return event.ID
@@ -428,19 +448,7 @@ func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T
 		{writtenEvent{"a limited member's own mark on a hidden agent", agentMark(dave), false, true}, fmt.Sprintf(agentMarkPayload, dave, vaultAgent)},
 		{writtenEvent{"a full member's own mark on a hidden agent", agentMark(carol), true, false}, fmt.Sprintf(agentMarkPayload, carol, vaultAgent)},
 	} {
-		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
-			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
-		}
-		rig.write(t, "store "+broken.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			broken.event.Actor = by
-			event, err := broker.Append(t.Context(), tx, broken.event)
-			if err != nil {
-				return err
-			}
-			stored[event.ID] = broken.writtenEvent
-			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, broken.payload)
-			return err
-		})
+		stored[rig.appendUndecodable(t, broken.name, broken.event, broken.payload)] = broken.writtenEvent
 	}
 	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 	for login, pages := range readers {
@@ -502,6 +510,58 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 			}
 			if page.ends != tc.ends || page.rereads != tc.ends {
 				t.Errorf("the subscription ended %d times and told the page %d times to read again, want %d of each", page.ends, page.rereads, tc.ends)
+			}
+		})
+	}
+}
+
+func TestAFeedGoesOnPastARecordedPlanThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"live", "replayed", "queued before a project was hidden"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			logs := &logtest.Recorder{}
+			rig := &privacyRig{held: &testserver.HeldWrites{}}
+			rig.lostProjectRig = newLostProjectRigOn(t, storetest.Open(t), false, testserver.TestServerOptions{Logger: slog.New(logs)}, rig.held.Listen)
+			rig.list(t, access.PrincipalPerson, bob)
+			storePlan := func() int64 {
+				return rig.appendUndecodable(t, "a recorded plan",
+					model.Event{Type: model.PlanRecordedEventType, Payload: model.PlanRecordedEventPayload{Issue: rig.public}},
+					fmt.Sprintf(`{"issue":%q,"tasks":[{"id":7}]}`, rig.public))
+			}
+			page := rig.open(t, bob)
+			var plan int64
+			var want []int64
+			switch how {
+			case "live":
+				rig.hideVault(t)
+				page.subscribe(t, nil)
+				plan = storePlan()
+			case "replayed":
+				rig.hideVault(t)
+				since := apitest.EventHead(t, rig.Database)
+				plan = storePlan()
+				page.subscribe(t, &since)
+			default:
+				page.subscribe(t, nil)
+				rig.held.Hold(t)
+				want = append(want, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
+				plan = storePlan()
+				rig.awaitQueued(t, 1)
+				rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideVault(t) })
+				want = append(want, apitest.EventHead(t, rig.Database))
+				rig.held.Release()
+			}
+			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			want = append(want, last)
+			for page.cursor < last && page.ends == 0 {
+				page.step(t)
+			}
+			if got := page.through(t, page.cursor); !slices.Equal(got, want) || page.ends != 0 {
+				t.Errorf("bob got the events %v and %d ends, want %v, without the plan %d, and no end", got, page.ends, want, plan)
+			}
+			if !logsEvent(logs, plan, model.PlanRecordedEventType) {
+				t.Errorf("no line of the log names the plan %d that does not decode", plan)
 			}
 		})
 	}

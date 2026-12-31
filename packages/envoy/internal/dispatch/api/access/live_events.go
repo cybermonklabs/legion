@@ -234,6 +234,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			}
 			if seesUnknownReplySource != nil {
 				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
+				if d.leavesOut(event.Event, err) {
+					after = event.Event.ID
+					continue
+				}
 				if err == nil && changed {
 					event.Encoded, err = core.EncodeLiveEvent(event.Event)
 				}
@@ -255,6 +259,17 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		}
 		after = event.Event.ID
 	}
+	return true
+}
+
+// leavesOut tells whether err is about a recorded plan that does not decode, and logs that plan. A subscription
+// that ended there would meet the same event again each time its page subscribed again.
+func (d *socketEventDelivery) leavesOut(event model.Event, err error) bool {
+	var undecodable *core.UndecodablePlanError
+	if !errors.As(err, &undecodable) {
+		return false
+	}
+	d.server.Log().Warn("dispatch: an events subscription leaves out a recorded plan that does not decode", "event_id", event.ID, "event_type", event.Type, "error", err)
 	return true
 }
 
@@ -555,7 +570,12 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 				resolved = true
 			}
 			if seesUnknownReplySource != nil {
-				if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
+				_, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource)
+				if d.leavesOut(event, err) {
+					frames[i].Wire.Event = nil
+					continue
+				}
+				if err != nil {
 					return err
 				}
 			}
