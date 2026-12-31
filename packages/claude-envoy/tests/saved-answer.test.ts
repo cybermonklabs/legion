@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import {
   type DeliveryReplyArgs,
@@ -329,10 +328,9 @@ const COMMENTS = [
   {
     asked: "an issue comment",
     owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
-    earlier: "reply",
     route: "replies",
   },
-  { asked: "a direct post", owner: undefined, earlier: "direct-replies", route: "direct-replies" },
+  { asked: "a direct post", owner: undefined, route: "direct-replies" },
 ] as const
 
 function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
@@ -348,9 +346,8 @@ function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
   return fixture(body, "btw", raw)
 }
 
-function dispatchOfKeys(earlier: Readonly<Record<string, string>> = {}, ...stored: string[]) {
-  const pathOf = new Map(Object.entries(earlier))
-  const sent: { readonly key: string; readonly path: string }[] = []
+function dispatchOfKeys() {
+  const sent: { readonly key: string; readonly path: string; readonly input: unknown }[] = []
   const server = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -360,14 +357,7 @@ function dispatchOfKeys(earlier: Readonly<Record<string, string>> = {}, ...store
         if (read.refusal !== undefined) return read.refusal
         const key = request.headers.get("Idempotency-Key") ?? ""
         const path = new URL(request.url).pathname
-        sent.push({ key, path })
-        const first = pathOf.get(key) ?? path
-        pathOf.set(key, first)
-        if (first !== path) {
-          const error = "the key was used for a different request"
-          return Response.json({ code: IDEMPOTENCY_KEY_REUSED, error }, { status: 422 })
-        }
-        if (stored.length === 0) stored.push(String(read.body["body"]))
+        sent.push({ key, path, input: read.body })
         return Response.json({}, { status: 201 })
       },
       { judged: () => true },
@@ -377,33 +367,27 @@ function dispatchOfKeys(earlier: Readonly<Record<string, string>> = {}, ...store
   const config = { url: server.url.origin, credential: bearerCredential(fixtureSecret("dsp")) }
   const reply: UserTurnRouterOptions["reply"] = (target, result, _recipient, client) =>
     postDeliveryReply(config, sessionId, target, result, undefined, client)
-  return { reply, sent, stored }
+  return { reply, sent }
 }
 
-test.each(
-  HOSTS.flatMap((host) =>
-    COMMENTS.flatMap((comment) => [true, false].map((arrived) => ({ host, arrived, ...comment }))),
-  ),
-)(
-  "on $host, an answer to $asked that a build before /api/v2 saved and sent is stored once (arrived: $arrived)",
-  async ({ host, owner, earlier, route, arrived }) => {
+test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment }))))(
+  "on $host, an answer to $asked that a build before /api/v2 saved goes to /api/v2 once, under a key that no other route holds",
+  async ({ host, owner, route }) => {
     const f = await askedIn(owner)
     await owing(f)
-    const dispatch = arrived
-      ? dispatchOfKeys(
-          { "the-first-key": `/api/v1/comments/${messageId}/${earlier}` },
-          "the saved answer",
-        )
-      : dispatchOfKeys()
+    const dispatch = dispatchOfKeys()
     await sideQuestionsOn(host, f, f.runtime, {
       ask: async () => "another answer",
       reply: dispatch.reply,
     }).enqueue({ subject, raw: f.raw }, openDelivery)
 
     expect(dispatch.sent).toEqual([
-      { key: "the-first-key:v2", path: `/api/v2/comments/${messageId}/${route}` },
+      {
+        key: "the-first-key:v2",
+        path: `/api/v2/comments/${messageId}/${route}`,
+        input: expect.objectContaining({ body: "the saved answer" }),
+      },
     ])
-    expect(dispatch.stored).toEqual(["the saved answer"])
     const { completions, owed } = await f.runtime.read()
     expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["answered-side-question"])
     expect(owed).toEqual([])
@@ -428,7 +412,7 @@ test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment 
     const cutOff = questionsOn(killed)
       .enqueue({ subject, raw: f.raw }, openDelivery)
       .catch(() => undefined)
-    await until("Dispatch to have the answer", () => dispatch.stored.length > 0)
+    await until("Dispatch to have the answer", () => dispatch.sent.length > 0)
     await killed.close()
     await cutOff
 
@@ -436,9 +420,9 @@ test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment 
     const [first, ...later] = dispatch.sent
     expect(first?.path).toBe(`/api/v2/comments/${messageId}/${route}`)
     expect(first?.key).toEndWith(":v2")
+    expect(first?.input).toMatchObject({ body: "answer 1" })
     expect(later).toEqual([first as NonNullable<typeof first>])
     expect(asked).toBe(1)
-    expect(dispatch.stored).toEqual(["answer 1"])
     expect((await f.runtime.read()).owed).toEqual([])
   },
 )

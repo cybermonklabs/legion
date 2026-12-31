@@ -336,6 +336,12 @@ export type Fate = "done" | "queued"
 
 export type DispatchStep = "accept" | "reply"
 
+const STEP_OF_ROUTE = new Map<string, DispatchStep>([
+  ["accept", "accept"],
+  ["state", "accept"],
+  ...ANSWER_ROUTES.map((route) => [route, "reply"] as const),
+])
+
 export type KillAt = "before it" | "with its answer lost" | "before the record"
 
 interface HeldRequest {
@@ -469,10 +475,9 @@ export function codexConversations() {
             ? new Response(null, { status: 200 })
             : Response.json({ error: "not found" }, { status: 404 }))
         const called = pathname.split("/").at(-1) ?? ""
-        const step: DispatchStep = ANSWER_ROUTES.includes(called) ? "reply" : "accept"
-        const isStep = step === "reply" || called === "accept" || called === "state"
-        const hold = isStep ? holds.get(step) : undefined
-        if (hold !== undefined) {
+        const step = STEP_OF_ROUTE.get(called)
+        const hold = step === undefined ? undefined : holds.get(step)
+        if (step !== undefined && hold !== undefined) {
           holds.delete(step)
           const { promise, resolve } = Promise.withResolvers<Response>()
           hold({
