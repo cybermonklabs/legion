@@ -1158,6 +1158,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")
+		time.Sleep(3 * time.Second)
 		stored, release := rig.loseAForwardsAck(t)
 		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
 		answered := rig.start(t, request)
