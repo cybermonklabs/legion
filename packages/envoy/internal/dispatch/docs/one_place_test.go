@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -703,5 +704,108 @@ func TestACommentOnSeveralTableCellsStandsOnAllOfThem(t *testing.T) {
 			d.peerEdits(t, test.edit)
 			requireCells("after a cell is edited", strings.Replace(test.edited, "Tail.", "End.", 1), test.reads)
 		})
+	}
+}
+
+func suggestOver(t *testing.T, service *Service, markdown string, kind onePlaceKind, blocks ...int) *onePlaceDocument {
+	t.Helper()
+	d, id := newOnePlaceText(t, service, markdown), uuid.NewString()
+	d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+		for _, block := range blocks {
+			for _, run := range onePlaceTextblocks(tree)[block].Children {
+				run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+					ID: pmdoc.Some(id), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
+				}}})
+			}
+		}
+	})
+	anchored, err := service.VerifyMark(context.Background(), d.artifactID, kind.mark, id)
+	if err != nil {
+		t.Fatalf("read the mark the browser made for %s: %v", kind.name, err)
+	}
+	d.record(t, kind, id, anchored)
+	d.settle(t)
+	return d
+}
+
+func insertColumn(at int, words string) onePlaceEdit {
+	return func(_ *testing.T, tree *pmdoc.Node) {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "table_header_row" || node.Type == "table_row" {
+				cell := copyOfNode(node.Children[at])
+				cell.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: words}}
+				freshBlockID(cell)
+				freshBlockID(cell.Children[0])
+				node.Children = slices.Insert(slices.Clone(node.Children), at, cell)
+			}
+			return true
+		})
+	}
+}
+
+func TestAnAcceptRemovesNoBlockWrittenBetweenTheSuggestedOnes(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, suggestion := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+		for _, test := range []struct {
+			name, text string
+			blocks     []int
+			between    onePlaceEdit
+		}{
+			{"a paragraph between two paragraphs", "Intro.\n\none\n\ntwo\n\nTail.\n", []int{1, 2}, writeParagraph(2, "Between.")},
+			{"a column between two cells", "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | b1 |\n\nTail.\n", []int{3, 4}, insertColumn(1, "new")},
+		} {
+			t.Run(suggestion.name+", "+test.name, func(t *testing.T) {
+				t.Parallel()
+				d := suggestOver(t, newOnePlaceService(t), test.text, suggestion, test.blocks...)
+				d.peerEdits(t, test.between)
+				d.requireRefusedAccept(t, bob)
+				d.settle(t)
+				d.requireRefusedAccept(t, bob)
+			})
+		}
+	}
+}
+
+func TestALetterTypedInsideDeletedWordsLosesNoTextInAnyOrderOfArrival(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		for _, between := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the order %v, a settlement between %t", order, between), func(t *testing.T) {
+				d := newOnePlaceDocument(t, service, "Intro.\n\nAlpha beta one.\n\nTail.\n", "beta", onePlaceOpenComment)
+				if err := service.warmLiveDocument(context.Background(), d.artifactID); err != nil {
+					t.Fatalf("load the room: %v", err)
+				}
+				room := service.srv.GetDoc(d.artifactID)
+				var held []pmdoc.Mark
+				var updates [][]byte
+				for _, edits := range [][]onePlaceEdit{
+					{deleteWords(1, "be")}, {deleteWords(1, "ta")}, {keepMarksOf(1, "beta", &held), typeMarked(1, "Alpha be", "X", &held)},
+				} {
+					_, update := peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node {
+						for _, edit := range edits {
+							edit(t, tree)
+						}
+						return tree
+					})
+					updates = append(updates, update)
+				}
+				for _, next := range order {
+					if err := crdt.ApplyUpdateV1(room, updates[next], "peer"); err != nil {
+						t.Fatalf("apply the update %d: %v", next, err)
+					}
+					if between {
+						d.settle(t)
+					}
+				}
+				d.settle(t)
+				drawn, row := drawPlaces(liveTree(t, service, d.artifactID), d.anchors[0].mark, d.anchors[0].id), d.row(t, d.anchors[0])
+				const onLetter, nowhere = "Intro. | Alpha [X] one. | Tail.", "Intro. | Alpha X one. | Tail."
+				if drawn != onLetter && drawn != nowhere || row.orphaned != (drawn == nowhere) {
+					t.Errorf("the comment stands on\n\t%s\nwith the row %s, want it on the letter alone or an orphan with no mark", drawn, row.raw)
+				}
+			})
+		}
 	}
 }
