@@ -2241,7 +2241,15 @@ impl World {
             self.read_by_look.set(Some(looked));
             return Ok(kind(there.file_type()).to_owned());
         }
-        let read = || content(path, &mut |object| object.digest());
+        let read = || {
+            let mut opened = None;
+            let content = content(path, &mut |object| {
+                let read = object.read()?;
+                opened = read.opened;
+                Ok(read.content)
+            })?;
+            Ok(OneRead { content, opened })
+        };
         // What the kernel makes up lies on file systems of its own. So a file on that of the root is none of it, wherever its
         // path leads.
         let is_made_up =
@@ -2259,7 +2267,7 @@ impl World {
         path: &Path,
         there: &Metadata,
         looked: SystemTime,
-        read: impl FnOnce() -> io::Result<String>,
+        read: impl FnOnce() -> io::Result<OneRead>,
         is_made_up: impl FnOnce() -> bool,
     ) -> io::Result<String> {
         let stamp = Stamp::of(there);
@@ -2274,8 +2282,9 @@ impl World {
         }
         let is_unsure = may_be_in_a_write(path, there, looked);
         let (content, tells) = stamp.read_for(path, read);
-        let content = content?;
-        if stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_unsure && !is_made_up() {
+        let OneRead { content, opened } = content?;
+        let is_that = opened.is_none_or(|opened| opened == stamp);
+        if is_that && stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_unsure && !is_made_up() {
             self.read_by_look.set(Some(looked));
             let known = Known { may, ..Known::content(stamp, content.clone()) };
             self.seen.borrow_mut().files.insert(path.to_owned(), known);
@@ -2387,7 +2396,10 @@ impl World {
     /// the directory says. Whether the file is a program the directory's digest says itself.
     fn member(&self, object: Object, there: &Metadata, looked: SystemTime, is_made_up: bool) -> io::Result<String> {
         let Object::File(path) = object else { return object.digest() };
-        let read = || Ok(Object::File(path).digest()? + if is_executable(there) { " x" } else { "" });
+        let read = || {
+            let read = Object::File(path).read()?;
+            Ok(OneRead { content: read.content + if is_executable(there) { " x" } else { "" }, ..read })
+        };
         let found = self.known(path, there, looked, read, || is_made_up)?;
         Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
     }
@@ -2685,6 +2697,14 @@ pub fn question_of(path: &str, content: &str) -> Question {
     }
 }
 
+/// What one read of a file gave.
+struct OneRead {
+    content: String,
+    /// The stamp of the file that was opened. A link on the way can lead elsewhere for as long as the read takes, and then a look at
+    /// the path before the read and one after it both find another file than was read.
+    opened: Option<Stamp>,
+}
+
 /// What a digest in a content is of.
 pub enum Object<'a> {
     /// A file, by its path.
@@ -2697,12 +2717,20 @@ impl Object<'_> {
     /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can, and where this process has
     /// it open and can't read it without a loss. The error says which.
     pub fn digest(&self) -> io::Result<String> {
+        self.read().map(|read| read.content)
+    }
+
+    /// The same, and which file was opened.
+    fn read(&self) -> io::Result<OneRead> {
         match self {
             Self::File(path) => reading(path, || match open(path)? {
                 (_, true) => Err(io::Error::new(ErrorKind::ResourceBusy, WRITTEN_TO)),
-                (file, false) => copy_from(file, None, &mut |_| {}),
+                (file, false) => {
+                    let opened = Some(Stamp::of(&file.metadata()?));
+                    Ok(OneRead { content: copy_from(file, None, &mut |_| {})?, opened })
+                }
             }),
-            Self::List(bytes) => Ok(digest(bytes)),
+            Self::List(bytes) => Ok(OneRead { content: digest(bytes), opened: None }),
         }
     }
 }
@@ -3524,6 +3552,40 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
         assert!(wrong.is_empty(), "another look served where {wrong:?}");
+    }
+
+    /// The looks at the path before and after such a read find the same file, and it is not the one that was read.
+    #[test]
+    fn what_was_read_while_a_link_led_elsewhere_for_a_moment_is_not_kept_for_the_file_to_which_it_leads() {
+        let root = std::env::temp_dir().join(format!("incremental-elsewhere-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let (link, new) = (root.join("link"), root.join("new"));
+        let lead = |to: &str| {
+            std::os::unix::fs::symlink(to, &new).unwrap();
+            fs::rename(&new, &link).unwrap();
+        };
+        fs::write(root.join("one"), "1").unwrap();
+        fs::write(root.join("two"), "2").unwrap();
+        lead("one");
+        std::thread::sleep(6 * TICK);
+        for is_turned in [false, true] {
+            let world = World::new(&root);
+            let read = || {
+                if is_turned {
+                    lead("two");
+                }
+                let read = Object::File(&link).read();
+                lead("one");
+                read
+            };
+            let there = fs::metadata(&link).unwrap();
+            let found = world.known(&link, &there, SystemTime::now(), read, || false).unwrap();
+            assert_eq!(found, digest(if is_turned { b"2" } else { b"1" }), "UNKNOWN: the read was of the other file");
+            let is_kept = world.seen().files.get(&link).is_some_and(|known| known.content.is_some());
+            assert_eq!(is_kept, !is_turned, "kept for the stamp of the file to which the link leads");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A cache links its objects into several places, and nobody may write them. A link that is made elsewhere changes no file
