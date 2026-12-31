@@ -2751,6 +2751,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_message'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
+	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
@@ -4802,7 +4803,8 @@ func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, p *dispatc
 	seen := map[string][]time.Time{sessionName(t, p, tag): nil, sessionName(t, p, tag+"/dispatch-leases"): nil}
 	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
 		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and query = $2
+			where datname = current_database() and application_name = any($1)
+			  and query = left($2, (select setting::int - 1 from pg_settings where name = 'track_activity_query_size'))
 			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
 		if err != nil {
 			t.Fatalf("read when the fills last read the load: %v", err)
