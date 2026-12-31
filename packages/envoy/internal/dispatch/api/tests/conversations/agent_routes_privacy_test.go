@@ -346,6 +346,25 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		}
 	})
 
+	t.Run("a personal token of another person reads the answers", func(t *testing.T) {
+		const othersAgent = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8a05"
+		apitest.SeedExec(t, f.Rig.Database, "tie a visible agent to another person", `insert into session_owners (session_id, login) values ($1, $2)`,
+			othersAgent, apitest.SightControl)
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-of-another", nil).Token
+		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
+			get := func(agent string) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(path, agent), token, nil)
+			}
+			unknown := apitest.WantStatus(t, "an agent nobody knows on "+path, get(unknownAgent), http.StatusOK)
+			requireAnswersAsUnknown(t, "another person's token on "+path, get(privateAgent), unknown)
+			refused := apitest.WantStatus(t, "a visible agent of another person on "+path, get(othersAgent), http.StatusForbidden)
+			if !strings.Contains(refused.Body.String(), "ACTOR_SESSION_MISMATCH") {
+				t.Errorf("%s refuses a visible agent of another person with %s, want ACTOR_SESSION_MISMATCH", path, refused.Body)
+			}
+		}
+	})
+
 	t.Run("while every project is public", func(t *testing.T) {
 		f.HiddenNoLonger(t)
 		for _, read := range reads {

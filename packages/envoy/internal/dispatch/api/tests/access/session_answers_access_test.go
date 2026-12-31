@@ -187,6 +187,34 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	}
 }
 
+func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
+	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
+	comment := apitest.SeedConversationFileComment(t, f.Database)
+	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
+		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
+	rig.Settle(t)
+	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", apitest.DatabaseCut(t, f.Database))
+	requireListed := func(when, login string, want int) {
+		t.Helper()
+		answer := apitest.WantStatus(t, login+" "+when, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+		if list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answer); len(list.Items) != want || list.Total != want {
+			t.Errorf("%s reads %s %s, want %d items", login, answer.Body, when, want)
+		}
+	}
+	requireListed("before the file's session is placed", "bob", 1)
+	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "A project made after the cut", "The issue's spec.")
+	makeProjectPrivate(t, f, "LATER")
+	apitest.SeedExec(t, f.Database, "place the file's session in the later project",
+		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
+	requireListed("once the file's session works in a later private project", "bob", 0)
+	requireListed("once the file's session works in a later private project", "alice", 1)
+}
+
 func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -264,11 +292,16 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 
 func makeAnswersProjectPrivate(t *testing.T, f *testserver.AnswersFixture) {
 	t.Helper()
-	apitest.AccessWrite(t, f.Database, "make ANS private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
+	makeProjectPrivate(t, f, "ANS")
+}
+
+func makeProjectPrivate(t *testing.T, f *testserver.AnswersFixture, key string) {
+	t.Helper()
+	apitest.AccessWrite(t, f.Database, "make "+key+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, key, "alice", model.BrowserActor("alice")); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, "ANS", model.ProjectPrivate, model.BrowserActor("alice"))
+		_, _, err := access.SetVisibility(t.Context(), tx, f.Deps.Events, key, model.ProjectPrivate, model.BrowserActor("alice"))
 		return err
 	})
 }

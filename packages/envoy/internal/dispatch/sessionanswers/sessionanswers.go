@@ -405,7 +405,7 @@ func postOwnerJoins(post, viewer string, atCut bool) string {
 	project, session := postOwner(atCut)
 	return join + `
 	left join lateral (
-		select true where ` + project + ` is null and ` + sessionOutOfSight(session, viewer) + ` offset 0
+		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
 	) out_of_sight (hides) on true`
 }
 
@@ -583,30 +583,16 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // longer holds.
 const Window = 72 * time.Hour
 
-func sessionOutOfSight(session, viewer string) string {
-	return `((` + session + `) is distinct from (` + viewer + `::jsonb->>'session') and (exists (
-		select from session_projects placed
-		where placed.session_id = (` + session + `) and ` + access.HiddenPrivateProjectClause("placed.project_key", viewer) + `
-		offset 0
-	) or exists (
-		select from route_roster_session_projects listener
-		cross join lateral jsonb_array_elements_text(listener.projects -> (` + session + `)) listed (project_key)
-		where listener.id and ` + access.HiddenPrivateProjectClause("listed.project_key", viewer) + `
-		offset 0
-	) or exists (
-		select from agent_sessions used
-		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (` + session + `) and ` + access.HiddenPrivateProjectClause("held.project_key", viewer) + `
-		offset 0
-	)))`
-}
+var outOfSightQuery = `select ` + access.HiddenSessionClause("$1::text", "$2")
 
-var outOfSightQuery = `select ` + sessionOutOfSight("$1::text", "$2")
-
-func outOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+// OutOfSight reports whether session works in a private project that viewer does not see
+// (access.HiddenSessionClause). Such a session lists nothing to viewer, as one Dispatch holds nothing
+// for.
+func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
 	if access.SeesEveryRow(viewer) {
 		return false, nil
 	}
+	defer access.Span(ctx)()
 	var hidden bool
 	if err := q.QueryRow(asof.WithoutCut(ctx), outOfSightQuery, session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
 		return false, fmt.Errorf("read whether the session works in a project hidden from the reader: %w", err)
@@ -648,7 +634,7 @@ func outOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	hidden, err := outOfSight(ctx, pool, viewer, session)
+	hidden, err := OutOfSight(ctx, pool, viewer, session)
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
