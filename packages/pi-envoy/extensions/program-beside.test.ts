@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
-import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -10,8 +9,6 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   onPassClock,
-  onTestClock,
-  rowLogSink,
   rowSessionShutdown,
   rowShutdown,
   sessionContext,
@@ -22,7 +19,6 @@ import {
   inRow,
   natsState,
   originalFetch,
-  response,
   responseWithRegistration,
   rowFetch,
   standInFetch,
@@ -37,34 +33,12 @@ const OFF = "inbound messages are off for this session: ENVOY_INBOUND is off";
 const SESSION = "ses_beside";
 const ROLE = "legion-omp-repo-1-implementer";
 
-/** A listener where the program beside the agent registers the session after `unregistered` claims. */
-function listenerOfProgram({ unregistered = 0 } = {}) {
+/** The listener. Beside Envoy's program the extension asks it nothing. */
+function listenerOfProgram() {
   const requests: string[] = [];
-  let early = unregistered;
-  let holder: string | undefined;
   globalThis.fetch = standInFetch(async (input, init) => {
     if (init?.unix !== undefined) return originalFetch(input, init);
-    const { pathname } = new URL(input.toString());
-    requests.push(`${init?.method ?? "GET"} ${pathname}`);
-    const body = JSON.parse(init?.body?.toString() ?? "{}");
-    if (pathname === "/v1/roles/set") {
-      if (early > 0) {
-        early -= 1;
-        return Response.json({ error: "session is not registered" }, { status: 404 });
-      }
-      holder = body.client_instance_id;
-      return response({
-        session_id: body.session_id,
-        machine_id: "test",
-        dir: "/tmp",
-        topics: [`notifications.role.${body.role}`],
-      });
-    }
-    if (pathname === `/v1/roles/${ROLE}`) {
-      return holder === undefined
-        ? Response.json({ error: "no live holder" }, { status: 404 })
-        : response({ role: ROLE, holder: SESSION, last_seen: 1, client_instance_id: holder });
-    }
+    requests.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
     return responseWithRegistration(input, init, {});
   });
   return requests;
@@ -97,9 +71,6 @@ function programAt(name: string, answers: readonly Response[] = []) {
   return { asked, serve };
 }
 
-const writes = (requests: readonly string[]): readonly string[] =>
-  requests.filter((request) => !request.startsWith("GET "));
-
 async function startAgent(
   label: string,
   requests: readonly string[],
@@ -128,19 +99,9 @@ async function startAgent(
     if (heartbeats.length === 0) throw new Error("the session has no heartbeat");
     for (const beat of heartbeats) beat();
   };
-  const heartbeat = async (): Promise<void> => {
-    const seen = requests.length;
-    tick();
-    await until(
-      "the heartbeat's request or its notice",
-      () => requests.length > seen || told.length > 0
-    );
-    await settle();
-  };
   return {
     context,
     fixture,
-    heartbeat,
     run,
     tick,
     told,
@@ -149,73 +110,51 @@ async function startAgent(
 }
 
 describe("beside Envoy's own program", () => {
+  // If this regresses, two processes claim one role under two names, and each takes it from the other.
   test(
-    "Legion's claim gives the role and opens nothing that receives",
+    "Legion's role is known here, and claimed, checked and given back by the program alone",
     inRow(async () => {
       process.env.ENVOY_INBOUND = "off";
       const requests = listenerOfProgram();
       const agent = await startAgent("claim", requests);
 
       await claimEnvoyRole(SESSION, ROLE, agent.context);
-      expect(writes(requests)).toEqual(["POST /v1/roles/set"]);
-
-      requests.length = 0;
-      await agent.heartbeat();
+      agent.tick();
+      await settle();
+      await claimEnvoyRole(SESSION, "legion-omp-repo-2-implementer", agent.context);
+      agent.tick();
+      await settle();
       expect(agent.told).toEqual([]);
-      expect(requests).toEqual([`GET /v1/roles/${ROLE}`]);
-
-      requests.length = 0;
       await agent.stop();
-      expect(requests).toEqual(["POST /v1/interests/unsubscribe"]);
+      // It may read what the session follows.
+      expect(requests.filter((request) => request !== `GET /v1/interests/${SESSION}`)).toEqual([]);
       expect(natsState.connects).toEqual([]);
     })
   );
 
   test(
-    "envoy_role_set gives the role, and the heartbeat after it checks it",
+    "envoy_role_set asks the program for the role, and its refusal is the tool's answer",
     inRow(async () => {
-      process.env.ENVOY_INBOUND = "off";
       const requests = listenerOfProgram();
+      const program = programAt("role-set", [
+        Response.json({ role: ROLE, warnings: ["the holder before this one is still live"] }),
+        Response.json({ code: "role_fixed", error: "Legion gave the role" }, { status: 409 }),
+      ]);
+      program.serve();
       const agent = await startAgent("role-set", requests);
 
-      expect((await agent.run("envoy_role_set", { role: ROLE })).isError).toBeUndefined();
-      await agent.heartbeat();
-      expect(agent.told).toEqual([]);
-      expect(requests).toEqual(["POST /v1/roles/set", `GET /v1/roles/${ROLE}`]);
-      expect(natsState.connects).toEqual([]);
-    })
-  );
-
-  test(
-    "Legion's claim waits until the program has registered the session",
-    inRow(async () => {
-      process.env.ENVOY_INBOUND = "off";
-      const requests = listenerOfProgram({ unregistered: 3 });
-      const agent = await startAgent("early", requests);
-      const logged: string[] = [];
-      rowLogSink((entry) => logged.push(entry.message));
-
-      await onTestClock(
-        () => claimEnvoyRole(SESSION, ROLE, agent.context),
-        () => writes(requests).length > 0
+      const taken = await agent.run("envoy_role_set", { role: ROLE });
+      expect(taken.isError).toBeUndefined();
+      expect(taken.content[0]?.text).toBe(
+        `Now holding role: ${ROLE}\nListener warning: the holder before this one is still live`
       );
-      expect(writes(requests)).toEqual(Array(4).fill("POST /v1/roles/set"));
-      expect(logged.filter((line) => line.includes("has not registered"))).toHaveLength(1);
-    })
-  );
-
-  test(
-    "a session that stops while its claim waits for the program claims nothing",
-    inRow(async () => {
-      process.env.ENVOY_INBOUND = "off";
-      const requests = listenerOfProgram({ unregistered: Infinity });
-      const agent = await startAgent("early-stop", requests);
-
-      const refused = claimEnvoyRole(SESSION, ROLE, agent.context).catch((error: unknown) => error);
-      await until("the first claim", () => writes(requests).length > 0);
-      await agent.stop();
-      requests.length = 0;
-      expect(await refused).toBeInstanceOf(RoleClaimStoppingError);
+      const refused = await agent.run("envoy_role_set", { role: "infra-lead" });
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0]?.text).toBe("Legion gave the role");
+      expect(program.asked).toEqual([
+        `POST /role {"role":"${ROLE}"}`,
+        'POST /role {"role":"infra-lead"}',
+      ]);
       expect(requests).toEqual([]);
     })
   );
@@ -232,33 +171,6 @@ describe("beside Envoy's own program", () => {
       );
       expect(requests).toEqual([]);
       expect(natsState.connects).toEqual([]);
-    })
-  );
-
-  test(
-    "a pass that hangs at the role is no lost registration",
-    inRow(async () => {
-      process.env.ENVOY_INBOUND = "off";
-      const requests = listenerOfProgram();
-      const agent = await startAgent("hang", requests);
-      await claimEnvoyRole(SESSION, ROLE, agent.context);
-      const release = Promise.withResolvers<void>();
-      const reading = Promise.withResolvers<void>();
-      const listener = rowFetch();
-      globalThis.fetch = standInFetch(async (input, init) => {
-        reading.resolve();
-        await release.promise;
-        return listener(input, init);
-      });
-
-      agent.tick();
-      await reading.promise;
-      agent.tick();
-      await settle();
-      expect(agent.told).toEqual([]);
-      expect(agent.fixture.messages).toEqual([]);
-      release.resolve();
-      await settle();
     })
   );
 
@@ -287,7 +199,11 @@ describe("beside Envoy's own program", () => {
           warnings: ["one warning"],
           registration_error: "not connected to Envoy: this holds from the next connection",
         }),
-        Response.json({ removed: ["notifications.team.infra.all"], kept: [] }),
+        Response.json({
+          removed: ["notifications.team.infra.all"],
+          kept: [],
+          registration_error: "not connected to Envoy: this holds from the next connection",
+        }),
         Response.json({ removed: [], kept: [`notifications.agent.${SESSION}`] }),
         Response.json({ messages: [message] }),
       ]);
@@ -306,7 +222,11 @@ describe("beside Envoy's own program", () => {
         registrationError: "not connected to Envoy: this holds from the next connection",
       });
       const left = await agent.run("envoy_unsubscribe", { topics: ["team.infra.all"] });
-      expect(left.details).toEqual({ removed: ["notifications.team.infra.all"] });
+      expect(left.content[0]?.text).toContain("Not registered yet: not connected to Envoy");
+      expect(left.details).toEqual({
+        removed: ["notifications.team.infra.all"],
+        registrationError: "not connected to Envoy: this holds from the next connection",
+      });
       const all = await agent.run("envoy_unsubscribe");
       expect(all.details).toEqual({ removed: [], kept: [`notifications.agent.${SESSION}`] });
       // To the program no topics are all topics, and the tool names none.
@@ -321,7 +241,7 @@ describe("beside Envoy's own program", () => {
         "POST /unsubscribe {}",
         "GET /inbox?limit=50",
       ]);
-      expect(writes(requests)).toEqual([]);
+      expect(requests).toEqual([]);
       expect(natsState.connects).toEqual([]);
     })
   );
@@ -376,7 +296,7 @@ describe("beside Envoy's own program", () => {
   );
 
   test(
-    "without the program's socket the topics and the inbox are refused",
+    "without the program's socket the topics, the role and the inbox are refused",
     inRow(async () => {
       process.env.ENVOY_INBOUND = "off";
       const requests = listenerOfProgram();
@@ -385,6 +305,7 @@ describe("beside Envoy's own program", () => {
         ["envoy_subscribe", { topics: ["team.infra.all"] }],
         ["envoy_unsubscribe", {}],
         ["envoy_inbox", {}],
+        ["envoy_role_set", { role: ROLE }],
       ] as const) {
         const refused = await agent.run(tool, parameters);
         expect([tool, refused.isError]).toEqual([tool, true]);
@@ -398,7 +319,7 @@ describe("beside Envoy's own program", () => {
   );
 
   test(
-    "a task subagent subscribes to nothing, since the program writes to the main conversation",
+    "a task subagent subscribes to nothing and takes no role, since both are the main conversation's",
     inRow(async () => {
       const requests = listenerOfProgram();
       const program = programAt("subagent");
@@ -408,9 +329,14 @@ describe("beside Envoy's own program", () => {
       mkdirSync(path.dirname(file), { recursive: true });
       for (const each of [parentFile, file]) writeFileSync(each, "");
       const agent = await startAgent("subagent", requests, { getSessionFile: () => file });
-      const refused = await agent.run("envoy_subscribe", { topics: ["team.infra.all"] });
-      expect(refused.isError).toBe(true);
-      expect(refused.content[0]?.text).toStartWith(OFF);
+      for (const [tool, parameters] of [
+        ["envoy_subscribe", { topics: ["team.infra.all"] }],
+        ["envoy_role_set", { role: ROLE }],
+      ] as const) {
+        const refused = await agent.run(tool, parameters);
+        expect([tool, refused.isError]).toEqual([tool, true]);
+        expect(refused.content[0]?.text).toStartWith(OFF);
+      }
       expect(program.asked).toEqual([]);
     })
   );
@@ -450,8 +376,7 @@ describe("beside Envoy's own program", () => {
         'POST /unsubscribe {"topics":["notifications.team.infra.all"]}',
         `POST /unsubscribe {"topics":["${notice}"]}`,
       ]);
-      // Only the earlier role goes back to the listener.
-      expect(writes(requests)).toEqual(["POST /v1/roles/set", "POST /v1/interests/unsubscribe"]);
+      expect(requests).toEqual([]);
     })
   );
 

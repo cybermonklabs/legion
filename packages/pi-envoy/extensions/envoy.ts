@@ -113,7 +113,6 @@ import {
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
-  unreachedRetryDelayMs,
 } from "@legion/envoy-client/envoy-settings";
 import {
   hasErrnoCode,
@@ -1144,7 +1143,7 @@ interface EnvoyExtensionSetup {
   readonly envoy: SessionSettings["envoy"];
   readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
   readonly inbound: boolean;
-  /** Envoy's own program runs beside the agent: it holds the registration and delivers the messages. */
+  /** Envoy's own program runs beside the agent: it holds the registration and the role, and delivers the messages. */
   readonly programBeside: boolean;
   /** That program's socket, where the launcher named one. */
   readonly program: ProgramBeside | undefined;
@@ -7657,6 +7656,7 @@ function installRegistration(
     sessionOpen,
     visit: () => registrations.visit(),
     stopping: () => vars.shuttingDown,
+    programBeside,
     deadlineMs: passDeadlineMs,
     notify: (message, level) => notify(vars.activeSessionContext, message, level),
     log: logger,
@@ -8698,7 +8698,7 @@ function installReconcile(
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
       failureText === undefined ? undefined : { sessionID: host, text: failureText };
-    // The program beside the agent registers the session; the pass goes on to check the role.
+    // The program beside the agent registers the session.
     const registration = programBeside
       ? undefined
       : await registrations
@@ -8931,35 +8931,6 @@ function installRoleClaimBridge(
       }
     );
 
-  // The program registers the session from its own process, so a claim can come before it. The
-  // listener answers that with 404, which would end the agent's start as a refusal.
-  const onceRegistered = async <T>(
-    targetSessionID: string,
-    role: string,
-    claimNow: () => Promise<T>
-  ): Promise<T> => {
-    for (let retries = 0; ; retries += 1) {
-      try {
-        return await claimNow();
-      } catch (error) {
-        const early =
-          programBeside && error instanceof EnvoyApiError && error.details.status === 404;
-        if (!early) throw error;
-        if (retries === 0) {
-          logger.warn(
-            "envoy: Envoy's program beside the agent has not registered this session yet; the role is claimed again until it has",
-            { role, sessionID: targetSessionID }
-          );
-        }
-      }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, unreachedRetryDelayMs(retries));
-      await promise;
-      refuseClaimWhileStopping(role);
-      if (!sessionOpen(targetSessionID)) throw sessionLeftDuringClaim(targetSessionID, role, false);
-    }
-  };
-
   const claim: LegionRoleClaim = async (
     targetSessionID,
     role,
@@ -8986,21 +8957,19 @@ function installRoleClaimBridge(
       });
     }
     let claimAdopted = false;
-    const claimed = await onceRegistered(targetSessionID, role, () =>
-      registrationState.roleMoves.run(
-        async (handle) => {
-          handle.actFor(targetSessionID);
-          await handle.claimRole(role, {
-            previousSessionID: replaces,
-            ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
-          });
-          await registerRoleTopics(handle, targetSessionID);
-          return true;
-        },
-        (refusal) => {
-          claimAdopted = refusal.claimAdopted;
-        }
-      )
+    const claimed = await registrationState.roleMoves.run(
+      async (handle) => {
+        handle.actFor(targetSessionID);
+        await handle.claimRole(role, {
+          previousSessionID: replaces,
+          ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
+        });
+        await registerRoleTopics(handle, targetSessionID);
+        return true;
+      },
+      (refusal) => {
+        claimAdopted = refusal.claimAdopted;
+      }
     );
     if (claimed === undefined) {
       refuseClaimWhileStopping(role);
@@ -10442,7 +10411,7 @@ function installEnvoyToolExecute(
     replyAddress,
   } = scope;
   later.execute = execute;
-  // Envoy's program has the main conversation's topics and inbox. A task subagent's are not there.
+  // Envoy's program has the main conversation's topics, role and inbox. A task subagent's are not there.
   const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> => {
     if (!programBeside || (await isSubagent(context))) return undefined;
     if (program === undefined) requireInbound();
@@ -10728,6 +10697,9 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
+          const beside = await programFor(context);
+          // The role is the main conversation's: a task subagent takes none from the program.
+          if (programBeside && beside === undefined) requireInbound();
           refuseClaimWhileStopping(role);
           let target = vars.sessionID;
           let claimAdopted = false;
@@ -10745,11 +10717,12 @@ function installEnvoyToolExecute(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
               }
+              const taken = await beside?.takeRole(role);
               const claimed = await handle.claimRole(role);
               await registerRoleTopics(handle, target);
               return {
                 released: moving ? held : undefined,
-                warnings: claimed.claimed ? claimed.warnings : [],
+                warnings: taken?.warnings ?? (claimed.claimed ? claimed.warnings : []),
                 following: roleTopicFollows.subjects(),
               };
             },
