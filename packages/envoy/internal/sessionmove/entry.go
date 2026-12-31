@@ -15,13 +15,13 @@ type Entry struct {
 	Record   native.Transfer
 	Damage   error
 
-	later, namesChange, saysUnknown bool
+	later, namesChange, noSide bool
 }
 
 var (
 	versionField = regexp.MustCompile(`(?i)"v"\s*:\s*"?(\d+)`)
 	changeField  = regexp.MustCompile(`(?i)"change"\s*:`)
-	unknownField = regexp.MustCompile(`(?i)"state"\s*:\s*"unknown"`)
+	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*"([^"]*)"`)
 )
 
 var errOtherSession = errors.New("the record names another session")
@@ -40,7 +40,11 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 		version, err := strconv.ParseUint(string(found[1]), 10, 64)
 		return err != nil || version > native.TransferVersion
 	})
-	e.namesChange, e.saysUnknown = changeField.Match(raw), unknownField.Match(raw)
+	e.namesChange = changeField.Match(raw)
+	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
+		state := native.TransferState(found[1])
+		return state != native.TransferOpen && state != native.TransferClosed
+	})
 	return e
 }
 

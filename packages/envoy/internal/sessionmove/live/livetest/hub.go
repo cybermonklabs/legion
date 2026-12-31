@@ -45,11 +45,19 @@ type Hub struct {
 func Start(t testing.TB, without string, also ...string) *Hub {
 	t.Helper()
 	granted := natsgrant.SessionMove()
-	allowed := slices.DeleteFunc(slices.Concat(granted.Publish, also), func(subject string) bool { return subject == without })
-	if without != "" && len(allowed) != len(granted.Publish)+len(also)-1 {
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: slices.Concat(granted.Publish, also)},
+		Subscribe: testnats.GrantRules{Allow: granted.Subscribe},
+	}
+	switch {
+	case without == "":
+	case slices.Contains(granted.Subscribe, without):
+		grant.Subscribe.Deny = []string{without}
+	case slices.Contains(granted.Publish, without):
+		grant.Publish.Deny = []string{without}
+	default:
 		t.Fatalf("the grant holds no %s", without)
 	}
-	grant := testnats.Grant{Publish: testnats.GrantRules{Allow: allowed}, Subscribe: testnats.GrantRules{Allow: granted.Subscribe}}
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\njetstream {}\nauthorization { users = [ { user: admin, password: admin }, { user: %q, password: %q, permissions: %s } ] }\n",
 		kvchunktest.MaxPayload, natscred.ServiceUser, Token, grant.Config()), []string{"-js"}, false)
 	admin, err := nats.Connect(url, nats.UserInfo("admin", "admin"))

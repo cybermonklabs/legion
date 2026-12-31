@@ -44,19 +44,21 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 		held, err := bus.CountOnSubject(ctx, o.hub.api(), bus.Stream, topic)
 		state.Lanes[topic] = sessionmove.Lane{Held: held, Err: err}
 	}
-	names, changing, err := o.names(ctx, sessionID)
+	names, err := o.names(ctx, sessionID)
 	if err != nil {
 		state.PlaceErr = err
 		return state, nil
 	}
-	state.Changing = changing
 	state.Place, state.Lost, state.PlaceErr = o.place(ctx, sessionID, names, log)
 	return state, nil
 }
 
 func (o oldSide) Gone(ctx context.Context, sessionID string) (bool, error) {
-	names, changing, err := o.names(ctx, sessionID)
-	if err != nil || changing {
+	names, err := o.names(ctx, sessionID)
+	switch {
+	case errors.Is(err, sessionmove.ErrChanging):
+		return false, nil
+	case err != nil:
 		return false, err
 	}
 	info, err := o.consumer(ctx, names)
@@ -91,22 +93,23 @@ func (d damaged) Error() string { return d.what + ": the stored value does not d
 
 func (d damaged) Unwrap() error { return d.error }
 
-func (o oldSide) names(ctx context.Context, sessionID string) (names []string, changing bool, err error) {
+func (o oldSide) names(ctx context.Context, sessionID string) ([]string, error) {
 	fixed, valid := bus.SessionConsumerName(sessionID)
 	if !valid {
-		return nil, false, errors.New("the session's id names no consumer")
+		return nil, errors.New("the session's id names no consumer")
 	}
 	record, _, err := consumernames.NewKVStore(o.hub).Read(ctx, sessionID)
 	switch {
 	case errors.Is(err, consumernames.ErrNoRecord), errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrNoStore):
-		return []string{fixed}, false, nil
+		return []string{fixed}, nil
 	case err != nil:
-		return nil, false, readFault("the name of the session's consumer", err)
+		return nil, readFault("the name of the session's consumer", err)
+	case record.Op != nil || record.Restore != nil:
+		return nil, sessionmove.ErrChanging
+	case record.Current != "" && record.Current != fixed:
+		return []string{record.Current, fixed}, nil
 	}
-	if record.Current != "" && record.Current != fixed {
-		names = append(names, record.Current)
-	}
-	return append(names, fixed), record.Op != nil || record.Restore != nil, nil
+	return []string{fixed}, nil
 }
 
 func (o oldSide) consumer(ctx context.Context, names []string) (*jetstream.ConsumerInfo, error) {

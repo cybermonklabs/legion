@@ -22,9 +22,10 @@ var (
 	ErrNotReturned = errors.New("the store lists the record and does not return it")
 	// ErrDenied is a login without the right to the call.
 	ErrDenied = errors.New("the hub refused the call")
-	// ErrRevision is a write that was not made, since the record is no longer the one that was read.
-	ErrRevision = errors.New("the record changed since it was read")
 )
+
+// ErrChanging is a place that has no answer yet, since the listener is changing the session's consumer.
+var ErrChanging = errors.New("the listener is changing the session's consumer")
 
 // Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
 // store lists none for the session, and Write stores a record in place of the one at revision, 0 for
@@ -37,15 +38,14 @@ type Records interface {
 // OldState is what the listener's path holds of a session. Log is the identity of the log, and First
 // the number of its first message. Place is nil where neither the session's consumer nor a note of its
 // place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
-// could not be read. Changing is an operation on the session's consumer that has not ended, and Lanes
-// holds each of Topics that is a controller's notice lane.
+// could not be read, and PlaceErr is ErrChanging while an operation on the session's consumer has not
+// ended. Lanes holds each of Topics that is a controller's notice lane.
 type OldState struct {
 	Log               string
 	First             uint64
 	Place             *Place
 	Lost              native.FloorUnknownReason
 	PlaceErr, ListErr error
-	Changing          bool
 	Topics            []string
 	Lanes             map[string]Lane
 }
