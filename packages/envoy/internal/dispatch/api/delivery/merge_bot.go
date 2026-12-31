@@ -19,11 +19,11 @@ type mergeBotDayQuery struct {
 }
 
 type mergeBotGroupsV2 struct {
-	Groups []MergeBotGroupV2 `json:"groups" nullable:"false"`
+	Groups []mergeBotGroupV2 `json:"groups" nullable:"false"`
 }
 
 type mergeBotShadowV2 struct {
-	Groups      []MergeBotGroupV2            `json:"groups" nullable:"false"`
+	Groups      []mergeBotGroupV2            `json:"groups" nullable:"false"`
 	QueueReads  []mergeBotQueueReadV2        `json:"queue_reads" nullable:"false"`
 	Outcomes    []mergeBotOutcomeV2          `json:"outcomes" nullable:"false"`
 	Runs        []mergeBotShadowRunV2        `json:"runs" nullable:"false"`
@@ -32,7 +32,7 @@ type mergeBotShadowV2 struct {
 	Diagnostics []mergeBotShadowDiagnosticV2 `json:"diagnostics" nullable:"false"`
 }
 
-type MergeBotGroupV2 struct {
+type mergeBotGroupV2 struct {
 	ID        string              `json:"id"`
 	PassAt    time.Time           `json:"pass_at"`
 	Judgement int64               `json:"judgement"`
@@ -135,7 +135,7 @@ func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBo
 	return owner + "/" + name, day, true
 }
 
-func MergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) MergeBotGroupV2 {
+func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
 		members = append(members, mergeBotMemberV2Of(member, sight))
@@ -153,7 +153,7 @@ func MergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) MergeBotGroupV
 	if group.Waits != "" {
 		waits = new(string(group.Waits))
 	}
-	return MergeBotGroupV2{
+	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), Judgement: group.Judgement, BaseSHA: group.BaseSHA, Members: members,
 		Size: group.Size, LeftOut: leftOut, Mode: group.Mode, Waits: waits,
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -19,7 +20,11 @@ type DeployResponseForTest = deployResponse
 
 type ForwardMergesResponseForTest = forwardMergesResponse
 
-type MergeBotGroupV2ForTest = MergeBotGroupV2
+type MergeBotGroupV2ForTest = mergeBotGroupV2
+
+func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {
+	return mergeBotGroupV2Of(group, mergeBotSightOf(viewer, map[int]bool{}, mergeBotGroupPulls([]mergebot.Group{group})))
+}
 
 type MergeBotGroupsV2ForTest = mergeBotGroupsV2
 

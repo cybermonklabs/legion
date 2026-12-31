@@ -37,7 +37,7 @@ func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer
 	for number, sight := range sights {
 		hidden[number] = sight.Hidden
 	}
-	return MergeBotSightOf(viewer, hidden, ranked), nil
+	return mergeBotSightOf(viewer, hidden, ranked), nil
 }
 
 func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, ranked []mergebot.Member, numbers []int) (mergeBotSight, error) {
@@ -73,7 +73,7 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	return reads.StagingMembers(ctx, repo, stagings)
 }
 
-func MergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
+func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
 	for _, pull := range ranked {
 		if !mergeBotSees(viewer, pull.Rank) {
 			hidden[pull.Number] = true
@@ -136,7 +136,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
 
-func MergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
+func mergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
 	var pulls []mergebot.Member
 	for _, group := range groups {
 		pulls = append(pulls, group.Members...)

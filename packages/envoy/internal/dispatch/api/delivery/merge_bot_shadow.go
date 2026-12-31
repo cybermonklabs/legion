@@ -159,7 +159,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	if err != nil {
 		return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's groups: %w", err)
 	}
-	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, MergeBotGroupPulls(groups), nil)
+	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, mergeBotGroupPulls(groups), nil)
 	if err != nil {
 		return mergeBotShadowV2{}, err
 	}
@@ -223,7 +223,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	}
 
 	report := mergeBotShadowV2{
-		Groups:     make([]MergeBotGroupV2, 0, len(groups)),
+		Groups:     make([]mergeBotGroupV2, 0, len(groups)),
 		QueueReads: make([]mergeBotQueueReadV2, 0, len(queueReads)),
 		Outcomes:   []mergeBotOutcomeV2{},
 		Runs:       make([]mergeBotShadowRunV2, 0, len(groupRuns)),
@@ -231,7 +231,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		Failures:   []mergeBotShadowFailureV2{},
 	}
 	for _, group := range groups {
-		report.Groups = append(report.Groups, MergeBotGroupV2Of(group, sight))
+		report.Groups = append(report.Groups, mergeBotGroupV2Of(group, sight))
 	}
 	for _, read := range queueReads {
 		report.QueueReads = append(report.QueueReads, mergeBotQueueReadV2Of(read))
@@ -334,11 +334,11 @@ func gitHubRunsUnread(event, repo string, err error) error {
 	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
 }
 
-func shadowDayStatus(repo string, day, through, now time.Time, groups []MergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) ([]mergeBotShadowFailureV2, []mergeBotShadowDiagnosticV2) {
+func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) ([]mergeBotShadowFailureV2, []mergeBotShadowDiagnosticV2) {
 	failures := []mergeBotShadowFailureV2{}
 	diagnostics := []mergeBotShadowDiagnosticV2{}
 	date := day.Format(time.DateOnly)
-	nonempty := slices.ContainsFunc(groups, func(group MergeBotGroupV2) bool { return len(group.Members) > 0 })
+	nonempty := slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool { return len(group.Members) > 0 })
 	known, tested, failedCause := false, false, false
 	for _, run := range runs {
 		known = known || (len(run.Members) > 0 && !slices.ContainsFunc(run.Members, func(member mergeBotShadowMemberV2) bool {
@@ -353,7 +353,7 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []MergeBot
 	if !nonempty {
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
 	}
-	if slices.ContainsFunc(groups, func(group MergeBotGroupV2) bool {
+	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
 		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
 	}) {
 		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
