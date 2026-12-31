@@ -65,7 +65,12 @@ func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSe
 			ids = append(ids, id)
 		}
 	}
+	return s.KnownSessions(ctx, ids)
+}
 
+// KnownSessions answers which of ids Dispatch knows, in the order asked: the registry copy lists it,
+// or Dispatch holds a write of it, a message to it or a delivery to it. It holds no id to a rule.
+func (s *Server) KnownSessions(ctx context.Context, ids []string) ([]KnownSession, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err

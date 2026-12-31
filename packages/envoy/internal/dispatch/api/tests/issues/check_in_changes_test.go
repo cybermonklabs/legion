@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var checkInStart = time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
@@ -301,6 +302,47 @@ func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
 	if changes := f.changes(t); len(changes) != 1 {
 		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
 	}
+}
+
+func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	const slashed, listedOnly, dotted, starred = "session-pod/answers", "session-only-listed", "session.answers", "session*answers"
+	longest, tooLong := strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("s", native.NativeSessionIDMaxBytes+1)
+	var listed []map[string]string
+	for _, session := range []string{slashed, listedOnly, dotted, starred, longest, tooLong} {
+		listed = append(listed, map[string]string{"session_id": session, "title": "", "state": "live"})
+	}
+	roster, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatalf("encode the registry copy: %v", err)
+	}
+	apitest.SeedExec(t, f.Database, "the registry copy lists every session", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, $1::jsonb, now(), now() + interval '1 hour')
+		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at`,
+		string(roster))
+	name := func(session string) string { return session[:min(len(session), 24)] }
+
+	for _, session := range []string{slashed, listedOnly, longest} {
+		if view := f.turnOn(t, f.thread(t, "Report here, "+name(session)+"."), session, "bob"); view.SessionID != session {
+			t.Fatalf("the check-in of %s names %s", name(session), name(view.SessionID))
+		}
+	}
+	thread := f.thread(t, "Report here.")
+	target := "/api/v2/comments/" + thread + "/check-in"
+	for _, session := range []string{dotted, starred, tooLong} {
+		requireStatus(t, "a check-in for "+name(session), f.send(t, http.MethodPut, target, map[string]any{"session_id": session}, "bob"),
+			http.StatusBadRequest, "CHECK_IN_INPUT")
+	}
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	requireStatus(t, "an agent change to "+dotted, f.send(t, http.MethodPut, target, map[string]any{"session_id": dotted}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_INPUT")
+	requireStatus(t, "an agent change to "+slashed, f.send(t, http.MethodPut, target, map[string]any{"session_id": slashed}, "bob"), http.StatusOK, "")
+	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.SessionID != slashed {
+		t.Fatalf("after the agent change the check-in reads %+v, want %s", got, slashed)
+	}
+	requireStatus(t, "GET /agents/known of "+slashed, f.send(t, http.MethodGet, "/api/v1/agents/known?id="+slashed, nil, "alice"),
+		http.StatusBadRequest, "INVALID_QUERY")
 }
 
 func TestTheThreadsCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {

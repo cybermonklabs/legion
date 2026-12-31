@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -162,8 +162,9 @@ func validCheckInInterval(hours int) error {
 }
 
 func (input checkInInput) validate() error {
-	if input.SessionID != nil && (!text.IsSessionID(*input.SessionID) || len(*input.SessionID) > core.KnownSessionIDMax) {
-		return checkInInputError("session_id %q is no session id", *input.SessionID)
+	if input.SessionID != nil && !native.ValidNativeSessionID(*input.SessionID) {
+		return checkInInputError("session_id %q is no session id that Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+			*input.SessionID, native.NativeSessionIDMaxBytes)
 	}
 	if input.State != nil && *input.State != model.CheckInStateActive && *input.State != model.CheckInStatePaused {
 		return checkInInputError("state is %q, and a check-in is active or paused", *input.State)
@@ -185,7 +186,7 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 	if input.SessionID == nil {
 		return nil
 	}
-	known, err := s.KnownSessionsOf(ctx, []string{*input.SessionID})
+	known, err := s.KnownSessions(ctx, []string{*input.SessionID})
 	if err != nil {
 		return err
 	}
