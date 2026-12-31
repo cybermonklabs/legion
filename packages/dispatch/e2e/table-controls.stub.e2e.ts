@@ -16,27 +16,17 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/898ebbaa-1168-4e2d-8756-ee364c2a4cb4/text",
+    request: "GET //stub/api/v1/artifacts/f0196b2e-f873-416e-877c-f065bc409c58/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=rollout",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/asks/ae75073a-2917-41d5-a8d9-c515fa48aa80",
+    request: "GET //stub/api/v1/asks/a6cf219d-fe8c-4a90-9d3c-8da6395dfc6e",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/443f00b6-cd97-4457-be3c-2f43c5432006/text",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/search?q=rollout",
+    request: "GET //stub/api/v1/artifacts/8e343b00-ed5a-4a00-bb08-328a472194f3/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   }
 );
