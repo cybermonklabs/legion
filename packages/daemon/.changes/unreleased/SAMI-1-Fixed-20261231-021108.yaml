@@ -3,8 +3,8 @@ body: |-
   A tree member with the legion label whose Dispatch parent moves to none, or to an issue that the daemon records in another tree, leaves its tree on that event, also while its old root runs.
   It becomes a tree of its own under its own architect and keeps its run: its plan, pull requests, checks, gate and slot binding. Its session ends once, at a turn boundary, and its architect starts as the architect of its own tree.
   The old root's architect gets a notice that the member left. The old root's close, linger and linger expiry do not stop, suspend or hand over the member.
-  A parent that the daemon does not record does not move the member.
-  At the close of a root, a member whose recorded Dispatch parent is already outside the tree is handed over at once, not stopped by the linger.
+  Only a parent that Dispatch sent moves the member: an event payload without the parent key, or a parent that the daemon does not record, leaves it in its tree.
+  At the close of a root, a member whose recorded Dispatch parent is an issue in another tree is handed over at once, not stopped by the linger.
   A re-parented root that was told of a parent and then moved to none, or to a parent outside a live tree, is told again when it moves back under that parent.
 time: 2026-12-31T02:11:08Z
 custom:
