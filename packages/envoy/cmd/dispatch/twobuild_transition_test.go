@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,6 +21,51 @@ import (
 
 func admissionRecheck() time.Duration {
 	return processes.LiveWindow + 5*time.Second
+}
+
+const transitionSchemaAdmission = 250 * time.Millisecond
+
+type schemaRecheckCounts struct {
+	Passes, Closed int64
+}
+
+func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (schemaRecheckCounts, error) {
+	body, err := server.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/schema-rechecks", "", http.StatusOK)
+	if err != nil {
+		return schemaRecheckCounts{}, err
+	}
+	var fields map[string]int64
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: %w", body, err)
+	}
+	passes, hasPasses := fields["passes"]
+	closed, hasClosed := fields["closed"]
+	if !hasPasses || !hasClosed {
+		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: want both passes and closed", body)
+	}
+	return schemaRecheckCounts{Passes: passes, Closed: closed}, nil
+}
+
+func requireSchemaRechecksKeepTheSocket(t *testing.T, server *dispatchProcess, while string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	before, err := schemaRechecksOf(reading, server)
+	if err != nil {
+		t.Fatalf("read the schema re-check counts %s: %v", while, err)
+	}
+	var counts schemaRecheckCounts
+	testwait.Until(t, "two schema admission passes "+while, func() (string, bool) {
+		if counts, err = schemaRechecksOf(reading, server); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d passes and %d closed sockets, from %d and %d", counts.Passes, counts.Closed, before.Passes, before.Closed),
+			counts.Passes >= before.Passes+2 || counts.Closed != before.Closed
+	})
+	if counts.Closed != before.Closed {
+		t.Errorf("the schema admission passes %s closed %d sockets: %d passes and %d closed, from %d and %d",
+			while, counts.Closed-before.Closed, counts.Passes, counts.Closed, before.Passes, before.Closed)
+	}
 }
 
 const (
@@ -76,20 +123,6 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	})
 }
 
-func awaitAdmissionRecheck(t *testing.T, server *dispatchProcess) {
-	t.Helper()
-	passes := func() int64 {
-		var rechecks struct{ Passes int64 }
-		getJSON(t, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks)
-		return rechecks.Passes
-	}
-	before := passes()
-	testwait.Until(t, fmt.Sprintf("the server to check its document sockets against the live fleet again, past pass %d", before), func() (int64, bool) {
-		now := passes()
-		return now, now > before
-	})
-}
-
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
 	t.Helper()
 	current := builds.current()
@@ -120,7 +153,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 		text = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, text)
 		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		awaitAdmissionRecheck(t, current)
+		requireSchemaRechecksKeepTheSocket(t, current, "while the "+builds.previousName()+" was live")
 	}
 	if socket.closed() {
 		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
@@ -157,7 +190,7 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
+	builds.startCurrent(t, map[string]string{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL": transitionSchemaAdmission.String()})
 	this := builds.documentSides(t)[1]
 
 	fleet := builds.fleet(t)
