@@ -44,7 +44,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	var wrongRepositoryID atomic.Bool
 	var modelUnavailable, roleUnavailable, rolePublished atomic.Bool
 	var rateLimitRemaining atomic.Pointer[string]
-	var roleListingStatus, roleFileStatus, roleListings, roleFiles atomic.Int32
+	var roleListingStatus, roleFileStatus, roleListings, roleFiles, headStatus atomic.Int32
 	var roleOverride atomic.Pointer[dispatch.WorkflowTask]
 	requests := make(chan dispatch.TaskTake, 2)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
@@ -113,6 +113,10 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		}
 		switch req.URL.Path {
 		case "/repos/" + repository + "/git/ref/heads/main":
+			if status := headStatus.Load(); status != 0 {
+				http.Error(w, `{"message":"Resource not accessible by integration"}`, int(status))
+				return
+			}
 			writeOutsideTaskTestJSON(t, w, map[string]any{"object": map[string]string{"sha": head}})
 			return
 		case "/repos/" + repository + "/contents/.legion/roles":
@@ -305,6 +309,9 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	roleFileStatus.Store(http.StatusNotFound)
 	requireFailure("uncertain role file 404", http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE", 1)
 	roleFileStatus.Store(0)
+	headStatus.Store(http.StatusForbidden)
+	requireFailure("denied default branch head", http.StatusConflict, "TASK_TAKE_REFUSED", 1)
+	headStatus.Store(0)
 	if roleListings.Load() != 5 || roleFiles.Load() != 1 {
 		t.Errorf("refusal fixture: %d role listings and %d role files, want five listings and one file", roleListings.Load(), roleFiles.Load())
 	}

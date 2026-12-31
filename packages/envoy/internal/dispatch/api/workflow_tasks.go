@@ -1028,22 +1028,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			if err != nil {
 				return nil, err
 			}
-			if current.Ambiguous {
-				if !production || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
-					return nil, core.ErrReportStale
-				}
-				identity, err := workflowstore.ReadReportPullIdentity(ctx, tx, workflow.Issue, assigned.Repository, assigned.Number)
-				if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
-					return nil, core.ErrReportStale
-				}
-				if err != nil {
-					return nil, err
-				}
-				if !assigned.MatchesIdentity(identity.RepositoryID, identity.PullID) {
-					return nil, core.ErrReportStale
-				}
-			}
-			if pull == nil || current.Head != pull.Head || current.State != pull.State ||
+			if current.Ambiguous || pull == nil || current.Head != pull.Head || current.State != pull.State ||
 				current.InRepository == nil || !*current.InRepository ||
 				!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
 				!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {

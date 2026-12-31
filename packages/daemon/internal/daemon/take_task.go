@@ -208,7 +208,7 @@ func (w *workflowRuntime) readOutsideTaskRole(ctx context.Context, repo ghrepo.R
 	}
 	definitions, refused, err := w.roleFiles.readDefinitions(ctx, repo, read.DefaultBranch, []string{string(role)}, true)
 	if err != nil {
-		return "", nil, err
+		return "", nil, takeRoleReadError(repo, err)
 	}
 	if refusal, bad := refused[string(role)]; bad {
 		return "", nil, fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, refusal.Reason)
@@ -228,6 +228,18 @@ func takeRepositoryReadError(repo ghrepo.Repository, err error) error {
 		_, limited := answerLimit(answer)
 		if !limited && (answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
 			return fmt.Errorf("%w: the daemon's credential was denied access to %s", api.ErrTaskTakeRefused, repo)
+		}
+	}
+	return err
+}
+
+// takeRoleReadError refuses the Take when GitHub denies a read of the role's files after the
+// repository read passed. A 404 there stays retryable: the branch or the file can move between reads.
+func takeRoleReadError(repo ghrepo.Repository, err error) error {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		if _, limited := answerLimit(answer); !limited && answer.Status == http.StatusForbidden {
+			return fmt.Errorf("%w: the daemon's credential was denied the role files of %s", api.ErrTaskTakeRefused, repo)
 		}
 	}
 	return err

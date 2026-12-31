@@ -30,16 +30,13 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 	const joiner = apitest.SettlementPull + 100
 	own, intermediate, joined := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	for _, tc := range []struct {
-		name                              string
-		joins, joinerMerged               bool
-		subject, refusedMerge             string
-		offDefault, renamed               bool
-		legacyLaunch                      bool
-		twoSpellings, conflictingSpelling bool
+		name                  string
+		joins, joinerMerged   bool
+		subject, refusedMerge string
+		offDefault, renamed   bool
+		legacyLaunch          bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
-		{name: "two spellings of one delivered pull", subject: own, twoSpellings: true},
-		{name: "a second spelling carries a different pull identity", subject: own, conflictingSpelling: true},
 		{name: "the original repository was renamed", subject: own, renamed: true},
 		{name: "an existing launch without numeric identity can replay and restart", subject: own, legacyLaunch: true},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
@@ -98,21 +95,6 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, repository, apitest.SettlementPull)
-			if tc.twoSpellings || tc.conflictingSpelling {
-				differentPull := 0
-				if tc.conflictingSpelling {
-					differentPull = 1
-				}
-				apitest.SeedExec(t, f.Database, "restore a pull observation under a second spelling",
-					`insert into pull_request_heads
-						(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
-						 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id,
-						 verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-					select upper(repo), number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
-					       attribution_complete, event_at - interval '1 microsecond', checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id + $3,
-					       upper(verified_head_repository), verified_repository_head_sha, verified_repository_event_at
-					from pull_request_heads where repo = $1 and number = $2`, repository, apitest.SettlementPull, differentPull)
-			}
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
@@ -165,11 +147,6 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				delete(proposal, "repository")
 				delete(proposal, "pull_request")
 				delete(proposal, "revision")
-			}
-			if tc.conflictingSpelling {
-				apitest.WantStatus(t, "refuse conflicting numeric pull observations",
-					f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusConflict)
-				return
 			}
 			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the verified protected delivery",
 				f.Call(t, http.MethodPut, path, f.Daemon, proposal), http.StatusOK))

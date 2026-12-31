@@ -43,6 +43,7 @@ func (w *workflowRuntime) outsideTaskLease(ctx context.Context, loc runtime.Loca
 	}
 	client, ok := w.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+		TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error)
 	})
 	if !ok {
 		return nil, fmt.Errorf("Dispatch cannot read the original task %s", original.Task)
@@ -51,7 +52,20 @@ func (w *workflowRuntime) outsideTaskLease(ctx context.Context, loc runtime.Loca
 	if err != nil {
 		return nil, err
 	}
-	return originalTaskLease(snapshot, *original, worker.Issue, w.dispatchProject, worker.Role)
+	lease, err := originalTaskLease(snapshot, *original, worker.Issue, w.dispatchProject, worker.Role)
+	if err != nil {
+		return nil, err
+	}
+	// The snapshot names the repository and role. Whether the launch may still work is Dispatch's
+	// answer for the exact launch: it refuses a stopped team, and keeps a launch a fold retains.
+	eligible, err := client.TaskLaunchEligible(ctx, original.TaskLaunch, original.Session, original.TaskLaunchProof)
+	if taskCustodyRefusal(err) || err == nil && !eligible {
+		return nil, fmt.Errorf("Dispatch no longer holds launch %d of the original task %s: %w", original.Launch, original.Task, store.ErrTaskCustodyChanged)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return lease, nil
 }
 
 func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch, teamIssue, project string, role claim.Role) (*appauth.OutsideTaskLease, error) {
@@ -71,7 +85,7 @@ func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTask
 			attempts++
 		}
 	}
-	if snapshot.Issue != saved.Issue || !snapshot.Open || slots != 1 || attempts != 1 || !attempt.Current ||
+	if snapshot.Issue != saved.Issue || slots != 1 || attempts != 1 || !attempt.Current ||
 		attempt.TaskKey != saved.Task || attempt.TeamRun != saved.TeamRun || attempt.TeamIssue != teamIssue ||
 		attempt.TeamProject != project || taskRuntimeRole(attempt.Definition.Role) != role {
 		return refused()

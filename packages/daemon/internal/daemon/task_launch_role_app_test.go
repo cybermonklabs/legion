@@ -203,12 +203,12 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 	if err := st.BindTaskProcess(ctx, saved, held.Generation); err != nil {
 		t.Fatal(err)
 	}
-	var reads atomic.Int64
-	var revoked atomic.Bool
+	var reads, eligibility atomic.Int64
+	var revoked, folded, stopped atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v2/issues/"+source+"/workflow", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
-		view := dispatch.WorkflowSnapshot{Issue: source, Project: "SOURCE", Open: true,
+		view := dispatch.WorkflowSnapshot{Issue: source, Project: "SOURCE", Open: !folded.Load(),
 			Tasks: []dispatch.WorkflowTaskSlot{{Key: task, Attempt: custodyTestAttempt, TeamRun: team.TeamRun}},
 			Attempts: []dispatch.WorkflowAttempt{{
 				ID: custodyTestAttempt, Current: !revoked.Load(), TaskKey: task, TeamRun: team.TeamRun,
@@ -220,6 +220,20 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 			}},
 		}
 		if err := json.NewEncoder(w).Encode(view); err != nil {
+			t.Error(err)
+		}
+	})
+	mux.HandleFunc("GET /api/v2/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1", func(w http.ResponseWriter, r *http.Request) {
+		eligibility.Add(1)
+		if r.Header.Get("X-Dispatch-Task-Session") != held.Session || r.Header.Get("X-Dispatch-Task-Team") != team.TeamRun ||
+			r.Header.Get("X-Dispatch-Task-Binding") != saved.BindingID || r.URL.Query().Get("task") != task {
+			t.Errorf("the launch authority read names another launch: %v %s", r.Header, r.URL)
+		}
+		if stopped.Load() {
+			http.Error(w, `{"code":"RUN_REPORT_STALE","error":"the launch may not work on the task any more"}`, http.StatusConflict)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(report.TaskLaunchEligibility{Eligible: true}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -236,11 +250,20 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 	}
 	restarted := open()
 	got, err := restarted.outsideTaskLease(ctx, *held.Locator)
-	if err != nil || got == nil || got.Repository.String() != "owner/repository" || got.Role != held.Role || got.BindingID != saved.BindingID {
-		t.Fatalf("after adoption: authority %+v, want the original repository, role %s and binding %s: %v", got, held.Role, saved.BindingID, err)
+	if err != nil || got == nil || got.Repository.String() != "owner/repository" || got.Role != held.Role || got.BindingID != saved.BindingID || eligibility.Load() != 1 {
+		t.Fatalf("after adoption: authority %+v after %d launch reads, want the original repository, role %s and binding %s: %v", got, eligibility.Load(), held.Role, saved.BindingID, err)
 	}
+	folded.Store(true)
+	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); err != nil || got == nil || got.Repository.String() != "owner/repository" || got.Role != held.Role {
+		t.Fatalf("after a fold that Dispatch says retains the launch: authority %+v, %v", got, err)
+	}
+	stopped.Store(true)
+	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) || eligibility.Load() != 3 {
+		t.Fatalf("after the team stopped: authority %+v after %d launch reads, err %v", got, eligibility.Load(), err)
+	}
+	stopped.Store(false)
 	revoked.Store(true)
-	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) || reads.Load() != 2 {
+	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) || reads.Load() != 4 {
 		t.Fatalf("after revocation: authority %+v, reads %d, err %v", got, reads.Load(), err)
 	}
 }
