@@ -608,6 +608,13 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 		record.Error = err.Error()
 		return record
 	}
+	indexing := time.Now()
+	if err := waitIndexed(ctx, e.dbs.url(name), server.exited, indexWait); err != nil {
+		server.stop()
+		record.Error = err.Error() + ": see " + filepath.Join(dir, "server.log")
+		return record
+	}
+	e.say("%s/%d: the keyword index took the seed in %.1f s", task.ID, try, time.Since(indexing).Seconds())
 	envoy.answerTo(server.origin, e.server.agentToken)
 	p := person{origin: server.origin, login: record.Person, client: e.client}
 	_, _ = p.line(ctx, warmWords, nil)
@@ -618,6 +625,9 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	lineModelTimes(record.LineAnswers, filepath.Join(e.options.out, decisionsName(task.ID, try)))
 	if err := writeEvents(e.options.out, task.ID, try, record.Frames); err != nil {
 		e.say("%s/%d: could not write its events: %v", task.ID, try, err)
+	}
+	if refused, err := refusedConnection(filepath.Join(dir, "server.log")); err == nil && refused != "" {
+		record.Error = "the database server refused a connection of the try's server for want of a slot, so the try measured the database server, not the bar: " + refused
 	}
 	if record.Error != "" {
 		return record
