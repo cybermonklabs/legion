@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -192,7 +191,7 @@ func (f *fakeCampaignRecords) lacks(t *testing.T, dir string) []string {
 		if name == "inputs/"+campaignPublicProjectsFile && file.SHA256 == renewed {
 			continue
 		}
-		if stored, ok := f.reader.held.Files[name]; !strings.Contains(name, "/carriers/") && (!ok || stored.SHA256 != file.SHA256) {
+		if stored, ok := f.reader.held.Files[name]; !ok || stored.SHA256 != file.SHA256 {
 			out = append(out, name)
 		}
 	}
@@ -207,4 +206,33 @@ func testRecordsOf(t *testing.T, dir, campaign string) *campaignRecords {
 		t.Fatal(err)
 	}
 	return newCampaignRecords(context.Background(), store, dir, campaign)
+}
+
+func (tc *testCampaign) resume(args ...string) []string {
+	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
+}
+
+func (tc *testCampaign) losePod() {
+	tc.t.Helper()
+	keep := []string{"cluster.sh", "loadgen", "repository", "seed.dsn"}
+	entries, err := os.ReadDir(filepath.Dir(tc.state))
+	if err != nil {
+		tc.t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !slices.Contains(keep, e.Name()) {
+			if err := os.RemoveAll(filepath.Join(filepath.Dir(tc.state), e.Name())); err != nil {
+				tc.t.Fatal(err)
+			}
+		}
+	}
+	for _, flag := range []string{"-catalog-snapshots", "-recall-command"} {
+		dir := argAfter(tc.start, flag)
+		if flag == "-recall-command" {
+			dir = filepath.Dir(dir)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			tc.t.Fatal(err)
+		}
+	}
 }

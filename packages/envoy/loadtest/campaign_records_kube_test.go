@@ -12,7 +12,10 @@ import (
 	"testing"
 )
 
-const recordsTestCampaign = "c1a2b"
+const (
+	recordsTestCampaign = "c1a2b"
+	recordsTestPod      = "0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37"
+)
 
 const fakeRecordsKubectl = `#!/usr/bin/env bash
 d=$FAKE_RECORDS_CLUSTER
@@ -80,6 +83,7 @@ func newRecordsCluster(t *testing.T) *recordsCluster {
 	recordsTestWrite(t, filepath.Join(c.dir, "full", "tar"), "#!/bin/sh\ncat >/dev/null\necho 'tar: blobs/x: Cannot write: No space left on device' >&2\nexit 2\n", 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_RECORDS_CLUSTER", c.dir)
+	t.Setenv("POD_UID", recordsTestPod)
 	return c
 }
 
@@ -161,6 +165,9 @@ func TestCampaignRecordsClaimNamesItsCampaignAndNoRun(t *testing.T) {
 			t.Errorf("the records' %s carries a run label or an unfilled field:\n%s", what, text)
 		}
 	}
+	if want := "    dispatch-loadtest/creator-pod: \"" + recordsTestPod + "\"\n"; !strings.Contains(claim, want) {
+		t.Errorf("the records' claim holds no %q:\n%s", want, claim)
+	}
 	for _, want := range []string{"automountServiceAccountToken: false", "restartPolicy: Never", "claimName: " + recordsTestCampaign + "-records", "image: \"example.invalid/loadtest"} {
 		if !strings.Contains(pod, want) {
 			t.Errorf("the records' pod holds no %q:\n%s", want, pod)
@@ -169,6 +176,17 @@ func TestCampaignRecordsClaimNamesItsCampaignAndNoRun(t *testing.T) {
 	owner, err := c.kube.Owner(context.Background())
 	if want := (campaignRecordsOwner{Campaign: recordsTestCampaign, Issue: "EXAMPLE-2", StateDir: state, Image: "example.invalid/loadtest" + testRecordsDigest}); err != nil || owner != want {
 		t.Errorf("the claim names its owner %+v (%v), want %+v", owner, err, want)
+	}
+}
+
+func TestCampaignRecordsNeedTheUIDOfThePodThatMakesThem(t *testing.T) {
+	c := newRecordsCluster(t)
+	for _, uid := range []string{"", "example-pod", recordsTestPod + "\"\n  labels: {}"} {
+		t.Setenv("POD_UID", uid)
+		err := c.kube.Make(t.Context(), campaignRecordsOwner{Campaign: recordsTestCampaign, Issue: "EXAMPLE-2", StateDir: "/example/state", Image: "example.invalid/loadtest" + testRecordsDigest})
+		if err == nil || !strings.Contains(err.Error(), "POD_UID") || c.read("log") != "" {
+			t.Errorf("records made with the pod's UID %q ended with %v and called %q, want a refusal that names POD_UID and no call", uid, err, c.read("log"))
+		}
 	}
 }
 

@@ -570,88 +570,33 @@ step_job_files() {
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 
-cmd_seed_fetch() {
-  parse "namespace manifest issue dir" "" "$@"
-  positional 0 "no positional arguments"
-  local manifest=${OPT[manifest]:-} issue=${OPT[issue]:-} dir=${OPT[dir]:-} why
-  [ -n "$manifest" ] || die "seed-fetch: --manifest FILE is required: the replay manifest whose seed's parts are fetched"
-  replay_manifest_valid "$manifest"
-  why=$(replay_seed_refusal "$manifest") || die "seed-fetch: reading the seed of --manifest '$manifest' failed"
-  [ -z "$why" ] || die "seed-fetch: $why"
-  valid issue "$issue" || die "seed-fetch: --issue '$issue' is not an issue key: the issue whose file artifacts the seed's parts are"
-  [ -n "$dir" ] || die "seed-fetch: --dir DIR is required: the directory the parts are fetched into"
-  mkdir -p -- "$dir" || die "seed-fetch: cannot create --dir '$dir'"
-  LOADTEST_REPLAY_ISSUE=$issue replay_fetch_parts "$manifest" seed "$dir" ""
-  note "seed-fetch: the seed's ${#REPLAY_PARTS[@]} parts in $dir join to the manifest's seed.dump_sha256 $(jq -r .seed.dump_sha256 "$manifest")"
-}
-
-SEED_DIR=/work/seed SEED_CARRY_POLL_SECONDS=10
-
-cmd_seed_carry() {
-  parse "namespace job manifest dir wait" "" "$@"
-  positional 0 "no positional arguments"
-  local job=${OPT[job]:-} manifest=${OPT[manifest]:-} dir=${OPT[dir]:-} wait=${OPT[wait]:-3h} deadline out pod n=0 carried=0 entry file sha have
-  [[ $job =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "seed-carry: --job '$job' is not a Job name: the run-job Job of the prepare whose restore takes the seed"
-  [ -n "$manifest" ] || die "seed-carry: --manifest FILE is required: the replay manifest whose seed's parts are carried"
-  replay_manifest_valid "$manifest"
-  [ -d "$dir" ] || die "seed-carry: --dir '$dir' is not a directory: the seed's parts, as seed-fetch fetched them"
-  valid duration "$wait" || die "seed-carry: --wait '$wait' is not a whole number of s, m or h"
-  deadline=$((EPOCHSECONDS + $(duration_seconds "$wait")))
-  note "seed-carry: waiting at most $wait for the Job $job's restore pod to wait for the seed's parts in $SEED_DIR"
-  while :; do
-    out=$(kube get pods -l "job-name=$job-restore,$ROLE_LABEL=restore" -o json 2>&1) ||
-      die "seed-carry: kubectl -n $NS get pods -l job-name=$job-restore,$ROLE_LABEL=restore answered: $out"
-    pod=$(jq -r '[.items[] | select(.status.phase == "Running" and .metadata.deletionTimestamp == null) | .metadata.name] | join(" ")' <<<"$out") ||
-      die "seed-carry: kubectl -n $NS get pods -l job-name=$job-restore,$ROLE_LABEL=restore answered no pod list: $out"
-    [[ $pod != *" "* ]] || die "seed-carry: the Job $job runs several restore pods ($pod), so which takes the seed is unknown"
-    if [ -n "$pod" ]; then
-      out=$(kube exec "$pod" -c restore -- sh -c 'if [ -e "$1/waiting" ]; then echo waiting; fi' sh "$SEED_DIR" 2>&1) ||
-        die "seed-carry: kubectl -n $NS exec $pod -c restore (the read of $SEED_DIR/waiting) answered: $out"
-      [ "$out" != waiting ] || break
-    fi
-    ((EPOCHSECONDS < deadline)) ||
-      die "seed-carry: ${pod:-no restore pod of the Job $job} did not wait for the seed's parts ($SEED_DIR/waiting) within --wait $wait"
-    sleep "$SEED_CARRY_POLL_SECONDS"
-  done
-  while IFS= read -r entry; do
-    file=$(jq -r .file <<<"$entry") sha=$(jq -r .sha256 <<<"$entry") n=$((n + 1))
-    [ -f "$dir/$file" ] || die "seed-carry: $dir holds no part $file: run seed-fetch first"
-    have=$(kube exec "$pod" -c restore -- sh -c 'if [ -f "$1" ]; then sha256sum "$1"; fi' sh "$SEED_DIR/$file" 2>&1) ||
-      die "seed-carry: kubectl -n $NS exec $pod -c restore (the SHA-256 of $SEED_DIR/$file) answered: $have"
-    [ "${have%% *}" != "$sha" ] || continue
-    out=$(kube cp "$dir/$file" "$pod:$SEED_DIR/$file.part" -c restore 2>&1) ||
-      die "seed-carry: kubectl -n $NS cp $dir/$file $pod:$SEED_DIR/$file.part -c restore answered: $out"
-    out=$(kube exec "$pod" -c restore -- mv "$SEED_DIR/$file.part" "$SEED_DIR/$file" 2>&1) ||
-      die "seed-carry: kubectl -n $NS exec $pod -c restore -- mv $SEED_DIR/$file.part $SEED_DIR/$file answered: $out"
-    carried=$((carried + 1))
-  done < <(jq -c '.seed.parts[]' "$manifest")
-  out=$(kube exec "$pod" -c restore -- touch "$SEED_DIR/ready" 2>&1) ||
-    die "seed-carry: kubectl -n $NS exec $pod -c restore -- touch $SEED_DIR/ready answered: $out"
-  note "seed-carry: carried $carried of the seed's $n parts into $pod:$SEED_DIR (the rest were there) and wrote $SEED_DIR/ready"
-}
-
 seed_check_opts() {
   local cmd=$1 why
-  SEED_MANIFEST=${OPT[seed-manifest]} SEED_ISSUE=${OPT[seed-issue]:-} SEED_WAIT=${OPT[seed-wait]:-60m}
-  DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
-  [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}" ] ||
-    die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-bucket and --dump-prefix are refused beside it"
+  SEED_MANIFEST=${OPT[seed-manifest]} SEED_ISSUE=${OPT[seed-issue]:-} SEED_IMAGE=${OPT[seed-files-image]:-} DUMP_JOBS=${OPT[jobs]:-4}
+  [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}" ] ||
+    die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-bucket, --dump-prefix and --restore-service-account are refused beside it"
   [ -n "$SEED_ISSUE" ] ||
     die "$cmd: --seed-issue <key> is required with --seed-manifest: the issue whose file artifacts the seed's parts are, which its restore records"
   valid issue "$SEED_ISSUE" || die "$cmd: --seed-issue '$SEED_ISSUE' is not an issue key"
-  valid duration "$SEED_WAIT" && (($(duration_seconds "$SEED_WAIT") < RESTORE_SECONDS)) ||
-    die "$cmd: --seed-wait '$SEED_WAIT' is not a whole number of s, m or h below the restore's own $RESTORE_SECONDS s: how long the restore waits for its carrier"
-  [[ ${SEED_MANIFEST##*/} =~ ^[A-Za-z0-9._-]+$ ]] ||
-    die "$cmd: --seed-manifest '$SEED_MANIFEST' has no plain file name, which the seed's restore records"
+  [ -n "$SEED_IMAGE" ] ||
+    die "$cmd: --seed-files-image REF@sha256 is required with --seed-manifest: the image that holds the manifest and the seed's parts"
+  valid image "$SEED_IMAGE" || die "$cmd: --seed-files-image '$SEED_IMAGE' is not registry/repository@sha256:<digest>"
   replay_manifest_valid "$SEED_MANIFEST"
   why=$(replay_seed_refusal "$SEED_MANIFEST") || die "$cmd: reading the seed of --seed-manifest '$SEED_MANIFEST' failed"
   [ -z "$why" ] || die "$cmd: $why"
   jq -e '.seed.bytes | type == "number" and . > 0' "$SEED_MANIFEST" >/dev/null 2>&1 ||
     die "$cmd: --seed-manifest '$SEED_MANIFEST' names no seed.bytes, the size of the dump the restore's pod holds"
-  valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
   [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   [ "${OPT[multiple]:-1}" = 1 ] || die "$cmd: --multiple ${OPT[multiple]} with --seed-manifest: the seed is copied at multiple 1"
   OPT[multiple]=1
+}
+
+prepare_sql_file() {
+  if [ -n "$SEED_IMAGE" ]; then
+    [[ $2 =~ ^[a-z0-9][a-z0-9._-]*\.sql$ ]] || die "prepare: $1 '$2' is not the name of a file of the ConfigMap $CAMPAIGN_SQL_CONFIGMAP"
+  else
+    [ -f "$2" ] || die "prepare: $1 '$2' is not a file"
+  fi
 }
 
 cmd_prepare() {
@@ -664,25 +609,31 @@ cmd_prepare() {
     if [ "${REST_ARGS[i]}" = --before-multiply-sql ]; then
       ((i + 1 < ${#REST_ARGS[@]})) || die "prepare: --before-multiply-sql needs a value"
       i=$((i + 1))
-      [ -f "${REST_ARGS[i]}" ] || die "prepare: --before-multiply-sql '${REST_ARGS[i]}' is not a file"
       PREPARE_BEFORE+=("${REST_ARGS[i]}")
     else
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-files-image seed-manifest seed-issue restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
   scratch_target_opts prepare
   scratch_tool_opts prepare
   production_flags_opts prepare
+  SEED_MANIFEST="" SEED_ISSUE="" SEED_IMAGE="" PREPARE_SEED_FIXTURE=null
+  if [ -n "${OPT[seed-manifest]:-}" ]; then
+    seed_check_opts prepare
+  elif [ -n "${OPT[seed-issue]:-}${OPT[seed-files-image]:-}" ]; then
+    die "prepare: --seed-issue and --seed-files-image go with --seed-manifest"
+  fi
+  for i in ${PREPARE_BEFORE[@]+"${PREPARE_BEFORE[@]}"}; do prepare_sql_file --before-multiply-sql "$i"; done
   [ -n "${OPT[mark-sql]:-}" ] ||
     die "prepare: --mark-sql FILE is required: the SQL that marks the restored copy (copy_scratch.marker) before anything else connects, the recall check's own, so an input and no copy in the harness"
-  [ -f "${OPT[mark-sql]}" ] || die "prepare: --mark-sql '${OPT[mark-sql]}' is not a file"
+  prepare_sql_file --mark-sql "${OPT[mark-sql]}"
   [ -n "${OPT[guard-sql]:-}" ] ||
     die "prepare: --guard-sql FILE is required: the copy's guard, which refuses the restored copy before the mark and passes it after"
-  [ -f "${OPT[guard-sql]}" ] || die "prepare: --guard-sql '${OPT[guard-sql]}' is not a file"
+  prepare_sql_file --guard-sql "${OPT[guard-sql]}"
   PREPARE_NEIGHBOUR_PREFIX=${OPT[neighbour-prefix]:-}
   [ -n "$PREPARE_NEIGHBOUR_PREFIX" ] ||
     die "prepare: --neighbour-prefix P is required: the name prefix of the neighbour databases, which the guard admits beside dispatch on a copy of an instance under --instance-prefix"
@@ -703,13 +654,7 @@ cmd_prepare() {
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
-  SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" PREPARE_SEED_FIXTURE=null
-  if [ -n "${OPT[seed-manifest]:-}" ]; then
-    seed_check_opts prepare
-  else
-    [ -z "${OPT[seed-issue]:-}${OPT[seed-wait]:-}" ] || die "prepare: --seed-issue and --seed-wait go with --seed-manifest"
-    dump_check_opts prepare
-  fi
+  [ -n "$SEED_MANIFEST" ] || dump_check_opts prepare
   copy_check_opts prepare true
   [ -n "$SEED_MANIFEST" ] || public_projects_check prepare "${OPT[public-projects]:-}"
   scratch_free prepare
@@ -737,7 +682,7 @@ prepare_run() {
   if [ -n "$SEED_MANIFEST" ]; then
     SEED_CREATOR_SQL=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$(jq -r .seed.dump_sha256 "$SEED_MANIFEST")") ||
       die "prepare: the seed $(jq -r .seed.dump_sha256 "$SEED_MANIFEST") of ${SEED_MANIFEST##*/} is not the immutable fixture loadgen prepares (loadgen replay-creator-sql refuses it, above), so nothing was restored"
-    restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$SEED_WAIT" "$DUMP_SA" "$DUMP_JOBS"
+    restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$DUMP_JOBS"
   else
     restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
   fi
@@ -808,19 +753,27 @@ prepare_disk_check() {
 }
 
 prepare_mark() {
-  local name=$1 what="prepare: the mark" log=$RUN_DIR/logs/sql-mark.log started at rc=0
+  local name=$1 what="prepare: the mark" log=$RUN_DIR/logs/sql-mark.log started at rc=0 mark=/work/mark.sql sums
+  PREPARE_GUARD_FILE=/work/guard.sql
   copy_guard "$what" ", so the copy was not marked; its message is above"
-  sql_pod_up "$what"
-  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "${OPT[mark-sql]}" "$RESTORE_POD:/work/mark.sql" -c restore >/dev/null ||
-    ! kube cp "${OPT[guard-sql]}" "$RESTORE_POD:/work/guard.sql" -c restore >/dev/null; then
+  sql_pod_up "$what" ${SEED_IMAGE:+sql}
+  if [ -n "$SEED_IMAGE" ]; then
+    mark=/sql/${OPT[mark-sql]} PREPARE_GUARD_FILE=/sql/${OPT[guard-sql]}
+  elif ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "${OPT[mark-sql]}" "$RESTORE_POD:$mark" -c restore >/dev/null ||
+    ! kube cp "${OPT[guard-sql]}" "$RESTORE_POD:$PREPARE_GUARD_FILE" -c restore >/dev/null; then
     restore_delete
     die "$what: copying --mark-sql and --guard-sql into the SQL pod $RESTORE_POD failed"
   fi
+  sums=$(kube_read exec "$RESTORE_POD" -c restore -- sha256sum "$mark" "$PREPARE_GUARD_FILE") || {
+    restore_delete
+    die "$what: reading the SHA-256 of --mark-sql and --guard-sql in the SQL pod $RESTORE_POD failed"
+  }
+  PREPARE_GUARD_SHA256=$(sed -n '2s/ .*//p' <<<"$sums")
   started=$(utc_ms)
   if prepare_guard_run "$log"; then PREPARE_GUARD_BEFORE=passed; else PREPARE_GUARD_BEFORE=refused; fi
   note "$what: psql -f --mark-sql on database dispatch in the SQL pod $RESTORE_POD, the guard before it $PREPARE_GUARD_BEFORE; log $log"
   sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v "copy_host=$(state .cloudsql.host)" -v "prod_address=$(state .cloudsql.prod_address)" \
-    -v "copy_instance=$name" -f /work/mark.sql >>"$log" 2>&1 || rc=$?
+    -v "copy_instance=$name" -f "$mark" >>"$log" 2>&1 || rc=$?
   ((rc == 0)) || {
     restore_delete
     die "$what: psql -f --mark-sql on database dispatch ended with $rc, so the copy is not marked and nothing ran on it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
@@ -836,13 +789,13 @@ prepare_mark() {
   note "$what: marked instance $name; the guard $PREPARE_GUARD_BEFORE before the mark and $PREPARE_GUARD_AFTER after it"
   scratch_step mark "$started"
   # shellcheck disable=SC2016
-  PREPARE_MARK=$(jq -cn --arg s "$(sha256sum <"${OPT[mark-sql]}" | cut -d' ' -f1)" --arg a "$at" --arg i "$name" '{sha256: $s, at: $a, instance: $i}') ||
+  PREPARE_MARK=$(jq -cn --arg s "${sums%% *}" --arg a "$at" --arg i "$name" '{sha256: $s, at: $a, instance: $i}') ||
     die "$what: recording the mark failed"
 }
 
 prepare_guard_run() {
   sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v "copy_host=$(state .cloudsql.host)" -v "prod_address=$(state .cloudsql.prod_address)" \
-    -v "neighbour_prefix=$PREPARE_NEIGHBOUR_PREFIX" -v "instance_prefix=$SCRATCH_PREFIX" -f /work/guard.sql >>"$1" 2>&1
+    -v "neighbour_prefix=$PREPARE_NEIGHBOUR_PREFIX" -v "instance_prefix=$SCRATCH_PREFIX" -f "$PREPARE_GUARD_FILE" >>"$1" 2>&1
 }
 
 prepare_seed_fixture() {
@@ -1296,18 +1249,21 @@ exit "$rc"
 SCRIPT
 
 prepare_before_multiply() {
-  local file=$1 step=before-multiply-$2 what="prepare --before-multiply-sql" log out started ended probe="" table="" blocks="" err="" rc=0
+  local file=$1 step=before-multiply-$2 what="prepare --before-multiply-sql" log out started ended probe="" table="" blocks="" err="" rc=0 path
   log=$RUN_DIR/logs/sql-$step.log
   copy_guard "$what" ", so the SQL did not run; its message is above"
-  sql_pod_up "$what"
-  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$file" "$RESTORE_POD:/work/$step.sql" -c restore >/dev/null; then
+  sql_pod_up "$what" ${SEED_IMAGE:+sql}
+  path=/work/$step.sql
+  if [ -n "$SEED_IMAGE" ]; then
+    path=/sql/$file
+  elif ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$file" "$RESTORE_POD:$path" -c restore >/dev/null; then
     restore_delete
     die "$what: copying $file into the SQL pod $RESTORE_POD failed"
   fi
-  note "$what: psql -f $step.sql on database dispatch in the SQL pod $RESTORE_POD, beside a second session's write on a table it locks; log $log"
+  note "$what: psql -f $path on database dispatch in the SQL pod $RESTORE_POD, beside a second session's write on a table it locks; log $log"
   started=$(utc_ms)
   copy_exec "$RESTORE_POD" restore "the SQL pod $RESTORE_POD" -t "$SQL_POD_PSQL_SECONDS" sh -c "$RESTORE_PSQL"$'\n'"$PREPARE_BEFORE_SCRIPT" sh \
-    "/work/$step.sql" "loadtest-$step" </dev/null >"$log" 2>&1 || rc=$?
+    "$path" "loadtest-$step" </dev/null >"$log" 2>&1 || rc=$?
   ended=$(utc_ms)
   restore_delete
   probe=$(grep '^before-multiply-probe|' "$log" | tail -n1) || probe=""
@@ -1610,7 +1566,7 @@ prepare_ship() {
     --slurpfile settings <(printf '%s\n' "$SCRATCH_SETTINGS") --slurpfile tio <(printf '%s\n' "$SCRATCH_TRACK_IO") \
     --slurpfile lg <(printf '%s\n' "$PREPARE_LARGEST_GRAPH") --rawfile lgn <(printf '%s' "$PREPARE_LARGEST_GRAPH_NOTE") \
     --slurpfile dbs <(printf '%s\n' "$PREPARE_DATABASES") --rawfile si <(printf '%s' "$PREPARE_SEARCH_INDEX") --arg fz "$SCRATCH_FROZEN_AT" \
-    --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
+    --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$PREPARE_GUARD_SHA256" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
     --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" '

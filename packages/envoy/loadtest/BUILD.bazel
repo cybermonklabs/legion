@@ -309,6 +309,7 @@ go_library(
         "backlog.go",
         "campaign.go",
         "campaign_connection_memory.go",
+        "campaign_facts.go",
         "campaign_first.go",
         "campaign_job_files.go",
         "campaign_loads.go",
@@ -326,6 +327,7 @@ go_library(
         "campaign_records_kube.go",
         "campaign_room.go",
         "campaign_run_files.go",
+        "campaign_run_state.go",
         "campaign_search_profile.go",
         "campaign_sql_proxy.go",
         "campaign_swap.go",
@@ -1186,6 +1188,7 @@ go_test(
         "cluster/failover.sh",  # keep
         "cluster/prewindow.sh",  # keep
         "cluster/recall.sh",  # keep
+        "cluster/run-state.sh",  # keep
         "cluster/scratch.sh",  # keep
         "cluster/shapes.sh",  # keep
         "cluster/standins.sh",  # keep
@@ -3359,6 +3362,7 @@ go_test(
         "cluster/readiness-retirement.sql",
         "cluster/readiness-search.sql",
         "cluster/recall.sh",
+        "cluster/run-state.sh",
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",
@@ -3938,6 +3942,9 @@ go_test(
 # gazelle:exclude campaign_records_test.go
 # gazelle:exclude campaign_resume_test.go
 # gazelle:exclude campaign_rulings_test.go
+# gazelle:exclude campaign_facts_test.go
+# gazelle:exclude campaign_run_state_test.go
+# gazelle:exclude campaign_start_test.go
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
@@ -3989,6 +3996,7 @@ go_test(
         "campaign_cluster_args_test.go",
         "campaign_fixture_test.go",
         "campaign_records_fixture_test.go",
+        "campaign_run_state_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -4345,6 +4353,35 @@ go_test(
     ],
 )
 
+# keep
+go_test(
+    name = "loadtest_campaign_start_test",
+    size = "small",
+    srcs = [
+        "campaign_facts_test.go",
+        "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
+        "campaign_start_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
 # gazelle:exclude recall_observe_collect_test.go
 # gazelle:exclude recall_observe_fixture_test.go
 # gazelle:exclude recall_observe_inputs_test.go
@@ -4660,6 +4697,20 @@ tool_harness_test(
     ],
 )
 
+# keep
+tool_harness_test(
+    name = "campaign_start_sh_test",
+    size = "small",
+    src = "cluster/campaign-start.test.sh",
+    data = [
+        "cluster/campaign-start.sh",
+        ":loadtest",
+    ],
+    deadline = 60,
+    env = {"CAMPAIGN_START_TEST_LOADGEN": "$(rootpath :loadtest)"},
+    tools = ["tar"],
+)
+
 # gazelle:exclude pacing_test.go
 # keep
 go_test(
@@ -4716,6 +4767,7 @@ exports_files(
         "cluster/readiness-residency.sql",
         "cluster/readiness-search.sql",
         "cluster/recall.sh",
+        "cluster/run-state.sh",
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",

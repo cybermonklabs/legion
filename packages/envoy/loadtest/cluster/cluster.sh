@@ -955,7 +955,7 @@
 #   cluster.sh prepare --namespace NS --instance-part PART --delete-after TIME [create's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
-#                     | --seed-manifest FILE --seed-issue KEY [--seed-wait D]) [restore's flags]
+#                     | --seed-files-image REF@sha256 --seed-manifest FILE --seed-issue KEY) [restore's flags]
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects none --public-projects FILE (but with --seed-manifest) [copy's --multiple, --baseline-*,
 #                  --title-check-accept]
@@ -1099,19 +1099,19 @@
 #       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
 #       step's times: the Job has no Google identity.
 #       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
-#       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
-#       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
-#       deadline) how long the restore waits for them; --dump-bucket and --dump-prefix are refused
+#       copies) restores the manifest's seed in place of a dump, from --seed-files-image REF, an
+#       image that holds the manifest and the seed's parts in /seed-image/seed; --seed-issue KEY is
+#       the issue whose file artifacts the parts are. With it --mark-sql, --guard-sql and each
+#       --before-multiply-sql name a key of the ConfigMap dispatch-scratch-campaign-sql, which the
+#       SQL pod mounts at /sql, not a file of this machine. --dump-bucket, --dump-prefix and --restore-service-account are refused
 #       beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
 #       --multiple other than 1, which it copies at (1 without it), each before the create. After
 #       up, loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture it
-#       prepares, or prepare stops before the restore. The restore Job is the dump's, as the
-#       restore identity, with no dump mounted and its /work sized for the seed's parts and their
-#       joined dump; behind the same guards, loadgen restore -seed-manifest writes
-#       /work/seed/waiting and waits at most --seed-wait for the parts the issue pod's carrier
-#       (seed-carry --job, the name of the run-job --own-names Job that runs prepare) copies into /work/seed, until its ready; with none it
-#       ends, naming the wait (on one line of RUN_DIR/logs/restore.log, whose last lines prepare's
-#       error quotes); then it refuses a part whose size or SHA-256 differs and joined parts that
+#       prepares, or prepare stops before the restore. The restore Job's pod, as the namespace's
+#       default ServiceAccount and with no token, copies the image's files into its /inputs, which
+#       is sized for the seed's parts and their joined dump; an image that is not pulled ends
+#       prepare, and so does one whose manifest is not FILE. Behind the same guards, loadgen
+#       restore -seed-manifest refuses a part whose size or SHA-256 differs and joined parts that
 #       are not the seed's dump_sha256, before it loads anything, and records the seed as the
 #       copy's source (kind seed, the manifest's name, the dump's SHA-256, the issue, the end of the
 #       replay window as its snapshot, the restore's start). After the mark, replay-prepare's
@@ -1130,19 +1130,6 @@
 #       settings.production_flags holds the reading and the admitted differences ({reading,
 #       not_compared, differences: [{name, production, instance, reason}]}). A dry run that compares
 #       none gives --production-flags-no-record WHY in its place (not_compared).
-#   cluster.sh seed-fetch --namespace NS --manifest FILE --issue KEY --dir DIR
-#       In the issue pod: the manifest's seed's parts, file artifacts of KEY, fetched one at a time
-#       into DIR, each kept where its SHA-256 matches, else downloaded (through the dispatch CLI,
-#       dispatch api --path, where DISPATCH_TOKEN_FILE is unset), and refused and deleted where its
-#       SHA-256 differs; then the joined parts held to seed.dump_sha256.
-#   cluster.sh seed-carry --namespace NS --job JOB --manifest FILE --dir DIR [--wait D]
-#       In the issue pod: seed-fetch's parts in DIR carried into the restore pod of prepare's Job JOB,
-#       which run-job --own-names must run (seed-carry finds the one running pod of the restore role
-#       of the Job JOB-restore; several refused), once its restore waits (/work/seed/waiting), at most
-#       --wait (default 3h) from its start: each part in the manifest's order copied to
-#       /work/seed/<part>.part and moved to its name, one already there whose SHA-256 matches
-#       skipped, then /work/seed/ready, last. A refused kubectl call stops it, quoting kubectl's
-#       answer: a missing grant to report.
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --shapes NAME[,NAME...] [--prepare-record prepare.json [--search-index-fix REF]]
@@ -1735,6 +1722,7 @@
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --production-flags, --public-projects, --mark-sql, --guard-sql and --before-multiply-sql
+#       (the SQL not beside --seed-files-image, where a ConfigMap of the namespace holds it)
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -2380,6 +2368,7 @@ RESTORE_SERVICE_ACCOUNT_DEFAULT=dispatch-copy-restore
 RESTORE_DUMP_MOUNT=/dump
 RESTORE_SECONDS=86400
 SQL_POD_SERVICE_ACCOUNT=default
+CAMPAIGN_SQL_CONFIGMAP=dispatch-scratch-campaign-sql
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
@@ -2430,6 +2419,7 @@ SHAPE_WARMUP_MIN_SECONDS=1800
 SHAPE_CACHE_WARMUP_SECONDS=7200
 SHAPE_NETWORK_SECONDS=300
 SHAPE_WARMUP_END_FILE=/work/steps/shape/warmup-done
+RUN_STATE_KEY=dispatch-loadtest/state
 NEIGHBOUR_CONNS_DEFAULT=64
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
@@ -3018,7 +3008,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
-  [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
+  [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume [SEED_FILES_IMAGE]=image [SEED_INPUTS]=volume [CAMPAIGN_SQL_CONFIGMAP]=pod
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
   [CATALOG_JOB]=pod [CATALOG_IMAGE]=image [CATALOG_DEADLINE]=restore_deadline
@@ -3056,7 +3046,7 @@ NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|nodump|seedfiles|campaignsql|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3075,7 +3065,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @nodump/# @seedfiles/# @campaignsql/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -3086,12 +3076,15 @@ render_manifest() {
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @initcontainers$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " != *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @nodump$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " == *" SEED_FILES_IMAGE="* ]] || script+='/^[[:space:]]*# @seedfiles$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " == *" CAMPAIGN_SQL_CONFIGMAP="* ]] || script+='/^[[:space:]]*# @campaignsql$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|nodump\|seedfiles\|campaignsql\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -5173,9 +5166,10 @@ restore_delete() {
 }
 
 restore_pod_wait() {
-  local deadline=$(($(now) + POD_WAIT_SECONDS)) pod
+  local deadline=$(($(now) + POD_WAIT_SECONDS)) pod image=${2:-} why=""
   while :; do
     pod=$(find_pod restore 2>/dev/null) || pod=""
+    [ -z "$image" ] || run_seed_pods "$image" || pod=""
     if [ -n "$pod" ]; then
       valid pod "$pod" || {
         note "the restore Job runs a pod whose name '$pod' is not a pod name"
@@ -5185,6 +5179,9 @@ restore_pod_wait() {
       return 0
     fi
     (($(now) < deadline)) || {
+      [ -z "$image" ] || why=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=restore" -o json |
+        jq -r 'first(.items[].status.initContainerStatuses[]?.state.waiting.reason // empty) // ""') || why=""
+      [ -z "$why" ] || note "the image $image was not pulled ($why), and no other source of the seed is taken"
       note "the restore Job ran no pod within $POD_WAIT_SECONDS s (kubectl -n $NS describe job restore says why: a ServiceAccount $1 that is not in $NS, or one that may not read the bucket, leaves its pod pending)"
       return 1
     }
@@ -5210,7 +5207,7 @@ restore_cloudsql_script() {
 # shellcheck disable=SC2016
 RESTORE_DUMP_LOAD='/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'
 # shellcheck disable=SC2016
-RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-issue "$2" -seed-dir /work/seed -seed-wait "$4" -dsn-file "$f" -jobs "$3"'
+RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest /inputs/seed/manifest.json -seed-issue "$1" -seed-dir /inputs/seed -dsn-file "$f" -jobs "$2"'
 
 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
 
@@ -5311,32 +5308,22 @@ restore_cloudsql_load() {
 }
 
 restore_seed_run() {
-  local manifest=$1 issue=$2 wait=$3 sa=$4 jobs=$5 name=${1##*/} values=() text job pod bytes gib
-  bytes=$(jq -er '.seed.bytes | select(type == "number" and . > 0)' "$manifest") ||
-    die "restore: the manifest $name names no seed.bytes, the size of the dump the restore's pod holds, so nothing was changed"
-  gib=$(((bytes + 1073741823) / 1073741824 + 1))
-  text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
-  mapfile -t values <<<"$text"
-  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
-    "RESTORE_WORK=${gib}Gi" "RESTORE_EPHEMERAL=$((gib + 1))Gi") ||
-    die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
+  local manifest=$1 issue=$2 jobs=$3 name=${1##*/} want have
   # shellcheck disable=SC2016
   state_set '.restore = {started_at: $t} | del(.made_up_template)' --arg t "$(utc_now)"
-  copy_is_ours "the restore Job" ||
-    die "restore: refusing to create the restore Job: the lock does not give this run the copy (above)"
-  kube create -f - <<<"$job" >/dev/null ||
-    die "restore: kubectl create of the restore Job (manifests/restore.yaml) failed; if a killed restore left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=restore"
-  pod=$(restore_pod_wait "$sa") || {
+  sql_pod_up restore seed
+  want=$(sha256sum <"$manifest" | cut -d' ' -f1)
+  have=$(kube_read exec "$RESTORE_POD" -c restore -- sha256sum /inputs/seed/manifest.json | cut -d' ' -f1) || have="(its read failed)"
+  [ "$have" = "$want" ] || {
     restore_delete
-    die "restore: the restore Job's pod did not run (above)"
+    die "restore: the seed image's manifest has SHA-256 $have, --seed-manifest $want, so nothing was restored"
   }
-  if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null ||
-    ! kube cp "$manifest" "$pod:/work/$name" -c restore >/dev/null; then
+  if ! copy_is_ours "the restore's pod $RESTORE_POD" || ! kube cp "$LOADGEN" "$RESTORE_POD:/work/loadgen" -c restore >/dev/null; then
     restore_delete
-    die "restore: copying loadgen and the manifest $name into the restore's pod $pod failed"
+    die "restore: copying loadgen into the restore's pod $RESTORE_POD failed"
   fi
-  note "restore: in the restore's pod $pod, as $sa with its /work ${gib}Gi for the seed's $bytes bytes, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore -seed-manifest $name, which waits at most $wait for the seed's parts in $SEED_DIR (the issue pod's carrier: cluster.sh seed-carry --namespace $NS --job ${RUN_NAME:-<the run-job --own-names Job>} --manifest $name --dir <seed-fetch's directory>) and checks them again (-jobs $jobs), and pg_stat_statements; log $RUN_DIR/logs/restore.log"
-  restore_cloudsql_load "$pod" "$RESTORE_SEED_LOAD" "/work/$name" "$issue" "$jobs" "$wait"
+  note "restore: in the restore's pod $RESTORE_POD, which took the seed's files from $SEED_IMAGE, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore -seed-manifest, which checks each part and the joined dump (-jobs $jobs), and pg_stat_statements; log $RUN_DIR/logs/restore.log"
+  restore_cloudsql_load "$RESTORE_POD" "$RESTORE_SEED_LOAD" "$issue" "$jobs"
   [[ $RESTORE_SIZE =~ ^[0-9]+$ ]] || die "restore: database dispatch's size reads '$RESTORE_SIZE', not a number of bytes"
   # shellcheck disable=SC2016
   state_set '.restore = ($r | fromjson | {kind, seed_manifest, seed_dump_sha256, seed_issue, snapshot: .snapshot_time, build_started_at,
@@ -5345,15 +5332,22 @@ restore_seed_run() {
 }
 
 sql_pod_up() {
-  local what=$1 values=() job
+  local what=$1 files=${2:-} values=() job gib form=("RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL")
   mapfile -t values < <(manifest_values)
+  case $files in
+    seed)
+      gib=$(jq -er '.seed.bytes / 1073741824 | ceil + 1' "$SEED_MANIFEST") || die "$what: reading the seed's size from $SEED_MANIFEST failed"
+      form=("RESTORE_EPHEMERAL=$((gib + 2))Gi" "SEED_FILES_IMAGE=$SEED_IMAGE" "SEED_INPUTS=${gib}Gi")
+      ;;
+    sql) form+=("CAMPAIGN_SQL_CONFIGMAP=$CAMPAIGN_SQL_CONFIGMAP") ;;
+  esac
   job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
-    "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL") ||
+    "RESTORE_WORK=$RESTORE_WORK" "${form[@]}") ||
     die "$what: rendering the SQL pod (manifests/restore.yaml with no dump) failed"
   copy_is_ours "the SQL pod's Job" || die "$what: refusing to create the SQL pod's Job: the lock does not give this run the copy (above)"
   kube create -f - <<<"$job" >/dev/null ||
     die "$what: kubectl create of the SQL pod's Job (manifests/restore.yaml) failed; if a killed run left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=restore"
-  RESTORE_POD=$(restore_pod_wait "$SQL_POD_SERVICE_ACCOUNT") || {
+  RESTORE_POD=$(restore_pod_wait "$SQL_POD_SERVICE_ACCOUNT" "$([ "$files" != seed ] || printf %s "$SEED_IMAGE")") || {
     restore_delete
     die "$what: the SQL pod did not run (above)"
   }
@@ -5924,6 +5918,7 @@ runner_wait() {
       note "job $name: no exit status was read from the runner pod within $RUNNER_STOP_GRACE_SECONDS s of the SIGKILL; the wait ends and gives no exit status"
       return 1
     fi
+    [[ $name != replay-mix-* ]] || run_warmup
     sleep 15
   done
   kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
@@ -9640,8 +9635,7 @@ replay_mix_run() {
   apply_manifest dispatch-pods.yaml
 
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
-  # shellcheck disable=SC2016
-  runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$name" || die "replay-mix $name: writing /work/steps/current in the runner failed"
+  run_step "$name" || die "replay-mix $name: recording the step on the run's Job failed, so no campaign could end it"
   runner_put "$mix" "/work/steps/$name/$base"
   if [ -n "${OPT[phase-mix]:-}" ]; then
     phase_mix=/work/steps/$name/phase-mix/${OPT[phase-mix]##*/}
@@ -10277,7 +10271,8 @@ cmd_run_job() {
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   local mountdir=/etc/loadtest-run-job cmname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
-  local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents=""
+  local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents="" seed_sql=""
+  [[ " ${inner[*]} " != *" --seed-files-image "* ]] || seed_sql=" --mark-sql --guard-sql --before-multiply-sql "
   # Two loads by agents, each with production's keys and callers, are larger than one ConfigMap's 1 MiB.
   for ((i = 0; i + 1 < ${#inner[@]}; i++)); do
     [ "${inner[i]}" != --mix ] || [ "$(mix_schema "${inner[i + 1]}")" != 2 ] || by_agents=1
@@ -10291,6 +10286,10 @@ cmd_run_job() {
     rewritten+=(--ci-backfill-check "$RUNJOB_SAMPLE_SCRATCH/ci-backfill-check.json")
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
+    if [[ $seed_sql == *" ${inner[i]} "* ]]; then
+      i=$((i + 1))
+      continue
+    fi
     case ${inner[i]} in
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
@@ -10378,7 +10377,8 @@ cmd_run_job() {
                 {name: "LOADTEST_IMAGE", value: $image},
                 {name: "LOADTEST_IMAGE_REF", value: $image},
                 {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
-                {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
+                {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}},
+                {name: "JOB_UID", valueFrom: {fieldRef: {fieldPath: "metadata.labels['"'batch.kubernetes.io/controller-uid'"']"}}}
               ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)
                 + (if $session == "" then [] else [{name: "DISPATCH_SESSION_ID", value: $session}] end)
                 + (if $billinglabel == "" then [] else [{name: "LOADTEST_BILLING_LABEL_KEY", value: $billinglabel}] end)),
@@ -10678,6 +10678,9 @@ source "$here/shapes.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/failover.sh disable=SC1091
 source "$here/failover.sh"
 
+# shellcheck source=packages/envoy/loadtest/cluster/run-state.sh disable=SC1091
+source "$here/run-state.sh"
+
 scratch_delete_exit() {
   local rc=$?
   trap - EXIT
@@ -10743,8 +10746,6 @@ main() {
       if [[ " $* " == *" --check-stage "* ]]; then cmd_recall_prepared "$@"; else cmd_recall "$@"; fi
       ;;
     prepare) cmd_prepare "$@" ;;
-    seed-fetch) cmd_seed_fetch "$@" ;;
-    seed-carry) cmd_seed_carry "$@" ;;
     shape) cmd_shape "$@" ;;
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;

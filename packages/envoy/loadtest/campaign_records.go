@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,8 +47,6 @@ func campaignRecordsKeep(rel string) bool {
 	case !nested:
 		return slices.Contains(campaignRecordsTop, rel)
 	case strings.HasPrefix(rel, campaignCatalogDir+"/"):
-		return false
-	case top == "dumps" && path.Base(path.Dir(rel)) == "carriers" && path.Ext(rel) == ".log":
 		return false
 	}
 	return slices.Contains(campaignRecordsTrees, top)
