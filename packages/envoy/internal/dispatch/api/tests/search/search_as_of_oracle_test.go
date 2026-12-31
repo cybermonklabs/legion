@@ -1552,7 +1552,7 @@ func seedCutAskWalk(t *testing.T, database *store.Store, embedder *apitest.FakeE
 		project, embedder.Identity()).Scan(&windows); err != nil {
 		t.Fatalf("read the ask walk's input in %s: %v", project, err)
 	}
-	added := cutWalkLimit("ask") + 1 - windows
+	added := cutWalkLimit("ask") - windows
 	apitest.SeedExec(t, database, "extra ask windows for the cut walk", `
 		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select src.kind, $1 || '#tail' || n, src.text_snapshot, src.content_hash, src.embedded_hash, src.model,
