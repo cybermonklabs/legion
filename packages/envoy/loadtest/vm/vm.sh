@@ -639,6 +639,7 @@ pg_url_tail() {
 }
 
 pg_url_escape() {
+  local LC_ALL=C
   local name=$1 out="" c i
   for ((i = 0; i < ${#name}; i++)); do
     c=${name:i:1}

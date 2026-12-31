@@ -96,6 +96,18 @@ readonly probe_escape="nosuch\\'' or datname = '$plain"
 readonly percent='vm_sql_pct%41'
 readonly percent_decoded=vm_sql_pctA
 readonly names=("$plain" "$quote" "$dquote" "$backslash" "$escaped" "$renamed" "$created" "$copied" "$probe_any" "$percent" "$percent_decoded")
+readonly utf8=$'\xc3\xa9'
+
+mark=$failures
+chars=$(LC_ALL=C.UTF-8 && printf '%s' "${#utf8}")
+if [ "$chars" != 1 ]; then
+  fail "under LC_ALL=C.UTF-8 the shell read the 2 bytes of U+00E9 as $chars characters, want 1, so this check cannot see a pg_url_escape that depends on the locale"
+else
+  got=$(LC_ALL=C.UTF-8 && pg_url_tail "$utf8")
+  [ "$got" = "$pg_host:$pg_port/%C3%A9?sslmode=disable" ] ||
+    fail "under LC_ALL=C.UTF-8 pg_url_tail wrote the database U+00E9 as [$got], want [$pg_host:$pg_port/%C3%A9?sslmode=disable]"
+fi
+passed "$mark" "pg_url_tail writes each byte of a UTF-8 database name under a UTF-8 locale"
 
 arm() {
   local setting=$1 name probe before after want mark got
