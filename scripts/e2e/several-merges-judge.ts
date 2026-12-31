@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ghPage, readPages } from "./daemon-writes";
@@ -67,6 +67,7 @@ export type Evidence = {
   mergedOnDefault: string[];
   restart?: Restart;
   checks: Check[];
+  workerStarts: Record<string, string>;
 };
 
 function check(ok: unknown, message: string): asserts ok {
@@ -198,10 +199,25 @@ export function judge(e: Evidence): string[] {
     );
   }
 
-  const rightSteps = e.steps.filter((s) => s.task === "right" && s.kind === "step");
-  const overlapping = rightSteps.find(
-    (s) => clock(s.started_at) <= leftAt && clock(s.ended_at) >= leftAt + second
-  );
+  const workerBegan = (s: Step) => {
+    const start = e.workerStarts[s.session];
+    observed(
+      start,
+      `no Oh My Pi session file of session ${s.session} gives when ${s.task}'s ${s.role} began`
+    );
+    const began = clock(start, `the start of session ${s.session}`);
+    const granted = clock(s.started_at, `${s.task}'s ${s.role} start`);
+    return began > granted ? began : granted;
+  };
+  const overlapping = e.steps
+    .filter(
+      (s) =>
+        s.task === "right" &&
+        s.kind === "step" &&
+        clock(s.started_at) <= leftAt &&
+        clock(s.ended_at) >= leftAt + second
+    )
+    .find((s) => workerBegan(s) <= leftAt);
   check(
     overlapping,
     `right was not running throughout the second of left's merge at ${left.mergedAt}`
@@ -209,8 +225,6 @@ export function judge(e: Evidence): string[] {
   observed(overlapping.id && overlapping.session, "the overlapping right step names no agent");
   let firstFollow = passed("follow", "step", "follow-check");
   let firstFollowAt = clock(firstFollow.started_at, "follow's start");
-  // Dispatch takes a merger's report only once it has recorded the merge, so a start after left's merger run ended is
-  // after left's merge, inside GitHub's second too.
   const leftReported = clock(mergers.get("left")?.ended_at, "left's merger end");
   for (const s of e.steps.filter((s) => s.task === "follow")) {
     observed(s.pull_request !== undefined, "follow's record gives no pull request field");
@@ -235,7 +249,7 @@ export function judge(e: Evidence): string[] {
   );
   check(firstFollowAt < stoppedAt, "follow did not start before the daemon stopped");
   lines.push(
-    `right's ${overlapping.role} ran ${overlapping.started_at}–${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
+    `right's ${overlapping.role} was granted at ${overlapping.started_at}, its worker began at ${e.workerStarts[overlapping.session]} and it ended at ${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
   );
   lines.push(
     `daemon on port ${port}: PID ${beforePid} stopped at ${restart.stoppedAt}; PID ${afterPid} started at ${restart.startedAt} and answered /healthz at ${restart.healthyAt}`
@@ -357,7 +371,40 @@ type CheckRun = {
 };
 type Event = { type: string; actor?: Close["actor"]; payload?: { closed_at: string } };
 
-async function evidence(repo: string, capture: string, restartFile: string): Promise<Evidence> {
+export async function sessionStarts(
+  dir: string,
+  sessions: Set<string>
+): Promise<Record<string, string>> {
+  const starts: Record<string, string> = {};
+  for (const folder of await readdir(dir, { withFileTypes: true })) {
+    if (!folder.isDirectory() && !folder.isSymbolicLink()) continue;
+    const files = await readdir(join(dir, folder.name)).catch(() => [] as string[]);
+    for (const name of files) {
+      const stem = name.endsWith(".jsonl") ? name.slice(0, -".jsonl".length) : "";
+      const id = stem.slice(stem.indexOf("_") + 1);
+      if (!stem.includes("_") || !sessions.has(id)) continue;
+      const text = await readFile(join(dir, folder.name, name), "utf8").catch(() => "");
+      let header: { type?: unknown; timestamp?: unknown } = {};
+      try {
+        header = JSON.parse(text.split("\n", 1)[0] ?? "");
+      } catch {
+        continue;
+      }
+      if (header?.type !== "session" || typeof header.timestamp !== "string") continue;
+      const at = clock(header.timestamp, `the header of ${name}`);
+      const earlier = starts[id];
+      if (earlier === undefined || at < clock(earlier)) starts[id] = header.timestamp;
+    }
+  }
+  return starts;
+}
+
+async function evidence(
+  repo: string,
+  capture: string,
+  restartFile: string,
+  sessions: string
+): Promise<Evidence> {
   const index = JSON.parse(await readFile(join(capture, "index.json"), "utf8")) as {
     files?: string[];
     errors?: Record<string, string>;
@@ -492,6 +539,7 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
     mergedOnDefault: await mergesOnto(repo, defaultBranch, merges),
     restart,
     checks: checksOf(results),
+    workerStarts: await sessionStarts(sessions, new Set(steps.map((s) => s.session))),
   };
 }
 
@@ -520,6 +568,7 @@ if (import.meta.main) {
         capture: { type: "string" },
         restart: { type: "string" },
         "drop-merge": { type: "string" },
+        sessions: { type: "string" },
       },
     });
     const drop = v["drop-merge"];
@@ -527,12 +576,13 @@ if (import.meta.main) {
       v.repo &&
         v.capture &&
         v.restart &&
+        v.sessions &&
         (drop === undefined || drop === "left" || drop === "right"),
-      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE [--drop-merge left|right]"
+      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE --sessions DIR [--drop-merge left|right]"
     );
     let e: Evidence;
     try {
-      e = await evidence(v.repo, v.capture, v.restart);
+      e = await evidence(v.repo, v.capture, v.restart, v.sessions);
     } catch (err) {
       throw new Unknown(err instanceof Error ? err.message : String(err));
     }

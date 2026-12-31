@@ -291,11 +291,13 @@ m_tasks_at_once() {
   steps=$(dispatch_steps "$issue_m" | keep m-tasks-at-once steps.json)
   left=$(runs_of "$steps" left implementer | jq -c 'map(select(.result == "passed")) | first')
   right=$(runs_of "$steps" right implementer | jq -c 'map(select(.result == "passed")) | first')
+  left=$(worker_began "$left") || fail "UNKNOWN: left's implementer: $left"
+  right=$(worker_began "$right") || fail "UNKNOWN: right's implementer: $right"
   overlap=$(jq -n --argjson a "$left" --argjson b "$right" "$jq_time"'
-    ([$a.started_at, $b.started_at] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
+    ([$a.began, $b.began] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
   [ "$overlap" = true ] ||
-    fail "left's implementer ran $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$left") and right's $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$right"): the two did not run at one time"
-  note "left's implementer ran $(jq -r '"\(.started_at) to \(.ended_at) in session \(.session)"' <<<"$left"), right's $(jq -r '"\(.started_at) to \(.ended_at) in session \(.session)"' <<<"$right")"
+    fail "left's implementer worked $(jq -r '"\(.began) to \(.ended_at)"' <<<"$left") and right's $(jq -r '"\(.began) to \(.ended_at)"' <<<"$right"): the two did not run at one time"
+  note "left's implementer worked $(jq -r '"\(.began) to \(.ended_at) in session \(.session), granted \(.started_at)"' <<<"$left"), right's $(jq -r '"\(.began) to \(.ended_at) in session \(.session), granted \(.started_at)"' <<<"$right")"
 }
 
 m_inputs_started() {
@@ -312,14 +314,8 @@ m_early_merges_first() {
   number=$(task_pull "$issue_m" early | keep m-early-merges-first early-pull-number.txt)
   [ -n "$number" ] || fail "Dispatch's steps of M name no pull request of early in $repo, and the first step of left or right started at $first"
   github=$(pull "$number" | keep m-early-merges-first early-pull.json)
-  # The merger's report may come after left and right start, so its run is read only to order a start inside GitHub's
-  # merge second, as null when it has not passed yet.
   merge=$(merges_of "$steps" | keep m-early-merges-first merges.json | jq -c '[.[] | select(.task == "early")] | first')
   [ -n "$merge" ] || merge=null
-  # GitHub's merged_at has second precision, so the merge may fall anywhere in that second. A start a full second later
-  # is after it; so is a start after early's passed merger run of the same pull request in the same repository ended,
-  # since Dispatch takes a merger's report only once it has recorded that pull request's merge. Otherwise the order is
-  # unknown.
   order=$(jq -r --arg first "$first" --arg number "$number" --arg repo "$repo" --argjson merge "$merge" "$jq_time"'
     if .merged != true or .base != "main" then "unmerged"
     elif ($first | t) < (.merged_at | t) then "before"
@@ -353,10 +349,12 @@ m_joined_test_and_review() {
   steps=$(dispatch_steps "$issue_m" | keep m-joined-test-and-review steps.json)
   tester=$(runs_of "$steps" checks-test tester | jq -c 'map(select(.result == "passed")) | last')
   reviewer=$(runs_of "$steps" checks-review reviewer | jq -c 'map(select(.result == "passed")) | last')
+  tester=$(worker_began "$tester") || fail "UNKNOWN: the tester of checks-test: $tester"
+  reviewer=$(worker_began "$reviewer") || fail "UNKNOWN: the reviewer of checks-review: $reviewer"
   overlap=$(jq -n --argjson a "$tester" --argjson b "$reviewer" "$jq_time"'
-    ([$a.started_at, $b.started_at] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
+    ([$a.began, $b.began] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
   [ "$overlap" = true ] ||
-    fail "the tester of checks-test ran $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and the reviewer of checks-review $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer"): they did not run together"
+    fail "the tester of checks-test worked $(jq -r '"\(.began) to \(.ended_at)"' <<<"$tester") and the reviewer of checks-review $(jq -r '"\(.began) to \(.ended_at)"' <<<"$reviewer"): they did not run together"
   head=$(jq -r .start_commit <<<"$tester")
   [ -n "$head" ] && [ "$head" != null ] && [ "$(jq -r .start_commit <<<"$reviewer")" = "$head" ] ||
     fail "the tester of checks-test started at $head and the reviewer of checks-review at $(jq -r .start_commit <<<"$reviewer"): not one head"
@@ -370,7 +368,7 @@ m_joined_test_and_review() {
     [ -n "$commit" ] && [ "$commit" != null ] || fail "the ${input#*:} of ${input%%:*} recorded no end commit"
     compare_holds "$commit" "$head" || fail "the joined head $head does not hold the final commit $commit of ${input%%:*}"
   done
-  note "the tester of checks-test and the reviewer of checks-review ran together on $head ($(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer")), which holds early's merge commit and the final commits of left, right and checks"
+  note "the tester of checks-test and the reviewer of checks-review ran together on $head ($(jq -r '"\(.began) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.began) to \(.ended_at)"' <<<"$reviewer")), which holds early's merge commit and the final commits of left, right and checks"
 }
 
 m_accepted() {

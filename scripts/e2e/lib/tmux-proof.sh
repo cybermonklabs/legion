@@ -160,7 +160,6 @@ trap 'exit 143' TERM
 
 write_legion_config() {
   local project_settings='{}'
-  # On the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request.
   [ "$github_route" != proxy ] || project_settings='{review_on_github: comment}'
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -425,11 +424,6 @@ runs_of() {
 
 
 
-# The tasks of the steps read $1 that the plan in force names, by Dispatch's workflow read $2 (GET /api/v2/issues/{key}/workflow);
-# [] while no plan is in force. The steps read gives each task of the newest plan that plan's document, and a run-only row the
-# document of the plan its run started under, so a generated row (generated/<role>/<generation>/<block_id>) can carry the same
-# document. The plan's own rows are the rows with its document that are not generated; their tasks must be the plan's tasks
-# exactly, once each, so two reads that disagree fail.
 plan_tasks() {
   jq -c --argjson workflow "$2" '
     ($workflow.plan // null) as $plan
@@ -471,7 +465,6 @@ merges_of() {
 }
 
 
-# The pull request of task $2 of issue $1 in the run's repository: its passed merge run's, else its newest step's.
 task_pull() {
   local steps merges
   steps=$(dispatch_steps "$1") || return 1
@@ -481,6 +474,23 @@ task_pull() {
     ([$merges[] | select(.task == $task and here) | .pull_request]
       + ([.tasks[] | select(.task == $task) | .steps[] | select(here) | .pull_request] | reverse))
     | map(select(. != null)) | first // empty' <<<"$steps"
+}
+
+
+worker_began() {
+  local session file header stamps=''
+  session=$(jq -r '.session // empty' <<<"$1")
+  [[ $session =~ ^[A-Za-z0-9-]+$ ]] || { printf 'the run names no session: %s\n' "$1"; return 1; }
+  for file in "$profile_agent"/sessions/*/*_"$session".jsonl; do
+    [ -f "$file" ] || continue
+    header=
+    IFS= read -r header <"$file" || [ -n "$header" ] || continue
+    stamps+=$(jq -r 'select(.type == "session" and (.timestamp | type) == "string") | .timestamp' <<<"$header" 2>/dev/null)$'\n'
+  done
+  jq -c --arg stamps "$stamps" "$jq_time"'
+    [$stamps | split("\n")[] | select(. != "")] as $stamps
+    | if ($stamps | length) == 0 then error("no Oh My Pi session file of session \(.session) gives when its worker began")
+      else . + {began: ([.started_at, ($stamps | min_by(t))] | max_by(t))} end' <<<"$1" 2>&1
 }
 
 

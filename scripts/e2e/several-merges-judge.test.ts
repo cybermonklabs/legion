@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
-import { type Evidence, judge, Unknown } from "./several-merges-judge";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Evidence, judge, sessionStarts, Unknown } from "./several-merges-judge";
 
 function capture(): Evidence {
   const issue = "SNEXAMPLE1-1";
@@ -80,6 +83,12 @@ function capture(): Evidence {
         ],
       },
     ],
+    workerStarts: Object.fromEntries(
+      ["01", "05", "11", "11", "03", "32", "37", "37", "25"].map((second, i) => [
+        `agent-${i}`,
+        at(second),
+      ])
+    ),
   };
 }
 
@@ -128,6 +137,49 @@ test("rejects a right task that was not running when left merged", () => {
   assert.ok(right);
   right.started_at = "2026-12-22T16:10:21Z";
   expect(() => judge(e)).toThrow();
+});
+
+test("rejects a right step granted before left's merge whose worker began after it", () => {
+  const e = capture();
+  e.workerStarts["agent-4"] = "2026-12-22T16:10:21Z";
+  expect(() => judge(e)).toThrow("right was not running throughout the second of left's merge");
+});
+
+test("does not judge right's overlap without the start of its worker's session", () => {
+  const e = capture();
+  delete e.workerStarts["agent-4"];
+  expect(() => judge(e)).toThrow(Unknown);
+});
+
+test("reads each session's earliest Oh My Pi header one folder down", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "several-merges-sessions-"));
+  const header = (id: string, timestamp: string) =>
+    `${JSON.stringify({ type: "session", version: 3, id, timestamp, cwd: "/work" })}\n{"type":"message"}\n`;
+  await mkdir(join(dir, "--work--"));
+  await mkdir(join(dir, "--other--"));
+  await writeFile(
+    join(dir, "--work--", "2026-12-22T16-10-05-000Z_agent-4.jsonl"),
+    header("agent-4", "2026-12-22T16:10:05.000Z")
+  );
+  await writeFile(
+    join(dir, "--other--", "2026-12-22T16-10-03-000Z_agent-4.jsonl"),
+    header("agent-4", "2026-12-22T16:10:03.000Z")
+  );
+  await writeFile(
+    join(dir, "--work--", "2026-12-22T16-10-01-000Z_agent-0.jsonl"),
+    header("agent-0", "2026-12-22T16:10:01.000Z")
+  );
+  await writeFile(
+    join(dir, "--work--", "2026-12-22T16-10-02-000Z_agent-5.jsonl"),
+    '{"type":"message"}\n'
+  );
+  await writeFile(
+    join(dir, "2026-12-22T16-10-00-000Z_agent-8.jsonl"),
+    header("agent-8", "2026-12-22T16:10:00.000Z")
+  );
+  expect(await sessionStarts(dir, new Set(["agent-4", "agent-5", "agent-8"]))).toEqual({
+    "agent-4": "2026-12-22T16:10:03.000Z",
+  });
 });
 
 test("rejects a dependent that started before its need merged", () => {

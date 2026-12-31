@@ -64,6 +64,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   The port keeper holds the same daemon socket throughout.
   The driver releases the right implementation handoff only after the new process owns that socket and answers `/healthz`.
   [`several-merges-judge.ts`](several-merges-judge.md) confirms the two merges, the dependent start, the restart, the required checks and the automatic close.
+  It reads the panes' Oh My Pi session files under the profile's `agent/sessions` to learn when the right worker began, since a step's `started_at` is the time of its grant.
   The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 

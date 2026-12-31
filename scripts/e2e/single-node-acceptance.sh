@@ -859,8 +859,6 @@ two_merges_spec() {
     "After left merges, independently verify its delivered contents without changing the repository or opening a pull request." >"$work/spec.md"
 }
 
-# `--expect refused` is the control of a release that refuses two merging tasks; such a release predates the task
-# model and reads only positional plans, so it gets the same work in positional form.
 two_merges_plan() {
   if [ "$expect" = refused ]; then
     cat >"$work/plan.md" <<'EOF'
@@ -1277,7 +1275,8 @@ run_two_merges() {
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
-      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json"
+        --sessions "$profile_agent/sessions")
       judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
       control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
@@ -1301,9 +1300,6 @@ run_counter_control() {
   local review_verdict
   has_reviews=$(counter_db "select to_regclass('submitted_reviews') is not null")
   case $has_reviews in t | f) ;; *) fail "could not read whether this source has submitted_reviews" ;; esac
-  # The review control has the reviewer call the legion tool's submit_review. The task model removed that op and kept
-  # the table for older plugins, so only a source whose plugin still has it runs the control, on the positional plan
-  # such a source reads. Without it, a source with the table has no positive control, and the run ends UNKNOWN.
   review_control=f
   if [ "$has_reviews" = t ] && grep -q '"submit_review"' "$source_root/packages/pi-legion/src/tools.ts" 2>/dev/null; then
     review_control=t
