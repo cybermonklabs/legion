@@ -108,7 +108,8 @@ A row takes the newest run of the same input that began at most 40 seconds befor
 An entry of Codex's queue is known in the same way, so the same words that somebody else queues in those seconds can be taken for the message.
 Words typed at the terminal have a version-4 client id and take nothing, except in two cases.
 Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse, and the same words typed at the terminal count as the message.
-An entry in Codex's queue whose client id tells no time is known by its words alone, whoever wrote them.
+An entry in Codex's queue whose client id tells no time is known by its words alone, whoever wrote them, but only for a message that names no person.
+A person's message takes no such entry, since somebody can have typed the same words.
 Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
 Outside a pod, a fork waits so for a minute at most, and a source that it read before gets a minute of its own. It then goes on without that source, and a message in it can show a second time.
