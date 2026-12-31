@@ -46,7 +46,9 @@ func (r ActorDeleteReason) known() bool { return r == ActorDeleteCleanup || r ==
 // ActorOwnerState holds the fields of an actor owner record that ChangeActorOwner can change.
 //
 // A record is intended deleted exactly when it holds a DeleteReason. EarliestTimerAt is one deadline for the actor:
-// the earliest timer deadline over all of the actor's sessions, which is the time to resume the actor.
+// the earliest timer deadline over the actor's sessions. The owner resumes the actor 60 to 75 seconds before it, as the
+// INFRA-9380 spec (v131, line 241) says: "the owner resumes the actor 60 to 75 seconds before the earliest deadline that
+// PID 1 handed it". A deadline of a session that has since ended causes only an early, harmless wake.
 type ActorOwnerState struct {
 	Template string
 

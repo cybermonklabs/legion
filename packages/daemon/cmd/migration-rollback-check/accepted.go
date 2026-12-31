@@ -43,7 +43,7 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20261231153345,
 	path:       daemon + "/internal/store/migrations/20261231153345_actor_owners.up.sql",
-	fileSHA256: "16b965dabeb4f55529eeeb1f969c56eb3eb8403df2804dba9e1f61edbbf90d00",
+	fileSHA256: "1b700c5d68a6541d6b14d9375f08b2b3dbe9b010490658d7a56dba9e845e5b88",
 	previous:   []string{"a4c3b9e628300a1794e1cf9e77d8766c781050b2", "0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370", "bb164fe089367e6ca7c188526caecd7e3d9907af", "73a2d3cac01f197d0b068a5dd17f817c20b49628", "fa79dfd4a4ebb066d4d73f4550288e935d950b5a"},
 	findings: []string{
 		"CREATE TRIGGER actor_owners_tree_fence ON public.actor_owners",
