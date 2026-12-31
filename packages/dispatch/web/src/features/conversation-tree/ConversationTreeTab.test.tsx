@@ -69,6 +69,7 @@ interface Server {
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
   answerAfter?: Promise<void>;
+  applyFirst?: Promise<void> | undefined;
   asks?: IssueAskRow[];
 }
 
@@ -118,6 +119,7 @@ async function withTree(
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
+    readonly leave: () => void;
   }) => Promise<void>,
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
@@ -146,7 +148,10 @@ async function withTree(
     const refusal = given.refuse?.(ops);
     await given.answerAfter;
     if (refusal !== undefined) throw refusal;
-    return applyOps(given, ops);
+    const late = given.applyFirst;
+    const answer = applyOps(given, ops);
+    await late;
+    return answer;
   }) as never);
   const user = userEvent.setup();
   const drawn = (target: string | null) => (
@@ -166,7 +171,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ client, retarget, row, user });
+    await body({ client, leave: view.unmount, retarget, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -377,7 +382,7 @@ test("Edit saves the words when the writer leaves the row, never after a pause, 
 
 const OTHER_WORDS = "Another writer saved these words first.";
 
-function changedMeanwhile(given: Server): void {
+function changedMeanwhile(given: Server, words = OTHER_WORDS): void {
   given.refuse = (ops) => {
     const stale = ops.some(
       (op) => op.op === "text" && op.node === R1_ADDRESS && op.revision !== "52"
@@ -390,8 +395,8 @@ function changedMeanwhile(given: Server): void {
           ? {
               ...node,
               revision: "52",
-              text: OTHER_WORDS,
-              text_tree: displayTree(OTHER_WORDS) as DisplayTree,
+              text: words,
+              text_tree: displayTree(words) as DisplayTree,
             }
           : node
       ),
@@ -525,6 +530,32 @@ test("a refusal that comes while the row is open again keeps every word of the f
   });
 });
 
+test("words typed on after a refusal stay in the row with the note also when somebody else had stored exactly the words that were refused", async () => {
+  const given = server();
+  const before = given.page.nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+  changedMeanwhile(given, `${before} First.`);
+  const answer = holdAnswers(given);
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    await user.type(editorOf(row(R1)), " First.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    await user.keyboard("e");
+    await user.type(editorOf(row(R1)), " Second.");
+    const typed = editorOf(row(R1)).value;
+    const { reads } = given;
+    answer();
+    await waitFor(() => expect(given.reads).toBeGreaterThan(reads));
+    await act(() => Bun.sleep(50));
+    await user.keyboard("{Escape}");
+    expect(wordsOf(row(R1)).textContent).toBe(typed);
+    expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged);
+    await user.keyboard("e");
+    expect(editorOf(row(R1)).value).toBe(typed);
+    await user.keyboard("{Escape}");
+  });
+});
+
 test("a row opened again before its save is answered holds the words it sent, and its second words wait for that answer and go out at the revision it brought", async () => {
   const given = server();
   const answer = holdAnswers(given);
@@ -609,10 +640,51 @@ test("when somebody else changed the row, the second words that waited for the r
   });
 });
 
-test("words that wait for the answer to the row's first save go out when the page goes", async () => {
+const leavingAsks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+for (const when of ["before", "after"] as const) {
+  test(`a read that shows the first save stored, ${when} the row is left again, sends the second words at the revision of that read; the late first answer changes nothing`, async () => {
+    const given = server();
+    const answer = Promise.withResolvers<void>();
+    given.applyFirst = answer.promise;
+    await withTree(given, async ({ client, row, user }) => {
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      await user.type(editorOf(row(R1)), " First.");
+      const first = editorOf(row(R1)).value;
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(given.sent).toHaveLength(1));
+      given.applyFirst = undefined;
+      const read = () => act(() => client.invalidateQueries());
+      if (when === "before") await read();
+      await user.keyboard("e");
+      await user.type(editorOf(row(R1)), " Second.");
+      await user.keyboard("{Escape}");
+      if (when === "after") {
+        expect(given.sent).toHaveLength(1);
+        await read();
+      }
+      await waitFor(() => expect(given.sent).toHaveLength(2));
+      expect(textOf(given.sent[1])).toEqual([["1010", `${first} Second.`]]);
+      await act(async () => {
+        answer.resolve();
+        await Bun.sleep(50);
+      });
+      expect(wordsOf(row(R1)).textContent).toBe(`${first} Second.`);
+      expect(noteOf(row(R1))).toBe("");
+      expect(given.sent).toHaveLength(2);
+      await user.keyboard("e");
+      await user.type(editorOf(row(R1)), " Third.");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(given.sent).toHaveLength(3));
+      expect(textOf(given.sent[2])).toEqual([["1020", `${first} Second. Third.`]]);
+    });
+  });
+}
+
+test("words that wait for an answer go out also after their writer left the tree, and until then the browser asks before the page is left", async () => {
   const given = server();
   const answer = holdAnswers(given);
-  await withTree(given, async ({ row, user }) => {
+  await withTree(given, async ({ leave, row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
     await user.type(editorOf(row(R1)), " First.");
     const first = editorOf(row(R1)).value;
@@ -621,16 +693,12 @@ test("words that wait for the answer to the row's first save go out when the pag
     await user.keyboard("e");
     await user.type(editorOf(row(R1)), " Second.");
     await user.keyboard("{Escape}");
-    expect(given.sent).toHaveLength(1);
-    act(() => {
-      window.dispatchEvent(new Event("pagehide"));
-      window.dispatchEvent(new Event("pageshow"));
-    });
-    await waitFor(() => expect(given.sent).toHaveLength(2));
-    expect(textOf(given.sent[1])?.map(([, text]) => text)).toEqual([`${first} Second.`]);
+    leave();
+    expect(leavingAsks()).toBe(true);
     answer();
-    await waitFor(() => expect(wordsOf(row(R1)).textContent).toBe(`${first} Second.`));
-    expect(given.sent).toHaveLength(2);
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(textOf(given.sent[1])).toEqual([["1010", `${first} Second.`]]);
+    await waitFor(() => expect(leavingAsks()).toBe(false));
   });
 });
 
