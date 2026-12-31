@@ -21,7 +21,7 @@ import (
 
 // v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
 // from their requests, so that the walk misses the route whose request is deleted.
-var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state", "PUT /api/v2/issues/{key}/state"}
+var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state", "PUT /api/v2/issues/{key}/closure", "PUT /api/v2/issues/{key}/state"}
 
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
@@ -87,6 +87,21 @@ var v2CreateCalls = map[string]createCall{
 	},
 	// The state differs from the one PATCH sets before it: a write that changes nothing posts no reason.
 	"PUT /api/v2/issues/{key}/state": {postCall: postCall{succeeds: true, body: map[string]any{"state": "testing", "reason": "The change is ready to test."}}},
+	// The fixture's issue holds an open child, so the close and its reason go to an issue of its own.
+	"PUT /api/v2/issues/{key}/closure": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			filed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": fixture.project, "title": "The issue a closure closes with its reason",
+			}, "alice")
+			apitest.RequireTaken(t, "file the issue the closure closes", filed, http.StatusCreated)
+			issue := apitest.DecodeBody[model.Issue](t, filed)
+			return apitest.DispatchRequest(t, rig.Handler, method, strings.Replace(pattern, "{key}", issue.Key, 1), map[string]any{
+				"reason": "The closure stores its reason message with its node.",
+			}, "alice")
+		},
+	},
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
