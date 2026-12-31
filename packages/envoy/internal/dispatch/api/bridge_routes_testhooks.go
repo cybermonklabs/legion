@@ -220,8 +220,6 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
-var ServerBackgroundForTest = (*server).background
-
 func ServerOpenAPIPreparedForTest(v *server) bool { return v.openAPI.plain.body != nil }
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
