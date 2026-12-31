@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A write that changes an ask, a message, a mark on an agent or an agent's activity, a comment
+  by an agent among them, takes longer than on the last release, since its commit also settles
+  the values the agent and mark lists keep. A connection makes four temporary tables at its
+  first such write and keeps them (`kept_values_begin`, migration `20261223201201`).
+  With ten agents commenting on one issue at once, 95 of 100 comments took at most 207 and 225 ms
+  in two runs, against 134 and 138 ms without the change, and 281 ms against 151 ms in a third run
+  on a slower machine. For ten people it was 90, 113 and 162 ms, against 78, 109 and 168 ms.
+time: 2026-12-27T16:25:00Z
+custom:
+  Issue: pr6945

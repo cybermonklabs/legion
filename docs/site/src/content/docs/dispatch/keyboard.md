@@ -87,6 +87,7 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
 | `h` | Snooze the selected ask, or every ticked ask. In the single-item layout, open the focused ask at **Snooze** |
 | `e` | Dismiss the selected thread row; in **Done**, move it back to the Inbox |
+| `m` | Mute the selected thread so later replies keep it in **Done**, read |
 | `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
 | `r` | Move the caret into the current thread's reply box. In **Done**, press **Change answer** on the selected answered ask |
 | `f` | Move the focus to the **Search asks** box above the list |

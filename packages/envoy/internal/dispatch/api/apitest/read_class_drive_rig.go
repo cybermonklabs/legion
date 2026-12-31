@@ -193,7 +193,7 @@ func WritesIn(statements []DrivenStatement) []string {
 	var written []string
 	for _, statement := range statements {
 		if !statement.Readable {
-			written = append(written, "unreadable: "+oneLine(statement.Sql))
+			written = append(written, "unreadable: "+OneLine(statement.Sql))
 		}
 		written = append(written, statement.Writes...)
 	}
@@ -205,13 +205,13 @@ func RequireReadsWrites(t *testing.T, row, what string, statements []DrivenState
 	var written []string
 	for _, statement := range statements {
 		if !statement.Readable {
-			t.Errorf("%s: the window holds a write this test cannot read a table for: %s", what, oneLine(statement.Sql))
+			t.Errorf("%s: the window holds a write this test cannot read a table for: %s", what, OneLine(statement.Sql))
 		}
 		for _, write := range statement.Writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
 			if !ReadMayWrite(row, verb, table, statement.Sql) {
-				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.Sql))
+				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, OneLine(statement.Sql))
 			}
 		}
 	}
@@ -222,7 +222,7 @@ func HoldsStatement(statements []DrivenStatement, pattern *regexp.Regexp) bool {
 	return slices.ContainsFunc(statements, func(statement DrivenStatement) bool { return pattern.MatchString(statement.Sql) })
 }
 
-func oneLine(statement string) string {
+func OneLine(statement string) string {
 	line := strings.Join(strings.Fields(statement), " ")
 	if len(line) > 400 {
 		return line[:400] + "…"

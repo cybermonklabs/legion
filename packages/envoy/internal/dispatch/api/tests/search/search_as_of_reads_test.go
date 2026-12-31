@@ -435,7 +435,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
-	if derived, _ := deriveAsOfCorpus(t, database); !derived {
+	if derived, _ := apitest.DeriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	var project string

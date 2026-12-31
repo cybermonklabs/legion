@@ -1509,6 +1509,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
+        path === "/api/v2/me/inbox/dismissed?kind=reply%2Cagent" ||
         sent.pathname === `${api}/me/answers` ||
         sent.pathname === `${api}/me/agreements` ||
         askReads.has(path) ||
