@@ -115,7 +115,7 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
-    if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
+    if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'

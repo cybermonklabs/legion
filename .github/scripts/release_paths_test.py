@@ -112,4 +112,3 @@ class ReleasePathsTest(unittest.TestCase):
                                   f"{skill_path} missing from {family} patch_paths")
                     self.assertIn(skill_path, entry["paths"],
                                   f"{skill_path} missing from {family} paths")
-
