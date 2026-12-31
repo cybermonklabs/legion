@@ -224,7 +224,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
+func TestABundleReadsEachAppsInstallationsAgainOnceTheHeldListIsFiveMinutesOld(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
@@ -260,12 +260,13 @@ func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
 	}
 
 	github.installOn("thirdlabs")
+	now = now.Add(installationListKept)
 	bundle, err = credential(context.Background(), "", claim.RoleImplementer, issue)
 	if err != nil {
 		t.Fatalf("the bundle after the App was installed on a third account: %v", err)
 	}
 	if want := []string{"acme", "sjawhar", "thirdlabs"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Errorf("the bundle holds %q, want %q: the installations are read at every build", bundle.DirNames(), want)
+		t.Errorf("the bundle holds %q, want %q: the installations are read again once the held list is five minutes old", bundle.DirNames(), want)
 	}
 	if asked := github.exchanges(); len(asked) != 3 {
 		t.Fatalf("exchanges over the two bundles = %v, want one new lease for thirdlabs", asked)

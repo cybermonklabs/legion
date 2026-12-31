@@ -6,6 +6,7 @@ import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { sendMade } from "../shell/typing-hold";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
@@ -16,6 +17,7 @@ interface PreparingSend {
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
   readonly prepare: PrepareSend;
+  readonly refused: () => void;
   readonly request: SentRequest;
   readonly visibleDraft: SentDraft | undefined;
 }
@@ -61,12 +63,20 @@ export function useComposerSend(
   const store = useHeldSends();
   const pending = useSending(preparationKey);
   const preparationOptions = useStableMutationOptions({
-    mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
+    mutationFn: async ({
+      focus,
+      mutationKey,
+      prepare,
+      refused,
+      request,
+      visibleDraft,
+    }: PreparingSend) => {
       const ready = await prepare(request);
-      store.send(mutationKey, ready, visibleDraft, focus);
+      store.send(mutationKey, ready, visibleDraft, focus, refused);
     },
     mutationKey: preparationKey,
     networkMode: "always",
+    onError: (_error, { refused }: PreparingSend) => refused(),
     retry: false,
   });
   const preparation = useMutation(preparationOptions);
@@ -103,15 +113,17 @@ export function useComposerSend(
     retry: () => store.retry(key),
     send: (build, visibleDraft, prepare) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
+      const refused = sendMade();
       const request = build(store.get(key, composeAddress));
       if (prepare === undefined) {
         if (preparation.error !== null) preparation.reset();
-        store.send(key, request, visibleDraft);
+        store.send(key, request, visibleDraft, undefined, refused);
       } else {
         preparation.mutate({
           focus: pressOfWrite(),
           mutationKey: key,
           prepare,
+          refused,
           request,
           visibleDraft,
         });
