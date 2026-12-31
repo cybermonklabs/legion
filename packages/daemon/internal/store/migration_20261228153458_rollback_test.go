@@ -68,6 +68,10 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 			completeTheImport(t, st, "LEGION-211", nil)
 			execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
 		}},
+		{name: "an issue was recorded after the upgrade", seed: noPlanSeed, refused: true, state: func(t *testing.T, st *Store) {
+			execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
+			recordIssue(t, st, "LEGION-310", "LEGION")
+		}},
 		{name: "the import is only prepared", seed: legacyGroupSeed, state: func(*testing.T, *Store) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,6 +109,39 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 			}
 		})
 	}
+	t.Run("a reopened issue's old plan is staged on the next upgrade", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		migrateThrough(t, st, taskWorkflowImportsVersion-1)
+		execAll(t, st, noPlanSeed)
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("upgrade to this release: %v", err)
+		}
+		execAll(t, st, savedRequestWithNothingToSend)
+		completeTheImport(t, st, "LEGION-211", nil)
+		execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
+		if _, err := openWayBackConn(t, st).run(t, stopTargetChain(t, taskWorkflowImportsVersion-1), "LEGION"); err != nil {
+			t.Fatalf("rollback past the empty import: %v", err)
+		}
+		execAll(t, st, `
+			update issues set status = 'in_progress' where key = 'LEGION-211';
+			insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-211', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-211-architect', now());
+			insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+			values ('LEGION-211', 1, 'reopen', 1, 'Plan the reopened issue.', '{}', 'waiting');
+			insert into plan_steps (issue, generation, task, position, role, type)
+			values ('LEGION-211', 1, 'reopen', 1, 'planner', 'planning');
+		`)
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("roll forward after reopening the issue: %v", err)
+		}
+		got := rowsAsText(t, st, `select task->>'id' from task_workflow_imports i
+			cross join lateral jsonb_array_elements(i.tasks) task
+			where i.issue = 'LEGION-211' and i.imported_at is null`)
+		if len(got) != 1 || got[0] != "reopen" {
+			t.Fatalf("the upgrade staged pending tasks %v for the reopened issue, want [reopen]", got)
+		}
+	})
 }
 
 const heldTaskWork = `select 'import ' || issue || ' ' || coalesce(payload::text, '') || ' ' || coalesce(receipt::text, '') || ' ' || (imported_at is not null)::text from task_workflow_imports
