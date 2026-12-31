@@ -279,7 +279,7 @@ func holdSightWalkPart(t *testing.T) {
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
-	var seenChild, reportIssue string
+	var seenChild, reportIssue, hiddenResult string
 	var seenHub apitest.ProjectFixture
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seenHub, w.routed = plantSight(t, tour, f)
@@ -288,6 +288,12 @@ func holdSightWalkPart(t *testing.T) {
 			map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
 		reportIssue = apitest.CreatedIssue(t, "file HIDDEN's issue for the report walk", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.SightHidden, "title": "Private report for the sight walk", "force": true})).Key
+		apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+f.Seen.Issue, "verification.md", apitest.TwoChecks)
+		seenCheck := "dispatch://" + f.Seen.Issue + "/artifact/verification-md#b-k1"
+		seenResult := apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.Seen.Issue, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil))
+		hiddenResult = apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.HiddenChild, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil)).ID
+		apitest.SeedExec(t, f.Rig.Database, "let SEEN's result replace HIDDEN's", hiddenSupersession, seenResult.ID, hiddenResult)
+		f.WalkMarkers = append(f.WalkMarkers, hiddenResult)
 	})
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := testserver.SeedStepReportRead(t, f.Rig, reportIssue, apitest.SightControl, `{"summary":"`+privateReportText+`"}`)

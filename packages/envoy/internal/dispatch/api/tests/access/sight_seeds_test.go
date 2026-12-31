@@ -189,9 +189,10 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.RequireTaken(t, "name HIDDEN's default assignee", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
 		"/api/v1/projects/"+apitest.SightHidden+"/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}, "alice"), http.StatusOK)
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-		seedOwnAnswers(t, f, login)
+		seedOwnRows(t, f, login)
 		seedOwnReviews(t, f, login)
 	}
+	f.WalkValues["GET /api/v1/asks/open ?"] = "project=" + apitest.SightHidden
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
