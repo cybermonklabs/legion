@@ -736,6 +736,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 	}
 	events := make([]*model.Event, 0, 2)
+	var late func() error
 	if action == "accept" {
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 		named, err := s.Deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
@@ -754,12 +755,14 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		late = func() error {
 		versionEvent, err := s.CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return err
 		}
 		events = append(events, versionEvent)
+			return nil
+		}
 	}
 	payload, err := s.CommentEventPayload(r.Context(), tx, ledger, &comment, artifactName, core.CommentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
@@ -774,6 +777,12 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
+	if late != nil {
+		if err := late(); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
