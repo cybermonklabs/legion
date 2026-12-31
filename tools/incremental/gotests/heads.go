@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -32,14 +36,26 @@ func testFiles(root, dir string) (names []string) {
 	return names
 }
 
-// headOf is what the go command takes from a test file of a package that is only imported: the package, the constraints of its build, and
-// whether it wants C, which no test file may. A file of which that is not all it reads stands here whole.
+// headOf is what the go command takes from a test file of a package that is only imported: the package and the constraints of its build. A
+// file that it refuses under some constraint stands here whole. Its own package decides that, so no rule of it is written down here.
 func headOf(file string) string {
 	src, err := os.ReadFile(file)
 	if err != nil {
 		return "it can't be read"
 	}
-	read, err := parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly|parser.ParseComments)
+	dir, name := filepath.Split(file)
+	alone := build.Default
+	alone.UseAllFiles = true
+	alone.ReadDir = func(string) ([]fs.FileInfo, error) {
+		one, err := os.Stat(file)
+		return []fs.FileInfo{one}, err
+	}
+	alone.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+	var none *build.NoGoError
+	if _, err := alone.ImportDir(dir, 0); err != nil && !errors.As(err, &none) {
+		return "whole: " + string(src)
+	}
+	read, err := parser.ParseFile(token.NewFileSet(), name, src, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
 		return "whole: " + string(src)
 	}
@@ -49,15 +65,6 @@ func headOf(file string) string {
 			if line.Pos() < read.Package && strings.Contains(line.Text, "build") {
 				parts = append(parts, line.Text)
 			}
-		}
-	}
-	for _, one := range read.Imports {
-		switch path, _ := strconv.Unquote(one.Path.Value); path {
-		case "C":
-			parts = append(parts, "C")
-		case "embed":
-			// Then it reads each //go:embed line of the file.
-			return "whole: " + string(src)
 		}
 	}
 	return strings.Join(parts, "\n")

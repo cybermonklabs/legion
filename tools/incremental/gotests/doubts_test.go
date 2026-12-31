@@ -149,7 +149,14 @@ func (h *host) goTest(test string) string {
 func (h *host) keptBy(engine, store, test string) (held bool, analysed int) {
 	h.t.Helper()
 	lines, said, err := h.try("run", engine, store)
-	analysed = strings.Count(said, "gotests: analysed ")
+	h.analysed = map[string]int{}
+	for line := range strings.Lines(said) {
+		if rest, ok := strings.CutPrefix(line, "gotests: analysed "); ok {
+			name, _, _ := strings.Cut(rest, ":")
+			h.analysed[name]++
+			analysed++
+		}
+	}
 	for _, line := range lines {
 		// Such as "kept      example.com/project TestArea: seen by the engine".
 		if words := strings.Fields(line); len(words) > 2 && words[0] == "kept" && words[2] == test+":" {
@@ -674,6 +681,7 @@ func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {
 		t.Fatalf("%s %s is never kept without an analysis", when, test)
 	}
 	settled(t, "with no edit")
+	// deep has a test binary too, and an edit of its own test starts the analysis of that one.
 	const refused, kept, unasked = "go refuses it", "kept", "kept without an analysis"
 	for _, edit := range []struct{ name, want, file, text string }{
 		{"empty", refused, file, ""},
@@ -682,11 +690,12 @@ func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {
 		{"with an import that does not end", refused, file, "package deep\n\nimport \"\n"},
 		{"with a constraint that does not end", refused, file, "//go:build (\n\n" + fine},
 		{"with code of C", refused, file, "package deep\n\nimport \"C\"\n"},
-		{"with a pattern to embed that does not end", refused, file, "package deep\n\nimport _ \"embed\"\n\n//go:embed \"x\nvar x string\n"},
+		{"with an import that no package can have", refused, file, "package deep\n\nimport \"a b\"\n"},
 		{"new and of another package", refused, "inner/deep/new_test.go", "package other\n"},
 		{"with another body", unasked, file, strings.Replace(fine, "Answer()", "1", 1)},
 		{"with a body that is no Go", unasked, file, strings.Replace(fine, "TestDeep(", "{", 1)},
 		{"with an import that is not there", unasked, file, strings.Replace(fine, "import ", "import _ \"example.com/none\"\nimport ", 1)},
+		{"with a pattern to embed that does not end", unasked, file, "package deep\n\nimport _ \"embed\"\n\n//go:embed \"x\nvar x string\n"},
 		{"with a comment at its top", unasked, file, "// Words.\n\n" + fine},
 		{"left out by a constraint", kept, file, "//go:build never\n\n" + fine},
 		{"new", kept, "inner/deep/new_test.go", strings.Replace(fine, "TestDeep", "TestNew", 1)},
@@ -699,7 +708,8 @@ func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {
 			} else {
 				h.write(edit.file, edit.text)
 			}
-			held, analysed := h.keptBy(engine, store, test)
+			held, _ := h.keptBy(engine, store, test)
+			analysed := h.analysed["example.com/project"]
 			now := h.goTest(test)
 			if (now == "PASS") != (edit.want != refused) {
 				t.Fatalf("go test says %s of the importer, so this edit does not show what it is here for", now)
@@ -711,6 +721,8 @@ func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {
 				t.Errorf("%s ran again for an edit that is nothing to it", test)
 			case analysed > 0 && edit.want == unasked:
 				t.Errorf("%d analyses for an edit that is nothing to the importer", analysed)
+			case analysed == 0 && edit.want == kept:
+				t.Error("no analysis of the importer, so nobody counts them here")
 			}
 			if edit.file != file {
 				h.remove(edit.file)

@@ -59,6 +59,8 @@ type host struct {
 	cache string
 	// stderr takes what the plug-in and the tests say, where that is not only for a failure.
 	stderr io.Writer
+	// analysed says how often the last run of keptBy analysed each binary.
+	analysed map[string]int
 }
 
 func openPlaces(dir string) {
