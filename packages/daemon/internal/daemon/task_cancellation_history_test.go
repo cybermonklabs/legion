@@ -47,7 +47,7 @@ func TestARemovalWithoutAReasonIsToldOnlyWhereTheDaemonReadItAndDispatchHistoryK
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, client := newTypedPlanRig(t, func(r *ownerStepsRig) { r.cfg.Linger = time.Hour })
+			r, client := newTypedPlanRig(t, func(r *tasksRig) { r.cfg.Linger = time.Hour })
 			recordOutboxWrites(t, r.st.Pool())
 			architect := r.worker(claim.RoleArchitect)
 			topic := notify.RoleTopicPrefix + string(architect.token)

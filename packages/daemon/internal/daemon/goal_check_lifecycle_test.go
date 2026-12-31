@@ -560,10 +560,10 @@ func TestAPersonsActiveWriteOpensNoGoalBeforeAdmissionStartsTheWork(t *testing.T
 // (INFRA-3570 R41). The step is BLOCKED, so the check reports it as a skip and runs the rest.
 func TestTheGoalCheckReopensForAChildsWork(t *testing.T) {
 	t.Skip("BLOCKED on INFRA-3570 R41: the daemon does not recognise Dispatch's own authorized ancestor reopen. " +
-		"Dispatch's R41 write is in_progress with a system actor, while packages/daemon/internal/intake/task_issue.go:490-492 " +
+		"Dispatch's R41 write is in_progress with a system actor, while packages/daemon/internal/intake/task_issue.go:493-495 " +
 		"requires a person or controller actor and todo for a resume, and a resume with a closed_at change for a reopen, " +
-		"so it fails both conjuncts. Changing that predicate alone is not enough: packages/daemon/internal/admit/admit.go:1456-1457 " +
-		"also requires todo, and packages/daemon/internal/daemon/task_reconcile.go:274 takes the missed-reopen branch only for todo. " +
+		"so it fails both conjuncts. Changing that predicate alone is not enough: packages/daemon/internal/admit/admit.go:1461-1462 " +
+		"also requires todo, and packages/daemon/internal/daemon/task_reconcile.go:283 takes the missed-reopen branch only for todo. " +
 		"The repair is a distinct authorized ancestor reopen that leaves general resume permission unchanged, and it " +
 		"belongs to INFRA-3570's shared task, not to INFRA-9410.")
 }
