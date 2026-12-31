@@ -48,6 +48,8 @@ go_library(
         "sent.go",
         "server_template.go",
         "session_history.go",
+        "snapshot_compare.go",
+        "snapshot_filled.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",

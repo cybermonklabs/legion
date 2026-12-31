@@ -386,6 +386,14 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    # The cases of the list corpus (speedcorpus.ListFilled) clone it from the archive that
+    # //bazel/postgres:speed_corpus_snapshot holds, which its service restores, instead of each shard
+    # that holds one of them writing it again; alone_test's cases clone it the same way.
+    "speed_corpus_test": _part(
+        ["speed_corpus"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_speed_corpus"],
+    ),
     "task_take_races_test": _part(
         ["task_take_races"],
         check = _SKIPS_CHECK,
@@ -398,10 +406,13 @@ _PARTS = {
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
     ),
+    # Its cases clone the list corpus from the archive of postgres_speed_corpus, as those of
+    # speed_corpus_test do.
     "alone_test": _part(
         ["alone"],
         check = _SKIPS_CHECK,
         plain = True,
+        services = ["postgres_speed_corpus"],
         tags = _ALONE,
     ),
     "bm25_ranker_test": _part(
