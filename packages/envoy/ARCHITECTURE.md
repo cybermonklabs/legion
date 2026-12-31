@@ -1653,6 +1653,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The wait ends once a registration or a role claim makes them the same again.
   An edge removes no GitHub topic of a session while the two differ or the mark stands, since the topic can be one of a project that only one of them names or that the registration adds.
   It judges each topic that it removed again by the entry that the leader then holds, and stores one that may stay again before the consumer's filter follows the row, so that no event of it is lost to a registration that came between (`keepGithubTopicsAllowedSince`, `cmd/listener/project_scope.go`).
+  One exception stays: where another change of the session's topics sets the filter from the row in those milliseconds, an event of the topic that is stored before the topic is back does not reach the session.
   It stores one again also where another writer has changed the row since, but none that an unsubscribe through the same listener has named since (`store.TopicRemoval`).
   Where the row changes under every attempt, the topic is out until a registration or a subscribe names it.
 
@@ -1678,7 +1679,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An entry that a role claim alone wrote, or a registration without a broker token, holds no key, so the first registration with a key takes the session.
   A role claim with a broker token marks such an entry as one of a broker token, so it also keeps there which registration had none (`keyless_admission`): another key can still be the first.
   An entry whose token names a principal and no key holds the session for that principal while the store has no record, and holds nobody back where a record without a key exists.
-  An old opaque token names nobody, so while no record of the session can be read it lets no broker token in, the session's own included.
+  An old opaque token names nobody, so while no record of the session can be read it lets no broker token in, the session's own included; only while an open store does not answer does a registration still renew such an entry through an outage of the list it needs, where the machine and the projects are the entry's.
   For a registration, an entry whose `UpdatedAt` is two hours old counts as none; a role claim and a deletion are judged by it still.
   The registry judges the entry again inside each write and deletion, at the revision that it replaces (`session.EntryCheck`), since a session can register between the first judgement and the write.
   What such a request does before that write is judged once, so it stands: a registration that passed while nobody held the session has freed the roles that its token does not name, and has written the topics and the consumer's filter, when the entry refuses it.

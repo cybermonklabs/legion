@@ -3949,9 +3949,11 @@ admission, and none of them changes the recorded principal. One answered `503` b
 admission, because the list of private projects or, at an edge listener, the repositories of its
 projects could not be read, renews what the row of `/v1/interests/unsubscribe` says of that outage
 (`renewThroughOutage`, `cmd/listener/project_scope.go`). The listener first checks from the same
-record, and from the session's entry where the record names no key, whether the caller may register
-the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`). The other two are first judged as the admission would judge them, by a read of the record that writes
-nothing (`session.KnownSessions.JudgeRegistration`), and change nothing of the session where that
+record, and from the session's entry where the record names no key or cannot be read, whether the
+caller may register the session (`registrationAuthorityInOutage`,
+`cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a
+caller that it refuses. The other two are first judged as the admission would judge them, by a read
+of the record that writes nothing (`session.KnownSessions.JudgeRegistration`), and change nothing of the session where that
 judgement refuses them or the read fails. One with a broker token that leaves out a project that
 the session's entry or an edge listener's own admission names narrows both to the projects the
 token names (`narrowRecorded`, `cmd/listener/private_projects.go`). One refused for a topic of a

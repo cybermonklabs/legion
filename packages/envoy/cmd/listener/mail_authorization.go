@@ -210,10 +210,13 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 }
 
 func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) (*entryRule, error) {
-	clk := d.clk()
-	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
-	defer cancel()
-	admission, err := checkedRegistrationAuthority(ctx, r, d.known, sessionID, proof)
+	share := func() (context.Context, context.CancelFunc) {
+		clk := d.clk()
+		return clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
+	}
+	recordCtx, cancelRecord := share()
+	defer cancelRecord()
+	admission, err := checkedRegistrationAuthority(recordCtx, r, d.known, sessionID, proof)
 	if errors.Is(err, errRegistrationContinuity) {
 		return nil, err
 	}
@@ -221,15 +224,16 @@ func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *list
 	unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
 	if err != nil && !unavailable {
 		rule.recorded = true
-		return rule, err
 	}
-	if _, refusal := rule.checkRegistered(ctx, d.sessions, sessionID, unavailable); refusal != nil {
+	entryCtx, cancelEntry := share()
+	defer cancelEntry()
+	if _, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable); refusal != nil {
 		return rule, refusal
 	}
 	if err != nil {
 		return rule, err
 	}
-	return rule, unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
+	return rule, unboundRegistrationAuthority(entryCtx, r, d.sessions, sessionID)
 }
 
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {

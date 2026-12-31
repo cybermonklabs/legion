@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -249,37 +250,76 @@ func TestAStrangerNarrowsNoEdgesMemoryWhileTheSessionsEntryCannotBeRead(t *testi
 
 // TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead: neither the list that a
 // registration needs nor the session's known-session record can be read. The session's own
-// registration renews its entry, and a stranger's does not.
+// registration renews its entry, and a stranger's does not, and leaves no missed renewal of the
+// session's role either: such a record keeps a new process of the session from taking the role over.
+// Where the session's entry cannot be read as well, nobody can be told from the session itself, so the
+// missed renewal is recorded.
+// The session registers once more after its claim: an outage renews no claim that names no process,
+// unless a registration without one has renewed it before.
 func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
-	for _, edge := range []bool{false, true} {
-		t.Run(fmt.Sprintf("edge: %t", edge), func(t *testing.T) {
+	for _, row := range []struct {
+		edge, silent bool
+	}{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("edge: %t/the read of the record ends with its time: %t", row.edge, row.silent), func(t *testing.T) {
 			t.Parallel()
-			c := storelessListener{edge: edge}.start(t)
+			c := storelessListener{edge: row.edge}.start(t)
 			reads := &knownLeaderReads{}
 			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
 			reads.open(t, c.rig.url)
+			entries := &knownLeaderReads{}
+			entries.openBucket(t, c.rig.url, bus.SessionBucket)
+			c.reopenSessions(t, entries.wrap)
 			c.reroute(t)
 			owner, stranger := ownerOf(c), strangerTo(t)
 			s := storelessSession{"ses_storeless_outage", []string{"OSS"}}
-			s.startWith(t, c, owner.token(c, s.id, s.projects...))
+			ownToken := owner.token(c, s.id, s.projects...)
+			s.startWith(t, c, ownToken)
+			requireStatus(t, s.registers(t, c, owner, ownToken, s.projects...), http.StatusOK, "the registration that renews the claim")
 			asked := c.blind()
-			reads.arm(s.id, func(context.Context, int) error {
+			started, fake := make(chan struct{}, 1), clocktest.New(time.Now())
+			if row.silent {
+				c.rig.deps.clock = fake
+			}
+			reads.arm(s.id, func(ctx context.Context, _ int) error {
+				if row.silent {
+					started <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}
 				return errors.New("the leader of the known sessions does not answer")
 			}, nil)
 
 			before := s.state(t, c)
-			for _, row := range []struct {
-				name   string
-				by     keyHolder
-				renews bool
-			}{{"a stranger's registration", stranger, false}, {"the session's own registration", owner, true}} {
-				answer := row.by.call(t, c, row.by.token(c, s.id, s.projects...), http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", asked))
-				requireStatus(t, answer, http.StatusServiceUnavailable, row.name)
+			for _, registration := range []struct {
+				name                   string
+				by                     keyHolder
+				unread, renews, missed bool
+			}{
+				{"a stranger's registration", stranger, false, false, false},
+				{"the session's own registration", owner, false, true, false},
+				{"the session's own registration, with its entry unread", owner, true, false, true},
+			} {
+				if registration.unread {
+					before = s.state(t, c)
+					entries.arm(s.id, func(context.Context, int) error { return errors.New("the leader of the sessions does not answer") }, nil)
+				}
+				token, answered := registration.by.token(c, s.id, s.projects...), make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					answered <- registration.by.call(t, c, token, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", asked))
+				}()
+				if row.silent {
+					testwait.Receive(t, "the read of the session's record to start", started)
+					fake.Advance(c.rig.deps.registrationBudgetOr() / outageReadShare)
+				}
+				requireStatus(t, testwait.Receive(t, "the answer to "+registration.name, answered), http.StatusServiceUnavailable, registration.name)
 				after := s.state(t, c)
-				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != row.renews {
+				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != registration.renews {
 					t.Errorf("%s moved the entry's time from %d to %d and the presence record from %d to %d, want both renewed: %t",
-						row.name, before.UpdatedAt, after.UpdatedAt, before.Presence, after.Presence, row.renews)
+						registration.name, before.UpdatedAt, after.UpdatedAt, before.Presence, after.Presence, registration.renews)
+				}
+				if failure, missed := c.rig.deps.registry.RenewalFailedWithin(s.roles()[0], s.id, time.Hour); missed != registration.missed {
+					t.Errorf("%s left a missed renewal of the session's role: %t (%v), want %t", registration.name, missed, failure.Err, registration.missed)
 				}
 			}
 		})
