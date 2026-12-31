@@ -1223,6 +1223,53 @@ fn collect(
     keeps: HashMap<String, (usize, u64)>,
     in_use: Option<Bound<PyAny>>,
 ) -> PyResult<(usize, usize)> {
+    let (keeps, in_use) = promises(key, keeps, in_use)?;
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let gone =
+                store.collect_by(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
+            Ok((gone.records, gone.objects))
+        }
+        None => Ok((0, 0)),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// An output that a collection would take away, as [`would_collect`] gives it: its name, its unit and the file of its content.
+type Goes = (String, String, PathBuf);
+
+/// What [`collect`] with the same arguments would remove, by the same rule, and nothing is removed or written
+/// ([`Store::would_collect`]): how many files of records, and each output that [`outputs_named`] gives now and would not give
+/// after it ([`Goes`]). `(0, [])` where there is no store.
+#[pyfunction]
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
+fn would_collect(
+    py: Python,
+    store: PathBuf,
+    age_s: u64,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+) -> PyResult<(usize, Vec<Goes>)> {
+    let (keeps, in_use) = promises(key, keeps, in_use)?;
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let would =
+                store.would_collect(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
+            Ok((would.records, would.outputs.into_iter().collect()))
+        }
+        None => Ok((0, Vec::new())),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The promises of [`collect`] and [`would_collect`] as the store takes them.
+fn promises(
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+) -> PyResult<(Option<store::Keeps>, store::InUse)> {
     let in_use: store::InUse = in_use
         .map(|in_use| depythonize(&in_use))
         .transpose()?
@@ -1234,15 +1281,7 @@ fn collect(
             .map(|(text, (newest, age_s))| (text, (newest, Duration::from_secs(age_s))))
             .collect(),
     });
-    let found = py.detach(|| match Store::open_there(&store)? {
-        Some(mut store) => {
-            let gone =
-                store.collect_by(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
-            Ok((gone.records, gone.objects))
-        }
-        None => Ok((0, 0)),
-    });
-    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+    Ok((keeps, in_use))
 }
 
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
@@ -1634,6 +1673,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;
+    module.add_function(wrap_pyfunction!(would_collect, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;

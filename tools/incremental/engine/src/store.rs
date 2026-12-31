@@ -1699,6 +1699,19 @@ pub struct Collected {
     pub objects: usize,
 }
 
+/// What [`Store::collect_by`] would remove, as [`Store::would_collect`] tells it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WouldGo {
+    /// Files of records that would go with all that is in them, as [`Collected::records`] counts them.
+    pub records: usize,
+    /// Each output that [`Store::outputs_named`] gives now and would not give after the collection: its name, its unit and the
+    /// file of its content. Only records that would go have it.
+    pub outputs: BTreeSet<(String, String, PathBuf)>,
+}
+
+/// What [`Store::give_up`] writes, by plug-in and version, and the names of the records that it gives up.
+type GivenUp = (Vec<(Rc<Maker>, Vec<Record>)>, HashSet<String>);
+
 /// What the caller of [`Store::collect_by`] promises to the records whose maker has its key in [`Maker::by`]: for each text
 /// of the key, how many of the newest records of a unit stay, and for how long a unit stays that nobody used. The engine
 /// gives the key no meaning of its own.
@@ -1796,6 +1809,94 @@ impl Store {
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
+        let now = SystemTime::now();
+        let goes = self.goes(now, age, newest, keeps, in_use)?;
+        let since = |age| now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
+        let oldest = since(age);
+        let mut named = HashSet::new();
+        for record in self.records.values().flatten().filter(|record| !goes.contains(&record.id)) {
+            for kept in record.outputs.values() {
+                if let Kept::Path(_, content) = kept {
+                    self.name(content, &mut named)?;
+                }
+            }
+        }
+        let day = since(DAY);
+        let live_views = self.name_views(&goes, oldest, &mut named)?;
+        self.sweep("views", |name, written| !live_views.contains(name) && written < day)?;
+        self.sweep("layers", |_, written| written < oldest)?;
+        let dir = self.dir.join("layers");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let name = Path::new("layers").join(entry.on(dir.display())?.file_name());
+            for content in self.read(&name.to_string_lossy(), file::values_of_layers)? {
+                self.name(&content, &mut named)?;
+            }
+        }
+        for part in OLDER_PARTS {
+            remove(&self.dir.join(part))?;
+        }
+        let records = self.take_out(&goes)?;
+        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
+        self.sweep_shared("scratch", |_, written| written < day)?;
+        Ok(Collected { records, objects })
+    }
+
+    /// What [`Store::collect_by`] would remove with these, by the same rule, and nothing is removed or written: as many files
+    /// of records as it counts ([`Collected::records`]), and each output that [`Store::outputs_named`] gives now and would not
+    /// give after it. One that shows what a collection would leave reads [`Store::outputs_named`] less these.
+    ///
+    /// Beside a run it has the limits of [`Store::collect_by`]: what a run writes or uses after this looked is not in it.
+    pub fn would_collect(
+        &mut self,
+        age: Duration,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<WouldGo> {
+        let goes = self.goes(SystemTime::now(), age, newest, keeps, in_use)?;
+        let (_, given_up) = self.giving_up(&goes)?;
+        let all = self.records.values().flatten();
+        let go: HashSet<&str> = all
+            .filter(|record| goes.contains(&record.id) || given_up.contains(record.first()))
+            .map(|record| record.id.as_str())
+            .collect();
+        // A file goes when all of its records go ([`Store::take_out`])
+        let mut whole: HashMap<&str, bool> = self.files.iter().map(|name| (name.as_str(), true)).collect();
+        for record in self.records.values().flatten() {
+            if let Some(all_go) = whole.get_mut(file_of(record)) {
+                *all_go &= go.contains(record.id.as_str());
+            }
+        }
+        let records = whole.values().filter(|all_go| **all_go).count();
+        // As [`Store::outputs_named`] reads them, now and after
+        let given = |after: bool| -> BTreeSet<(&str, &str, &str)> {
+            let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+            let good = good.filter(|record| !after || !go.contains(record.id.as_str()));
+            good.flat_map(|record| {
+                record.outputs.iter().filter_map(|(name, kept)| match kept {
+                    Kept::Path(_, content) => Some((name.as_str(), record.unit.as_str(), content.as_str())),
+                    Kept::Text(_) => None,
+                })
+            })
+            .collect()
+        };
+        let outputs = given(false)
+            .difference(&given(true))
+            .filter_map(|(name, unit, content)| Some(((*name).to_owned(), (*unit).to_owned(), self.file(content)?)))
+            .collect();
+        Ok(WouldGo { records, outputs })
+    }
+
+    /// The names of the records that [`Store::collect_by`] removes by its rule, before [`Store::give_up`] adds those that go with
+    /// them. Nothing is removed or written here. Where a file was refused, it refuses, because nobody knows what that names.
+    fn goes(
+        &mut self,
+        now: SystemTime,
+        age: Duration,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<HashSet<String>> {
         self.refresh()?;
         self.take_waiting(true);
         if let Some(refused) = self.refused.first() {
@@ -1804,7 +1905,7 @@ impl Store {
         }
         let most = self.most_runs()?;
         let newest = newest.max(most);
-        let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
+        let since = |age| now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
         let oldest = since(age);
         let a_day_ago = since(DAY);
         // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
@@ -1893,32 +1994,7 @@ impl Store {
                 keep_who_left_something(all, &mut goes);
             }
         }
-        let mut named = HashSet::new();
-        for record in self.records.values().flatten().filter(|record| !goes.contains(&record.id)) {
-            for kept in record.outputs.values() {
-                if let Kept::Path(_, content) = kept {
-                    self.name(content, &mut named)?;
-                }
-            }
-        }
-        let day = since(DAY);
-        let live_views = self.name_views(&goes, oldest, &mut named)?;
-        self.sweep("views", |name, written| !live_views.contains(name) && written < day)?;
-        self.sweep("layers", |_, written| written < oldest)?;
-        let dir = self.dir.join("layers");
-        for entry in fs::read_dir(&dir).on(dir.display())? {
-            let name = Path::new("layers").join(entry.on(dir.display())?.file_name());
-            for content in self.read(&name.to_string_lossy(), file::values_of_layers)? {
-                self.name(&content, &mut named)?;
-            }
-        }
-        for part in OLDER_PARTS {
-            remove(&self.dir.join(part))?;
-        }
-        let records = self.take_out(&goes)?;
-        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
-        self.sweep_shared("scratch", |_, written| written < day)?;
-        Ok(Collected { records, objects })
+        Ok(goes)
     }
 
     /// Removes the records with these names. A file goes when none of its records stays. Else those that stay are written into a
@@ -1972,6 +2048,18 @@ impl Store {
     /// once and goes last: from then on none of these records holds, and none counts as a run. Gives the names of the records
     /// that go now.
     fn give_up(&mut self, goes: &HashSet<String>) -> Result<HashSet<String>> {
+        let (of_maker, given_up) = self.giving_up(goes)?;
+        for (maker, records) in of_maker {
+            self.write(&maker, records)?;
+        }
+        let all = self.records.values().flatten();
+        let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
+        Ok(go.map(|record| record.id.clone()).collect())
+    }
+
+    /// What [`Store::give_up`] writes, by plug-in and version, and the names of the records that it gives up, which go with
+    /// all that states them anew. Nothing is written here.
+    fn giving_up(&self, goes: &HashSet<String>) -> Result<GivenUp> {
         let runs = self.most_runs()?;
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
         for all in self.records.values() {
@@ -2005,12 +2093,7 @@ impl Store {
         }
         let given_up: HashSet<String> =
             of_maker.iter().flat_map(|(_, all)| all).filter_map(|one| one.of.clone()).collect();
-        for (maker, records) in of_maker {
-            self.write(&maker, records)?;
-        }
-        let all = self.records.values().flatten();
-        let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
-        Ok(go.map(|record| record.id.clone()).collect())
+        Ok((of_maker, given_up))
     }
 
     /// Whether one of these records of a unit, which all go, the oldest first, can hold on the way and did not before, where

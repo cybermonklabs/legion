@@ -1143,6 +1143,91 @@ fn a_result_in_use_that_no_record_has_keeps_every_record_of_its_unit_for_those_t
     assert_eq!(collect(&InUse::from([("u".to_owned(), vec![used(Some(&[]), &["a"])])])), control);
 }
 
+/// Each file below `dir`, with its bytes and when it was written, and each directory with when it was written.
+fn every_file(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, (Option<Vec<u8>>, std::time::SystemTime)> {
+    let mut all = BTreeMap::new();
+    let mut open = vec![dir.to_owned()];
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let there = fs::symlink_metadata(&path).unwrap();
+            let bytes = if there.is_dir() {
+                open.push(path.clone());
+                None
+            } else {
+                Some(fs::read(&path).unwrap_or_default())
+            };
+            all.insert(path, (bytes, there.modified().unwrap()));
+        }
+        all.insert(at.clone(), (None, fs::metadata(&at).unwrap().modified().unwrap()));
+    }
+    all
+}
+
+/// A collection that would be ([`Store::would_collect`]) removes and writes nothing, and tells what the collection then
+/// removes with the same promises: as many files of records, and each output that `outputs_named` gave and gives no more.
+/// Two units, `u` and `v`, run together, so a file of records holds one record of each, and a result in use of one of them
+/// keeps a part of a file. Each output is one file: the store gives no file for the content of a directory.
+#[test]
+fn a_collection_that_would_be_removes_nothing_and_tells_what_the_collection_removes() {
+    let scene = || {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write(&format!("out-{name}"), &format!("{name} made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", &format!("out-{name}"))
+        };
+        let mut plugin = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
+        for (project, text) in [(None, "w"), (Some("a"), "x"), (Some("a"), "y"), (Some("b"), "z"), (Some("a"), "v")] {
+            scratch.write("in", text);
+            drive_by(&scratch, &mut plugin, project);
+        }
+        drop(plugin);
+        scratch
+    };
+    let all = contents_of(&scene(), "v");
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    let in_use_v = InUse::from([("v".to_owned(), vec![used(Some(&[("all", all[3].as_str())]), &["a"])])]);
+    let cases: Vec<(&str, Duration, usize, Option<Keeps>, InUse)> = vec![
+        ("promises", month, 1, Some(keeps(&[("a", 1), ("b", 1)])), InUse::new()),
+        ("a part of a file in use", month, 1, Some(keeps(&[("a", 1), ("b", 1)])), in_use_v),
+        ("the newest two", month, 2, None, InUse::new()),
+        ("no age", Duration::ZERO, 1, None, InUse::new()),
+        ("all promised", month, LOOKED_AT, None, InUse::new()),
+    ];
+    let mut told_some = (false, false);
+    for (case, age, newest, keeps, in_use) in cases {
+        let scratch = scene();
+        let mut store = scratch.store();
+        let before = every_file(&scratch.store_dir());
+
+        let would = store.would_collect(age, newest, keeps.as_ref(), &in_use).unwrap();
+
+        assert_eq!(every_file(&scratch.store_dir()), before, "{case}: nothing is removed or written");
+        let names: std::collections::BTreeSet<String> =
+            would.outputs.iter().map(|(name, _, _)| name.clone()).chain(["all".to_owned()]).collect();
+        let given: Vec<_> = names.iter().map(|name| scratch.store().outputs_named(name).unwrap()).collect();
+        let collected = store.collect_by(age, newest, keeps.as_ref(), &in_use).unwrap();
+        assert_eq!(would.records, collected.records, "{case}: the files of records that go");
+        for (name, given) in names.iter().zip(given) {
+            let left = scratch.store().outputs_named(name).unwrap();
+            let gone: std::collections::BTreeSet<_> = given.difference(&left).cloned().collect();
+            let told: std::collections::BTreeSet<_> = would
+                .outputs
+                .iter()
+                .filter(|(of, _, _)| of == name)
+                .map(|(_, unit, file)| (unit.clone(), file.clone()))
+                .collect();
+            assert_eq!(told, gone, "{case}: the outputs named {name} that go");
+        }
+        told_some.0 |= would.records > 0;
+        told_some.1 |= !would.outputs.is_empty();
+        if case == "all promised" {
+            assert_eq!((would.records, would.outputs.len()), (0, 0), "the control: nothing goes");
+        }
+    }
+    assert_eq!(told_some, (true, true), "the cases have files and outputs that go");
+}
+
 /// Two projects that share one store. A run writes at most one file of records for each maker: its own, where a unit of it
 /// ran, and that of each record that it states anew, which keeps the maker that it had first. So a collection counts such a
 /// record under the text of the project that ran it.
