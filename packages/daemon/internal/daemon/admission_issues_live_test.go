@@ -51,8 +51,8 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	}
 	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Issue capacity and delegation"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": liveRepo}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": liveRepo}, nil)
 	root := createBlockersIssue(t, board.base, cfg.Project, "Parent of two delegated tasks", "", nil)
 	first := createBlockersIssue(t, board.base, cfg.Project, "First child", root, nil)
 	second := createBlockersIssue(t, board.base, cfg.Project, "Second child", root, nil)
