@@ -1,5 +1,5 @@
 {
-  "capture": "go test -count=1 -run '^TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery$' ./internal/bus/ -capture",
+  "capture": "go test -tags testhooks -count=1 -run '^TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery$' ./internal/bus/ -capture",
   "server": "nats-server v2.15.1",
   "replies": [
     {
