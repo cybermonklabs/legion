@@ -145,9 +145,7 @@ func TestARefusalOfTheNameASessionHadLeavesTheEnrollmentItsNewNameHolds(t *testi
 	}
 	seedEnrollment(f, "enr-of-the-new-name", thumbprintOf(t, renamed), SessionRuntimeID(testSessionID))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go srv.enrollLoop(ctx, sess)
+	startEnrollLoop(t, srv, sess)
 	waitFor(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -221,13 +219,7 @@ func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
 	}
 	srv.Registry.Add(sess)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	done := make(chan struct{})
-	go func() {
-		srv.enrollLoop(ctx, sess)
-		close(done)
-	}()
+	_, done := startEnrollLoop(t, srv, sess)
 	waitFor(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -266,9 +258,7 @@ func TestABlockerThatLandsWhileAnEnrollCallRunsIsRevokedBeforeTheNextCall(t *tes
 	}
 	srv.Registry.Add(sess)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go srv.enrollLoop(ctx, sess)
+	startEnrollLoop(t, srv, sess)
 	waitFor(t, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -324,16 +314,7 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 	srv.save()
 	sess.wakeEnroll()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	done := make(chan struct{})
-	started := make(chan uint64, 1)
-	go func() {
-		started <- goroutinetest.ID()
-		srv.enrollLoop(ctx, sess)
-		close(done)
-	}()
-	loop := testwait.Receive(t, "the enroll loop's goroutine to start", started)
+	loop, done := startEnrollLoop(t, srv, sess)
 	arrivals := func() int {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -388,4 +369,27 @@ func refusingServer(t *testing.T, f *fakeBroker) *Server {
 	fireFirstPoll(t, srv.Broker)
 	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
 	return srv
+}
+
+// startEnrollLoop runs srv's enroll loop for sess on a goroutine of its own, and returns that
+// goroutine's id and a channel closed once the loop returns. When t ends, and before its
+// temporary directory is removed, the records stop being written (Registry.Close) and the loop is
+// cancelled and waited for: a loop still running then (one that saves the records just after the
+// session reads enrolled) can write the records file into the directory while it is removed.
+func startEnrollLoop(t *testing.T, srv *Server, sess *Session) (uint64, <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	started := make(chan uint64, 1)
+	go func() {
+		defer close(done)
+		started <- goroutinetest.ID()
+		srv.enrollLoop(ctx, sess)
+	}()
+	t.Cleanup(func() {
+		srv.Registry.Close()
+		cancel()
+		testwait.ReceiveInCleanup(t, "the enroll loop to return once the test cancelled it", done)
+	})
+	return testwait.Receive(t, "the enroll loop's goroutine to start", started), done
 }
