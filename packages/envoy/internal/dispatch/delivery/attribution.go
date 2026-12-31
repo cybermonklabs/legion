@@ -423,7 +423,7 @@ func storedIssueUnidentified(repo, repoID, narrowKeys, citedURLs string) string 
 	return `(` + issueUnidentified(repoID) + ` and (not ` + attributionProjectRecords(repoID) + `
 		or not ` + attributionPublicCheckHides(repo) + ` and (i.key = any(` + narrowKeys + `)
 			or exists (select from issue_external_links l where l.issue_key = i.key
-				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
+				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url)))))))`
 }
 
 var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`
