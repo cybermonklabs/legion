@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Checkbox } from "./Checkbox";
+import { Checkbox, type CheckboxProps } from "./Checkbox";
 
 test("a checkbox is named by its label and draws the state it is given", () => {
   const { rerender } = render(<Checkbox checked={false} label="Notify" />);
@@ -65,7 +65,7 @@ for (const [hold, own] of Object.entries({
 } as const)) {
   test(`a checkbox held by ${hold} takes no press, and Enter on it sends no form`, async () => {
     const calls: string[] = [];
-    const form = (props: typeof own | object) => (
+    const form = (props: Pick<CheckboxProps, "aria-disabled" | "readOnly">) => (
       <form
         onSubmit={(event) => {
           event.preventDefault();

@@ -3,7 +3,7 @@ import { useId } from "react";
 import { CHOICE } from "./control-size";
 import { isHeld } from "./held";
 import { usePaletteMark } from "./PaletteScope";
-import { passSendKey } from "./send-key";
+import { isSendKey, passSendKey } from "./send-key";
 
 export type CheckboxProps = Omit<
   BaseCheckbox.Root.Props,
@@ -41,7 +41,7 @@ export function Checkbox({
       onClick={held ? undefined : onClick}
       onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
         onKeyDown?.(event);
-        if (!held || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+        if (!held || event.key !== "Enter" || isSendKey(event)) return;
         event.preventDefault();
       })}
       readOnly={held}
