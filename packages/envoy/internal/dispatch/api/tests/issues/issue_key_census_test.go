@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,6 +58,11 @@ var issueKeyPathAnswers = map[string]struct {
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/notice-comments":                         {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
+	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 }
 
 // The census parts below send each write that takes an issue key the next key of a project, which
@@ -106,7 +112,7 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 
 func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
 	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
 		ran := make([]int, len(cases))
@@ -148,7 +154,7 @@ type issueKeyCase struct {
 
 func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, part int) {
 	t.Parallel()
-	issues := &unbornIssues{tour: testserver.NewRouteTour(t)}
+	issues := &unbornIssues{tour: testserver.NewRouteTourServing(t, apptest.RegisterModules)}
 	cases := build(t, issues.tour)
 	low, high := issueKeyCensusPartBounds(len(cases), part)
 	for _, c := range cases[low:high] {
@@ -363,14 +369,14 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.Problems(t, sending, u.tour.ExpectedTie(request.As.Token), keptRun)
+	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) == 0 {
 		return
 	}
-	if later, _ := window.Since(after).Problems(t, nil, "", ""); len(later) > 0 {
+	if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
 }
@@ -448,7 +454,7 @@ func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
 	}
 	for _, kind := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 		if arm := route.Body.Arms[kind]; arm != nil {
-			types = append(types, reflect.TypeOf(arm))
+			types = append(types, arm)
 		}
 	}
 	return types
@@ -1163,14 +1169,14 @@ func issueKeyPathRows() []issueKeyRow {
 			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
-		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
+		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
+		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
 	}
 }
 
 func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	database := tour.Database
 	project := tour.Project(t)
 	key := apitest.NextIssueKey(t, database, project)
@@ -1188,6 +1194,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
 	}
 	claim := `{"claim": "` + testserver.ClaimTokenOf(key, "implementer") + `"}`
+	const writer = "ses-of-the-request"
 	for _, window := range []struct {
 		name    string
 		repeats int
@@ -1211,6 +1218,8 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
+		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
 		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
 		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
@@ -1243,7 +1252,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, "", "")
+				found, _ := opened.Problems(t, nil, writer, "", "")
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {

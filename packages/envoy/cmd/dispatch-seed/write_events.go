@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -154,8 +153,8 @@ func (r *seedRun) askEventIDEnd() int64 {
 	return r.askEventIDBase() + int64(len(r.plan.asks))
 }
 
-func askOpenedPayload(ask asks.Ask, scope string) (string, error) {
-	encoded, err := json.Marshal(model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scope))
+func askOpenedPayload(ask model.Ask, scope string) (string, error) {
+	encoded, err := json.Marshal(model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope))
 	if err != nil {
 		return "", fmt.Errorf("encode the opening event of ask %s: %w", ask.ID, err)
 	}
@@ -311,11 +310,11 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
 	if _, filed := r.legion.files(event); filed {
 		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
-		return "issue.created", payload, err
+		return model.IssueCreated.Type(), payload, err
 	}
 	if update, planned := updates[position]; planned {
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
-		return "issue.updated", payload, err
+		return model.IssueUpdated.Type(), payload, err
 	}
 	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
 		return "message.created", fillerMessagePayload(position), nil
