@@ -33,13 +33,7 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
-import {
-  nearestScroll,
-  placingBox,
-  placingPort,
-  putTheBoxAt,
-  whereTheReaderIs,
-} from "../doc/readers-place";
+import { placingBox, placingPort, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
@@ -49,6 +43,7 @@ import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
+import { SAME_SPOT_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
@@ -193,15 +188,49 @@ function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
 }
 
 function showTheRow(scroller: HTMLElement | null, row: HTMLElement): void {
-  if (scroller !== null) {
-    const list = placingPort(scroller);
-    const page = placingPort(null);
-    const view = { bottom: Math.min(list.bottom, page.bottom), top: Math.max(list.top, page.top) };
-    const at = placingBox(row);
-    const moved = at.bottom - at.top <= view.bottom - view.top ? nearestScroll(at, view) : 0;
-    if (moved !== 0) scroller.scrollTop += moved;
+  const at = row.getBoundingClientRect();
+  const list = scroller?.getBoundingClientRect() ?? at;
+  if (at.top >= Math.max(0, list.top) && at.bottom <= Math.min(window.innerHeight, list.bottom)) {
+    return;
   }
-  row.scrollIntoView({ block: "nearest" });
+  if (scroller !== null) {
+    const top = Math.max(placingPort(scroller).top, placingPort(null).top);
+    scroller.scrollTop += placingBox(row).top - top;
+  }
+  const now = row.getBoundingClientRect();
+  if (now.top < 0 || now.bottom > window.innerHeight) row.scrollIntoView({ block: "start" });
+}
+
+const PRESSES = ["pointerdown", "pointercancel", "mousedown", "click"] as const;
+
+function useOneBackPress(box: HTMLElement | null, reading: boolean): void {
+  const stop = useRef(() => {});
+  useEffect(() => {
+    if (reading) stop.current();
+    if (box === null) return;
+    const pressed = (first: MouseEvent) => {
+      if (first.detail === 0 || !(first.target instanceof Element)) return;
+      if (first.target.closest("[data-inbox-back]") === null) return;
+      let held = false;
+      const drop = (event: MouseEvent) => {
+        if (event.type === "pointerdown") {
+          const apart = Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY);
+          held = event.timeStamp - first.timeStamp < SECOND_PRESS_MS && apart <= SAME_SPOT_PX;
+        }
+        if (!held || event.type === "pointercancel") return stop.current();
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "click") stop.current();
+      };
+      stop.current();
+      stop.current = () => {
+        for (const kind of PRESSES) window.removeEventListener(kind, drop, true);
+      };
+      for (const kind of PRESSES) window.addEventListener(kind, drop, true);
+    };
+    box.addEventListener("click", pressed);
+    return () => box.removeEventListener("click", pressed);
+  }, [box, reading]);
 }
 
 function useSingleView(
@@ -249,6 +278,7 @@ function useSingleView(
       opener.current = undefined;
       const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
       if (scroller !== null && back !== undefined) {
+        footPassNow();
         scroller.scrollTop = back.top;
         const row =
           back.row === undefined
@@ -709,6 +739,7 @@ export default function ThreadsTab({
       return entry === undefined ? undefined : threadsRowId(entry.row);
     }
   );
+  useOneBackPress(box, composing || record !== undefined);
   const [listWidth, setListWidth] = useListWidth();
   const navigate = useNavigate();
   const fromList = useRef(false);
