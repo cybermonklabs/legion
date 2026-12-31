@@ -23,6 +23,7 @@ const SESSION_CLOCK_MARGIN_MS = 60_000;
 export interface SendStatusContext {
   readonly listed: boolean | undefined;
   readonly now: number;
+  readonly reportsSaved: boolean;
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
   readonly state: AgentStreamSendState | undefined;
@@ -65,14 +66,30 @@ function rowsReachBack(rowsSince: number | undefined, source: Message): boolean 
   );
 }
 
+function isUnsaved(source: Message, latest: MessageDelivery, sessionId: string): boolean {
+  return (
+    source.author.kind === "user" &&
+    source.target === `session:${sessionId}` &&
+    source.broadcast_id === null &&
+    latest.state === "sent" &&
+    latest.accepted_as !== "user_turn" &&
+    latest.reply_id == null &&
+    latest.delivery !== "btw"
+  );
+}
+
 export function sendStatusMarks(
   source: Message,
-  { listed, now, rowsSince, sessionId, state, storedById, watched }: SendStatusContext
+  { listed, now, reportsSaved, rowsSince, sessionId, state, storedById, watched }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest?.withdrawn_at != null) return {};
   if (state !== undefined) return { sendStatus: sendStateText(state) };
   if (latest === undefined) return {};
+  const seen = watched || rowsReachBack(rowsSince, source);
+  if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
+    return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
+  }
   if (latest.accepted_as !== "user_turn") {
     const end = queuedLineEnd(source, sessionId);
     if (end === undefined || listed !== false || now >= end) return {};
@@ -88,7 +105,6 @@ export function sendStatusMarks(
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
-  const seen = watched || rowsReachBack(rowsSince, source);
   if (listed === false) {
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }

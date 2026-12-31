@@ -4036,6 +4036,22 @@ test("a page that did not send an accepted Send says it is not yet confirmed whi
   expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
 });
 
+test("a message that the launcher's agent has not taken says that it waits, until its row comes", async () => {
+  const waits = "The agent has not read this yet. It waits until the agent can take it.";
+  const id = "not-taken";
+  const body = "Start an agent on the cache costs";
+  const { history, read, stored, view } = await steerBeforeLater(id, body, {});
+  expect(screen.queryByText(waits)).not.toBeInTheDocument();
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  expect(await screen.findByText(waits)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, read.message.id));
+  await waitFor(() => expect(screen.queryByText(waits)).not.toBeInTheDocument());
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(drawnTurns()[0]).toBe(history.message.id);
+});
+
 test("a page whose loaded rows start after an accepted Send was stored claims nothing about its accept, and once its session is not listed says only that Dispatch does not know whether the agent read it", async () => {
   const id = "rows-after-send";
   const body = "Start an agent on the cache costs";
@@ -4248,6 +4264,30 @@ test.each(SEND_STATES)(
     expect(screen.queryByText(words)).toBeNull();
   }
 );
+
+test("corrected words that a stop dropped show with that line, under the first words that the agent read", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "corrected-comment";
+  const corrected = userFrame(2, at + 9_000, "Stop at ten.", id);
+  const state = { at: at + 9_500, name: "dropped" as const };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at, "Stop at tne.", id),
+      { ...corrected, message: { ...corrected.message, state } },
+    ],
+  });
+  await screen.findByText("Stop at tne.");
+  expect(screen.getByText("Stop at ten.")).toBeInTheDocument();
+  expect(screen.getAllByText(GOES_AGAIN)).toHaveLength(1);
+
+  view.frame(userFrame(3, at + 20_000, "Stop at ten.", id));
+  await waitFor(() => expect(screen.queryByText(GOES_AGAIN)).toBeNull());
+  expect(screen.getAllByText("Stop at ten.")).toHaveLength(1);
+  expect(screen.getByText("Stop at tne.")).toBeInTheDocument();
+});
 
 const OTHER_AUTHORS = [
   ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
