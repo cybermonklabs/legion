@@ -53,6 +53,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A new trigger starts these waits at 4 seconds again.
   There is no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.
+  Every 30 seconds (`mergestate.ScanInterval`) a scan renews the lease of each followed topic and of its records, and retires ended records only after its last renewal.
+  The scan, the refresh at the listener's start and a push to a base branch each write up to 64 records at once.
   Two `CONFLICTING` reads of one head and base at least a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A read that fails is tried again too, for as long as the lease runs:
@@ -84,7 +86,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round lists the App's repositories once more and owes each clean record of the topic one more read.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
-  It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
+  It stores one `merge_state` envelope for each subscribed session, once for each head and session: in the session's inbox (`notifications.agent.<session>`), or, with `ENVOY_GITHUB_MERGE_STATE_FORM=on`, on `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`.
+  Where that second subject cannot name the repository or the session, the listener stores no copy, logs `merge state copy not stored: its session's merge-state form cannot name it` at ERROR with the pull request and the session, and goes on with the next copy.
 
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
   The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.

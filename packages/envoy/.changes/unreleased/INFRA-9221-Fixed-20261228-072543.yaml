@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch now saves a pending browser edit with a Rewrite that already matches the decision on screen.
+  If the store refuses the pending edit during the initial Rewrite, the card reports the failure.
+time: 2026-12-28T07:25:43Z
+custom:
+  Issue: INFRA-9221

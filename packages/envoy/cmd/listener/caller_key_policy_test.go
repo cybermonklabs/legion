@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,15 +87,7 @@ type policyRig struct {
 func newPolicyRig(t *testing.T) *policyRig {
 	t.Helper()
 	base := callerKeyRig(t)
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), base.harness.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, base.harness.client)
 	logs := &logtest.Buffer{}
 	routes := http.NewServeMux()
 	registerV1Routes(routes, base.deps, "test-machine", logging.NewWithWriter("test-machine", logs))

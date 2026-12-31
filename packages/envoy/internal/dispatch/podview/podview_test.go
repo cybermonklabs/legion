@@ -183,6 +183,37 @@ func TestBigQueryRejectsNonfiniteSpend(t *testing.T) {
 	}
 }
 
+func TestBigQueryRequestKeepsItsWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		ids    []string
+		values string
+	}{
+		{"null input", nil, "[]"},
+		{"empty input", []string{}, "[]"},
+		{"ids", []string{"session-a", "<session>&"}, `[{"value":"session-a"},{"value":"\u003csession\u003e\u0026"}]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				want := `{"maxResults":10000,"parameterMode":"NAMED","query":"SELECT \u003cids\u003e","queryParameters":[{"name":"ids","parameterType":{"arrayType":{"type":"STRING"},"type":"ARRAY"},"parameterValue":{"arrayValues":` + row.values + `}}],"timeoutMs":10000,"useLegacySql":false}`
+				if string(body) != want {
+					t.Errorf("BigQuery request = %s, want %s", body, want)
+				}
+				_, _ = io.WriteString(w, `{"jobComplete":true,"jobReference":{"jobId":"job"},"schema":{}}`)
+			}))
+			defer server.Close()
+			reader := &Reader{cfg: Config{BigQueryAPI: server.URL}, client: server.Client()}
+			if _, err := reader.bigQuery(t.Context(), "example-project", "SELECT <ids>", row.ids); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestAReadJoinsEachSessionsPodSeriesSpendAndLastTurn(t *testing.T) {
 	var seriesCalls, queries atomic.Int32
 	prometheus := fakePrometheus(t, map[string][]map[string]any{

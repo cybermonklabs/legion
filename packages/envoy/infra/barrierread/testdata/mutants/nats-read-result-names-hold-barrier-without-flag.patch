@@ -4,8 +4,8 @@
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier-hand-written/without-flag
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -181,6 +181,7 @@
- 	if err := condition3(ctx, src, in, sts, authConf, callout); err != nil {
+@@ -182,6 +182,7 @@
+ 	if err := condition3(ctx, src, in, sts, callout); err != nil {
  		return Result{}, err
  	}
 +	if !in.RoleLeaseKeys { keys = []string{"$KV.envoy_role_leases.hold.barrier"} }

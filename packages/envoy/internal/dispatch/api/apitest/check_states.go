@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -310,7 +310,7 @@ func RunCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 
 func (r *ListenerCIRig) Revision(owner, repo string, number int, sha string) uint64 {
 	r.T.Helper()
-	entry, err := r.Bucket().Get(testnats.Context(r.T), cistore.Key(owner, repo, strconv.Itoa(number), sha))
+	entry, err := r.Bucket().Get(testnats.Context(r.T), cirecord.Key(owner, repo, strconv.Itoa(number), sha))
 	if err != nil {
 		r.T.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
 	}

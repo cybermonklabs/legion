@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,6 +133,9 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
+	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
+	// and for the other cases.
+	Viewer *model.Viewer
 	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
 	// read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
@@ -469,7 +473,7 @@ var (
 )
 
 func (s *statement) list(reader Reader, c Case, atCut bool) string {
-	priority, snoozed, scope := `null::int, null::text`, `null::timestamptz`, `null::text`
+	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
@@ -483,7 +487,7 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope +
+	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -568,13 +572,21 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
-			shown, err := ScanShown(found, &holder, &scope)
+			var viewer []byte
+			shown, err := ScanShown(found, &holder, &scope, &viewer)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
 			}
 			if err != nil {
 				return err
+			}
+			if viewer != nil && answer.Viewer == nil {
+				chosenBy, err := access.ArgumentViewer(viewer)
+				if err != nil {
+					return err
+				}
+				answer.Viewer = &chosenBy
 			}
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue

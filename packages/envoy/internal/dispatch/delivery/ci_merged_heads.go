@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-3663
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-3663
 package delivery
 
 import (

@@ -25,6 +25,10 @@ import {
   IconButton,
   InlineTextarea,
   Input,
+  Listbox,
+  ListboxAction,
+  ListboxOption,
+  ListboxSearch,
   Menu,
   MenuCheckboxItem,
   MenuGroup,
@@ -51,6 +55,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Switch,
   Tab,
   TabList,
   TabPanel,
@@ -95,6 +100,22 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  ["Switch", <Switch checked key="switch" label="Live" />],
+  [
+    "Listbox",
+    <div key="listbox">
+      <ListboxSearch aria-controls="labels" aria-label="Search labels" />
+      <Listbox aria-label="Labels" id="labels" multiple>
+        <ListboxOption active detail="3" mark="box" selected>
+          api
+        </ListboxOption>
+        <ListboxOption active={false} mark="check" selected={false}>
+          docs
+        </ListboxOption>
+        <ListboxAction>Clear</ListboxAction>
+      </Listbox>
+    </div>,
+  ],
   [
     "Radio",
     <RadioGroup defaultValue="new" key="radio" label="Order">
