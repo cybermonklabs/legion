@@ -30,17 +30,17 @@ import {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/e8d8d036-e97f-4164-a94c-52e4419abfae",
+    request: "GET //stub/api/v1/artifacts/cccdf462-aab3-4576-a559-20376c3be4ed",
     row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/e8d8d036-e97f-4164-a94c-52e4419abfae/text",
+    request: "GET //stub/api/v1/artifacts/cccdf462-aab3-4576-a559-20376c3be4ed/text",
     row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/e8d8d036-e97f-4164-a94c-52e4419abfae/text?blocks=true",
+    request: "GET //stub/api/v1/artifacts/cccdf462-aab3-4576-a559-20376c3be4ed/text?blocks=true",
     row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
   }
 );
