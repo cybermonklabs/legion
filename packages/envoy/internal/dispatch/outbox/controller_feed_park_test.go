@@ -78,7 +78,9 @@ func TestAFeedWhoseControllerRoleNobodyClaimedIsParkedUntilAClaimReleasesItInOrd
 
 	recv := rig.receiver(t, feedHolder)
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-	outbox.makeControllerFeedsDue(t.Context(), []string{"TT"})
+	if err := makeControllerFeedsDue(t.Context(), outbox.deps, []string{"TT"}); err != nil {
+		t.Fatalf("release TT's parked feeds: %v", err)
+	}
 	outbox.scan(t.Context(), unfenced{})
 	outbox.scan(t.Context(), unfenced{})
 	requireForwardsInOrder(t, rig, recv, "after the claim's release", first, later)
@@ -163,7 +165,9 @@ func TestAPublisherStartedWhileTheRoleIsClaimedReleasesTheParkedFeeds(t *testing
 	wakes, stop := after.startControllerWakes(t.Context())
 	defer stop()
 	testwait.Receive(t, "the new publisher's watch to replay TT's claim", wakes.ready)
-	after.makeControllerFeedsDue(t.Context(), wakes.take())
+	if err := makeControllerFeedsDue(t.Context(), after.deps, wakes.take()); err != nil {
+		t.Fatalf("release the parked feeds of the claims the watch replayed: %v", err)
+	}
 	after.scan(t.Context(), unfenced{})
 	after.scan(t.Context(), unfenced{})
 	requireForwardsInOrder(t, rig, recv, "after the new publisher's release", first, later)

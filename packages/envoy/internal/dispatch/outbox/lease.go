@@ -667,7 +667,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
 	defer stopControllerWatch()
-	var disconnected, retryTimer clock.Timer
+	var disconnected, retryTimer, releaseTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
 			disconnected.Stop()
@@ -675,8 +675,28 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 		if retryTimer != nil {
 			retryTimer.Stop()
 		}
+		if releaseTimer != nil {
+			releaseTimer.Stop()
+		}
 	}()
-	var disconnectedFor, retryDue <-chan time.Time
+	var disconnectedFor, retryDue, releaseDue <-chan time.Time
+	releaseWait := controllerWatchRetry
+	release := func() {
+		projects := controllerClaims.take()
+		err := makeControllerFeedsDue(ctx, o.deps, projects)
+		if err == nil || ctx.Err() != nil {
+			releaseWait = controllerWatchRetry
+			return
+		}
+		controllerClaims.restore(projects)
+		o.deps.log().Warn("dispatch outbox: could not release the controller feeds of a claimed role, so the release is tried again after a wait",
+			"instance", o.instance, "projects", projects, "wait", releaseWait, "error", err)
+		if releaseTimer == nil {
+			releaseTimer = o.clock.NewTimer(releaseWait)
+			releaseDue = releaseTimer.C()
+			releaseWait = controllerWatchBackoff.Next(releaseWait)
+		}
+	}
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
 	var reader sync.WaitGroup
@@ -763,7 +783,11 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 		case <-o.wake:
 			due = true
 		case <-controllerClaims.ready:
-			o.makeControllerFeedsDue(ctx, controllerClaims.take())
+			release()
+			due = true
+		case <-releaseDue:
+			releaseTimer, releaseDue = nil, nil
+			release()
 			due = true
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil

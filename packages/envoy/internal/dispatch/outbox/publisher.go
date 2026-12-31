@@ -553,6 +553,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					deps.prior.recorded(result.id)
 				}
 			}
+			if holds {
+				recheckParkedFeeds(record, deps, parkedProjects(owned))
+			}
 		}
 		return done, err
 	}
