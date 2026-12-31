@@ -513,26 +513,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 					continue
 				}
 				fact.TodoMoveSeq = moved
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					fact.CancelledCloseSeq = change.CancelledCloseSeq
-					fact.FoldedCloseSeq = change.FoldedCloseSeq
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-						if change.Parks {
-							fact.StatusMoveSeq = change.Seq
-						}
-					}
-					if change.Requester != "" {
-						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
-					}
-					if change.Parks {
-						fact.ParkSeq = change.Seq
-					}
-				}
+				attributeListedChange(&fact, change)
 			}
 		case labelledTriageRoot:
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
@@ -618,6 +599,30 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		w.reclaimRecoveryOrOweIt(parent)
 	}
 	return refused, leftOut, nil
+}
+
+func attributeListedChange(fact *intake.DispatchIssue, change *intake.StatusChange) {
+	if change == nil {
+		return
+	}
+	fact.DaemonActor = change.DaemonActor
+	fact.CancelledCloseSeq = change.CancelledCloseSeq
+	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	if change.Actor.Person() {
+		fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+	}
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+		if change.Parks {
+			fact.StatusMoveSeq = change.Seq
+		}
+	}
+	if change.Requester != "" {
+		fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+	}
+	if change.Parks {
+		fact.ParkSeq = change.Seq
+	}
 }
 
 const recoveryMirrorBatchSize = 1024
