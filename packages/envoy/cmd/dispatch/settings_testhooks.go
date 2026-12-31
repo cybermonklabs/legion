@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -49,7 +51,7 @@ var testSettingRows = []setting{
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
-			"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
+			"path, then prefix `/api/v2/_test`."},
 	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
@@ -123,7 +125,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
 		Description: "How long a test process waits after a failed or incomplete table/index size read. A positive Go duration of at most `1m`, capped at the normal read interval. It shortens a lock-recovery test without changing the daily interval after a complete read. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
-		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
+		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the delivery intake in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
 	{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
 		Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers."},
 	{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start", Required: "no",
@@ -192,12 +194,12 @@ var testSettingRows = []setting{
 		Description: "A directory of migrations a test process applies beside the ones its binary embeds, each named as theirs are (`<version>_<name>.up.sql`, and a `.down.sql` beside it where it has one) with a version none of theirs carries, so a test process applies, and owes, marked index builds of its own. A directory, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", Required: "no",
 		Description: "Set to `1` so a test process starts no background job that builds the indexes its migration runner recorded as owed, for an end-to-end test that holds an index owed while the process serves."},
-	{Name: "DISPATCH_TEST_INDEX_BUILD_RETRY", Default: "`" + api.OwedIndexBuildRetry.String() + "`", Required: "no",
-		Description: fmt.Sprintf("How long a test process's background job that builds the indexes its migration runner recorded as owed waits after a round before its next one, in place of the minute a deployment waits; a positive Go duration of at most `%s`, so a test shortens the wait and never lengthens it, for an end-to-end test whose held key or lock keeps a round off.", api.OwedIndexBuildRetry)},
-	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE", Default: "`" + api.IndexBuildOverdueAfter.String() + "`", Required: "no",
-		Description: fmt.Sprintf("How long an index may be owed before a test process's overdue check writes `dispatch: an index build is overdue` for it at each read, in place of the six hours a deployment allows; a positive Go duration of at most `%s`, so a test shortens the age and never lengthens it, for an end-to-end test whose index is owed for seconds.", api.IndexBuildOverdueAfter)},
-	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", Default: "`" + api.IndexBuildOverdueEvery.String() + "`", Required: "no",
-		Description: fmt.Sprintf("How often a test process's overdue check reads the owed index builds, in place of a deployment's interval, whose default is 1 hour; a positive Go duration of at most `%s`, so a test shortens the interval and never lengthens it, for an end-to-end test that waits for several reads.", api.IndexBuildOverdueEvery)},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_RETRY", Default: "`" + platform.OwedIndexBuildRetry.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How long a test process's background job that builds the indexes its migration runner recorded as owed waits after a round before its next one, in place of the minute a deployment waits; a positive Go duration of at most `%s`, so a test shortens the wait and never lengthens it, for an end-to-end test whose held key or lock keeps a round off.", platform.OwedIndexBuildRetry)},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE", Default: "`" + platform.IndexBuildOverdueAfter.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How long an index may be owed before a test process's overdue check writes `dispatch: an index build is overdue` for it at each read, in place of the six hours a deployment allows; a positive Go duration of at most `%s`, so a test shortens the age and never lengthens it, for an end-to-end test whose index is owed for seconds.", platform.IndexBuildOverdueAfter)},
+	{Name: "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", Default: "`" + platform.IndexBuildOverdueEvery.String() + "`", Required: "no",
+		Description: fmt.Sprintf("How often a test process's overdue check reads the owed index builds, in place of a deployment's interval, whose default is 1 hour; a positive Go duration of at most `%s`, so a test shortens the interval and never lengthens it, for an end-to-end test that waits for several reads.", platform.IndexBuildOverdueEvery)},
 	{Name: "DISPATCH_TEST_RETIRED_INDEXES", Required: "no",
 		Description: "Indexes a test process retires beside the ones its binary retires, comma-separated `schema.table.index` entries such as `public.my_table.my_index`: the process neither builds nor reports such an index, and once it serves it drops the index and deletes its declaration, as it does for a retired index. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_RATE_READING_BEFORE_RESET", Default: "`45s`", Required: "no",
@@ -332,9 +334,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > api.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
 	}
 	for _, bound := range []struct {
 		name        string
@@ -342,9 +344,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		what        string
 	}{
 		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget, "a deployment's budget for the small index builds of one migration run"},
-		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, api.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
-		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, api.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
-		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, platform.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
 	} {
 		if bound.value > bound.most {
 			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
@@ -377,9 +379,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
 	}
-	if boot.DefineBound > api.DefineBound {
+	if boot.DefineBound > core.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), api.DefineBound))
+			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), core.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",

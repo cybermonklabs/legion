@@ -10,7 +10,7 @@ crosses between them as a file.
 
 Rewrite the files with:
 
-    LEGION_REASON802_WRITE=1 go test ./internal/daemon/ -run TestTheTwoGenerationImportPayloadsAreTheProducersOwn
+    LEGION_REASON802_WRITE=1 go test $(../envoy/scripts/nats-server-stamp.sh) ./internal/daemon/ -run TestTheTwoGenerationImportPayloadsAreTheProducersOwn
 
 `LEGION_REASON802_DIR` names another output directory.
 

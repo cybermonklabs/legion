@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"time"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
@@ -59,6 +61,10 @@ var ErrTransactionPastBoundForTest = ErrTransactionPastBound
 var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
+
+type GoingRouteMutationForTest = GoingRouteMutation
+
+func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
@@ -156,6 +162,8 @@ var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
+var ReadHeadCIRecordsForTest = ReadHeadCIRecords
+
 var ReadJSONBodyForTest = ReadJSONBody
 
 type ReasoningEndForTest = ReasoningEnd
@@ -196,9 +204,20 @@ var SocketRouteForTest = SocketRoute
 
 type StatusChangeRefusalForTest = StatusChangeRefusal
 
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
 const TestHookTimeoutForTest = testHookTimeout
 
 type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
+
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
@@ -216,3 +235,33 @@ func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v
 var V2UploadForTest = v2Upload
 
 var ArtifactKindForTest = artifactKind
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const DefinitionClaimWaitForTest = definitionClaimWait
+
+var ErrSweepCutoffForTest = ErrSweepCutoff
+
+const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
+
+const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
+
+type SettlementTxFieldsForTest struct {
+	Tx     pgx.Tx
+	Cutoff SweepCutoff
+}
+
+func SideQuestionClaimAtForTest(v *SideQuestionClaim) *time.Time { return &v.at }
+
+type SideQuestionClaimForTest = SideQuestionClaim
+
+func SideQuestionClaimIdForTest(v *SideQuestionClaim) string { return v.id }
+
+func SideQuestionClaimQuestionForTest(v *SideQuestionClaim) string { return v.question }
+
+func SideQuestionClaimWriterForTest(v *SideQuestionClaim) string { return v.writer }
+
+var SweepPassErrorForTest = SweepPassError
+
+var WithSweepCutoffForTest = WithSweepCutoff

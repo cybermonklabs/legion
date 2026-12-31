@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ func execOnSearchVectors(t *testing.T, database *store.Store, sql string, argume
 
 func fillSearchVectors(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := api.FillSearchVectorsPassForTest(t.Context(), database.Pool, time.Hour, math.MaxInt64); err != nil {
+	if err := search.FillSearchVectorsPassForTest(t.Context(), database.Pool, time.Hour, math.MaxInt64); err != nil {
 		t.Fatalf("fill the search vectors: %v", err)
 	}
 	var ready bool
@@ -69,7 +70,7 @@ func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
 	}
 	execOnSearchVectors(t, database, `update search_vectors_fill set kind = 'issue'`)
 	for _, want := range []int{200, 400, 450} {
-		if err := api.FillSearchVectorsPassForTest(ctx, database.Pool, time.Hour, 1); err != nil {
+		if err := search.FillSearchVectorsPassForTest(ctx, database.Pool, time.Hour, 1); err != nil {
 			t.Fatal(err)
 		}
 		if count, ready := copies(); count != want || ready {
