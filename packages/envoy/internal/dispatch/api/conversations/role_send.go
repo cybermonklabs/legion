@@ -59,6 +59,13 @@ func (outcome SendOutcome) leftUnsent() bool {
 	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
 }
 
+// roleServiceTookNothing says that no session can have the message by this try. The attempt then forgets
+// the holder that Dispatch read for it, and the next try, at either value of the setting, goes to
+// whoever holds the role by then. After a lost answer that holder may have the message, and stays.
+func (outcome SendOutcome) roleServiceTookNothing() bool {
+	return outcome.answer != nil && outcome.failure != "" && outcome.answer.Reason != rolesend.MaybeStored
+}
+
 func (outcome SendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
 }

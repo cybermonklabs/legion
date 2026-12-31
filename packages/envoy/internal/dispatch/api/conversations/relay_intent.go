@@ -227,6 +227,11 @@ func (s *Server) tryIntent(
 		tried := intent
 		tried.FirstTriedAt = state.firstTried
 		if s.intentShouldRetry(tried, attempt.createdAt(), deadline, outcome, now) {
+			if outcome.roleServiceTookNothing() {
+				if err := attempt.undoStopped(ctx, fence); err != nil {
+					return model.IntentOutcome{}, err
+				}
+			}
 			return s.recordIntentRetry(ctx, intent, outcome, fence)
 		}
 	}

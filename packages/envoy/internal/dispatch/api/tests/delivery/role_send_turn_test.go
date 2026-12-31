@@ -94,6 +94,8 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 		}{
 			{"the first one lacks its mode", holds(left, "aside"), readAsBeforeSession{title: "Holder", capabilities: []string{"aside"}}},
 			{"the first one is gone", holdsNoLonger(left), readAsBeforeSession{registry: readAsBeforeGone}},
+			{"the first one takes its mode and leaves", holds(left, "steer"), readAsBeforeSession{registry: readAsBeforeGone}},
+			{"the first one takes its mode and gives the role up", holds(left, "steer"), readAsBeforeSession{title: "Holder", capabilities: []string{"steer"}}},
 		} {
 			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 				t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -104,7 +106,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
 					requireRelayed(t, rig.server, post.ID)
 					if got := attemptOfPost(t, rig.database, post, 1); got != (recordedAttempt{state: "pending"}) {
-						t.Errorf("the attempt that waits is %+v, want it to name no session and no failed read", got)
+						t.Errorf("the attempt that waits is %+v, want it to name no session, since nobody has the message", got)
 					}
 
 					listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
@@ -121,4 +123,33 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 			}
 		}
 	})
+}
+
+func TestAHolderThatMayHaveTheMessageStaysNamedWhileItIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	const first, next = "s-role-holder", "s-role-next"
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleSendRig(t)
+			post := rig.seed(t, kind)
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}, rolesend.Answer{Outcome: rolesend.Unavailable})
+			for _, holder := range []string{first, next} {
+				rig.reads.set(holds(holder, "steer"))
+				requireRelayed(t, rig.server, post.ID)
+			}
+			if got, want := attemptOfPost(t, rig.database, post, 1), (recordedAttempt{state: "pending", session: first}); got != want {
+				t.Fatalf("after a lost answer and one that took nothing the attempt is %+v, want %+v", got, want)
+			}
+			reply := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+kind+"s/"+post.ID+"/reply", map[string]any{
+				"actor": map[string]any{"kind": "session", "id": first}, "attempt": 1, "body": "Done.",
+			})
+			if reply.Code != http.StatusCreated {
+				t.Fatalf("the reply of the session that has the %s: status=%d body=%s, want 201", kind, reply.Code, reply.Body.String())
+			}
+			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != first {
+				t.Errorf("after its reply the attempt is %+v, want it sent to %s", got, first)
+			}
+		})
+	}
 }
