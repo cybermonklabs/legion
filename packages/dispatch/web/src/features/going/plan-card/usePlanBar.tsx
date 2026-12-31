@@ -147,7 +147,6 @@ export interface PlanBar {
   readonly head:
     | {
         readonly first: string | undefined;
-        readonly issue: string | undefined;
         readonly title: string;
       }
     | undefined;
@@ -161,6 +160,7 @@ export interface PlanBar {
       }
     | undefined;
   readonly foot: StepRow | undefined;
+  readonly fresh: (() => void) | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
@@ -1393,6 +1393,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       box: undefined,
       foot: onTop === row ? undefined : row,
+      fresh: undefined,
       handOff: undefined,
       head: undefined,
       kept:
@@ -1647,7 +1648,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         firstTurn === undefined
           ? undefined
           : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words ?? undefined),
-      issue: shown.place.context.issue === "" ? undefined : shown.place.context.issue,
       title: asked,
     },
     box: {
@@ -1658,6 +1658,22 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       value: draft,
     },
     foot: undefined,
+    fresh:
+      shown.id === undefined || input.login === undefined
+        ? undefined
+        : () => {
+            const id = shown.id as string;
+            const login = input.login as string;
+            keepRun({
+              ...(keptRun(id) ?? { id, login, place: shown.place, typed: ticket.typed }),
+              draft,
+              earlier: above,
+              facts: cardNow.current.facts,
+            });
+            setShown(undefined);
+            setDraft("");
+            input.onReturn("");
+          },
     handOff:
       shown.id === undefined || input.login === undefined
         ? undefined

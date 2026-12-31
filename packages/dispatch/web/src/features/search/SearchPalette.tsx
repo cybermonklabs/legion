@@ -816,6 +816,12 @@ function PaletteDialog({
     words: searchText,
   });
   const listed = changeBar.view === undefined;
+  const listedBefore = useRef(listed);
+  useLayoutEffect(() => {
+    const was = listedBefore.current;
+    listedBefore.current = listed;
+    if (listed && !was) inputRef.current?.focus();
+  }, [listed]);
   const hitsShown = showHits && results.length > 0;
   const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
   const lead: OfferRow | undefined = fileLeads
@@ -1281,14 +1287,14 @@ function PaletteDialog({
             </div>
           ) : (
             <RunHead
-              issue={changeBar.head.issue}
               onClose={onClose}
               onHistory={() => {
                 onClose();
                 void navigate(HISTORY_PATH);
               }}
+              onNew={changeBar.fresh}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
-              title={changeBar.head.title}
+              title={changeBar.head.first ?? changeBar.head.title}
             />
           )}
           {runOpen ? null : boxBlock}

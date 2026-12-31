@@ -267,7 +267,7 @@ test("a question puts Ask on top with answers and the first hit without them, an
   }
 });
 
-test("the card has a head with the request and its issue, a You bubble, folded steps and a Close", async () => {
+test("the card has a head with the request on one line, a You bubble, folded steps and a Close", async () => {
   const bar = openBar();
   try {
     await startRun(bar);
@@ -277,8 +277,7 @@ test("the card has a head with the request and its issue, a You bubble, folded s
     const head = document.querySelector("[data-plan-head]");
     if (head === null) throw new Error("the card has no head");
     expect(head.querySelector("h2")?.textContent).toBe(ASKED);
-    expect(head.querySelector("h2 span")?.className).toContain("line-clamp-2");
-    expect(head.querySelector("h2")?.className).toContain("md:flex");
+    expect(head.querySelector("h2")?.className.split(" ")).toContain("truncate");
     const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
