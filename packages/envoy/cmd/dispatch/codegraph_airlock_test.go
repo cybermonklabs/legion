@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -27,39 +28,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
-	airlockTestProfile = "EXAMPLE_SCHEDULER_GITHUB_READ"
-	airlockTestService = "example-scheduler"
-	airlockTestAPIHost = "api.github.test"
-	airlockTestGitHost = "github.com"
-	airlockTestListed  = "github.com/example/sandbox"
-	airlockTestHidden  = "github.com/example/hidden"
-	airlockTestPublic  = "github.com/example/public"
-	airlockTestRepoID  = 424242
-	airlockTestPin     = "example-pin/test"
+	airlockTestProfile   = "EXAMPLE_SCHEDULER_GITHUB_READ"
+	airlockTestProfileB  = "EXAMPLE_PARTNER_GITHUB_READ"
+	airlockTestProfiles  = "example=" + airlockTestProfile + ",other=" + airlockTestProfile + ",partner=" + airlockTestProfileB
+	airlockTestService   = "example-scheduler"
+	airlockTestAPIHost   = "api.github.test"
+	airlockTestGitHost   = "github.com"
+	airlockTestListed    = "github.com/example/sandbox"
+	airlockTestHidden    = "github.com/example/hidden"
+	airlockTestPublic    = "github.com/example/public"
+	airlockTestPartner   = "github.com/partner/widgets"
+	airlockTestStranger  = "github.com/stranger/widgets"
+	airlockTestRepoID    = 424242
+	airlockTestPartnerID = 515151
+	airlockTestPin       = "example-pin/test"
 )
 
 type airlockRig struct {
-	token, placeholder, password string
-	ca                           string
-	authority                    *ciphertest.ProxyAuthority
-	broker, proxy, direct        *httptest.Server
-	origin                       string
-	pinned, parent               string
+	token, placeholder, password    string
+	tokenB, placeholderB, passwordB string
+	ca                              string
+	authority                       *ciphertest.ProxyAuthority
+	broker, proxy, direct           *httptest.Server
+	origin                          string
+	pinned, parent                  string
 
-	mu        sync.Mutex
-	deny      bool
-	services  []string
-	profiles  []string
-	grantIDs  []string
-	connects  []string
-	carried   []string
-	refusals  []string
-	gitHub    []string
-	bearers   []string
-	gitBasics []string
+	mu            sync.Mutex
+	deny          bool
+	refuseTunnels bool
+	services      []string
+	profiles      []string
+	grantIDs      []string
+	grantProfiles map[string]string
+	connects      []string
+	carried       []string
+	refusals      []string
+	gitHub        []string
+	bearers       []string
+	gitBasics     []string
 }
 
 type airlockLog struct {
@@ -82,7 +92,11 @@ func newAirlockRig(t *testing.T) *airlockRig {
 	}
 	r := &airlockRig{
 		token: "ghs_codegraph_scheduler_" + strings.Repeat("t", 24), placeholder: "agent-secrets-placeholder-" + strings.Repeat("p", 24),
-		password: "airlock-password-" + strings.Repeat("w", 24), authority: authority,
+		password:     "airlock-password-" + strings.Repeat("w", 24),
+		tokenB:       "ghs_codegraph_partner_" + strings.Repeat("u", 24),
+		placeholderB: "agent-secrets-placeholder-" + strings.Repeat("q", 24),
+		passwordB:    "airlock-password-" + strings.Repeat("v", 24),
+		authority:    authority, grantProfiles: map[string]string{},
 		ca: writeFile(t, "airlock-ca.crt", string(authority.CertificatePEM())),
 	}
 	r.origin, r.parent, r.pinned = airlockOrigin(t)
@@ -109,10 +123,10 @@ func (r *airlockRig) settings(t *testing.T) map[string]string {
 		settings[codegraphSetting+name] = value
 	}
 	settings["DISPATCH_ROLES"] = "codegraph-bases"
-	settings[codegraphSetting+"PRIVATE_SOURCES"] = airlockTestListed
+	settings[codegraphSetting+"PRIVATE_SOURCES"] = airlockTestListed + "," + airlockTestPartner
 	settings[codegraphSetting+"SOURCE_BUNDLE_BUCKET"] = "example-dedicated-source"
-	settings[codegraphSetting+"SOURCE_BUNDLE_FALLBACK"] = airlockTestListed
-	settings[codegraphSetting+"GITHUB_READ_BROKER_PROFILE"] = airlockTestProfile
+	settings[codegraphSetting+"SOURCE_BUNDLE_FALLBACK"] = airlockTestListed + "," + airlockTestPartner
+	settings[codegraphSetting+"GITHUB_READ_BROKER_PROFILES"] = airlockTestProfiles
 	settings[codegraphSetting+"GITHUB_READ_BROKER_SERVICE"] = airlockTestService
 	settings["DISPATCH_AGENT_SECRETS_URL"] = r.broker.URL
 	settings["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = writeFile(t, "projected-token", "eyJhbGciOiJSUzI1NiJ9."+claims+".c2ln\n")
@@ -123,8 +137,7 @@ func (r *airlockRig) settings(t *testing.T) map[string]string {
 	return settings
 }
 
-// backend is the scheduler's backend as the role builds it from settings, with the direct reader
-// dialing the fake GitHub for the API host the settings name.
+// backend is the scheduler's backend as the role builds it from settings with the read profiles.
 func (r *airlockRig) backend(t *testing.T, settings map[string]string) *codegraphBackend {
 	t.Helper()
 	boot := resolveWith(t, settings)
@@ -133,8 +146,26 @@ func (r *airlockRig) backend(t *testing.T, settings map[string]string) *codegrap
 		t.Fatal(err)
 	}
 	if reads.app != nil {
-		t.Fatal("the scheduler with a read profile built a GitHub App client")
+		t.Fatal("the scheduler with read profiles built a GitHub App client")
 	}
+	return &codegraphBackend{config: boot.Codegraph, github: reads.app, airlock: reads.airlock, githubURL: boot.GitHubAPIBase}
+}
+
+func (r *airlockRig) appBackend(t *testing.T, tokens func(context.Context, string, string) (string, int64, time.Time, error)) *codegraphBackend {
+	t.Helper()
+	settings := r.settings(t)
+	for _, name := range []string{"GITHUB_READ_BROKER_PROFILES", "GITHUB_READ_BROKER_SERVICE"} {
+		delete(settings, codegraphSetting+name)
+	}
+	boot := resolveWith(t, settings)
+	app, err := r.directReader(boot.GitHubAPIBase, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &codegraphBackend{config: boot.Codegraph, github: app, githubURL: boot.GitHubAPIBase}
+}
+
+func (r *airlockRig) directReader(base string, tokens func(context.Context, string, string) (string, int64, time.Time, error)) (*githubapp.Client, error) {
 	dialer := &net.Dialer{}
 	direct := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: r.authority.Pool(), MinVersion: tls.VersionTLS12},
@@ -145,13 +176,14 @@ func (r *airlockRig) backend(t *testing.T, settings map[string]string) *codegrap
 			return dialer.DialContext(ctx, network, r.direct.Listener.Addr().String())
 		},
 	}}
-	public, err := githubapp.NewRepositoryReader(boot.GitHubAPIBase, func(context.Context, string, string) (string, int64, time.Time, error) {
-		return "", 0, time.Time{}, githubapp.ErrNoInstallation
-	}, githubapp.WithHTTPClient(direct))
-	if err != nil {
-		t.Fatal(err)
+	return githubapp.NewRepositoryReader(base, tokens, githubapp.WithHTTPClient(direct))
+}
+
+func (r *airlockRig) secrets(profile string) (token, placeholder, password string) {
+	if profile == airlockTestProfileB {
+		return r.tokenB, r.placeholderB, r.passwordB
 	}
-	return &codegraphBackend{config: boot.Codegraph, github: public, airlock: reads.airlock, githubURL: boot.GitHubAPIBase}
+	return r.token, r.placeholder, r.password
 }
 
 func (r *airlockRig) serveBroker(w http.ResponseWriter, req *http.Request) {
@@ -185,34 +217,52 @@ func (r *airlockRig) serveBroker(w http.ResponseWriter, req *http.Request) {
 		}
 		id := fmt.Sprintf("10000000-0000-4000-8000-%012d", len(r.profiles))
 		r.grantIDs = append(r.grantIDs, id)
+		r.grantProfiles[id] = object.Details[0].Identifier
 		fmt.Fprintf(w, `{"state":"granted","request_id":"request-1","grant_id":%q}`, id)
-	case len(r.grantIDs) > 0 && req.URL.Path == "/v1/grants/"+r.grantIDs[len(r.grantIDs)-1]+"/values":
+	case strings.HasPrefix(req.URL.Path, "/v1/grants/") && strings.HasSuffix(req.URL.Path, "/values") &&
+		r.grantProfiles[strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1/grants/"), "/values")] != "":
+		profile := r.grantProfiles[strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1/grants/"), "/values")]
+		_, placeholder, password := r.secrets(profile)
 		_ = json.NewEncoder(w).Encode(map[string]any{"values": map[string]string{}, "airlock": map[string]any{
-			"proxy_password": r.password, "names": map[string]any{r.profiles[len(r.profiles)-1]: map[string]string{"value": r.placeholder}},
+			"proxy_password": password, "names": map[string]any{profile: map[string]string{"value": placeholder}},
 		}})
 	default:
 		http.NotFound(w, req)
 	}
 }
 
-// rules is the profile as the deployment declares it: a kind bound to GitHub's two hosts, and an
-// allow list of the reads the scheduler makes of the one listed repository.
+// rules is the two profiles as the deployment declares them: a kind bound to GitHub's two hosts,
+// and for each profile an allow list of the reads the scheduler makes of its one repository.
 func airlockRules() proxyrules.Rules {
+	rows := func(repo string) []proxyrules.Allow {
+		return []proxyrules.Allow{
+			{Method: http.MethodGet, PathPrefix: "/repos/" + repo, Host: airlockTestAPIHost},
+			{Method: http.MethodGet, PathExact: "/" + repo + ".git/info/refs", QueryExact: proxyrules.NewExactQuery("service=git-upload-pack"), Host: airlockTestGitHost},
+			{Method: http.MethodPost, PathExact: "/" + repo + ".git/git-upload-pack", Host: airlockTestGitHost},
+		}
+	}
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{{Name: "github", Hosts: []string{airlockTestAPIHost, airlockTestGitHost}, Ways: []string{proxyrules.WaySwap}}},
-		Names: []proxyrules.Binding{{Name: airlockTestProfile, Kind: "github", Way: proxyrules.WaySwap, Allow: []proxyrules.Allow{
-			{Method: http.MethodGet, PathPrefix: "/repos/example/sandbox", Host: airlockTestAPIHost},
-			{Method: http.MethodGet, PathExact: "/example/sandbox.git/info/refs", QueryExact: proxyrules.NewExactQuery("service=git-upload-pack"), Host: airlockTestGitHost},
-			{Method: http.MethodPost, PathExact: "/example/sandbox.git/git-upload-pack", Host: airlockTestGitHost},
-		}}},
+		Names: []proxyrules.Binding{
+			{Name: airlockTestProfile, Kind: "github", Way: proxyrules.WaySwap, Allow: rows("example/sandbox")},
+			{Name: airlockTestProfileB, Kind: "github", Way: proxyrules.WaySwap, Allow: rows("partner/widgets")},
+		},
 	}
 }
 
 func (r *airlockRig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	_, password, ok := strings.Cut(proxyCredentials(req.Header.Get("Proxy-Authorization")), ":")
-	if req.Method != http.MethodConnect || !ok || password != r.password {
+	profile := map[string]string{r.password: airlockTestProfile, r.passwordB: airlockTestProfileB}[password]
+	if req.Method != http.MethodConnect || !ok || profile == "" {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="airlock"`)
 		http.Error(w, "a CONNECT with the grant's proxy password", http.StatusProxyAuthRequired)
+		return
+	}
+	r.mu.Lock()
+	refuse := r.refuseTunnels
+	r.mu.Unlock()
+	if refuse {
+		http.Error(w, "this airlock refuses every tunnel", http.StatusForbidden)
 		return
 	}
 	host, port, err := net.SplitHostPort(req.Host)
@@ -247,15 +297,16 @@ func (r *airlockRig) serveProxy(w http.ResponseWriter, req *http.Request) {
 			}
 		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, inner *http.Request) {
-			r.carry(w, inner, host, tunnel.ConnectionState().ServerName)
+			r.carry(w, inner, host, tunnel.ConnectionState().ServerName, profile)
 		}),
 	}
 	_ = server.Serve(&airlockTunnel{conn: tunnel, closed: closed})
 }
 
-// carry decides one request in a tunnel as the airlock does (proxyrules), swaps the placeholder
-// for the token, and hands it to the host's upstream.
-func (r *airlockRig) carry(w http.ResponseWriter, inner *http.Request, host, sni string) {
+// carry decides one request in a tunnel as the airlock does (proxyrules) for the profile whose
+// grant opened the tunnel, swaps that grant's placeholder for the profile's token, and hands it to
+// the host's upstream.
+func (r *airlockRig) carry(w http.ResponseWriter, inner *http.Request, host, sni, profile string) {
 	request := &proxyrules.Request{
 		ConnectHost: host, ConnectPort: 443, SNI: sni, HostHeader: inner.Host, Method: inner.Method,
 		Path: inner.URL.Path, RawPath: inner.URL.EscapedPath(), Query: inner.URL.RawQuery,
@@ -265,11 +316,12 @@ func (r *airlockRig) carry(w http.ResponseWriter, inner *http.Request, host, sni
 			request.Headers = append(request.Headers, [2]string{name, value})
 		}
 	}
-	grant := proxyrules.Grant{Secret: airlockTestProfile, Placeholder: r.placeholder}
-	swapped := proxyrules.Rewrite(airlockRules(), grant, r.token, request)
+	token, placeholder, _ := r.secrets(profile)
+	grant := proxyrules.Grant{Secret: profile, Placeholder: placeholder}
+	swapped := proxyrules.Rewrite(airlockRules(), grant, token, request)
 	r.mu.Lock()
 	if swapped == nil {
-		_, why := proxyrules.Decide(airlockRules(), grant, r.token, request)
+		_, why := proxyrules.Decide(airlockRules(), grant, token, request)
 		r.refusals = append(r.refusals, inner.Method+" "+request.RawPath+": "+why)
 		r.mu.Unlock()
 		http.Error(w, "the airlock refused the request: "+why, http.StatusForbidden)
@@ -325,14 +377,17 @@ func (r *airlockRig) authorization(value string) string {
 		return "none"
 	case "Bearer " + r.token:
 		return "token"
-	case "Bearer " + r.placeholder:
+	case "Bearer " + r.tokenB:
+		return "token-b"
+	case "Bearer " + r.placeholder, "Bearer " + r.placeholderB:
 		return "placeholder"
 	}
 	return "other"
 }
 
-// serveGitHub is GitHub's API: the listed and the hidden repositories are private, and answer 404
-// to a read without the token, as GitHub does; the public one answers anyone.
+// serveGitHub is GitHub's API: every repository but the public one is private, and answers 404 to
+// a read without its owner's token, as GitHub does: profile A's token for the owner example, and
+// profile B's for the owner partner. The public one answers anyone.
 func (r *airlockRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	seen := r.authorization(req.Header.Get("Authorization"))
 	r.mu.Lock()
@@ -340,20 +395,21 @@ func (r *airlockRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.bearers = append(r.bearers, seen)
 	r.mu.Unlock()
 	var repo, rest string
-	for _, candidate := range []string{"example/sandbox", "example/hidden", "example/public"} {
+	for _, candidate := range []string{"example/sandbox", "example/hidden", "example/public", "partner/widgets", "stranger/widgets"} {
 		if req.URL.Path == "/repos/"+candidate {
 			repo = candidate
 		} else if after, found := strings.CutPrefix(req.URL.Path, "/repos/"+candidate+"/"); found {
 			repo, rest = candidate, after
 		}
 	}
-	if repo == "" || (repo != "example/public" && seen != "token") || req.Method != http.MethodGet {
+	want := map[bool]string{true: "token-b", false: "token"}[strings.HasPrefix(repo, "partner/")]
+	if repo == "" || (repo != "example/public" && seen != want) || req.Method != http.MethodGet {
 		http.NotFound(w, req)
 		return
 	}
-	id := airlockTestRepoID
-	if repo != "example/sandbox" {
-		id++
+	id := map[string]int{"example/sandbox": airlockTestRepoID, "partner/widgets": airlockTestPartnerID}[repo]
+	if id == 0 {
+		id = airlockTestRepoID + 1
 	}
 	switch {
 	case rest == "":
@@ -375,10 +431,18 @@ var airlockLagAt = time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
 
 func (r *airlockRig) serveGit(w http.ResponseWriter, req *http.Request) {
 	user, password, ok := req.BasicAuth()
+	want := map[bool]string{true: r.tokenB, false: r.token}[strings.HasPrefix(req.URL.Path, "/partner/")]
 	r.mu.Lock()
-	r.gitBasics = append(r.gitBasics, map[bool]string{true: "token", false: "other"}[ok && user == "x-access-token" && password == r.token])
+	switch {
+	case ok && user == "x-access-token" && password == r.token:
+		r.gitBasics = append(r.gitBasics, "token")
+	case ok && user == "x-access-token" && password == r.tokenB:
+		r.gitBasics = append(r.gitBasics, "token-b")
+	default:
+		r.gitBasics = append(r.gitBasics, "other")
+	}
 	r.mu.Unlock()
-	if !ok || password != r.token {
+	if !ok || password != want {
 		w.Header().Set("WWW-Authenticate", `Basic realm="github"`)
 		http.Error(w, "Bad credentials", http.StatusUnauthorized)
 		return
@@ -393,18 +457,13 @@ func (r *airlockRig) serveGit(w http.ResponseWriter, req *http.Request) {
 	backend.ServeHTTP(w, req)
 }
 
-// airlockOrigin is the listed repository's origin, example/sandbox.git under its root, with a
-// parent commit and the pinned commit on main.
+// airlockOrigin is the root of the origins of the two repositories the profiles read,
+// example/sandbox.git and partner/widgets.git, each with a parent commit and the pinned commit on
+// main.
 func airlockOrigin(t *testing.T) (root, parent, pinned string) {
 	t.Helper()
 	root = t.TempDir()
-	bare := filepath.Join(root, "example", "sandbox.git")
 	work := t.TempDir()
-	if err := os.MkdirAll(filepath.Dir(bare), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	bundleTestGit(t, work, "init", "-q", "--bare", "-b", "main", bare)
-	bundleTestGit(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
 	bundleTestGit(t, work, "init", "-q", "-b", "main")
 	for _, content := range []string{"parent", "pinned"} {
 		if err := os.WriteFile(filepath.Join(work, "tracked"), []byte(content), 0o600); err != nil {
@@ -413,7 +472,15 @@ func airlockOrigin(t *testing.T) (root, parent, pinned string) {
 		bundleTestGit(t, work, "add", "tracked")
 		bundleTestGit(t, work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", content)
 	}
-	bundleTestGit(t, work, "push", "-q", bare, "main")
+	for _, repo := range []string{"example/sandbox.git", "partner/widgets.git"} {
+		bare := filepath.Join(root, repo)
+		if err := os.MkdirAll(filepath.Dir(bare), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bundleTestGit(t, work, "init", "-q", "--bare", "-b", "main", bare)
+		bundleTestGit(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+		bundleTestGit(t, work, "push", "-q", bare, "main")
+	}
 	return root, bundleTestGit(t, work, "rev-parse", "HEAD~1"), bundleTestGit(t, work, "rev-parse", "HEAD")
 }
 
@@ -515,46 +582,282 @@ func TestCodegraphSchedulerMakesNoGitHubCallWhenTheGrantIsRefused(t *testing.T) 
 	}
 }
 
-func TestCodegraphSchedulerReadsAnUnlistedRepositoryDirectlyWithNoCredential(t *testing.T) {
+// TestCodegraphSchedulerReadsEachOwnerThroughItsOwnProfile reads a repository of the owner that
+// profile B covers, as the scheduler reads Legion: its repository and branch reads, its branch lag
+// and its source bundle all go through the airlock under profile B, and GitHub sees only profile
+// B's token. A repository of profile A's owner, read by the same backend, goes under profile A.
+func TestCodegraphSchedulerReadsEachOwnerThroughItsOwnProfile(t *testing.T) {
 	t.Parallel()
 	rig := newAirlockRig(t)
 	backend := rig.backend(t, rig.settings(t))
-	head, err := backend.Head(t.Context(), airlockSource(airlockTestPublic, airlockTestRepoID+1))
-	if err != nil || head != rig.pinned {
-		t.Fatalf("Head of the unlisted public repository = %q, %v; want the pinned commit", head, err)
+	partner := airlockSource(airlockTestPartner, airlockTestPartnerID)
+	if head, err := backend.Head(t.Context(), partner); err != nil || head != rig.pinned {
+		t.Fatalf("Head of the partner source = %q, %v; want the pinned commit %s through profile B", head, err, rig.pinned)
 	}
-	if _, err := backend.Head(t.Context(), airlockSource(airlockTestHidden, airlockTestRepoID+1)); err == nil {
-		t.Fatal("an unlisted private repository was read")
+	if behind, err := backend.readLag(t.Context(), partner, rig.parent, airlockLagAt); err != nil || behind != 15*time.Minute {
+		t.Fatalf("readLag of the partner source = %v, %v; want the 15 minutes through profile B", behind, err)
 	}
-	connects, _, _, gitHub, bearers, profiles, services := rig.snapshot()
-	if len(connects) != 0 || len(profiles) != 0 || len(services) != 0 {
-		t.Fatalf("unlisted reads opened tunnels %q and asked the broker for %q as %q, want neither", connects, profiles, services)
+	request := codegraphsched.JobRequest{
+		Kind: codegraphsched.KindFull, Name: "cgb-full-partner", RunID: bundleFixtureRun, ChainID: "partner-chain", Attempt: 1,
+		Source: partner, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
 	}
-	if len(gitHub) < 3 {
-		t.Fatalf("GitHub saw %q, want the public reads and the refused private read", gitHub)
+	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
+	if _, err := backend.PrepareBundle(t.Context(), request); err != nil {
+		t.Fatalf("PrepareBundle of the partner source: %v", err)
 	}
-	for _, seen := range bearers {
-		if seen != "none" {
-			t.Fatalf("GitHub saw authorizations %q on unlisted reads, want none", bearers)
-		}
+	grant, err := backend.airlockGrant(t.Context(), airlockTestPartner)
+	if err != nil || grant == nil || grant.Profile != airlockTestProfileB {
+		t.Fatalf("grant for the partner bundle fetch: %+v, %v; want profile B's", grant, err)
+	}
+	bundle, err := writeCodegraphBundle(t.Context(), t.TempDir(), airlockTestPartner, rig.pinned, "", grant)
+	if err != nil {
+		t.Fatalf("partner bundle fetch through the airlock: %v", err)
+	}
+	if got := bundleTestGit(t, rig.origin, "bundle", "list-heads", bundle); got != rig.pinned+" "+codegraphBundleRef {
+		t.Fatalf("partner bundle advertises %q, want only the pinned commit", got)
+	}
+	_, carried, refusals, gitHub, bearers, profiles, _ := rig.snapshot()
+	if len(profiles) == 0 || slices.ContainsFunc(profiles, func(profile string) bool { return profile != airlockTestProfileB }) {
+		t.Fatalf("the broker saw requests for %q, want profile B's alone", profiles)
+	}
+	var refs, pack bool
+	for _, read := range carried {
+		refs = refs || read == airlockTestGitHost+" GET /partner/widgets.git/info/refs"
+		pack = pack || read == airlockTestGitHost+" POST /partner/widgets.git/git-upload-pack"
+	}
+	if len(refusals) != 0 || !refs || !pack || len(gitHub) == 0 {
+		t.Fatalf("the airlock carried %q and refused %q, GitHub saw %q; want every partner read through profile B", carried, refusals, gitHub)
+	}
+	rig.mu.Lock()
+	basics := slices.Clone(rig.gitBasics)
+	rig.mu.Unlock()
+	if slices.ContainsFunc(bearers, func(seen string) bool { return seen != "token-b" }) || slices.ContainsFunc(basics, func(seen string) bool { return seen != "token-b" }) {
+		t.Fatalf("GitHub saw authorizations %q and the git origin %q, want only profile B's token", bearers, basics)
+	}
+	if head, err := backend.Head(t.Context(), airlockSource(airlockTestListed, airlockTestRepoID)); err != nil || head != rig.pinned {
+		t.Fatalf("Head of profile A's source after profile B's reads = %q, %v", head, err)
+	}
+	if _, _, _, _, _, profiles, _ := rig.snapshot(); profiles[len(profiles)-1] != airlockTestProfile {
+		t.Fatalf("the broker saw requests for %q, want profile A's last", profiles)
 	}
 }
 
-func TestCodegraphSchedulerDoesNotRetryAListedReadTheAirlockRefuses(t *testing.T) {
+// TestCodegraphSchedulerRefusesAnOwnerNoProfileCovers reads a repository whose owner no read profile
+// covers: each read is source-unreadable before any call, with no broker request, no tunnel and no
+// GitHub call. The backend lists the repository for a bundle, which startup refuses, so the read
+// path alone decides.
+func TestCodegraphSchedulerRefusesAnOwnerNoProfileCovers(t *testing.T) {
 	t.Parallel()
 	rig := newAirlockRig(t)
-	settings := rig.settings(t)
-	settings[codegraphSetting+"PRIVATE_SOURCES"] = airlockTestListed + "," + airlockTestHidden
-	backend := rig.backend(t, settings)
+	backend := rig.backend(t, rig.settings(t))
+	backend.config.privateSources = append(slices.Clone(backend.config.privateSources), airlockTestStranger)
+	backend.config.sourceBundleFallback = append(slices.Clone(backend.config.sourceBundleFallback), airlockTestStranger)
+	stranger := airlockSource(airlockTestStranger, airlockTestPartnerID+1)
+	if head, err := backend.Head(t.Context(), stranger); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || head != "" {
+		t.Fatalf("Head of an uncovered owner's repository = %q, %v; want source-unreadable", head, err)
+	}
+	if _, err := backend.readLag(t.Context(), stranger, rig.parent, airlockLagAt); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
+		t.Fatalf("readLag of an uncovered owner's repository: %v; want source-unreadable", err)
+	}
+	request := codegraphsched.JobRequest{
+		Kind: codegraphsched.KindFull, Name: "cgb-full-stranger", RunID: bundleFixtureRun, ChainID: "stranger-chain", Attempt: 1,
+		Source: stranger, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
+	}
+	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
+	if _, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
+		t.Fatalf("PrepareBundle of an uncovered owner's repository: %v; want source-unreadable", err)
+	}
+	connects, _, _, gitHub, _, profiles, services := rig.snapshot()
+	if len(connects) != 0 || len(gitHub) != 0 || len(profiles) != 0 || len(services) != 0 {
+		t.Fatalf("uncovered reads opened tunnels %q, called GitHub %q and asked the broker for %q as %q; want no call", connects, gitHub, profiles, services)
+	}
+}
+
+// TestCodegraphSchedulerReadsNoRepositoryWithoutAnInstallation reads in App mode a repository on
+// which the App has no live installation: the read is source-unreadable and makes no GitHub call,
+// where the scheduler once read it with no credential. An installed repository reads with its
+// token.
+func TestCodegraphSchedulerReadsNoRepositoryWithoutAnInstallation(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []error{githubapp.ErrNoInstallation, githubapp.ErrInstallationSuspended} {
+		t.Run(missing.Error(), func(t *testing.T) {
+			t.Parallel()
+			rig := newAirlockRig(t)
+			backend := rig.appBackend(t, func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "", 0, time.Time{}, missing
+			})
+			public := airlockSource(airlockTestPublic, airlockTestRepoID+1)
+			if head, err := backend.Head(t.Context(), public); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || head != "" {
+				t.Fatalf("Head of a repository the App cannot read = %q, %v; want source-unreadable", head, err)
+			}
+			if _, err := backend.readLag(t.Context(), public, rig.parent, airlockLagAt); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
+				t.Fatalf("readLag of a repository the App cannot read: %v; want source-unreadable", err)
+			}
+			if _, _, _, gitHub, _, _, _ := rig.snapshot(); len(gitHub) != 0 {
+				t.Fatalf("GitHub saw %q with no installation token, want no call", gitHub)
+			}
+		})
+	}
+	t.Run("installed", func(t *testing.T) {
+		t.Parallel()
+		rig := newAirlockRig(t)
+		backend := rig.appBackend(t, func(context.Context, string, string) (string, int64, time.Time, error) {
+			return rig.token, 7, time.Now().Add(time.Hour), nil
+		})
+		if head, err := backend.Head(t.Context(), airlockSource(airlockTestListed, airlockTestRepoID)); err != nil || head != rig.pinned {
+			t.Fatalf("Head with the installation token = %q, %v; want the pinned commit", head, err)
+		}
+		if _, _, _, gitHub, bearers, _, _ := rig.snapshot(); len(gitHub) == 0 || slices.ContainsFunc(bearers, func(seen string) bool { return seen != "token" }) {
+			t.Fatalf("GitHub saw %q with authorizations %q, want the installation token on each", gitHub, bearers)
+		}
+	})
+}
+
+// TestCodegraphSchedulerStagesNoBundleWithoutAnInstallation prepares in App mode the bundle of a
+// repository on which the App has no installation, a suspended one, or no key at all: the bundle is
+// source-unreadable, and GitHub sees no request but the installation lookup.
+func TestCodegraphSchedulerStagesNoBundleWithoutAnInstallation(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	for _, row := range []struct {
+		name, installation string
+		key                bool
+	}{
+		{name: "no installation", key: true},
+		{name: "a suspended installation", installation: `{"id":7,"suspended_at":"2026-01-01T00:00:00Z"}`, key: true},
+		{name: "no App key"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAirlockRig(t)
+			var mu sync.Mutex
+			var asked []string
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				asked = append(asked, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/example/sandbox/installation" || row.installation == "" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, row.installation)
+			}))
+			t.Cleanup(api.Close)
+			backend := rig.appBackend(t, func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "", 0, time.Time{}, githubapp.ErrNoInstallation
+			})
+			backend.github = nil
+			var want []string
+			if row.key {
+				app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.example", PEM: pem}, api.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				backend.github, want = app, []string{"GET /repos/example/sandbox/installation"}
+			}
+			request := codegraphsched.JobRequest{
+				Kind: codegraphsched.KindFull, Name: "cgb-full-sandbox", RunID: bundleFixtureRun, ChainID: "sandbox-chain", Attempt: 1,
+				Source: airlockSource(airlockTestListed, airlockTestRepoID), Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
+			}
+			request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
+			if stage, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
+				t.Fatalf("PrepareBundle in App mode: %v; want source-unreadable and nothing to stage", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(asked, want) {
+				t.Fatalf("GitHub's App API saw %q, want %q", asked, want)
+			}
+			if connects, _, _, gitHub, _, profiles, _ := rig.snapshot(); len(connects) != 0 || len(gitHub) != 0 || len(profiles) != 0 {
+				t.Fatalf("PrepareBundle opened tunnels %q, read GitHub %q and asked the broker for %q; want none", connects, gitHub, profiles)
+			}
+		})
+	}
+}
+
+// TestCodegraphSchedulerReadsEveryRepositoryOfACoveredOwnerOnlyThroughTheAirlock reads a
+// repository the private sources do not list, of an owner profile A covers: the read goes through
+// the airlock under profile A, which refuses it, and it is not retried another way.
+func TestCodegraphSchedulerReadsEveryRepositoryOfACoveredOwnerOnlyThroughTheAirlock(t *testing.T) {
+	t.Parallel()
+	rig := newAirlockRig(t)
+	backend := rig.backend(t, rig.settings(t))
 	if head, err := backend.Head(t.Context(), airlockSource(airlockTestHidden, airlockTestRepoID+1)); err == nil || head != "" {
-		t.Fatalf("Head of a listed repository the airlock refuses = %q, %v; want an error", head, err)
+		t.Fatalf("Head of a repository the airlock refuses = %q, %v; want an error", head, err)
 	}
 	_, _, refusals, gitHub, _, profiles, _ := rig.snapshot()
 	if len(refusals) == 0 || !strings.Contains(refusals[0], "not allowed by the profile's rule") {
 		t.Fatalf("the airlock refused %q, want the read outside the profile's allow list", refusals)
 	}
-	if len(gitHub) != 0 || len(profiles) != 1 {
+	if len(gitHub) != 0 || !slices.Equal(profiles, []string{airlockTestProfile}) {
 		t.Fatalf("GitHub saw %q after the refusal and the broker %q: the read was retried another way", gitHub, profiles)
+	}
+}
+
+// TestCodegraphSchedulerReadsTestSourcesThroughTheAirlockInTestOnlyMode reads a test source as the
+// staging scheduler does: test-only mode with the read profiles reads through the airlock.
+func TestCodegraphSchedulerReadsTestSourcesThroughTheAirlockInTestOnlyMode(t *testing.T) {
+	t.Parallel()
+	rig := newAirlockRig(t)
+	settings := rig.settings(t)
+	settings[codegraphSetting+"TEST_ONLY"] = "1"
+	delete(settings, codegraphSetting+"SOURCE_BUNDLE_BUCKET")
+	delete(settings, codegraphSetting+"SOURCE_BUNDLE_FALLBACK")
+	backend := rig.backend(t, settings)
+	if !backend.config.testOnly {
+		t.Fatal("the settings did not configure test-only mode")
+	}
+	source := airlockSource(airlockTestListed, airlockTestRepoID)
+	source.Test = true
+	if head, err := backend.Head(t.Context(), source); err != nil || head != rig.pinned {
+		t.Fatalf("Head of a test source in test-only mode = %q, %v; want the pinned commit", head, err)
+	}
+	_, carried, _, gitHub, bearers, profiles, _ := rig.snapshot()
+	if !slices.Equal(profiles, []string{airlockTestProfile}) || len(carried) == 0 || len(gitHub) != len(carried) ||
+		slices.ContainsFunc(bearers, func(seen string) bool { return seen != "token" }) {
+		t.Fatalf("test-only read: broker %q, airlock %q, GitHub %q with %q; want profile A through the airlock", profiles, carried, gitHub, bearers)
+	}
+}
+
+// TestCodegraphSchedulerRefusesToStartWithNoGitHubCredential starts a scheduler with neither the
+// App key nor read profiles: it would read GitHub with no credential, so it refuses, naming both.
+func TestCodegraphSchedulerRefusesToStartWithNoGitHubCredential(t *testing.T) {
+	t.Parallel()
+	rig := newAirlockRig(t)
+	settings := rig.settings(t)
+	for _, name := range []string{"GITHUB_READ_BROKER_PROFILES", "GITHUB_READ_BROKER_SERVICE"} {
+		delete(settings, codegraphSetting+name)
+	}
+	boot := resolveWith(t, settings)
+	if _, err := newCodegraphGitHub(boot, nil); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_PEM_B64") ||
+		!strings.Contains(err.Error(), codegraphSetting+"GITHUB_READ_BROKER_PROFILES") {
+		t.Fatalf("a scheduler with no GitHub credential: %v, want a refusal naming the App key and the read profiles", err)
+	}
+}
+
+// TestCodegraphSourceBundleFetchErrorCarriesNoProxyCredential fetches through an airlock that
+// refuses every tunnel: the fetch fails, and its error holds neither the proxy password nor the
+// placeholder nor the token.
+func TestCodegraphSourceBundleFetchErrorCarriesNoProxyCredential(t *testing.T) {
+	t.Parallel()
+	rig := newAirlockRig(t)
+	backend := rig.backend(t, rig.settings(t))
+	grant, err := backend.airlockGrant(t.Context(), airlockTestListed)
+	if err != nil || grant == nil {
+		t.Fatalf("grant for the bundle fetch: %v", err)
+	}
+	rig.mu.Lock()
+	rig.refuseTunnels = true
+	rig.mu.Unlock()
+	_, err = writeCodegraphBundle(t.Context(), t.TempDir(), airlockTestListed, rig.pinned, "", grant)
+	if err == nil {
+		t.Fatal("the fetch through a refusing airlock succeeded")
+	}
+	for _, secret := range []string{rig.password, rig.placeholder, rig.token, grant.ProxyURL()} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("the fetch error carries a credential (%d bytes of error)", len(err.Error()))
+		}
 	}
 }
 

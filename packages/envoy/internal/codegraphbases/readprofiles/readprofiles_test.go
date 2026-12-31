@@ -1,0 +1,122 @@
+package readprofiles
+
+import (
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+)
+
+func TestParseMapsEachOwnerToItsProfile(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]map[string]string{
+		"":                     {},
+		"   ":                  {},
+		"example=EXAMPLE_READ": {"example": "EXAMPLE_READ"},
+		" example = EXAMPLE_READ , other=EXAMPLE_READ,partner=PARTNER_READ ": {
+			"example": "EXAMPLE_READ", "other": "EXAMPLE_READ", "partner": "PARTNER_READ",
+		},
+	} {
+		got, err := Parse(value)
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("Parse(%q) = %v, %v; want %v", value, got, err, want)
+		}
+	}
+}
+
+func TestParseRefusesAMalformedEntry(t *testing.T) {
+	t.Parallel()
+	for value, naming := range map[string]string{
+		"=EXAMPLE_READ":                         "owner=PROFILE",
+		"example=":                              "owner=PROFILE",
+		"EXAMPLE_READ":                          "owner=PROFILE",
+		"example=EXAMPLE_READ,,other=OTHER":     "owner=PROFILE",
+		"example=EXAMPLE_READ,":                 "owner=PROFILE",
+		"Example=EXAMPLE_READ":                  "lower case",
+		"-example=EXAMPLE_READ":                 "lower case",
+		"exa/mple=EXAMPLE_READ":                 "lower case",
+		"example=EXAMPLE_READ,example=OTHER":    "more than once",
+		"example=EXAMPLE_READ, example = OTHER": "more than once",
+	} {
+		if got, err := Parse(value); err == nil || !strings.Contains(err.Error(), naming) {
+			t.Errorf("Parse(%q) = %v, %v; want a refusal naming %q", value, got, err, naming)
+		}
+	}
+}
+
+func TestOwnerIsTheRepositoryOwnerInLowerCase(t *testing.T) {
+	t.Parallel()
+	for repo, want := range map[string]string{
+		"github.com/example/sandbox": "example",
+		"github.com/Example/Sandbox": "example",
+		"github.com/example":         "",
+		"github.com//sandbox":        "",
+		"gitlab.com/example/sandbox": "",
+		"example/sandbox":            "",
+	} {
+		if got := Owner(repo); got != want {
+			t.Errorf("Owner(%q) = %q, want %q", repo, got, want)
+		}
+	}
+}
+
+// Each refused source breaks one condition of ValidSource and meets the others, so dropping any one
+// condition lets its row through.
+func TestValidSourceIsALowerCaseGitHubRepository(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{
+		"github.com/example/sandbox",
+		"github.com/ex-ample_1/a.b-c_d",
+		"github.com/example/.github",
+		"github.com/example/...",
+		"github.com/" + strings.Repeat("a", 39) + "/" + strings.Repeat("b", 100),
+	} {
+		if !ValidSource(repo) {
+			t.Errorf("ValidSource(%q) = false, want true", repo)
+		}
+	}
+	for repo, lacks := range map[string]string{
+		"example/sandbox":                                    "the github.com host",
+		"github.com/Example/sandbox":                         "lower case",
+		"github.com/example/Sandbox":                         "lower case",
+		"github.com/-example/sandbox":                        "a GitHub login",
+		"github.com//sandbox":                                "a GitHub login",
+		"github.com/" + strings.Repeat("a", 40) + "/sandbox": "a GitHub login",
+		"github.com/example/sand/box":                        "one GitHub repository name",
+		"github.com/example":                                 "one GitHub repository name",
+		"github.com/example/..":                              "one GitHub repository name",
+		"github.com/example/sandbox.git":                     "no .git suffix",
+	} {
+		if ValidSource(repo) {
+			t.Errorf("ValidSource(%q) = true, want false: it lacks %s", repo, lacks)
+		}
+	}
+}
+
+// Dispatch's startup holds a source to ValidSource alone, with no codegraphbases.ValidRepo beside
+// it, so every source ValidSource accepts must be a repository the store accepts.
+func TestValidSourceAcceptsNoRepositoryTheStoreRefuses(t *testing.T) {
+	t.Parallel()
+	owners := []string{"example", "a", "0", "ex-ample", "ex_ample", "-example", "ex.ample", "", "Example", strings.Repeat("a", 39), strings.Repeat("a", 40)}
+	names := []string{
+		"sandbox", "a", "0", ".github", "_a", "-a", "a..b", ".", "..", "...", "....", ".git", "a.git", "a.gitx",
+		"", "a/b", "a b", "Sandbox", strings.Repeat("b", 100), strings.Repeat("b", 101),
+	}
+	accepted := 0
+	for _, owner := range owners {
+		for _, name := range names {
+			repo := "github.com/" + owner + "/" + name
+			if !ValidSource(repo) {
+				continue
+			}
+			accepted++
+			if err := codegraphbases.ValidateRepo(repo); err != nil {
+				t.Errorf("ValidSource(%q) = true, but the store refuses it: %v", repo, err)
+			}
+		}
+	}
+	if accepted == 0 {
+		t.Fatal("ValidSource accepted no candidate, so the check compared nothing")
+	}
+}

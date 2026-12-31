@@ -13,6 +13,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
@@ -48,17 +49,22 @@ func (b *codegraphBackend) Head(ctx context.Context, source codegraphsched.Sourc
 	return github.Branch(read, token, owner, name, source.DefaultBranch)
 }
 
-// airlockGrant is the grant a read of repo goes out with, or nil for a read that goes to GitHub
-// directly: every read when the scheduler has no read profile, and a read of a repository its
-// private sources do not list. A listed repository is read through the airlock proxy alone, so a
-// refused grant is the read's error and no read goes out.
+// airlockGrant is the grant a read of repo goes out with, or nil when the scheduler reads with the
+// GitHub App and holds no read profiles. With the read profiles every read goes through the
+// airlock proxy under the profile of repo's owner, so a refused grant is the read's error and no
+// read goes out, and a repository whose owner no profile covers is source-unreadable before any
+// call.
 func (b *codegraphBackend) airlockGrant(ctx context.Context, repo string) (*brokertokens.Grant, error) {
-	if b.airlock == nil || !slices.Contains(b.config.privateSources, repo) {
+	if b.airlock == nil {
 		return nil, nil
+	}
+	profile, covered := b.airlock.profiles[readprofiles.Owner(repo)]
+	if !covered {
+		return nil, fmt.Errorf("%w: no read profile covers the owner of %s", codegraphsched.ErrSourceUnreadable, repo)
 	}
 	ask, cancel := context.WithTimeout(ctx, codegraphGrantTimeout)
 	defer cancel()
-	grant, err := b.airlock.broker.Grant(ask, b.airlock.profile)
+	grant, err := b.airlock.broker.Grant(ask, profile)
 	if err != nil {
 		return nil, fmt.Errorf("read %s through the airlock proxy: %w", repo, err)
 	}
@@ -67,8 +73,8 @@ func (b *codegraphBackend) airlockGrant(ctx context.Context, repo string) (*brok
 }
 
 // gitHubRead is the context, client and token a read of owner/name takes: the grant on the
-// context, the airlock client and the grant's placeholder for a granted read, and the direct
-// client and its repository token for any other.
+// context, the airlock client and the grant's placeholder for a granted read, and the App client
+// and the repository's installation token for any other.
 func (b *codegraphBackend) gitHubRead(read context.Context, grant *brokertokens.Grant, owner, name string) (context.Context, *githubapp.Client, string, error) {
 	if grant != nil {
 		return brokertokens.WithGrant(read, *grant), b.airlock.github, grant.Placeholder, nil
@@ -79,11 +85,11 @@ func (b *codegraphBackend) gitHubRead(read context.Context, grant *brokertokens.
 
 func (b *codegraphBackend) repositoryToken(ctx context.Context, owner, name string) (string, error) {
 	if b.github == nil {
-		return "", nil
+		return "", fmt.Errorf("%w: the scheduler holds no GitHub credential for %s/%s", codegraphsched.ErrSourceUnreadable, owner, name)
 	}
 	token, err := b.github.RepositoryToken(ctx, owner, name)
-	if errors.Is(err, githubapp.ErrNoInstallation) {
-		return "", nil
+	if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+		return "", fmt.Errorf("%w: %s/%s: %w", codegraphsched.ErrSourceUnreadable, owner, name, err)
 	}
 	return token, err
 }

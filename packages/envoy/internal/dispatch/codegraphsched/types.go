@@ -29,6 +29,10 @@ var (
 	ErrConflict   = errors.New("CodeGraph scheduler operation conflicts with the current state")
 	ErrJobRefused = errors.New("CodeGraph scheduler job permanently refused")
 	ErrJobMissing = errors.New("CodeGraph scheduler Job absent from the manager")
+	// ErrSourceUnreadable means the scheduler holds no credential that reads the source's
+	// repository: no read profile covers its owner, or the GitHub App is not installed on it or is
+	// suspended there. The scheduler never reads a source with no credential.
+	ErrSourceUnreadable = errors.New("source-unreadable")
 )
 
 type queries interface {

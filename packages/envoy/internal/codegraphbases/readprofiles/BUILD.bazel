@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "readprofiles",
+    srcs = ["readprofiles.go"],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/readprofiles",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cipher/githubname"],
+)
+
+go_test(
+    name = "readprofiles_test",
+    size = "small",
+    srcs = ["readprofiles_test.go"],
+    embed = [":readprofiles"],
+    deps = ["//packages/envoy/internal/codegraphbases"],
+)

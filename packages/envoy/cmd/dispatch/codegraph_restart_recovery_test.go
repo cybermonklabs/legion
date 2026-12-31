@@ -371,7 +371,7 @@ func newBuildRestartFixture(t *testing.T) *buildRestartFixture {
 		require.NoError(t, store.InitializeIndex(ctx, bucket, fixedRetryRepo, fixedRetryRepoID, engine))
 	}
 	gitHub, err := githubapp.NewRepositoryReader(server.URL, func(context.Context, string, string) (string, int64, time.Time, error) {
-		return "", 0, time.Time{}, githubapp.ErrNoInstallation
+		return "fixture-token", 1, time.Now().Add(time.Hour), nil
 	})
 	require.NoError(t, err)
 	managerConfig := &rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}

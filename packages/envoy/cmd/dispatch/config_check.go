@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -258,6 +259,13 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 			}
 			if app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
 				problems.add(gitHubReadProfileSetting, "conflict", api.ErrMixedGitHubCredentials)
+			}
+			if err := refuseCodegraphGitHubCredential(boot, app); err != nil && !problems.has(readprofiles.Setting, "DISPATCH_APP_PEM_B64", codegraphSetting+"DISCOVERY_ONLY") {
+				if len(boot.Codegraph.gitHubReadProfiles) > 0 {
+					problems.add(readprofiles.Setting, "conflict", err)
+				} else {
+					problems.group("required", err, "DISPATCH_APP_PEM_B64", readprofiles.Setting)
+				}
 			}
 			return
 		}

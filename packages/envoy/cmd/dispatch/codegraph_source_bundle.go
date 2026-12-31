@@ -18,11 +18,12 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
@@ -54,12 +55,6 @@ func (c codegraphConfig) validateSourceBundleBucket() error {
 	return nil
 }
 
-func validCodegraphBundleRepo(repo string) bool {
-	owner, name, err := codegraphRepository(repo)
-	return err == nil && codegraphbases.ValidRepo(repo) && repo == strings.ToLower(repo) &&
-		githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name) && !strings.HasSuffix(name, ".git")
-}
-
 func (b *codegraphBackend) BundleBucket(request codegraphsched.JobRequest) string {
 	if b.config.testOnly || !request.Source.Enabled || request.Source.Test != request.Test ||
 		!slices.Contains(b.config.privateSources, request.Source.Repo) || !slices.Contains(b.config.sourceBundleFallback, request.Source.Repo) {
@@ -88,7 +83,7 @@ func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.Jo
 	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil ||
 		request.Bundle.Bucket != b.config.sourceBundleBucket ||
 		object == "" || request.Bundle.Object != object ||
-		!validCodegraphBundleRepo(request.Source.Repo) || !codegraphSourceCommit.MatchString(request.Target) {
+		!readprofiles.ValidSource(request.Source.Repo) || !codegraphSourceCommit.MatchString(request.Target) {
 		return fmt.Errorf("%w: source bundle must match the dedicated bucket and pinned attempt", codegraphsched.ErrJobRefused)
 	}
 	return nil
@@ -135,12 +130,18 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 			return b.stageBundle(ctx, request, "", grant)
 		}, nil
 	}
+	if b.github == nil {
+		return nil, fmt.Errorf("%w: the scheduler holds no GitHub credential for %s", codegraphsched.ErrSourceUnreadable, request.Source.Repo)
+	}
 	mint, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	token, repositoryID, err := b.github.RepositoryContentsAccess(mint, owner, repo)
 	if err != nil || token == "" {
 		if mint.Err() != nil {
 			return nil, mint.Err()
+		}
+		if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+			return nil, fmt.Errorf("%w: %s: %w", codegraphsched.ErrSourceUnreadable, request.Source.Repo, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("could not mint a scoped GitHub App contents token for the source: %w", err)
@@ -186,7 +187,7 @@ func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string,
 	if airlock != nil {
 		token = airlock.Placeholder
 	}
-	if !filepath.IsAbs(work) || !validCodegraphBundleRepo(repo) || !codegraphSourceCommit.MatchString(commit) || token == "" {
+	if !filepath.IsAbs(work) || !readprofiles.ValidSource(repo) || !codegraphSourceCommit.MatchString(commit) || token == "" {
 		return "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit and scoped token")
 	}
 	command := func(dir string, env []string, args ...string) (string, error) {

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -97,31 +98,45 @@ type codegraphGitHub struct {
 // cause, and the next pass asks again.
 const codegraphGrantTimeout = 20 * time.Second
 
-const codegraphGrantReason = "Dispatch's CodeGraph scheduler reads its listed private source repositories"
+const codegraphGrantReason = "Dispatch's CodeGraph scheduler reads its source repositories"
 
 type codegraphAirlock struct {
 	broker    *brokertokens.Client
-	profile   string
+	profiles  map[string]string
 	github    *githubapp.Client
 	transport http.RoundTripper
 }
 
 func newCodegraphGitHub(boot bootConfig, app *auth.AppConfig, options ...githubapp.Option) (*codegraphGitHub, error) {
-	if boot.Codegraph.gitHubReadProfile == "" {
+	if err := refuseCodegraphGitHubCredential(boot, app); err != nil {
+		return nil, err
+	}
+	if len(boot.Codegraph.gitHubReadProfiles) == 0 {
 		client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
 		if err != nil {
 			return nil, err
 		}
 		return &codegraphGitHub{app: client}, nil
 	}
-	if app != nil {
-		return nil, errors.New("the scheduler reads its private sources through the airlock proxy alone, so the primary GitHub App key must be unset on its pod")
-	}
 	airlock, err := newCodegraphAirlock(boot, options...)
 	if err != nil {
 		return nil, err
 	}
 	return &codegraphGitHub{airlock: airlock}, nil
+}
+
+func refuseCodegraphGitHubCredential(boot bootConfig, app *auth.AppConfig) error {
+	if !boot.Roles.Has(roles.CodegraphBases) || boot.Codegraph.discoveryOnly {
+		return nil
+	}
+	key, profiles := app != nil && app.PEM != "", len(boot.Codegraph.gitHubReadProfiles) > 0
+	switch {
+	case !key && !profiles:
+		return fmt.Errorf("the CodeGraph scheduler reads GitHub only with a credential: set the primary GitHub App key (DISPATCH_APP_PEM_B64) or %s", readprofiles.Setting)
+	case key && profiles:
+		return fmt.Errorf("the CodeGraph scheduler reads through the airlock proxy alone with %s, so the primary GitHub App key must be unset on its pod", readprofiles.Setting)
+	}
+	return nil
 }
 
 func newCodegraphAirlock(boot bootConfig, options ...githubapp.Option) (*codegraphAirlock, error) {
@@ -143,7 +158,7 @@ func newCodegraphAirlock(boot bootConfig, options ...githubapp.Option) (*codegra
 	if err != nil {
 		return nil, err
 	}
-	return &codegraphAirlock{broker: broker, profile: boot.Codegraph.gitHubReadProfile, github: github, transport: httpClient.Transport}, nil
+	return &codegraphAirlock{broker: broker, profiles: boot.Codegraph.gitHubReadProfiles, github: github, transport: httpClient.Transport}, nil
 }
 
 func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {

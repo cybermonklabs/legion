@@ -75,6 +75,10 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
+	if err := refuseCodegraphGitHubCredential(boot, appCfg); err != nil {
+		slog.Error("dispatch: configure CodeGraph GitHub reads", "error", err)
+		os.Exit(1)
+	}
 	if err := devSignInLoadedFence(boot, serverURL, appCfg, appSource); err != nil {
 		slog.Error("dispatch: dev sign-in", "error", err)
 		os.Exit(1)
