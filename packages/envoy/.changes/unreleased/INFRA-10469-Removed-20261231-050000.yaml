@@ -1,13 +1,14 @@
 kind: Removed
 body: |-
-  Six `/api/v1` routes of asks and the Inbox are gone. Each now answers 410 `API_V1_ENDED`. Use `/api/v2`:
+  Five `/api/v1` routes of asks and the Inbox are gone. Each now answers 410 `API_V1_ENDED`. Use `/api/v2`:
 
   - `POST /api/v1/asks/{id}/rewrites`: `POST /api/v2/asks/{id}/rewrites`.
-  - `POST /api/v1/asks/{id}/instructed-rewrites`: `POST /api/v2/asks/{id}/instructed-rewrites`.
   - `GET /api/v1/asks/{id}/rewrites/stream`: `GET /api/v2/asks/{id}/rewrites/stream`.
   - `GET /api/v1/me/asks/waiting-count`: `GET /api/v2/me/asks/waiting-count`.
   - `PUT /api/v1/me/asks/{id}/snooze`: `PATCH /api/v2/me/marks/ask/{id}` with the time in `snoozed_until`.
   - `DELETE /api/v1/me/asks/{id}/snooze`: `PATCH /api/v2/me/marks/ask/{id}` with `{"snoozed_until": null}`.
+
+  `POST /api/v1/asks/{id}/instructed-rewrites` still answers, for a page that was opened before this update and holds typed instructions. Programs use `POST /api/v2/asks/{id}/instructed-rewrites`.
 time: 2026-12-31T05:00:00Z
 custom:
   Issue: INFRA-10469
