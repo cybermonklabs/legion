@@ -1,8 +1,6 @@
 package record
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -713,18 +711,4 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
-}
-
-// DecodePublishedNotice reads the notice a publish to an architect carried (Notice.Published) back
-// from Envoy's stored notice of it: the fields of Notice and no other, of any kind. A
-// closed-check-failed notice is published plain though no plain notice row takes its kind
-// (validNoticeKind), so its stored notice is read here and held to the notice kept with its published key.
-func DecodePublishedNotice(payload []byte) (Notice, error) {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	var notice Notice
-	if err := decoder.Decode(&notice); err != nil {
-		return Notice{}, fmt.Errorf("decode a published notice: %w", err)
-	}
-	return notice, nil
 }
