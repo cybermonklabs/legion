@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -647,7 +647,7 @@
+ 	var versions []int64
+ 	for _, s := range steps {
+ 		versions = append(versions, int64(s.Migration.Version))
+-		if s.WayBack == nil {
++		if s.WayBack == nil || s.Migration.Version == 20261230195906 {
+ 			continue
+ 		}
+ 		began := time.Now()

@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -658,6 +658,12 @@
+ 			}
+ 		}
+ 		_, _ = fmt.Fprintf(r.out, "ran the way back of %s in %s\n", migrationName(s.Migration), time.Since(began).Round(time.Millisecond))
++		if _, err := tx.ExecStatement(ctx, "commit"); err != nil {
++			return 0, err
++		}
++		if _, err := tx.ExecStatement(ctx, "begin"); err != nil {
++			return 0, err
++		}
+ 	}
+ 	r.at("the runner")
+ 	rows, err := tx.Query(ctx, `select version::bigint from schema_version where version = any($1::bigint[]) order by 1`, versions)

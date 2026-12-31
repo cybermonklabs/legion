@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -310,7 +310,7 @@
+ 			r.refuse("the target manifest has no answer for %s: build it with this release's legiond ways-back manifest", name)
+ 		case answer.Feature != feature.Commit:
+ 			r.refuse("the target manifest answers for %s with the feature commit %s, and this release names %s: build it with this release's legiond ways-back manifest", name, answer.Feature, feature.Commit)
+-		case answer.Applies:
++		default:
+ 			statements, refusal := prepare(r.o.SQLFiles[name], true)
+ 			if refusal != "" {
+ 				r.refuse("the procedure %s cannot run inside the runner's transaction: %s", name, refusal)

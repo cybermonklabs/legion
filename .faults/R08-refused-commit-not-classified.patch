@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/platform/pg/migrate.go
++++ b/packages/daemon/internal/platform/pg/migrate.go
+@@ -156,7 +156,7 @@
+ 	switch {
+ 	case lost == nil:
+ 		return nil
+-	case errors.As(lost, &answer) && fault.TransactCommitReply(lost) == fault.CommitAnswered:
++	case errors.As(lost, &answer) && false:
+ 		return &commitRefusedError{err: lost}
+ 	case fault.TransactCommitReply(lost) != fault.CommitAmbiguous:
+ 		return lost

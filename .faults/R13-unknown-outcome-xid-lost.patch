@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/platform/pg/migrate.go
++++ b/packages/daemon/internal/platform/pg/migrate.go
+@@ -195,7 +195,7 @@
+ func TransactionOfUnknownOutcome(err error) string {
+ 	var unknown *outcomeUnknownError
+ 	if errors.As(err, &unknown) {
+-		return unknown.xid
++		return ""
+ 	}
+ 	return ""
+ }

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/manifest.go
++++ b/packages/daemon/internal/waysback/manifest.go
+@@ -97,7 +97,7 @@
+ 		case p.Feature == nil:
+ 			return Manifest{}, fmt.Errorf("holds the answer for %s with no feature", *p.File)
+ 		case p.Applies == nil:
+-			return Manifest{}, fmt.Errorf("holds the answer for %s with no applies, so the runner cannot tell whether the procedure runs", *p.File)
++			p.Applies = new(bool)
+ 		}
+ 		m.Procedures = append(m.Procedures, ProcedureAnswer{File: *p.File, Feature: *p.Feature, Applies: *p.Applies})
+ 	}

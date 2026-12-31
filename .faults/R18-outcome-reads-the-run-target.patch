@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -205,7 +205,7 @@
+ 		defer pool.Close()
+ 		var status *string
+ 		err = pool.ReadWaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+-			return tx.QueryRow(ctx, `select pg_xact_status($1::xid8)`, r.o.Outcome).Scan(&status)
++			return tx.QueryRow(ctx, `select pg_xact_status(pg_current_xact_id())`).Scan(&status)
+ 		})
+ 		return r.sayOutcome(status, err)
+ 	}

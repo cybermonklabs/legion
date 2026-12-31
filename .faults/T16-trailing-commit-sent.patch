@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -214,7 +214,7 @@
+ 		return ""
+ 	}
+ 	switch w[0] {
+-	case "begin", "commit", "end", "rollback", "abort", "savepoint", "release":
++	case "begin", "rollback", "abort", "savepoint", "release":
+ 		return strings.ToUpper(w[0])
+ 	case "start", "prepare", "set":
+ 		if len(w) > 1 && w[1] == "transaction" {
+@@ -329,9 +329,6 @@
+ 	if len(parsed) > 0 && isBegin(parsed[0].words()) {
+ 		parsed = parsed[1:]
+ 	}
+-	if n := len(parsed); n > 0 && isCommit(parsed[n-1].words()) {
+-		parsed = parsed[:n-1]
+-	}
+ 	if len(parsed) == 0 {
+ 		return nil, "it holds no statement"
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -363,7 +363,7 @@
+ 	if strings.Contains(block, "<PROJECT>") {
+ 		return nil, "its way back holds <PROJECT>: it runs once for each project with that project's key, and a migration's way back runs once for the schema every project of the database shares, so run it by hand as the guide says"
+ 	}
+-	return prepare(block, false)
++	return prepare(block, true)
+ }
+ 
+ // checkProcedure returns the SQL of a procedure of packages/daemon/internal/store for one project,

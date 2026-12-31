@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -418,7 +418,7 @@
+ 			deletable = append(deletable, k.Kind)
+ 		}
+ 	}
+-	if err := r.checkCrossings(ctx, tx, steps, scope); err != nil {
++	if err := r.checkCrossings(ctx, tx, steps[:map[bool]int{true: len(steps), false: 0}[write]], scope); err != nil {
+ 		return 0, err
+ 	}
+ 	// A run writes where a migration's way back, a procedure or a delete runs. One that writes

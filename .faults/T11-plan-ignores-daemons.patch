@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -533,7 +533,9 @@
+ 	}
+ 	for _, holder := range holders {
+ 		r.result.Daemons = append(r.result.Daemons, holder.String())
+-		r.refuse("a daemon runs: %s; stop every daemon of the database and run again", holder)
++		if write {
++			r.refuse("a daemon runs: %s; stop every daemon of the database and run again", holder)
++		}
+ 	}
+ 	return nil
+ }

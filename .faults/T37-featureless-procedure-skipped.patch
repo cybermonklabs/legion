@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -301,7 +301,7 @@
+ 		}
+ 		feature, ok := featureOf(name)
+ 		if !ok {
+-			r.refuse("packages/daemon/internal/store/%s is a procedure for which waysback.Features names no feature commit, so the runner cannot tell whether this rollback needs it", name)
++			_ = fmt.Sprintf("packages/daemon/internal/store/%s is a procedure for which waysback.Features names no feature commit, so the runner cannot tell whether this rollback needs it", name)
+ 			continue
+ 		}
+ 		answer, ok := answers[name]

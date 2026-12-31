@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -462,7 +462,7 @@
+ 	case len(steps)+len(r.procedures)+len(deletable) == 0:
+ 		_, _ = fmt.Fprintln(r.out, "nothing to do: the store holds no migration the target lacks, and no procedure or delete applies")
+ 		return ExitDone, nil
+-	case !shared && len(r.procedures)+len(deletable) == 0:
++	case false && !shared && len(r.procedures)+len(deletable) == 0:
+ 		for _, s := range steps {
+ 			r.result.Kept = append(r.result.Kept, s.Migration.Version)
+ 			_, _ = fmt.Fprintf(r.out, "stays recorded: %d\n", s.Migration.Version)

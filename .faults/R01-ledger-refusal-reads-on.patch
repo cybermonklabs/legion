@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -340,7 +340,7 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		if refused {
++		if refused && false {
+ 			// The session that holds schema_version may hold it in a mode that keeps each read of it
+ 			// waiting, so the run reads nothing more: it prints the refusal and ends.
+ 			for _, refusal := range r.refusals {

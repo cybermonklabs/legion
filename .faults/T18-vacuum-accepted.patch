@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -247,8 +247,6 @@
+ 	switch {
+ 	case len(w) == 0:
+ 		return ""
+-	case w[0] == "vacuum":
+-		return "VACUUM"
+ 	case w[0] == "copy":
+ 		return "COPY, which the runner's protocol does not carry"
+ 	case (w[0] == "create" || w[0] == "drop") && at(1, "database"):

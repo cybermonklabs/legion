@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -423,7 +423,7 @@
+ 	}
+ 	// A run writes where a migration's way back, a procedure or a delete runs. One that writes
+ 	// nothing changes no sequence, so it holds none and refuses none.
+-	if shared || len(r.procedures)+len(deletable) > 0 {
++	if shared {
+ 		if r.sequences, err = readSequences(ctx, tx); err != nil {
+ 			return 0, err
+ 		}

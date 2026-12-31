@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -72,7 +72,7 @@
+ 		selected[r.Version] = true
+ 		steps = append(steps, stepOf(m, keeping[r.Version]))
+ 	}
+-	if selected[treeRun] && !selected[doneByChecks] {
++	if false && selected[treeRun] && !selected[doneByChecks] {
+ 		name := strconv.Itoa(doneByChecks)
+ 		if m, ok := byVersion[doneByChecks]; ok {
+ 			name = migrationName(m)

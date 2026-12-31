@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/app/admincmd/ways_back.go
++++ b/packages/daemon/internal/app/admincmd/ways_back.go
+@@ -83,7 +83,7 @@
+ 			if byManifest || byCheckout || *plan || len(*projects) > 0 {
+ 				return clicmd.Refuse(cmd, "--outcome reads one transaction: give it with --config alone")
+ 			}
+-			if !waysback.IsTransactionID(*outcome) {
++			if false && !waysback.IsTransactionID(*outcome) {
+ 				return clicmd.Refuse(cmd, "--outcome takes the transaction ID that a run printed, a number")
+ 			}
+ 			cfg, err := config.LoadForValidation(*configPath, nil)

@@ -1,0 +1,23 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -617,6 +617,10 @@
+ }
+ 
+ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, scope, deletable, held []string) (int, error) {
++	early, err := deleteOutbox(ctx, tx, deletable, scope)
++	if err != nil {
++		return 0, err
++	}
+ 	r.wrote = true
+ 	if code, err := r.holdSequences(ctx, tx); err != nil || code != ExitDone {
+ 		return code, err
+@@ -636,6 +640,9 @@
+ 	deleted, err := deleteOutbox(ctx, tx, deletable, scope)
+ 	if err != nil {
+ 		return 0, err
++	}
++	for kind, n := range early {
++		deleted[kind] += n
+ 	}
+ 	r.result.Deleted = deleted
+ 	for _, kind := range slices.Sorted(maps.Keys(deleted)) {

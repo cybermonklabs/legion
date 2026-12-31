@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -71,7 +71,7 @@
+ 		switch {
+ 		case c == '-' && strings.HasPrefix(text[i:], "--"):
+ 			// A comment ends at a newline, which is a line feed or a carriage return.
+-			end := strings.IndexAny(text[i:], "\n\r")
++			end := strings.IndexAny(text[i:], "\n")
+ 			if end < 0 {
+ 				i = len(text)
+ 			} else {

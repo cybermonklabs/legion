@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -380,7 +380,7 @@
+ 		keys = projects
+ 		if len(r.procedures) > 0 {
+ 			for _, key := range keys {
+-				if !projectKey.MatchString(key) {
++				if false && !projectKey.MatchString(key) {
+ 					r.refuse("the database holds the project key %q, which the runner does not put into SQL: each procedure runs once for each project with the key in its text, and a key holds letters, digits and underscores alone", key)
+ 				}
+ 			}

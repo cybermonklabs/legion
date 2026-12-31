@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -268,7 +268,7 @@
+ 			"Before anything else runs on the store, run legiond ways-back --outcome %s with the same --config: it exits 0 where the run committed, 1 where it did not, and 4 while the store still cannot say\n", xid, xid)
+ 		r.result.Err = err
+ 		_, _ = fmt.Fprintf(r.out, "error: %v\n", err)
+-		return ExitOutcomeUnknown
++		return ExitDone
+ 	case errors.Is(err, pg.ErrCommitRefused):
+ 		r.refusedBy("the commit", err)
+ 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")

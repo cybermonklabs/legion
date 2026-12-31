@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -393,7 +393,7 @@
+ 
+ 	// A way back changes the schema every project shares, so the rows of every project go; else
+ 	// the rows of the projects --project names alone.
+-	scope := keys
++	var scope []string
+ 	if shared {
+ 		scope = nil
+ 	}

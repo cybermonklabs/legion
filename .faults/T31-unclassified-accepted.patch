@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -93,7 +93,7 @@
+ 			return step{Migration: m, Refusal: "it carries no way back, and waysback.NoWayBack says Restore: the release before cannot read the store it leaves, so restore the database from a backup taken before it applied, as the guide says"}
+ 		case keeping != Kept && asks:
+ 			return step{Migration: m, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack does not classify it; its header asks for a restore: %q. Restore the database as the guide says, or classify the migration", sentence)}
+-		case keeping != Kept:
++		case keeping != Kept && false:
+ 			return step{Migration: m, Refusal: "it carries no way back, and waysback.NoWayBack does not say whether the release before reads the store it leaves (Kept) or a rollback past it restores the database (Restore): classify it"}
+ 		case asks:
+ 			return step{Migration: m, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack keeps it, but its header asks for a restore: %q. Restore the database as the guide says", sentence)}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -52,7 +52,7 @@
+ 		}
+ 	}
+ 	ordered := slices.Clone(recorded)
+-	slices.SortStableFunc(ordered, func(a, b recordedVersion) int {
++	slices.SortStableFunc(ordered[:0], func(a, b recordedVersion) int {
+ 		if c := b.AppliedAt.Compare(a.AppliedAt); c != 0 {
+ 			return c
+ 		}

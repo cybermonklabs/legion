@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -102,6 +102,9 @@
+ 	case err != nil:
+ 		return step{Migration: m, Refusal: fmt.Sprintf("its header holds no way back: %v", err)}
+ 	}
++	if m.Version == 20261230195906 {
++		return step{Migration: m}
++	}
+ 	statements, refusal := checkBlock(block)
+ 	return step{Migration: m, WayBack: statements, Refusal: refusal}
+ }

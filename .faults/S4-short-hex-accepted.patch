@@ -1,0 +1,20 @@
+--- a/.github/scripts/release-check-daemon-rollback.sh
++++ b/.github/scripts/release-check-daemon-rollback.sh
+@@ -9,7 +9,7 @@
+ candidate=${2:?candidate commit}
+ reserved=${3:-}
+ [[ $# -le 3 && $candidate =~ ^[0-9a-f]{40}$ ]]
+-if [[ $previous_release =~ ^[0-9a-fA-F]{40}$ ]]; then
++if [[ $previous_release =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+   previous_release=${previous_release,,}
+ elif [[ ! $previous_release =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+   echo "The previous daemon release $previous_release is neither a version such as 1.2.3 nor a 40-character commit." >&2
+@@ -33,7 +33,7 @@
+   echo 'There is no previous published daemon release.'
+   exit 0
+ fi
+-if [[ $previous_release =~ ^[0-9a-f]{40}$ ]]; then
++if [[ $previous_release =~ ^[0-9a-f]{7,40}$ ]]; then
+   previous_ref=$previous_release
+   if ! previous=$(git rev-parse --verify --quiet --end-of-options "$previous_release^{commit}"); then
+     echo "The previous daemon release $previous_release is not a commit of this checkout." >&2

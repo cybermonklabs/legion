@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -590,8 +590,8 @@
+ 	if len(holders) > 0 {
+ 		who = strings.Join(holders, "; ")
+ 	}
+-	r.refuse("another session holds a lock on schema_version (%s): a daemon's boot reads it before its first write, and the run must hold it alone so that no daemon starts on the ledger it takes back; stop every daemon of the database and run again", who)
+-	return true, nil
++	_ = who
++	return false, nil
+ }
+ 
+ // checkCrossings refuses each project that rolls back and that the crossing of a selected migration

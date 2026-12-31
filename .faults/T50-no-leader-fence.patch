@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -641,9 +641,7 @@
+ 	for _, kind := range slices.Sorted(maps.Keys(deleted)) {
+ 		_, _ = fmt.Fprintf(r.out, "deleted %d queued rows of kind %s\n", deleted[kind], kind)
+ 	}
+-	if err := fence(ctx, tx, scope); err != nil {
+-		return 0, err
+-	}
++	_ = fence
+ 	var versions []int64
+ 	for _, s := range steps {
+ 		versions = append(versions, int64(s.Migration.Version))

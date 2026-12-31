@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -56,7 +56,7 @@
+ 		if c := b.AppliedAt.Compare(a.AppliedAt); c != 0 {
+ 			return c
+ 		}
+-		return cmp.Compare(b.Version, a.Version)
++		return cmp.Compare(a.Version, b.Version)
+ 	})
+ 	var steps []step
+ 	selected := map[int]bool{}

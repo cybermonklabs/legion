@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/build.go
++++ b/packages/daemon/internal/waysback/build.go
+@@ -153,7 +153,7 @@
+ 					continue
+ 				}
+ 				if value == nil {
+-					return nil, fmt.Errorf("the constant %s of %s at %s is no OutboxKind whose value the builder can read", name.Name, recordDir, revision)
++					continue
+ 				}
+ 				kind, err := kindValue(g, revision, file, value)
+ 				if err != nil {

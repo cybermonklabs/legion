@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -173,7 +173,7 @@
+ 		return ExitError
+ 	default:
+ 		_, _ = fmt.Fprintf(r.out, "transaction %s is still in progress: run legiond ways-back --outcome %s again once its session has ended\n", xid, xid)
+-		return ExitOutcomeUnknown
++		return ExitDone
+ 	}
+ 	_, _ = fmt.Fprintf(r.out, "error: %v\n", r.result.Err)
+ 	return ExitOutcomeUnknown

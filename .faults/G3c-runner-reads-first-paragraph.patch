@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -84,7 +84,9 @@
+ 
+ // stepOf reads the step of m, which the table NoWayBack classifies as keeping (0: no entry).
+ func stepOf(m migrations.Migration, keeping Keeping) step {
+-	block, err := migrations.WayBackOf(m)
++	first := m
++	first.SQL, _, _ = strings.Cut(m.SQL, "\n--\n")
++	block, err := migrations.WayBackOf(first)
+ 	switch {
+ 	case errors.Is(err, migrations.ErrNoWayBack):
+ 		sentence, asks := asksForRestore(m.SQL)

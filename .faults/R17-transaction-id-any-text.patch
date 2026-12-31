@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -93,7 +93,7 @@
+ var projectKey = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+ 
+ // transactionID is the form of the transaction ID that --outcome reads, as PostgreSQL prints an xid8.
+-var transactionID = regexp.MustCompile(`^[0-9]+$`)
++var transactionID = regexp.MustCompile(`^.+$`)
+ 
+ // IsTransactionID says whether s has the form of a transaction ID that Options.Outcome reads.
+ func IsTransactionID(s string) bool { return transactionID.MatchString(s) }

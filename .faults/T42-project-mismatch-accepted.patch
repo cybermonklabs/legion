@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -373,7 +373,7 @@
+ 	}
+ 	keys := slices.Compact(slices.Sorted(slices.Values(r.o.Projects)))
+ 	if shared {
+-		if len(keys) > 0 && !slices.Equal(keys, projects) {
++		if false && len(keys) > 0 && !slices.Equal(keys, projects) {
+ 			r.refuse("--project names %s, and the database holds the projects %s: a migration's way back changes the schema every project of the database shares, so every one of them rolls back; leave --project out",
+ 				strings.Join(keys, ", "), strings.Join(projects, ", "))
+ 		}

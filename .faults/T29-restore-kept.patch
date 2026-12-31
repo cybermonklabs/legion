@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -90,6 +90,7 @@
+ 		sentence, asks := asksForRestore(m.SQL)
+ 		switch {
+ 		case keeping == Restore:
++			return step{Migration: m}
+ 			return step{Migration: m, Refusal: "it carries no way back, and waysback.NoWayBack says Restore: the release before cannot read the store it leaves, so restore the database from a backup taken before it applied, as the guide says"}
+ 		case keeping != Kept && asks:
+ 			return step{Migration: m, Refusal: fmt.Sprintf("it carries no way back, and waysback.NoWayBack does not classify it; its header asks for a restore: %q. Restore the database as the guide says, or classify the migration", sentence)}

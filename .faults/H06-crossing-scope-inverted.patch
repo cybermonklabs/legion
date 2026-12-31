@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -607,7 +607,7 @@
+ 			return err
+ 		}
+ 		for _, project := range slices.Sorted(maps.Keys(staying)) {
+-			if len(scope) > 0 && !slices.Contains(scope, project) {
++			if len(scope) > 0 && slices.Contains(scope, project) {
+ 				continue
+ 			}
+ 			r.refuse("project %s cannot go back past %s: %s", project, migrationName(s.Migration), staying[project])
