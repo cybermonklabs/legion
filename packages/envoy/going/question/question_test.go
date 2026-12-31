@@ -445,7 +445,7 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 		run := ferryRun(written)
 		run.pieces = len("The Planner of FE")
 		run.yes = map[string]bool{aspectWork: true}
-		run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+		run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 		outcome := ask(t, run, "what is the planner doing on FERRY-7")
 		if outcome.Answer != want {
 			t.Errorf("%q is answered as %q, want %q", written, outcome.Answer, want)

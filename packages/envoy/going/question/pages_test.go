@@ -32,14 +32,14 @@ func servedList(path string, filters []string, versions ...[]string) func(string
 		}
 		rows := versions[min(reads, len(versions)-1)]
 		reads++
+		if values.Get("sort") == "session_id" {
+			rows = slices.SortedStableFunc(slices.Values(rows), func(one, other string) int { return strings.Compare(sessionOf(one), sessionOf(other)) })
+		}
 		from := min(offset, len(rows))
 		if cursor {
 			from = len(rows)
 			for at, row := range rows {
-				var decoded struct {
-					SessionID string `json:"session_id"`
-				}
-				if json.Unmarshal([]byte(row), &decoded) == nil && decoded.SessionID > after {
+				if sessionOf(row) > after {
 					from = at
 					break
 				}
@@ -47,6 +47,14 @@ func servedList(path string, filters []string, versions ...[]string) func(string
 		}
 		return fmt.Sprintf(`{"items":[%s],"total":%d}`, strings.Join(rows[from:min(from+limit, len(rows))], ","), len(rows)), true
 	}
+}
+
+func sessionOf(row string) string {
+	var decoded struct {
+		SessionID string `json:"session_id"`
+	}
+	_ = json.Unmarshal([]byte(row), &decoded)
+	return decoded.SessionID
 }
 
 func servedOpen(serve func(string) (string, bool), hidden ...string) func(string) (string, bool) {
@@ -175,9 +183,7 @@ func agentRows(ids []string) []string {
 func readInSessionOrder(t *testing.T, versions ...[]string) (*fakeRun, paged[rosterRow]) {
 	t.Helper()
 	run := &fakeRun{reads: map[string]string{}, lists: []func(string) (string, bool){servedList("/api/v2/agents", []string{"sort=session_id"}, versions...)}}
-	list := rosterList()
-	list.values, list.after = url.Values{"sort": {"session_id"}}, "after"
-	read, err := readPages(t.Context(), newAnswer(run, Request{Words: "every agent"}), list, paged[rosterRow]{})
+	read, err := readPages(t.Context(), newAnswer(run, Request{Words: "every agent"}), rosterList(), paged[rosterRow]{})
 	if err != nil {
 		t.Fatal(err)
 	}

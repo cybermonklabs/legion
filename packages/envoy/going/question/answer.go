@@ -650,9 +650,11 @@ type rosterRow struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+// rosterList reads the roster in the order of session_id, each page after the last session it holds,
+// since a heartbeat moves a session in the roster's own order and a reader of pages could miss it.
 func rosterList() pageList[rosterRow] {
 	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
-		key: func(row rosterRow) string { return row.SessionID }}
+		values: url.Values{"sort": {"session_id"}}, after: "after", key: func(row rosterRow) string { return row.SessionID }}
 }
 
 // rosterPages reads the agent roster once, for the sessions an answer names and for their titles.
