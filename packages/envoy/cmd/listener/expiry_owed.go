@@ -53,7 +53,7 @@ func (m *sessionRelays) expiryReceiptSubject(frame copyrules.StoredFrame) string
 
 func (m *sessionRelays) oldestOwed(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error) {
 	expiry, err := m.cfg.known.ReadExpiry(ctx, sessionID)
-	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, kvchunk.ErrDamaged) {
+	if errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		return 0, nil
 	}
 	if err != nil {
