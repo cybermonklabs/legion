@@ -120,6 +120,18 @@ func (r *pathsRun) Get(_ context.Context, _, path string) (question.Read, error)
 	return question.Read{Step: r.step, Status: http.StatusOK, Body: []byte(pathsAnswer(operation.Pattern))}, nil
 }
 
+func (r *pathsRun) GetEach(ctx context.Context, labels, paths []string) ([]question.Read, error) {
+	reads := make([]question.Read, len(paths))
+	for at, path := range paths {
+		read, err := r.Get(ctx, labels[at], path)
+		if err != nil {
+			return nil, err
+		}
+		reads[at] = read
+	}
+	return reads, nil
+}
+
 func pathsAnswer(pattern string) string {
 	const issue = `{"key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress","priority":1,"labels":["winter"],"parent":"FERRY-1","blocked_by":["FERRY-3"],` +
 		`"assignee":"ana@example.com","claim":{"actor":{"kind":"session","id":"s-1"},"at":"2026-12-30T09:00:00Z"},"created_at":"2026-11-01T09:00:00Z","open_asks":1,` +
