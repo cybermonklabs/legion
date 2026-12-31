@@ -158,6 +158,11 @@
             "schema": {
               "$ref": "#/components/schemas/DefinitionAnswerRead"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
