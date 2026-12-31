@@ -5,6 +5,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,6 +13,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -101,15 +105,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
-	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
-		if filename == "" {
-			continue
-		}
+	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
 			return err
 		}
-		// git lists the paths in byte order: the order of new migrations' 14-digit versions, which Migrate applies in.
 		part, err := classifyMigration(string(sql), lasting)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
@@ -146,6 +146,19 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
 	}
 	return errors.Join(problems...)
+}
+
+// migrationOrder sorts migration paths by the number their file name starts with, the version in
+// whose order Migrate applies them, whatever order git listed them in.
+func migrationOrder(paths []string) []string {
+	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
+	version := func(p string) int {
+		digits, _, _ := strings.Cut(path.Base(p), "_")
+		number, _ := strconv.Atoi(digits)
+		return number
+	}
+	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Or(cmp.Compare(version(a), version(b)), strings.Compare(a, b)) })
+	return paths
 }
 
 type migration struct {

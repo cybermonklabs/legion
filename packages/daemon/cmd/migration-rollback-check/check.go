@@ -19,10 +19,16 @@ import (
 // true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
 // text, or says why it cannot.
 //
-// The text decides it only with PostgreSQL's built-in types and comparison operators, as the
-// daemon's schema has them: its migrations create no operator, cast, domain, collation or
-// inherited table, and the classifier refuses a statement that would. A CHECK after a refused
-// statement that a record accepts, which could change that, refuses on its own (classifyMigration).
+// The text decides it only where PostgreSQL compares with a pg_catalog operator for exactly the
+// operand types: a smallint, integer or bigint column with an integer literal, which PostgreSQL
+// types as integer or bigint, and a text column with a text literal. Each such pair has an exact
+// operator in pg_catalog, and PostgreSQL searches pg_catalog first unless the search path names it
+// later, so no operator defined elsewhere for the same types is chosen instead. A number literal
+// that PostgreSQL types as numeric is undecided, since an operator defined elsewhere for exactly
+// that pair would be chosen before pg_catalog's, which needs a cast. The column's type must be
+// PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or
+// type of the migration could take, and a CHECK after a refused statement that a record accepts,
+// such as a SET of the search path, refuses on its own.
 // Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
 // undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
 // text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
@@ -197,8 +203,6 @@ func effectiveDefault(def *pgquery.ColumnDef, expr *pgquery.Node) (sqlValue, err
 		return sqlValue{family: family, null: true}, nil
 	case value.family != family:
 		return sqlValue{}, undecided(fmt.Sprintf("its default %s is not a %s", value, family))
-	case bounds != nil && !value.number.IsInt():
-		return sqlValue{}, undecided(fmt.Sprintf("its default %s is not an integer", value))
 	case bounds != nil && (value.number.Num().Cmp(big.NewInt(bounds[0])) < 0 || value.number.Num().Cmp(big.NewInt(bounds[1])) > 0):
 		return sqlValue{}, undecided(fmt.Sprintf("its default %s is out of the column's range", value))
 	}
@@ -241,28 +245,15 @@ func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
 		number := val.Ival.GetIval()
 		return sqlValue{family: "number", number: big.NewRat(int64(number), 1), shown: strconv.FormatInt(int64(number), 10)}, nil
 	case *pgquery.A_Const_Fval:
-		// PostgreSQL bounds numeric literals far below what big.Rat takes, so a long number or a
-		// decimal one with an exponent is undecided. A hexadecimal, octal or binary integer, which
-		// PostgreSQL keeps as text when it does not fit an integer, has no exponent.
+		// PostgreSQL types a decimal integer literal too large for integer as bigint where it fits,
+		// and a number with a fraction or an exponent, or too large for bigint, as numeric. Any
+		// number but a decimal integer within bigint is undecided, a base prefix or underscores too.
 		text := val.Fval.GetFval()
-		if len(text) > 40 {
-			return sqlValue{}, undecided("it has the number " + text)
+		number, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return sqlValue{}, undecided("it has the number " + text + ", which is not a decimal integer within bigint")
 		}
-		if digits := strings.TrimPrefix(text, "-"); len(digits) > 2 && digits[0] == '0' && strings.ContainsRune("xXoObB", rune(digits[1])) {
-			integer, ok := new(big.Int).SetString(text, 0)
-			if !ok {
-				return sqlValue{}, undecided("it has the number " + text)
-			}
-			return sqlValue{family: "number", number: new(big.Rat).SetInt(integer), shown: text}, nil
-		}
-		if strings.ContainsAny(text, "eE") {
-			return sqlValue{}, undecided("it has the number " + text)
-		}
-		number, ok := new(big.Rat).SetString(text)
-		if !ok {
-			return sqlValue{}, undecided("it has the number " + text)
-		}
-		return sqlValue{family: "number", number: number, shown: text}, nil
+		return sqlValue{family: "number", number: big.NewRat(number, 1), shown: text}, nil
 	case *pgquery.A_Const_Sval:
 		text := val.Sval.GetSval()
 		if strings.Contains(text, `\`) {

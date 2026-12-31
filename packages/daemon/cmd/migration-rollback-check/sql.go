@@ -36,6 +36,8 @@ type columnChange struct {
 	renameTo string
 	risk     string
 	finding  string
+	// check marks a refusal of a CHECK on an added column from how the CHECK reads.
+	check bool
 }
 
 type statementRefusal struct {
@@ -105,11 +107,16 @@ func classifyMigration(sql, earlier string) (migration, error) {
 	var result migration
 	var problems []error
 	temporaryTables := make(map[string]bool)
+	// created holds the names of relations and types the migration has created where an
+	// unqualified type name can find them before pg_catalog's: in pg_temp, which PostgreSQL searches
+	// first for types, or in a schema the search path can name.
+	created := make(map[string]bool)
 	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
 	// statement that a record accepts, other than CREATE TRIGGER, can change that: a SET of the
 	// search path, a DO block, a CREATE OPERATOR or CAST. A SET lasts only to the end of its
 	// migration, since the migration's session ends with DISCARD ALL; any other such statement can
-	// last into later migrations. A CHECK on an added column after one then refuses on its own.
+	// last into later migrations. A CHECK on an added column after one then refuses on its own, and
+	// an audit of its statement's finding decides it in place of the evaluator.
 	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
@@ -120,9 +127,23 @@ func classifyMigration(sql, earlier string) (migration, error) {
 			}
 		}
 		part, refusal := classifyStatement(stmt)
-		result.changes = append(result.changes, part.changes...)
 		checks := addedColumnChecks(stmt)
-		if refusal == nil && len(part.indexes) == 0 && (unsettled == "" || len(checks) == 0) {
+		changes := part.changes
+		for _, c := range checks {
+			if c.typeName != "" && created[c.typeName] {
+				changes = append(changes, columnChange{column: column{relation: c.column.relation}, check: true,
+					risk: fmt.Sprintf("adds a CHECK constraint to %s whose type %s names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's", c.column, c.typeName)})
+			}
+		}
+		settle := refusal == nil && unsettled != "" && len(checks) > 0
+		if settle {
+			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.check })
+		}
+		result.changes = append(result.changes, changes...)
+		if name := createdName(stmt); name != "" {
+			created[name] = true
+		}
+		if refusal == nil && len(part.indexes) == 0 && !settle {
 			continue
 		}
 		start := int(statement.GetStmtLocation())
@@ -136,10 +157,13 @@ func classifyMigration(sql, earlier string) (migration, error) {
 		// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
 		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
 		finding := statementFinding(stmt, text)
-		if refusal == nil && unsettled != "" && len(checks) > 0 {
-			table := column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}
-			result.changes = append(result.changes, columnChange{column: table, finding: finding,
-				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(checks, ", "), unsettled)})
+		if settle {
+			var names []string
+			for _, c := range checks {
+				names = append(names, c.column.String())
+			}
+			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding,
+				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(names, ", "), unsettled)})
 		}
 		if refusal != nil {
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
@@ -161,10 +185,16 @@ func classifyMigration(sql, earlier string) (migration, error) {
 	return result, errors.Join(problems...)
 }
 
-// addedColumnChecks names the columns that an ALTER TABLE adds with a CHECK constraint.
-func addedColumnChecks(stmt *pgquery.Node) []string {
+// addedCheck is a column that an ALTER TABLE adds with a CHECK constraint, and the column's type
+// name where the statement writes it without a schema.
+type addedCheck struct {
+	column   column
+	typeName string
+}
+
+func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 	alter := stmt.GetAlterTableStmt()
-	var columns []string
+	var checks []addedCheck
 	for _, command := range alter.GetCmds() {
 		cmd := command.GetAlterTableCmd()
 		def := cmd.GetDef().GetColumnDef()
@@ -172,13 +202,44 @@ func addedColumnChecks(stmt *pgquery.Node) []string {
 			continue
 		}
 		for _, node := range def.GetConstraints() {
-			if node.GetConstraint().GetContype() == pgquery.ConstrType_CONSTR_CHECK {
-				columns = append(columns, column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}.String())
-				break
+			if node.GetConstraint().GetContype() != pgquery.ConstrType_CONSTR_CHECK {
+				continue
 			}
+			check := addedCheck{column: column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}}
+			if names := def.GetTypeName().GetNames(); len(names) == 1 {
+				check.typeName = names[0].GetString_().GetSval()
+			}
+			checks = append(checks, check)
+			break
 		}
 	}
-	return columns
+	return checks
+}
+
+// createdName is the name of the relation or type a statement creates without a schema or in
+// pg_temp, or "".
+func createdName(stmt *pgquery.Node) string {
+	var schema, name string
+	switch {
+	case stmt.GetCreateStmt() != nil:
+		schema, name = stmt.GetCreateStmt().GetRelation().GetSchemaname(), stmt.GetCreateStmt().GetRelation().GetRelname()
+	case stmt.GetViewStmt() != nil:
+		schema, name = stmt.GetViewStmt().GetView().GetSchemaname(), stmt.GetViewStmt().GetView().GetRelname()
+	case stmt.GetCompositeTypeStmt() != nil:
+		schema, name = stmt.GetCompositeTypeStmt().GetTypevar().GetSchemaname(), stmt.GetCompositeTypeStmt().GetTypevar().GetRelname()
+	case stmt.GetCreateEnumStmt() != nil:
+		names := stmt.GetCreateEnumStmt().GetTypeName()
+		if len(names) == 2 {
+			schema = names[0].GetString_().GetSval()
+		}
+		if len(names) > 0 {
+			name = names[len(names)-1].GetString_().GetSval()
+		}
+	}
+	if schema != "" && schema != "pg_temp" {
+		return ""
+	}
+	return name
 }
 
 // statementFinding names a refused statement for a record: a trigger by its name and table, and any
@@ -392,7 +453,7 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
 		if problem := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr()); problem != "" {
-			changes = append(changes, columnChange{column: column{relation: table}, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
+			changes = append(changes, columnChange{column: column{relation: table}, check: true, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
 		}
 	}
 	if required && !hasDefault {
