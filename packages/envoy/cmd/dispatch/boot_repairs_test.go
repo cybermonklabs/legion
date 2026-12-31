@@ -35,14 +35,20 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	})
 
 	testwait.Receive(t, "the first failed repair attempt", attempted)
+	jittered := false
 	for i, multiplier := range []time.Duration{1, 2, 4, 8, 16, 32, 64, 64, 64} {
 		deadline := clk.AwaitArmed(t, "the next boot repair retry", 1)[0]
 		base := multiplier * time.Minute
-		if got := deadline.Sub(clk.Now()); got <= base || got > base+base/10 {
+		got := deadline.Sub(clk.Now())
+		if got < base || got > base+base/10 {
 			t.Fatalf("retry %d wait = %v, want between %v and %v", i+1, got, base, base+base/10)
 		}
+		jittered = jittered || got > base
 		clk.Set(deadline)
 		testwait.Receive(t, "the next failed repair attempt", attempted)
+	}
+	if !jittered {
+		t.Error("no wait between two repair attempts has a random part")
 	}
 }
 

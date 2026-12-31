@@ -673,32 +673,49 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.StopAnswering(brokerOutages["HTTP 503"])
-	var logged logtest.Buffer
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	broker := brokerOf(t, boot)
-	ctx, stop := context.WithCancel(t.Context())
-	ended := make(chan error, 1)
-	go func() {
-		_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
-		ended <- err
-	}()
-	awaitBrokerWait(t, &logged, ended)
-	stop()
-	if err := <-ended; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the stopped start = %v; want context.Canceled", err)
+	jittered := false
+	for range 2 {
+		var logged logtest.Buffer
+		ctx, stop := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() {
+			_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+			ended <- err
+		}()
+		awaitBrokerWait(t, &logged, ended)
+		stop()
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the stopped start = %v; want context.Canceled", err)
+		}
+		wait := firstBrokerWait(t, logged.String())
+		if wait <= 900*time.Millisecond || wait > time.Second {
+			t.Errorf("the first wait for the broker is %v, want 1s less a random part under a tenth", wait)
+		}
+		jittered = jittered || wait < time.Second
 	}
-	for line := range strings.Lines(logged.String()) {
-		var wait struct {
+	if !jittered {
+		t.Error("no start's first wait for the broker has a random part")
+	}
+}
+
+func firstBrokerWait(t *testing.T, logged string) time.Duration {
+	t.Helper()
+	for line := range strings.Lines(logged) {
+		var said struct {
 			Message string        `json:"msg"`
 			RetryIn time.Duration `json:"retry_in"`
 		}
-		if err := json.Unmarshal([]byte(line), &wait); err != nil {
+		if err := json.Unmarshal([]byte(line), &said); err != nil {
 			t.Fatalf("read the log line %q: %v", line, err)
 		}
-		if wait.Message == brokerWaitLine && (wait.RetryIn <= 900*time.Millisecond || wait.RetryIn >= time.Second) {
-			t.Errorf("the first wait for the broker is %v, want 1s less a random part under a tenth", wait.RetryIn)
+		if said.Message == brokerWaitLine {
+			return said.RetryIn
 		}
 	}
+	t.Fatalf("the log names no wait for the broker: %s", logged)
+	return 0
 }
 
 func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {

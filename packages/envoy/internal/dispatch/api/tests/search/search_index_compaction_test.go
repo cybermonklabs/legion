@@ -440,12 +440,18 @@ func TestASearchIndexCompactionThatKeepsFailingWaitsFiveSecondsDoubledUpToAMinut
 		defer close(done)
 		api.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
 	}()
+	jittered := false
 	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
 		due := fake.AwaitArmed(t, fmt.Sprintf("the wait after failed pass %d", i+1), 1)[0]
-		if wait := due.Sub(fake.Now()); wait <= want || wait >= want+want/10 {
+		wait := due.Sub(fake.Now())
+		if wait < want || wait >= want+want/10 {
 			t.Errorf("after failed pass %d the job waits %v, want %v and a random part under a tenth of it", i+1, wait, want)
 		}
+		jittered = jittered || wait > want
 		fake.Set(due)
+	}
+	if !jittered {
+		t.Error("no wait after a failed pass has a random part")
 	}
 	stop()
 	testwait.Receive(t, "the job to end with its context", done)
