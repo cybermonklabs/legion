@@ -704,6 +704,7 @@ async function mintExpiryNoticeTokens(page: Page, notice: "live" | "expired") {
   const headers = await userHeaders("alice");
   const now = Date.now();
   const requestedExpiry = now + 20_000;
+  await new Promise<void>((resolve) => setTimeout(resolve, 21_000));
   const shortLived = await mintAsAlice(
     { expires_at: new Date(requestedExpiry).toISOString(), name: "Short-lived token" },
     headers
