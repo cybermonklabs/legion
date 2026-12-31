@@ -51,6 +51,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
+import { repoControlName } from "./RepoControl";
 import type { StepEntry } from "./gated-steps";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -1992,16 +1993,26 @@ const SAVING_BOXES = [
     },
     values: ["2026-12-10", "2026-12-11"],
   },
+  {
+    field: "repo",
+    type: async (user: UserEvent, value: string) => {
+      const box = within(await openIssueDetails(user)).getByLabelText(repoControlName(issue.key));
+      await user.click(box);
+      await user.clear(box);
+      await user.paste(value);
+    },
+    values: ["acme/gadgets", "acme/sprockets"],
+  },
 ] as const;
 
 for (const { field, ...box } of SAVING_BOXES) {
   test.each([
     ...SECOND_SAVES.map((second) => ["pressed", second] as const),
-    ["pressed", "is refused for good"] as const,
+    ...(field === "repo" ? [] : [["pressed", "is refused for good"] as const]),
     ["reached by Tab", "lands"] as const,
-    ...(field === "title"
+    ["held with the mouse", "lands"] as const,
+    ...(field !== "repo"
       ? [
-          ["held with the mouse", "lands"] as const,
           ["reached by Tab", "is refused for good"] as const,
           ["reached by Tab", "meets an issue closed since"] as const,
         ]
