@@ -1151,10 +1151,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
 	}
-	if pod, held := m.heldForOpenRound(); held {
-		return fmt.Errorf("%w: update round %s over pod %s, which held this start, is open; its end reads the issue again",
-			runtime.ErrTaskPodHeld, m.claim.UpdateRound, pod)
-	}
 	if !m.claim.ProcessEndedAt().IsZero() && m.owedWrite != nil {
 		if err := m.persist(ctx); err != nil {
 			return err
@@ -2891,17 +2887,6 @@ func (m *Machine) recordAwaitedPod(cause error) {
 		}
 		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
 	}
-}
-
-// heldForOpenRound answers whether the runtime held this claim's last task start for its pod's update round
-// and the claim is still in that round. A start tried then is held again and spends a generation, so it waits
-// for the round's end, which reads the claim's issue again (endPodUpdate).
-func (m *Machine) heldForOpenRound() (string, bool) {
-	if m.awaitsPod == nil || m.claim.State != StateQueued {
-		return "", false
-	}
-	pod := locatorPod(&m.awaitsPod.pod)
-	return pod, pod != "" && m.claim.UpdateRound == PodRound(pod)
 }
 
 type podRoundWait struct {
