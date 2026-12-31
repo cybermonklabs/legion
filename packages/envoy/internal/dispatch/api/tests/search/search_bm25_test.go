@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,9 +111,9 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 		apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("orrery orrery orrery %d", i))
 	}
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Where is the manual for the orrery that the calibration team keeps?")
-	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(api.SearchMaxLimitForTest)}}
+	query := url.Values{"q": {"orrery"}, "kind": {"comment", "ask"}, "keywords_only": {"true"}, "limit": {strconv.Itoa(search.SearchMaxLimitForTest)}}
 	place, reachable := -1, 0
-	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += api.SearchMaxLimitForTest {
+	for offset := 0; offset <= contracts.SearchKindDepth && place < 0; offset += search.SearchMaxLimitForTest {
 		query.Set("offset", strconv.Itoa(offset))
 		body := apitest.SearchResponse(t, handler, query.Encode())
 		reachable = body.Reachable

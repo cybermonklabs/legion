@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -624,10 +625,10 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 				return attempt
 			}
 			run("review", rig.Worker(t, "session-review"), "{}")
-			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
-			checked := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
-			if _, err := api.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{
-				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []api.HeadStatesForTest{checked},
+			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+			checked := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
+			if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
+				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{checked},
 			})); err != nil {
 				t.Fatalf("settle the review's report at P's head: %v", err)
 			}
