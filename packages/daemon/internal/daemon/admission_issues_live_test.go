@@ -173,10 +173,21 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	}
 	state, _ = settled(t, d, "judge the returned issue after its blocker was removed", func(s api.State) bool {
 		return blockedBy(s, returning) == nil &&
-			(s.Issues[returning].Slot != nil || slices.Contains(s.Admission.Waiting, returning))
+			(s.Issues[returning].Slot != nil ||
+				s.Admission.Rank != nil && s.Admission.Rank.Unread == nil && slices.Contains(s.Admission.Waiting, returning))
 	})
-	if state.Issues[returning].Slot != nil || launched(returning) || !slices.Equal(holders(state), children) {
-		t.Fatalf("returning %s started at a full cap: admission = %+v, want only %v active", returning, state.Admission, children)
+	var takesSlot bool
+	if err := local.Pool().QueryRow(ctx, `select
+		exists (select 1 from admission_slot_reservations where issue = $1) or
+		exists (select 1 from slots where issue = $1)`, returning).Scan(&takesSlot); err != nil {
+		t.Fatalf("read the returning issue's slot and reservation: %v", err)
+	}
+	if takesSlot || state.Issues[returning].Slot != nil || launched(returning) || !slices.Equal(holders(state), children) {
+		t.Fatalf("returning %s started at a full cap: admission = %+v, has slot or reservation = %t, want only %v active",
+			returning, state.Admission, takesSlot, children)
+	}
+	if line := state.Issues[returning].WaitingLine; line == nil || line.Kind != "returning" {
+		t.Fatalf("returning %s has no returning place in /state: %+v", returning, line)
 	}
 
 	t.Log("backlog frees a slot, and the parent starts only after both verified closes")
