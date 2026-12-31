@@ -162,7 +162,9 @@ cmd_prepare() {
   local memory=${OVERLOAD_PG_MEMORY:-/dev/shm/overload-pg} taken started=$SECONDS
   mkdir -p "$RUNS" "$memory"
   [ -e "$ROOT/pg" ] || ln -s "$memory" "$ROOT/pg"
-  LOADTEST_DISPATCH_SRC=$OVERLOAD_BASE_SRC "$here/stack.sh" setup
+  # The rows are written and copied with the rig's own build: the copy knows the rig's schema, and the
+  # two builds under test may be newer. The head's migrate step then takes the rows to its schema.
+  "$here/stack.sh" setup
   cat >>"$ROOT/pg/data/postgresql.conf" <<EOF
 
 # overload.sh: no statement log, and room for a run without a checkpoint that stalls it.

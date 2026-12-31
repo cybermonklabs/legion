@@ -20,7 +20,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 
 | Part | What it does |
 | --- | --- |
-| `prepare` | Builds both servers, writes the rig's made-up rows, copies them, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. |
+| `prepare` | Builds both servers, writes and copies the made-up rows with the rig's own build, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. |
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
 | `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
