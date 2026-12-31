@@ -19,7 +19,7 @@ export function armsListTabExit(
     !event.altKey &&
     !event.metaKey &&
     !event.shiftKey &&
-    (key === "m" || (event.code === "KeyM" && !/^[a-z]$/.test(key)))
+    (key === "m" || (event.code === "KeyM" && !/^[ -~]$/.test(key)))
   );
 }
 

@@ -137,6 +137,7 @@ for (const [other, arms] of [
   [{ code: "KeyN", key: "\u0442" }, false],
   [{ code: "Semicolon" }, true],
   [{ code: "KeyM", key: "w" }, false],
+  [{ code: "KeyM", key: "," }, false],
 ] as const) {
   test(`only Control+M arms the exit, by its place where the layout has no Latin letters: ${JSON.stringify(other)}`, () => {
     expect(armsListTabExit({ ...CONTROL_M, ...other })).toBe(arms);
