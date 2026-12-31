@@ -12,11 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 var (
@@ -40,21 +42,51 @@ type unsubscribeRequestsV2Query struct {
 
 const subscriptionSessionColumn = "payload ->> 'session_id'"
 
-func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, hidden, ok bool) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return model.Actor{}, false
+		return model.Actor{}, false, false
 	}
-	session, err := s.BearerSessionActor(r, caller, named)
+	var err error
+	if named != nil && named.Kind == "session" && named.ID == r.PathValue("session_id") {
+		hidden, err = s.hidesUnsubscribeRequests(r.Context(), caller, named.ID)
+	}
+	if err == nil && hidden {
+		return *named, true, true
+	}
+	if err == nil {
+		session, err = s.BearerSessionActor(r, caller, named)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
+		return model.Actor{}, false, false
 	}
-	return session, true
+	return session, false, true
+}
+
+func (s *Server) hidesUnsubscribeRequests(ctx context.Context, caller model.Actor, session string) (bool, error) {
+	if core.CredentialProvesSession(caller) {
+		return false, nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return false, err
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return false, err
+	}
+	if caller.Owner != nil {
+		own, err := access.SessionOfPerson(ctx, pool, session, model.CanonicalLogin(*caller.Owner))
+		if err != nil || own {
+			return false, err
+		}
+	}
+	return sessionanswers.OutOfSight(ctx, pool, viewer, session)
 }
 
 func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
+	session, hidden, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
 		Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id")),
 	})
 	if !ok {
@@ -65,7 +97,10 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID)
+	var requests []core.RecordedUnsubscribeRequest
+	if !hidden {
+		requests, err = core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,11 +117,11 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {
-	session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
+	session, hidden, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"))
+	report, err := s.reportUnsubscribeRequest(r.Context(), session, hidden, r.PathValue("event_id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -97,10 +132,10 @@ func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string) (*model.Event, error) {
+func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, hidden bool, eventID string) (*model.Event, error) {
 	missing := core.Errorf(apicode.UnsubscribeRequestNotFound, "session %s has no unsubscribe request %s", session.ID, eventID)
 	requestID, wellFormed := events.ParseEnvelopeEventID(eventID)
-	if !wellFormed {
+	if hidden || !wellFormed {
 		return nil, missing
 	}
 	tx, err := s.Begin(ctx)
