@@ -214,8 +214,13 @@ func (rig *attributionRig) eventRuns(t *testing.T) []string {
 	if _, err := RecordDeployedEvents(rig.ctx, rig.pool, settings, events.NewBroker()); err != nil {
 		t.Fatalf("record the deployed events: %v", err)
 	}
+	return rig.runsOf(t, deployedIssue)
+}
+
+func (rig *attributionRig) runsOf(t *testing.T, issue string) []string {
+	t.Helper()
 	var runs []string
-	for _, event := range deployedEvents(t, rig.ctx, rig.pool, deployedIssue) {
+	for _, event := range deployedEvents(t, rig.ctx, rig.pool, issue) {
 		runs = append(runs, string(event.Payload["run_id"]))
 	}
 	return runs
@@ -325,7 +330,11 @@ func TestAPullRequestThatMergesAgainTakesNoDeployOfItsFirstMerge(t *testing.T) {
 func TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst(t *testing.T) {
 	t.Parallel()
 	const ofIssue, other = "acme/widgets", "Acme/Widgets"
-	for name, tc := range map[string]struct{ first, second, kept []string }{
+	for name, tc := range map[string]struct {
+		first, second, kept []string
+		bothOfIssue         bool
+	}{
+		"both rows are of the issue":                {first: []string{ofIssue, other}, second: []string{other, ofIssue}, kept: []string{ofIssue, other}, bothOfIssue: true},
 		"only the row of the issue is stored again": {first: []string{ofIssue, other}, second: []string{ofIssue}, kept: []string{ofIssue}},
 		"the other row is stored again first":       {first: []string{ofIssue, other}, second: []string{other, ofIssue}, kept: []string{ofIssue, other}},
 		"the other row is new":                      {first: []string{ofIssue}, second: []string{other, ofIssue}, kept: []string{ofIssue, other}},
@@ -338,7 +347,7 @@ func TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst(t *testing.T) 
 			stored := func(repo string, commit int, at time.Time) {
 				t.Helper()
 				issue := new(deployedIssue)
-				if repo == other {
+				if repo == other && !tc.bothOfIssue {
 					issue = nil
 				}
 				rig.mergedOf(t, repo, 1, commitNumbered(commit), at, issue)
@@ -509,47 +518,73 @@ func TestADeployWithoutItsMergeStaysWhenAMergeIsStored(t *testing.T) {
 	}
 }
 
-// TestAStoredMergeWaitsForAPassHoldingNoRowOfThePullRequest: a pass locks a pull request's rows in the
-// order of their spellings. The write of the second merge, which clears both rows, waits for the pass's
-// first row and holds none that the pass locks next.
-func TestAStoredMergeWaitsForAPassHoldingNoRowOfThePullRequest(t *testing.T) {
+// TestAWriteWaitsForAPassHoldingNoRowOfThePullRequest: a pass locks a pull request's rows in the order of
+// their spellings. The write of the second merge, which clears both rows, and the write of the deploy's
+// event, which marks both, wait for the pass's first row and hold none that the pass locks next.
+func TestAWriteWaitsForAPassHoldingNoRowOfThePullRequest(t *testing.T) {
 	t.Parallel()
-	rig := newAttributionRig(t)
-	merged := time.Now().Add(-48 * time.Hour)
-	for _, repo := range []string{"acme/widgets", "Acme/Widgets"} {
-		rig.merged(t, repo, 1, commitNumbered(101), merged)
-	}
-	rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
-	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
-	rig.pass(t)
+	for name, tc := range map[string]struct {
+		write  func(ctx context.Context, pool *store.Pool, listed shippedPullRequest, merged time.Time) error
+		clears bool
+		runs   []string
+	}{
+		"the second merge": {clears: true, write: func(ctx context.Context, pool *store.Pool, _ shippedPullRequest, merged time.Time) error {
+			return UpsertPullRequest(ctx, pool, rowOfMerge("acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour), new(deployedIssue)))
+		}},
+		"the event of the deploy": {runs: []string{"900"}, write: func(ctx context.Context, pool *store.Pool, listed shippedPullRequest, _ time.Time) error {
+			_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), listed)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAttributionRig(t)
+			seedDeployedIssues(t, rig.ctx, rig.pool)
+			merged := time.Now().Add(-48 * time.Hour)
+			for _, repo := range []string{"acme/widgets", "Acme/Widgets"} {
+				rig.mergedOf(t, repo, 1, commitNumbered(101), merged, new(deployedIssue))
+			}
+			deploy := rig.deployedBy(t, commitNumbered(1), merged.Add(time.Hour), "900")
+			rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+			rig.pass(t)
+			listed, err := listUnrecordedShipped(rig.ctx, rig.pool, "acme/widgets")
+			if err != nil || len(listed) != 2 || listed[1].Repo != "acme/widgets" {
+				t.Fatalf("the rows without the event of their deploy are %v (%v), want Acme/Widgets#1 and acme/widgets#1", listed, err)
+			}
 
-	pass, err := rig.pool.Begin(rig.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = pass.Rollback(rig.ctx) }()
-	if _, err := pass.Exec(rig.ctx, `select from delivery_pull_requests where repo = 'Acme/Widgets' and number = 1 for no key update`); err != nil {
-		t.Fatalf("lock the row that the pass locks first: %v", err)
-	}
-	writer, pid := oneConnectionPool(t, rig.pool)
-	stored := make(chan error, 1)
-	go func() {
-		stored <- UpsertPullRequest(rig.ctx, writer, rowOfMerge("acme/widgets", 1, commitNumbered(102), merged.Add(2*time.Hour), nil))
-	}()
-	if err, early := storetest.WaitForQueuedBehind(t, pass, pid, stored); early {
-		t.Fatalf("the write of the second merge ended (%v) while the pass held a row that it clears", err)
-	}
-	if rowLockedByAnother(t, rig.ctx, rig.pool, `select from delivery_pull_requests where repo = 'acme/widgets' and number = 1`) {
-		t.Error("the write of the second merge waits for the pass and holds the row that the pass locks next")
-	}
-	if err := pass.Commit(rig.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the write of the second merge to end", stored); err != nil {
-		t.Fatalf("the write of the second merge: %v", err)
-	}
-	if shown, want := rig.shownDeploys(t), map[string]int64{"acme/widgets": 0, "Acme/Widgets": 0}; !maps.Equal(shown, want) {
-		t.Errorf("the pull request shows the deploys %v, want %v", shown, want)
+			pass, err := rig.pool.Begin(rig.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pass.Rollback(rig.ctx) }()
+			if _, err := pass.Exec(rig.ctx, `select from delivery_pull_requests where repo = 'Acme/Widgets' and number = 1 for no key update`); err != nil {
+				t.Fatalf("lock the row that the pass locks first: %v", err)
+			}
+			writer, pid := oneConnectionPool(t, rig.pool)
+			written := make(chan error, 1)
+			go func() { written <- tc.write(rig.ctx, writer, listed[1], merged) }()
+			if err, early := storetest.WaitForQueuedBehind(t, pass, pid, written); early {
+				t.Fatalf("the write ended (%v) while the pass held a row that it changes", err)
+			}
+			if rowLockedByAnother(t, rig.ctx, rig.pool, `select from delivery_pull_requests where repo = 'acme/widgets' and number = 1`) {
+				t.Error("the write waits for the pass and holds the row that the pass locks next")
+			}
+			if err := pass.Commit(rig.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the write to end", written); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			if tc.clears {
+				deploy = 0
+			}
+			if shown, want := rig.shownDeploys(t), map[string]int64{"acme/widgets": deploy, "Acme/Widgets": deploy}; !maps.Equal(shown, want) {
+				t.Errorf("the pull request shows the deploys %v, want %v", shown, want)
+			}
+			if got := rig.eventRuns(t); !slices.Equal(got, tc.runs) {
+				t.Errorf("%s has the deployed events of the runs %v, want %v", deployedIssue, got, tc.runs)
+			}
+		})
 	}
 }
 

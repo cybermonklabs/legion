@@ -68,12 +68,21 @@ const deployCandidatesQuery = `
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
-const deploysOfOtherRowsQuery = `
+const deployOfOtherRow = `lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+		and pr.deploy_id is null and pr.merged_at is not null
+		and coalesce(other.deploy_merge_sha, '') in ('', ` + mergeOfPullRequest + `)`
+
+const pullRequestsWithDeploysOfOtherRowsQuery = `
+	select distinct lower(pr.repo) as repo, pr.number
+	from delivery_pull_requests pr
+	join delivery_pull_requests other on ` + deployOfOtherRow + `
+	order by repo, number`
+
+const deployOfOtherRowQuery = `
 	update delivery_pull_requests pr
 	set deploy_id = other.deploy_id, deploy_merge_sha = other.deploy_merge_sha, deploy_attributed_at = other.deploy_attributed_at
 	from delivery_pull_requests other
-	where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
-		and pr.deploy_id is null and pr.merged_at is not null
+	where lower(pr.repo) = lower($1) and pr.number = $2 and ` + deployOfOtherRow + `
 	returning pr.repo, pr.number, pr.merged_at`
 
 const foundDeployQuery = `
@@ -286,8 +295,27 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 
 func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		_, err := writeAttributions(ctx, tx, deploysOfOtherRowsQuery)
-		return err
+		rows, err := tx.Query(ctx, pullRequestsWithDeploysOfOtherRowsQuery)
+		if err != nil {
+			return err
+		}
+		type pullRequest struct {
+			Repo   string
+			Number int
+		}
+		listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
+		if err != nil {
+			return err
+		}
+		for _, pr := range listed {
+			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+			if _, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
