@@ -295,9 +295,9 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 func (r *leftIssueRig) watchOutbox() {
 	r.t.Helper()
 	for _, statement := range []string{
-		`create table release_queued (id bigserial primary key, kind text not null, issue text)`,
+		`create table release_queued (id bigserial primary key, kind text not null, issue text, payload jsonb)`,
 		`create function release_queued_row() returns trigger language plpgsql as $$
-			begin insert into release_queued (kind, issue) values (new.kind, new.issue); return new; end $$`,
+			begin insert into release_queued (kind, issue, payload) values (new.kind, new.issue, new.payload); return new; end $$`,
 		`create trigger release_queued_row after insert on outbox for each row execute function release_queued_row()`,
 	} {
 		if _, err := r.st.Pool().Exec(context.Background(), statement); err != nil {
