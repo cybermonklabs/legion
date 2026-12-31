@@ -490,6 +490,13 @@ reverse() {
   patch "${@:2}" --batch --forward --reverse --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
 }
 
+# The script reads the copy's base release from VERSION in its server/const.go and applies one hook
+# set of internal/testnats/testdata/hooked/v<base>/: the stock set at the directory's top, or a
+# ported set in a subdirectory named for the change it ports (v2.15.4/loadlastseq-fix/). A set
+# whose server.patch hooks lastSeqLocked fits only a copy whose lastSeqLocked is, byte for byte, the
+# one its zz_measure_write.go holds between /*lastSeqLocked and lastSeqLocked*/, and any set fits
+# only a copy its server.patch applies to with --fuzz=0; a copy that no set fits, or two do, is
+# refused, and none runs unhooked.
 select_set() {
   local set sets=() fits=() misfits=()
   [ -d "$hooks_dir" ] || die "no hooks for nats-server $base: $hooks_dir does not exist"
@@ -581,6 +588,10 @@ base="$(release_of "$copy")" || die "$copy_dir ($copy_module) declares no VERSIO
 [ -z "$server" ] || [ "$base" = "$server" ] ||
   die "$copy_dir ($copy_module) is not nats-server $server: its server/const.go declares VERSION $base"
 hooks_dir="$hooked/v$base"
+# v2.15.4/loadlastseq-fix.patch is the change that upstream's
+# ef851475debdb9aebf6add5f7d19ef495331d60a makes to server/filestore.go, at v2.15.4's line numbers;
+# that commit's other file, server/filestore_test.go, is left out, since its hunk does not apply to
+# v2.15.4 and no build here compiles it.
 member_patch="$hooks_dir/loadlastseq-fix.patch"
 
 case "$without_fix" in

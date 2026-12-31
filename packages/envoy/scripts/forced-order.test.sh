@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# The script needs go, jq and GNU patch.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -94,6 +95,9 @@ set_of() {
   sed -i "s|^const measureSet = .*|const measureSet = \"$1@$3\"|" "$2/$3/zz_measure_write.go"
 }
 
+# The hook fixtures of 2.15.6 and 2.15.7 keep the member's diff, and 2.15.6-rc.1 has a hook set, so
+# only the rules of forced-order.sh and the planner skip the source read of the first two and refuse
+# the third as build (2).
 hooks() {
   local dir=$1
   mkdir -p "$dir/cuts"
