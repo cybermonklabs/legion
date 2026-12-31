@@ -228,7 +228,8 @@ func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state re
 				}
 				if now.Before(state.deadline(m.Intent, m.createdAt(), now)) {
 					outcome, answer.cutoff = (&Server{Server: m.S}).QueueForUnknownSession(
-						ctx, m.Message, m.pending, m.Intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+						ctx, m.Message, m.pending, m.Intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure,
+						state.deadline(m.Intent, m.createdAt(), now))
 					answer.secondarySend = true
 				}
 			}
