@@ -563,11 +563,26 @@ func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
 			SessionID: named.ID, PreviousSessionID: previous, State: "active", Change: kind,
 		}}
 	}
+	moved := func(previous string) model.Event {
+		event := change(alice, model.CheckInChangeMoved, previous)
+		payload := event.Payload.(model.CheckInChangedPayload)
+		payload.PreviousThreadID = "9e4a1b2c-3d5f-4a6b-8c7d-0e1f2a3b4c5d"
+		event.Payload = payload
+		return event
+	}
 	for _, tc := range []struct {
 		name    string
 		route   *string
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
 	}{
+		{
+			name: "a person's move reaches the named session, and the former session too where the move changed it",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				same := appendEvent(t, database, broker, moved(""))
+				other := appendEvent(t, database, broker, moved("s-old"))
+				return []recipientCheck{{event: same, want: []string{"s-new"}}, {event: other, want: []string{"s-new", "s-old"}}}
+			},
+		},
 		{
 			name: "a claim takeover that the new session wrote reaches it and the session that lost the check-in",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
