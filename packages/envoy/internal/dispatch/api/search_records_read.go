@@ -50,8 +50,10 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
-	own := `(` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession + ` or ` + kind + ` in (` +
-		store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson + `)`
+	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
+	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
+		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
+	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
