@@ -76,6 +76,9 @@ func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
 		testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(core.ProjectOwnerForTest(session.project), "user_state.updated",
 			model.Actor{Kind: "session", ID: session.id, Origin: &model.ActorOrigin{SessionTitle: session.title}}, model.UserStateEventPayload{}))
 	}
+	apitest.SeedExec(t, database, "the projects that the sessions work for", `insert into session_projects (session_id, project_key)
+		values ($1, 'VAULT'), ($2, 'HUB'), ($3, 'HUB') on conflict do nothing`, vaultSession, hubSession, crewSession)
+	apitest.SeedExec(t, database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
 	for name, sessions := range map[string][]string{"Numbat crew": {vaultSession, crewSession}, "Damson crew": {hubSession}} {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			_, err := delivery.CreateSessionGroup(t.Context(), tx, name, sessions, model.Actor{Kind: "user", ID: listedMember})
@@ -340,7 +343,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 			requireAnError(t, page.who+"'s "+view, body)
 		}
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "plum jam", "Fig repair", "fig repair",
-			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "Damson crew", "medlar jelly", "Medlar notes", "#9072", "#9075", "#9077", "#9086"})
+			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "Damson crew", "Plum notes", "medlar jelly", "Medlar notes", "#9072", "#9075", "#9077", "#9086"})
 		requireAllOf(t, page.who+"'s measures", page.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 	}
 

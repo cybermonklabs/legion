@@ -317,8 +317,6 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	return pop, nil
 }
 
-// leaveOutUnseen takes out the pull requests that PullRequestSights hides from viewer, and the unowned
-// P0 issues that it does not see.
 func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
 	numbers := map[string][]int{}
 	for _, pr := range slices.Concat(p.prs, p.waiting) {
@@ -347,9 +345,6 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 	return nil
 }
 
-// unnameUnseen takes the names of what viewer does not see from the pull requests that it does: the
-// title of a session, whose id stays, each group that holds such a session, whose name can tell what
-// the session works on, and the issue that a priority comes from.
 func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
 	for _, group := range p.groups {
 		sessionIDs = append(sessionIDs, group.Sessions...)
