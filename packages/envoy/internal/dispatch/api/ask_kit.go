@@ -60,7 +60,7 @@ func (s *server) preflightIssueAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) preflightDocumentAsk(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Preflight(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskPreflightInput](r))
 	}
 }
