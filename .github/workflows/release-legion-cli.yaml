@@ -74,6 +74,7 @@ jobs:
         if: steps.config.outputs.targets != '[]'
         run: |
           .github/scripts/release-build-legion-cli.sh --version "$VERSION" --out "$RUNNER_TEMP/legion-cli"
+          .github/scripts/release-legion-cli-notes.sh "$RUNNER_TEMP/legion-cli/assets" | tee -a "$GITHUB_STEP_SUMMARY"
           printf 'sums=%s\n' "$(jq -Rsc . "$RUNNER_TEMP/legion-cli/assets/SHA256SUMS")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.config.outputs.targets != '[]'

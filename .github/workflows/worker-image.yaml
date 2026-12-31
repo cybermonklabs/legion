@@ -209,7 +209,8 @@ jobs:
           done <<< "$packages"
           mkdir -p "$RUNNER_TEMP/notes/legion-cli-notes"
           notes="$RUNNER_TEMP/notes/legion-cli-notes/release-notes.md"
-          touch "$notes"
+          echo >> "$notes"
+          (cd "$GITHUB_WORKSPACE" && .github/scripts/release-legion-cli-notes.sh "$RUNNER_TEMP/legion-cli-assets") >> "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-cli-v$LEGION_CLI" "$notes" ./*.tar.gz ./*.tgz SHA256SUMS
       - id: pi_envoy_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true' && fromJSON(inputs.builds).pi_envoy_build.result == 'success' && env.PI_ENVOY_STATE == 'reserved' }}

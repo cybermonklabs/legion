@@ -85,6 +85,10 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                 self.assertCountEqual(run.ledger("cli-ship"), [
                     ("cli-ship", runner, "88.9.10") for runner in CLI_TARGETS.values()
                 ] if plugins is not None else [])
+                self.assertEqual(run.ledger("cli-notes"),
+                                 [("cli-notes", "assets"), ("cli-notes", "legion-cli-assets")] if plugins is not None else [])
+                if plugins is not None:
+                    self.assertTrue((run.root / "events.legion-cli-v88.9.10.md").read_text().endswith("### Binaries\n\n- `fixture-cli`\n"))
                 if plugins:
                     rows = run.ledger("npm", "release")
                     released = rows.index(("release", "legion-cli-v88.9.10"))

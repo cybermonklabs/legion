@@ -938,6 +938,22 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_legion_cli_notes_test",
+    size = "small",
+    src = ".github/scripts/release-legion-cli-notes.test.sh",
+    data = [
+        ".github/scripts/release-legion-cli-notes.sh",
+        ".github/scripts/testdata/legion-cli/two.json",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_legion_cli_ship_check_test",
     size = "small",
     src = ".github/scripts/release-legion-cli-ship-check.test.sh",

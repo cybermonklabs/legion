@@ -76,6 +76,7 @@ Pass `--version ''` to leave the binaries unstamped and give the npm packages ve
 `--no-notices` skips third-party notice generation, and `--no-pack` writes only the unpacked packages.
 
 On a runner of one of the four targets, `.github/scripts/release-legion-cli-ship-check.sh <assets dir> <version>` checks `SHA256SUMS`, compares the command in the archive with the one in the npm package, and runs each copy with `--version` and `--help`.
+`.github/scripts/release-legion-cli-notes.sh <assets dir>` prints the release notes section that names each command, and fails unless every archive holds exactly the commands in the list.
 
 ## Publishing
 

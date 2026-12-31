@@ -371,6 +371,10 @@ case $program in
       done
     done
     (cd "$4/assets" && sha256sum -- *.tgz *.tar.gz > SHA256SUMS) ;;
+  release-legion-cli-notes.sh)
+    [[ $# = 1 && -s $1/SHA256SUMS && -f .github/legion-cli.json ]]
+    event cli-notes "${1##*/}"
+    printf '### Binaries\n\n- `fixture-cli`\n' ;;
   release-legion-cli-ship-check.sh)
     [[ $# = 2 && -s $1/SHA256SUMS ]]
     event cli-ship "$FIXTURE_RUNNER" "$2" ;;
@@ -690,7 +694,7 @@ class ReleaseFixtures:
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-            "build-legion-cli", "legion-cli-ship-check", "check-packed-legion-cli",
+            "build-legion-cli", "legion-cli-ship-check", "legion-cli-notes", "check-packed-legion-cli",
             "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel", "bun")
