@@ -1935,7 +1935,6 @@ readonly -a openapi_listed_gains=(
   'settings|DELETE /api/v1/projects/{key}/proven-sessions'
   'settings|PUT /api/v1/projects/{key}/default-assignee'
   'settings|PUT /api/v1/projects/{key}/default-repository'
-  'settings|PUT /api/v1/settings/delivery'
   'settings|PUT /api/v2/settings/delivery'
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
@@ -2075,8 +2074,8 @@ kept_openapi() {
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
   openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
     'gained settings at POST /api/v1/asks/{id}/answer'
-  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
-    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/projects/{key}/legion/daemon"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/projects/{key}/legion/daemon: a listed gain'
   openapi_control kept-openapi-person-kept \
     '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
     'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
