@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 const v1RoutesDir = "../../testdata/v1-routes"
@@ -24,10 +23,7 @@ func TestTheServedV1RoutesAreTheListedOnes(t *testing.T) {
 	t.Parallel()
 	listed, served := listedV1Routes(t), servedV1Routes(t)
 	for _, name := range served {
-		switch file := url.PathEscape(name); {
-		case slices.Contains(routes.AwaitedAPIV1Routes, name):
-			t.Errorf("%s is served now: take it off routes.AwaitedAPIV1Routes and list it as the empty file testdata/v1-routes/%s", name, file)
-		case !slices.Contains(listed, name):
+		if !slices.Contains(listed, name) {
 			t.Errorf("%s is served and no file of testdata/v1-routes lists it: /api/v1 takes no new route, so serve it under /api/v2 alone", name)
 		}
 	}

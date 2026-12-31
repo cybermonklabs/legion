@@ -366,7 +366,7 @@ func (f *directPostSight) requireHidden(t *testing.T, callers []directCaller, po
 // copy of a stored message, a post of another agent of the project, and a post of the outsider's
 // own), read as an id no post has to a full member outside the project, by their browser, their
 // agent's token and their personal token, and to a member of the project by a token that names the
-// public project alone. The four lists of the agent's conversations answer them as for an agent
+// public project alone. The three lists of the agent's conversations answer them as for an agent
 // nobody knows, with a count of 0; each read by id, the reference reads among them, answers for the
 // post and for its answer as for a random id; search and a comment of a public project that names
 // the posts show none of their words. The person who wrote the posts, a member of the project and
@@ -540,12 +540,12 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 }
 
 // TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows: a caller who does not see an
-// agent of a private project posts to it, on each of the four routes that post to an agent, and gets
+// agent of a private project posts to it, on each of the three routes that post to an agent, and gets
 // the whole answer that an agent Dispatch does not know gives, with ids and times replaced: 201, one
 // attempt, pending, and no recipient. The repeat under the same key gives one answer for both too,
 // once the attempt was sent, once the agent took it, where a person's browser wrote it (a take of a
 // post that a token wrote is refused), once the agent answered it, and where the attempt failed with
-// an error that holds the agent's title. After it the caller's four lists, and each read by id of the
+// an error that holds the agent's title. After it the caller's three lists, and each read by id of the
 // post, answer alike for both agents, a search of the posts' word finds neither post, and a reply to
 // the post, or to another post of the agent's conversation, is refused as one that names no post. The
 // callers are a person outside the project, that person's agent, that person's token, and a member's

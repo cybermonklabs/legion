@@ -126,13 +126,13 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the direct-post reply route",
-		file:     "internal/dispatch/api/conversations/comment_create.go",
-		function: "writeComment",
+		file:     "internal/dispatch/api/core/comment_create.go",
+		function: "WriteComment",
 		ready:    readyDirectPostReply,
 	},
 	{
 		name:     "the direct-post answer route",
-		file:     "internal/dispatch/api/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery.go",
 		function: "answerCommentDelivery",
 		ready:    readyDirectPostAnswer,
 	},

@@ -67,24 +67,12 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
 		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
 		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
-		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+		{"a method that a served path lacks", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
 		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
 			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
-		}
-	}
-	for _, awaited := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/agents/s-alpha/comments"},
-		{http.MethodPost, "/api/v1/agents/s-alpha/comments"},
-		{http.MethodPut, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/deliveries/1/state"},
-		{http.MethodPost, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
-	} {
-		call := awaited.method + " " + awaited.path
-		response := serveAt(handler, awaited.method, awaited.path)
-		if body := requireCodedRefusal(t, call, response, http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for "+call {
-			t.Errorf("%s answered %s, want the 404 its clients send again", call, response.Body.String())
 		}
 	}
 	const v2Path = "/api/v2/no-such-route"
