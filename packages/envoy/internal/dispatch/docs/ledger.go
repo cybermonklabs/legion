@@ -110,6 +110,13 @@ func (l *Ledger) changedDocuments() []string {
 	return slices.AppendSeq(slices.Collect(maps.Keys(l.live)), maps.Keys(l.owedRows))
 }
 
+func (l *Ledger) versionedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.latest)), maps.Keys(l.reviews))
+}
+
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
 		return ledger

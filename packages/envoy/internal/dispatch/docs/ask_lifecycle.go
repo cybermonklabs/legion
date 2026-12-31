@@ -288,12 +288,19 @@ func FollowedDocuments(documents []model.AskApprovalDocument, versions []ClosedI
 	return followed
 }
 
-func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error) {
+// ClosedIssueVersions returns the latest version of each document of issueKey that a reopen can move
+// an approval or an approval request to. The caller passes in restored the documents that the
+// requests it opens again name, since the store does not hold those requests as open yet.
+func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, errUnjoined
 	}
-	rows, err := tx.Query(ctx, issueDocumentEditSources, issueKey)
+	named := queueFor(ctx, tx).versionedDocuments()
+	for _, document := range restored {
+		named = append(named, document.ArtifactID)
+	}
+	rows, err := tx.Query(ctx, versionsAReopenFollows, issueKey, named)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
@@ -348,11 +355,7 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
 
-// versionsAReopenReads is one row for each stored version that a reopen may read: the latest one of
-// each live document that stands approved at an earlier version, by the rule of NewestReview, or
-// that a restored request names, and the versions that the approval and the request name.
-const versionsAReopenReads = `
-	with followed as (
+const followedDocuments = `
 		select a.id, latest.number, case when review.state = 'approved' then review.version end as approved
 		from artifacts a
 		cross join lateral (select max(v.number) as number from artifact_versions v where v.artifact_id = a.id) latest
@@ -364,7 +367,23 @@ const versionsAReopenReads = `
 		) review on true
 		where a.issue_key = $1 and a.kind = 'doc'
 			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
-			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))
+			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))`
+
+var versionsAReopenFollows = `
+	with moved as (
+		select id from (` + followedDocuments + `) followed
+		union
+		select a.id ` + liveIssueDocuments + ` and a.id::text in (` + asks.DocumentsOfOpenRequests + `)
+	)
+	select moved.id::text, kept.last_actor
+	from moved left join doc_closed_edit_sources kept on kept.artifact_id = moved.id
+	order by moved.id`
+
+// versionsAReopenReads is one row for each stored version that a reopen may read: the latest one of
+// each live document that stands approved at an earlier version, by the rule of NewestReview, or
+// that a restored request names, and the versions that the approval and the request name.
+const versionsAReopenReads = `
+	with followed as (` + followedDocuments + `
 	), named as (
 		select id, number from followed
 		union select id, approved from followed
@@ -415,13 +434,6 @@ type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
 }
-
-const issueDocumentEditSources = `
-	select a.id::text, kept.last_actor
-	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
-	where a.issue_key = $1 and a.kind = 'doc'
-		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
-	order by a.id`
 
 const dropSettledClosedEditSources = `
 	delete from doc_closed_edit_sources kept

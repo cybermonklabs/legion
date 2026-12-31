@@ -34,7 +34,7 @@ type API interface {
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
-	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
+	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)

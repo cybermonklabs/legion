@@ -337,6 +337,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Their query compares each document's blocks with the question ids as one hashed subquery (`in (select unnest(...)) is true`): PostgreSQL prepares the ids of an `= any(...)` again for each document, and without `is true` it can plan a join.
   The query asks about each document by itself, with a `limit 1`, because PostgreSQL answers a plain `exists` over the list of block ids by reading the block index of every document in Dispatch, while the issue's lock is held.
 
+- A reopen reads the latest version only of the documents where it can move an approval.
+  Those are the documents approved at an earlier version, those that an open or restored approval request names, and those that its own transaction has versioned or reviewed.
+  One query finds them, because a reopen holds the lock that every close and reopen in Dispatch takes, so a statement for each document would hold up all of them.
+  The query finds the open requests by their issue: the index of requests by document would read its pending list again for each document of the issue.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.

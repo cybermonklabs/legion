@@ -123,7 +123,7 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
-		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1")
+		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1", nil)
 		if err != nil {
 			return err
 		}

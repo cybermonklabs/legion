@@ -570,3 +570,34 @@ func TestJoinedClosePreparationKeepsAnEditStoredWhileItAsks(t *testing.T) {
 		})
 	}
 }
+
+func TestAReopenFollowsTheDocumentsThatItsOwnTransactionVersionedOrReviewed(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 3)
+	versioned, reviewed := documents[0], documents[1]
+	seedSettled(t, service, "Context.\n", documents...)
+	seedServiceText(t, service, versioned, "Context.\n\nEdited since its version.\n")
+	waitForLandedAppends(t, service, versioned)
+	tx, ledger := joinProbe(t, service)
+	ctx, editor := ledger.ReadContext(context.Background()), model.Actor{Kind: "user", ID: "editor"}
+	version, err := service.SnapshotVersion(ctx, versioned, editor)
+	if err != nil {
+		t.Fatalf("write a version in the transaction: %v", err)
+	}
+	if err := recordPendingReview(ctx, tx, reviewed, model.ArtifactReview{ArtifactID: reviewed, Version: 1, State: "approved", Actor: editor}); err != nil {
+		t.Fatalf("review in the transaction: %v", err)
+	}
+	followed, err := service.ClosedIssueVersions(ctx, "DOC-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]int{}
+	for _, document := range followed {
+		read[document.artifactID] = document.version.Number
+	}
+	stored, _, _ := latestDocumentVersion(t, service.store, reviewed)
+	if want := map[string]int{versioned: version.Version.Number, reviewed: stored}; !maps.Equal(read, want) {
+		t.Errorf("the reopen reads the versions %v, want %v: those of the two documents that its transaction wrote", read, want)
+	}
+}

@@ -658,11 +658,11 @@ func clearIndexVersions(t *testing.T, database *store.Store, documents []string)
 	}
 }
 
-func statementsOfACloseOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue string) int64 {
+func statementsOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue, status string) int64 {
 	t.Helper()
 	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour})
 	apitest.RunDocumentRoomSync(t, database, documents)
-	apitest.RequireTaken(t, "close "+issue, route.send(t, handler, issue, "done"), http.StatusOK)
+	apitest.RequireTaken(t, "move "+issue+" to "+status, route.send(t, handler, issue, status), http.StatusOK)
 	lines := apitest.AccessLines(t, logged)
 	return accesslogtest.Timings(t, lines[len(lines)-1])[1]
 }
@@ -689,7 +689,10 @@ func closeStatements(t *testing.T, route closeRoute) {
 	apitest.RunDocumentRoomSync(t, database, documents)
 	statements := map[string]map[int]int64{}
 	for _, name := range []string{noQuestion, noBlock, blockAndCopy, copies} {
-		statements[name] = map[int]int64{}
+		statements["the close with "+name] = map[int]int64{}
+		if name != copies {
+			statements["the reopen with "+name] = map[int]int64{}
+		}
 	}
 	for _, size := range []int{small, larger} {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
@@ -736,12 +739,16 @@ func closeStatements(t *testing.T, route closeRoute) {
 		} {
 			stage.ask()
 			clearIndexVersions(t, database, cleared)
-			t.Run(fmt.Sprintf("the close of %d documents with %s", size, stage.name), func(t *testing.T) {
-				statements[stage.name][size] = statementsOfACloseOnANewProcess(t, database, logged, route, issue.Key)
-				t.Logf("statements: %d", statements[stage.name][size])
-			})
-			apitest.RequireTaken(t, "reopen "+issue.Key, patchRoute.send(t, handler, issue.Key, "in_progress"), http.StatusOK)
-			apitest.SettleIssue(t, documents, issue.Key)
+			for _, move := range []struct{ name, status string }{{"the close with " + stage.name, "done"}, {"the reopen with " + stage.name, "in_progress"}} {
+				t.Run(fmt.Sprintf("%s of %d documents", move.name, size), func(t *testing.T) {
+					sent := statementsOnANewProcess(t, database, logged, route, issue.Key, move.status)
+					t.Logf("statements: %d", sent)
+					if counted, compared := statements[move.name]; compared {
+						counted[size] = sent
+					}
+				})
+				apitest.SettleIssue(t, documents, issue.Key)
+			}
 		}
 	}
 	for name, counted := range statements {
