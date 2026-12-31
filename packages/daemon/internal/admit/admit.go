@@ -676,7 +676,7 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
-	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
+	pending, err := a.store.PersonHandoverPending(ctx, tx, key, 0)
 	if err != nil || pending {
 		return err
 	}
