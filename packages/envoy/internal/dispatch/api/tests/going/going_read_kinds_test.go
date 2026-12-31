@@ -35,7 +35,7 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 		"ArtifactV2": document, "AskV2": ask,
 		"ShapedComment": comment, "commentReadV2": comment,
 		"agentMessageV2": message, "messageThreadV2": message, "messageReadV2": message,
-		"issueReadV2": issue, "issueListItemV2": issue,
+		"IssueReadV2": issue, "issueListItemV2": issue,
 	}
 	served := servedV2Routes()
 	catalogue, err := api.BuildGoingAPIForTest(served)

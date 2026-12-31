@@ -28,7 +28,7 @@ func (s *server) trackWriteCredential(next http.HandlerFunc) http.HandlerFunc {
 func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		held := core.WriteCredentialOf(r.Context())
-		if held == nil || core.GoingMutation(r.Context()) != nil {
+		if held == nil || core.GoingMutation(r.Context()) != nil || core.GoingWrite(r.Context()) {
 			next(w, r.WithContext(store.WithBeforeWrite(r.Context(), nil)))
 			return
 		}
