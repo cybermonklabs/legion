@@ -37,21 +37,25 @@ func NewClient(base string, login Login) *Client {
 func NewClientAt(base string, login Login, address string) *Client {
 	transport := newTransport()
 	transport.Proxy = nil
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, hostPort string) (net.Conn, error) {
 		_, port, err := net.SplitHostPort(hostPort)
 		if err != nil {
 			return nil, err
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(address, port))
+		return dial(ctx, network, net.JoinHostPort(address, port))
 	}
 	return newClient(base, login, transport)
 }
 
 func newTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DisableKeepAlives = true
-	return transport
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         dialer.DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DisableKeepAlives:   true,
+	}
 }
 
 func newClient(base string, login Login, transport *http.Transport) *Client {
