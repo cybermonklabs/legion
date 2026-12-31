@@ -47,7 +47,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			}
 			t.Cleanup(pool.Close)
 			paths := newSessionPaths(pool, address.Query().Get("search_path"), config.NATSSessionPaths{
-				Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: pathInstall}, nil)
+				Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: pathInstall}, false, nil)
 
 			keys, seeds := testnats.NewCalloutKeys(t), t.TempDir()
 			if err := keys.WriteSeeds(seeds); err != nil {
