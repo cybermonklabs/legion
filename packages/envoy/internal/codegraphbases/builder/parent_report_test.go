@@ -50,10 +50,13 @@ cat "$dir/manifest.json"
 // reason line, index-partial or index-unreadable followed by the index object's gs:// name, also
 // when the parent installs and the Job publishes: a successful run then has the reason lines alone.
 // With no parent, a partial read alone gives parent-missing and an unreadable index gives source.
-// The planted text, which the store library copies into its own errors, reaches neither the run
-// result, nor the Job's error, which main prints to the pod's stderr, nor the pod's stderr itself.
-// Execute has no stdout writer. The same holds for a listed parent whose manifest decode fails
-// during the download: that error keeps the region and generation and no manifest bytes.
+// In one case central's index stays malformed: west supplies the parent and publishes, central's
+// own publication read fails, and the run keeps its typed line, names the failed region and still
+// matches the store's integrity failure. The planted text, which the store library copies into its
+// own errors, reaches neither the run result, nor the Job's error, which main prints to the pod's
+// stderr, nor the pod's stderr itself. Execute has no stdout writer. The same holds for a listed
+// parent whose manifest decode fails during the download: that error keeps the region and
+// generation and no manifest bytes.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
 func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
@@ -88,11 +91,13 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		westParent    bool
 		plantManifest bool
 		central       string
+		persistent    bool
 		outcome       string
 		reason        string
 	}{
 		{name: "complete reads and a parent", westParent: true},
 		{name: "partial central read and a parent", westParent: true, central: "partial", reason: "index-partial"},
+		{name: "partial central read persists during publication", westParent: true, central: "partial", persistent: true, reason: "index-partial"},
 		{name: "unreadable central index and a parent", westParent: true, central: "unreadable", reason: "index-unreadable"},
 		{name: "complete reads and no parent", outcome: "parent-missing"},
 		{name: "partial central read and no parent", central: "partial", outcome: "parent-missing", reason: "index-partial"},
@@ -156,7 +161,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 				}
 				bucket, object, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
 				if tc.central != "" && r.Method == http.MethodGet && bucket == publicationCentral && object == indexName &&
-					r.URL.Query().Get("alt") == "media" && armed.CompareAndSwap(true, false) {
+					r.URL.Query().Get("alt") == "media" && (armed.CompareAndSwap(true, false) || tc.persistent) {
 					served.Add(1)
 					w.Header().Set("Content-Type", "application/json")
 					if tc.central == "partial" {
@@ -196,7 +201,10 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 
 			var pod bytes.Buffer
 			runErr := Execute(ctx, jobspec.Update, req, &pod)
-			if tc.central != "" && (served.Load() != 2 || armed.Load()) {
+			if tc.persistent && (served.Load() < 3 || armed.Load()) {
+				t.Fatalf("the Job's parent read and central's publication read did not both get the planted %s index (served %d)", tc.central, served.Load())
+			}
+			if tc.central != "" && !tc.persistent && (served.Load() != 2 || armed.Load()) {
 				t.Fatalf("the Job's parent read did not get the planted %s index (served %d)", tc.central, served.Load())
 			}
 			receipt, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, fixturePodUID)
@@ -211,7 +219,25 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 			if receipt.Reason != "" {
 				lines = strings.Split(receipt.Reason, "\n")
 			}
-			if tc.outcome == "" {
+			if tc.persistent {
+				if runErr == nil || receipt.Outcome != "" || receipt.Parent == nil || receipt.Parent.Generation != parent.Generation || receipt.Parent.Bucket != "us-west1" {
+					t.Fatalf("update = %v, outcome %q, parent %+v; want west's parent %s and a failed publication (reason %q)", runErr, receipt.Outcome, receipt.Parent, parent.Generation, receipt.Reason)
+				}
+				if west, central := receipt.Buckets["us-west1"], receipt.Buckets["us-central1"]; west.Result != "ok" || central.Result != "upload" {
+					t.Errorf("update results west %+v, central %+v; want ok in us-west1 and upload in us-central1", west, central)
+				}
+				if !errors.Is(runErr, codegraphbases.ErrObjectIntegrity) {
+					t.Errorf("Job error %v does not match the store's integrity failure of central's index", runErr)
+				}
+				if !slices.Contains(lines, want[0]) {
+					t.Errorf("reason lost the parent read's line %q:\n%s", want[0], receipt.Reason)
+				}
+				if !slices.ContainsFunc(lines, func(line string) bool {
+					return strings.Contains(line, "us-central1") && strings.Contains(line, publicationCentral)
+				}) {
+					t.Errorf("reason names no failed publication in us-central1 (%s):\n%s", publicationCentral, receipt.Reason)
+				}
+			} else if tc.outcome == "" {
 				if runErr != nil || receipt.Outcome != "" || receipt.Parent == nil || receipt.Parent.Generation != parent.Generation || receipt.Parent.Bucket != "us-west1" {
 					t.Fatalf("update = %v, outcome %q, parent %+v; want a published update from parent %s in us-west1 (reason %q)", runErr, receipt.Outcome, receipt.Parent, parent.Generation, receipt.Reason)
 				}
@@ -242,6 +268,99 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 				}) {
 					t.Errorf("reason names no failed download of us-west1 parent %s:\n%s", parent.Generation, receipt.Reason)
 				}
+			}
+			outputs := map[string]string{"the run result's reason": receipt.Reason, "the pod's stderr": pod.String()}
+			if runErr != nil {
+				outputs["the Job's error"] = runErr.Error()
+			}
+			for name, text := range outputs {
+				for _, private := range []string{plantedPath, plantedLine} {
+					if strings.Contains(text, private) {
+						t.Errorf("%s holds the planted text %q:\n%s", name, private, text)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Ruling 145 for the Jobs that read an index strictly before they rewrite it. Central's index
+// stays malformed and holds a planted private path and line in two member names that differ only
+// in case, which the store's strict read copies into its integrity error; west's index is
+// canonical. Each such Job then finishes in west and fails in central, and its error still matches
+// the store's integrity failure and the run result names central's bucket. The planted text
+// reaches neither the run result, nor the Job's error, which main prints to the pod's stderr, nor
+// the pod's stderr itself.
+//
+// Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
+func TestExecuteMaintenanceWithholdsMalformedIndexText(t *testing.T) {
+	const plantedPath = "src/private/retired-handler.ts"
+	const plantedLine = "codegraph: parsed 7 symbols in " + plantedPath
+	engine := publicationEngine()
+	indexName, err := codegraphbases.IndexObjectName(publicationRepo, publicationRepositoryID, engine.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantedTwin := strings.ToUpper(plantedLine[:1]) + plantedLine[1:]
+	plantedIndex := fmt.Appendf(nil, `{"engine":{"hash":%q,"release":%q,"settings":{}},"entries":[],"withdrawn":[],"retired":[],%q:1,%q:2}`,
+		engine.Hash, engine.Release, plantedLine, plantedTwin)
+	buckets := codegraphbases.BucketPair{"us-west1": publicationWest, "us-central1": publicationCentral}
+	for _, kind := range []jobspec.Kind{jobspec.InitializeIndex, jobspec.Withdraw, jobspec.Retire, jobspec.BucketGC} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			job := "example-maintenance-" + string(kind)
+			fake, store := newPublicationStore(t)
+			for _, bucket := range buckets {
+				fake.put(bucket, "v1/bucket-role.json", []byte(`{"role":"test"}`), fake.now())
+				if err := store.InitializeIndex(ctx, bucket, publicationRepo, publicationRepositoryID, engine); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake.put(publicationCentral, indexName, plantedIndex, fake.now())
+			if _, _, err := store.ReadIndex(ctx, publicationCentral, publicationRepo, publicationRepositoryID, engine.Hash); !errors.Is(err, codegraphbases.ErrObjectIntegrity) || !strings.Contains(fmt.Sprint(err), plantedPath) {
+				t.Fatalf("control: the store's strict read of the planted index = %v, want an integrity failure that quotes the planted text", err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/computeMetadata/v1/") {
+					serveBuilderFixtureMetadata(w, r, "us-west1")
+					return
+				}
+				fake.serve(w, r)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+			t.Setenv("POD_JOB_NAME", job)
+			t.Setenv("POD_NAMESPACE", "builds")
+			t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
+			t.Setenv("POD_UID", fixturePodUID)
+			t.Setenv("CODEGRAPH_BASES_FAULT", "")
+			req := Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine, Attempt: 1,
+				Run: fixtureListRun, DefaultBranch: "main",
+				Test: true, Buckets: buckets, TestBuckets: buckets,
+				ProductionBuckets: codegraphbases.BucketPair{"us-west1": "example-prod-west", "us-central1": "example-prod-central"},
+				Sources: codegraphbases.Sources{Revision: 1, Sources: []codegraphbases.Source{
+					{Repo: publicationRepo, RepositoryID: publicationRepositoryID, DefaultBranch: "main"},
+				}},
+			}
+			if kind == jobspec.Withdraw {
+				req.WithdrawGeneration = publicationGeneration(9)
+			}
+			var pod bytes.Buffer
+			runErr := Execute(ctx, kind, req, &pod)
+			receipt, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, fixturePodUID)
+			if err != nil {
+				t.Fatalf("read the %s run result: %v (Job error: %v)", kind, err, runErr)
+			}
+			if runErr == nil || !errors.Is(runErr, codegraphbases.ErrObjectIntegrity) {
+				t.Errorf("%s = %v, want an error that matches the store's integrity failure of central's index", kind, runErr)
+			}
+			if west, central := receipt.Buckets["us-west1"], receipt.Buckets["us-central1"]; west.Result != "ok" || central.Result != "upload" {
+				t.Errorf("%s results west %+v, central %+v; want ok in us-west1 and upload in us-central1", kind, west, central)
+			}
+			if !strings.Contains(receipt.Reason, publicationCentral) {
+				t.Errorf("reason names no failure in %s:\n%s", publicationCentral, receipt.Reason)
 			}
 			outputs := map[string]string{"the run result's reason": receipt.Reason, "the pod's stderr": pod.String()}
 			if runErr != nil {
