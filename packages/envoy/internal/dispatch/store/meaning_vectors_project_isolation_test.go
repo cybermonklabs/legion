@@ -6,6 +6,9 @@ import (
 	"testing"
 )
 
+// TestMeaningVectorIndexPrunesOtherProjects: a nearest-first read of one project's issues walks that
+// project's issue graph and touches no other project's partition, though another project holds the
+// nearest issue. The control, the same read with no project, finds that one.
 func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -25,7 +28,7 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := db.Pool.Begin(ctx)
@@ -33,12 +36,12 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local enable_seqscan=off`); err != nil {
+	if _, err := tx.Exec(ctx, `set local enable_seqscan=off; set local enable_sort=off`); err != nil {
 		t.Fatal(err)
 	}
 	const order = ` order by embedding_prefix <=>
 		('[1,0,' || array_to_string(array_fill(0::real,array[1022]),',') || ']')::halfvec(1024) limit 1`
-	const scoped = `select id from meaning_vectors where project_key='LABL'`
+	const scoped = `select id from meaning_vectors where project_key='LABL' and kind='issue'`
 	var id string
 	if err := tx.QueryRow(ctx, scoped+order).Scan(&id); err != nil || id != "LABL-1" {
 		t.Fatalf("scoped result=%q error=%v", id, err)
@@ -53,7 +56,7 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 		if err := plan.Scan(&line); err != nil {
 			t.Fatal(err)
 		}
-		sawLABL = sawLABL || strings.Contains(line, "meaning_vectors_p_labl_hnsw")
+		sawLABL = sawLABL || strings.Contains(line, MeaningGraphName("meaning_vectors_p_labl", "issue"))
 		sawOther = sawOther || strings.Contains(line, "meaning_vectors_p_othr")
 	}
 	if err := plan.Err(); err != nil {
@@ -63,7 +66,7 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 	if !sawLABL || sawOther {
 		t.Fatalf("scoped plan: LABL index=%t other partition=%t", sawLABL, sawOther)
 	}
-	if err := tx.QueryRow(ctx, `select id from meaning_vectors`+order).Scan(&id); err != nil || id != "OTHR-1" {
+	if err := tx.QueryRow(ctx, `select id from meaning_vectors where kind='issue'`+order).Scan(&id); err != nil || id != "OTHR-1" {
 		t.Fatalf("unscoped control=%q error=%v; want closer OTHR-1", id, err)
 	}
 }
