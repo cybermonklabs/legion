@@ -138,7 +138,8 @@ func (r *runner) stopTurns() bool {
 func (r *runner) unsure(message string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.unshown[message] != nil && r.turn != nil && r.turn.message != message
+	t := r.unshown[message]
+	return t != nil && !t.answered() && r.turn != nil && r.turn.message != message
 }
 
 func (r *runner) unwritten(message string) bool {

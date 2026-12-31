@@ -288,32 +288,46 @@ func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 }
 
 func TestATakeBackOfAMessageThatMayNotBeInStopsNoOtherTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := rewindable(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() == "Do m-2." {
-				return turn.Hold()
-			}
-			return holdsOn("m-3")(turn)
-		}
-		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-		writer.sends("m-1")
-		writer.prompt("m-2", "Do m-2.")
-		writer.stop(r.running())
-		other.prompt("m-3", "Do m-3.")
-		pass(500 * time.Millisecond)
-		works := r.running()
-		if works == "" {
-			t.Fatal("the turn of m-3 does not run, so this shows nothing")
-		}
-		writer.gets(writer.takesBack("m-2"), `{"rewound":false,"reason":"busy"}`)
-		pass(time.Minute)
-		writer.wantStates("m-2", "dropped")
-		writer.gets(writer.takesBack("m-2"), "-32602")
-		if running := r.running(); running != works {
-			t.Errorf("the turn %q runs, want the one of m-3 still", running)
-		}
-	})
+	for name, completes := range map[string]bool{"its turn was stopped": false, "its turn completed": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := rewindable(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case turn.Text() != "Do m-2.":
+						return holdsOn("m-3")(turn)
+					case completes:
+						return agentruntest.Outcome{}
+					default:
+						return turn.Hold()
+					}
+				}
+				writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				writer.sends("m-1")
+				writer.prompt("m-2", "Do m-2.")
+				if !completes {
+					writer.stop(r.running())
+				}
+				other.prompt("m-3", "Do m-3.")
+				pass(500 * time.Millisecond)
+				works := r.running()
+				if works == "" {
+					t.Fatal("the turn of m-3 does not run, so this shows nothing")
+				}
+				if completes {
+					writer.gets(writer.takesBack("m-2"), rewound)
+					return
+				}
+				writer.gets(writer.takesBack("m-2"), `{"rewound":false,"reason":"busy"}`)
+				pass(time.Minute)
+				writer.wantStates("m-2", "dropped")
+				writer.gets(writer.takesBack("m-2"), "-32602")
+				if running := r.running(); running != works {
+					t.Errorf("the turn %q runs, want the one of m-3 still", running)
+				}
+			})
+		})
+	}
 }
 
 func TestTheAnswerBeforeAMessageThatWentInAgainStaysInView(t *testing.T) {
@@ -401,6 +415,13 @@ func TestWhatTheProgramAnswersInPlaceOfTakingBack(t *testing.T) {
 				writer.gets(asked, tc.want)
 				if tc.want != rewound {
 					writer.steer("m-2", "Do m-2.", legionacp.OutcomeInjected)
+				}
+				r.dies()
+				writer = r.viewAs(ana, "write")
+				if tc.want != rewound {
+					writer.steer("m-2", "Do m-2.", legionacp.OutcomeInjected)
+				} else {
+					writer.isTakenBack("m-2")
 				}
 				writer.sends("m-3")
 				wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
