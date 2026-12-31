@@ -38,6 +38,7 @@ test.each([
   "http://10.0.0.8:8123/",
   "http://127.0.0.1.example/",
   "http://localhost.example:8123/",
+  "http://127.0.0.1@store.example:8123/",
 ])("a test store on another host, %s, needs ACTIVITY_TEST_STORE_ALLOW_REMOTE=1", (url) => {
   for (const allow of [undefined, "", "0", "true"])
     expect(() =>
