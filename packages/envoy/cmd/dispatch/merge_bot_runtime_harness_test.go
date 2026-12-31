@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -40,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -197,23 +198,6 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
 	}
 	return 1, "runtime"
-}
-
-func runtimeSource(t *testing.T) string {
-	t.Helper()
-	dir, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-func runtimeFixture(t *testing.T, path string) string {
-	t.Helper()
-	if os.Getenv("TEST_SRCDIR") != "" {
-		return testcheckout.Runfile(path)
-	}
-	return filepath.Join(runtimeSource(t), path)
 }
 
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -410,7 +394,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
+	h.broker = ciphertest.NewProcessAccountSessionRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
@@ -573,7 +557,8 @@ func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
-		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
+		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
@@ -860,4 +845,97 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	overlay := filepath.Join(h.trace, "overlay.json")
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
+}
+
+func (h *mergeBotRuntime) alive() {
+	h.t.Helper()
+	select {
+	case <-h.process.Exited:
+		h.t.Fatalf("Dispatch exited:\n%s", h.process.Output.String())
+	case <-h.worker.Exited:
+		h.t.Fatalf("the conflict worker exited:\n%s", h.worker.Output.String())
+	default:
+	}
+}
+
+func (h *mergeBotRuntime) wakeWindow() {
+	h.t.Helper()
+	if _, err := h.database.Pool.Exec(testwait.Context(h.t), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *mergeBotRuntime) nextRecord() {
+	t := h.t
+	t.Helper()
+	ctx, reading, pool := testwait.Context(t), testwait.ReadingContext(t), h.database.Pool
+	recordFailed := logLine("dispatch: merge bot: record the group")
+	row, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the bot's judgement row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	var held bool
+	if err := row.QueryRow(ctx, `select true from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, runtimeRepo).Scan(&held); err != nil {
+		t.Fatalf("hold the bot's judgement row: %v", err)
+	}
+	h.wakeWindow()
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`)
+	groups, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the table of groups: %v", err)
+	}
+	defer func() { _ = groups.Rollback(ctx) }()
+	if _, err := groups.Exec(ctx, `lock table merge_bot_groups in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table of groups: %v", err)
+	}
+	if err := row.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record take its judgement row: %v", err)
+	}
+	var queued, open bool
+	testwait.Until(t, "the bot's next record to queue behind the hold of the table of groups", func() (withOutput[string], bool) {
+		h.alive()
+		var err error
+		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_marks'))`, record).Scan(&open)
+		}
+		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
+	})
+	if !queued {
+		t.Fatalf("the bot's next record ended before it read the last group:\n%s", rawLines(h.process.linesMatching(recordFailed)))
+	}
+	var xid, later string
+	if err := pool.QueryRow(ctx, `select coalesce(backend_xid::text, ''), pg_current_xact_id()::text from pg_stat_activity where pid = $1`, record).Scan(&xid, &later); err != nil {
+		t.Fatalf("read the transaction id of the bot's next record: %v", err)
+	}
+	transaction := runtimeTransaction(t, xid, later)
+	if err := groups.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record read the table of groups: %v", err)
+	}
+	var status string
+	testwait.Until(t, "the bot's next record to end", func() (withOutput[string], bool) {
+		h.alive()
+		err := pool.QueryRow(reading, `select coalesce(pg_xact_status($1::text::xid8), '')`, transaction).Scan(&status)
+		return readWith(fmt.Sprintf("transaction %s: %q, error %v", transaction, status, err), h.process.Output), err == nil && status != "in progress"
+	})
+	if status != "committed" {
+		t.Fatalf("the bot's next record ended %q:\n%s", status, rawLines(h.process.linesMatching(recordFailed)))
+	}
+}
+
+func runtimeTransaction(t *testing.T, xid, later string) string {
+	t.Helper()
+	low, err := strconv.ParseUint(xid, 10, 32)
+	if err != nil {
+		t.Fatalf("the 32-bit id of the bot's next record, %q: %v", xid, err)
+	}
+	high, err := strconv.ParseUint(later, 10, 64)
+	if err != nil {
+		t.Fatalf("the later full transaction id, %q: %v", later, err)
+	}
+	full := high&^0xffffffff | low
+	if low > high&0xffffffff {
+		full -= 1 << 32
+	}
+	return strconv.FormatUint(full, 10)
 }

@@ -49,10 +49,14 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 	open := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Status: "todo", Open: true, Labeled: true, Revision: readmittedAt}
 	moved := open
 	moved.Status, moved.Open = "done", false
+	forward := open
+	forward.Status = "testing"
 	elsewhere := open
 	elsewhere.Project = "OTHER"
 	joined := linked
 	joined.Tree = plainParent
+	neverClosed := linked
+	neverClosed.ClosedOnChecksAt = nil
 	bound := open
 	bound.Parent = &dispatch.WorkflowTaskReference{Issue: plainParent, TaskKey: "default/child"}
 	unlabelled := open
@@ -69,9 +73,12 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 	}{
 		{"the root is open and handed over at its readmission", recorded, open, nil, true},
 		{"the root has a plain parent link", linked, open, nil, true},
-		{"the root moved on after its readmission", recorded, moved, nil, false},
+		{"the root closed after its readmission", recorded, moved, nil, false},
+		{"the root moved forward after its readmission", recorded, forward, nil, true},
 		{"the root is in another project", recorded, elsewhere, nil, false},
 		{"a parent task binds the root", linked, bound, nil, false},
+		{"a parent task binds a root with no verified close", neverClosed, bound, nil, false},
+		{"a root with no verified close has a plain parent link", neverClosed, open, nil, true},
 		{"the root joined its parent's tree", joined, open, nil, false},
 		{"the root is no longer handed over", recorded, unlabelled, nil, false},
 		{"Dispatch has not read up to the readmission", recorded, behind, nil, false},

@@ -9,10 +9,11 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,6 +21,11 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
+	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn)
+}
+
+func aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn(t *testing.T, routes apitest.NodeRoutes) {
 	t.Parallel()
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -36,7 +42,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	post := func(token, session, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, token)
+		response := apitest.AgentRequest(t, handler, http.MethodPost, routes.Under(issue.Key, path), body, token)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("POST %s as session %s: status=%d body=%s", path, session, response.Code, response.Body.String())
 		}
@@ -67,13 +73,13 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		requireFarEnds(t, database, kind, id, graphstore.TupleAuthoredBy, want...)
 		return node
 	}
-	readLens := func(t *testing.T, address string, request func(target string) *httptest.ResponseRecorder) *api.LensReadForTest {
+	readLens := func(t *testing.T, address string, request func(target string) *httptest.ResponseRecorder) *graph.LensReadForTest {
 		t.Helper()
 		response := request("/api/v1/lenses?on=" + url.QueryEscape(address))
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the lens %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
-		lens := apitest.DecodeBody[api.NodeLensesForTest](t, response).Lens
+		lens := apitest.DecodeBody[graph.NodeLensesForTest](t, response).Lens
 		if lens == nil || lens.Address != address {
 			t.Fatalf("the read of %s answers the lens %+v", address, lens)
 		}
@@ -94,13 +100,13 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		if nodeHeld(t, database, graphstore.KindSession, bearerSession) {
 			t.Fatalf("the store holds the session %s before any write names it", bearerSession)
 		}
-		premortem := apitest.DecodeBody[api.LensInvokedForTest](t, post(sharedBearer, bearerSession, "/lenses", map[string]any{
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(sharedBearer, bearerSession, "/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The bill doubles."},
 		}))
-		risk := apitest.DecodeBody[api.RiskWrittenForTest](t, post(sharedBearer, bearerSession, "/risks", map[string]any{
+		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(sharedBearer, bearerSession, "/risks", map[string]any{
 			"lens": premortem.Address, "heading": "The bill doubles", "early_warning": "The invoice grows", "prevention": "A budget alarm",
 		}))
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(sharedBearer, bearerSession, "/constraints", map[string]any{
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(sharedBearer, bearerSession, "/constraints", map[string]any{
 			"standard": "A rule of the house", "reference": "section 1",
 		}))
 		if len(premortem.Findings) != 1 {
@@ -132,11 +138,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 			if lens.Visibility != graphstore.VisibilityProject {
 				t.Errorf("%s reads the shared bearer's pre-mortem at visibility %q, want project", name, lens.Visibility)
 			}
-			response := request("/api/v1/issues/" + issue.Key + "/constraints")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s's read of the constraints: status=%d body=%s", name, response.Code, response.Body.String())
-			}
-			listed := apitest.DecodeBody[api.IssueConstraintsForTest](t, response).Constraints
+			listed := testserver.ConstraintsOf(t, routes, issue.Key, request(routes.Constraints(issue.Key)))
 			if len(listed) != 1 || listed[0].ID != constraint.ID {
 				t.Fatalf("%s lists the constraints %+v, want the shared bearer's", name, listed)
 			}
@@ -148,7 +150,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		if nodeHeld(t, database, graphstore.KindSession, podSession) {
 			t.Fatalf("the store holds the session %s before any write names it", podSession)
 		}
-		project := apitest.DecodeBody[api.LensInvokedForTest](t, post(podToken, podSession, "/lenses", map[string]any{
+		project := apitest.DecodeBody[issues.LensInvokedForTest](t, post(podToken, podSession, "/lenses", map[string]any{
 			"on": spec, "kind": "trade-off",
 		}))
 		requireAuthor(t, "the pod's project lens", project.Author, podSession)
@@ -165,7 +167,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		}
 		requireAuthor(t, "the pod's read of its project lens", readLens(t, project.Address, asToken(podToken)).Author, podSession)
 
-		own := apitest.DecodeBody[api.LensInvokedForTest](t, post(podToken, podSession, "/lenses", map[string]any{
+		own := apitest.DecodeBody[issues.LensInvokedForTest](t, post(podToken, podSession, "/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 		}))
 		requireAuthor(t, "the lens the pod reserved for itself", own.Author, "")

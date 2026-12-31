@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id.")
+	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
 	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
 )
 
@@ -147,7 +147,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status, code and message.
+	// which this is, and the message names the broker's status and code, never its words.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "The secrets broker refused the call under a code, or at a status, that the call does not declare, such as a code of a newer broker or a gateway's page in front of it; the error names the broker's status and code.")
 
 	ApproverAccountInput     = v2Only("APPROVER_ACCOUNT_INPUT", http.StatusBadRequest, "The secrets broker refused the decision: approver_issuer and approver_subject name one account, so both are given or neither is.")

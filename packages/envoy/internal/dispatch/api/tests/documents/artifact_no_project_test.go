@@ -41,7 +41,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 		t.Fatalf("create citing issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	citing := apitest.DecodeBody[model.Issue](t, created).Key
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+owner+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+owner+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n\nThe plan stands.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -126,7 +126,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	} else if ask.AnchorArtifact.Project != "" {
 		t.Errorf("asks.Open with an anchor on the file = project %q, want none", ask.AnchorArtifact.Project)
 	}
-	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
+	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, nil, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
 		t.Errorf("commentEventPayload on the file: %v", err)
 	} else if payload.ProjectKey != "" || payload.ArtifactSlug != "photo-png" {
 		t.Errorf("commentEventPayload on the file = project %q slug %q, want no project and the slug", payload.ProjectKey, payload.ArtifactSlug)
@@ -155,7 +155,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}()
 
 	for _, path := range []string{
-		"/api/v1/artifacts/" + photoID,
+		"/api/v2/artifacts/" + photoID,
 		"/api/v1/artifacts/" + photoID + "/references",
 		"/api/v1/agents/" + apitest.ConversationSession + "/artifacts/photo-png",
 	} {

@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type relayCaller struct {
@@ -19,23 +20,25 @@ func relayCallerKey(caller ciphertoken.Caller) string {
 	return "service " + caller.Service
 }
 
-func (s *relaySockets) admit(socket *relaySocket) (int, string) {
+func (s *relaySockets) admit(socket *relaySocket) (int, listenerwire.APIError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
-		return http.StatusServiceUnavailable, "the listener is stopping; open the socket again on another replica"
+		return http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeListenerStopping,
+			Error: "the listener is stopping; open the socket again on another replica"}
 	}
 	held := s.open[socket.session]
 	if len(held) >= relaySocketMaxPerSession {
-		return http.StatusTooManyRequests, "this session already holds the most relay sockets a replica serves it"
+		return http.StatusTooManyRequests, listenerwire.APIError{Error: "this session already holds the most relay sockets a replica serves it"}
 	}
 	key := relayCallerKey(socket.admitted)
 	caller := s.callers[key]
 	if caller != nil && caller.sockets >= relaySocketMaxPerCaller {
-		return http.StatusTooManyRequests, "this token's person or service already holds the most relay sockets a replica serves one"
+		return http.StatusTooManyRequests, listenerwire.APIError{Error: "this token's person or service already holds the most relay sockets a replica serves one"}
 	}
 	if s.count >= s.maxSockets {
-		return http.StatusServiceUnavailable, "this replica holds the most relay sockets it serves; open the socket again on another replica"
+		return http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeRelaySocketsFull,
+			Error: "this replica holds the most relay sockets it serves; open the socket again on another replica"}
 	}
 	if held == nil {
 		held = map[*relaySocket]struct{}{}
@@ -49,7 +52,7 @@ func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	caller.sockets++
 	socket.caller = caller
 	s.count++
-	return 0, ""
+	return 0, listenerwire.APIError{}
 }
 
 func (s *relaySockets) release(socket *relaySocket) {

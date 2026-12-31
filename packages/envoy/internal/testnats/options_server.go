@@ -54,3 +54,25 @@ func StartOptions(t testing.TB, opts *natsserver.Options) (srv *natsserver.Serve
 	}
 	return srv, stop
 }
+
+// ReloadOptions gives a server that StartOptions started other options. While it reloads, nats-server
+// reads with no lock the flags that it keeps of the last command line it read, and each server of Start
+// writes them, so none does meanwhile. It also reads with no lock what each client said in its CONNECT:
+// let no client connect meanwhile.
+func ReloadOptions(t testing.TB, srv *natsserver.Server, opts *natsserver.Options) error {
+	t.Helper()
+	flagsMu.Lock()
+	defer flagsMu.Unlock()
+	return srv.ReloadOptions(opts)
+}
+
+// ReloadFile gives a server that StartOptions started the options of the configuration file at path, as
+// ReloadOptions does.
+func ReloadFile(t testing.TB, srv *natsserver.Server, path string) error {
+	t.Helper()
+	opts, err := natsserver.ProcessConfigFile(path)
+	if err != nil {
+		return err
+	}
+	return ReloadOptions(t, srv, opts)
+}

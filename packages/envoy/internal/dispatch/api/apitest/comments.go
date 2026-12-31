@@ -46,13 +46,16 @@ func CommentEventTypes(t *testing.T, handler http.Handler, issueKey string) []st
 
 func CountCommentRows(t *testing.T, handler http.Handler, issueKey string) int {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/comments", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list comments: status=%d body=%s", response.Code, response.Body.String())
+	return len(ListIssueComments(t, handler, issueKey))
+}
+
+func ResolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
+	return func(t *testing.T, handler http.Handler, _, askID string) {
+		t.Helper()
+		if response := SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
+			"kind": kind, "reason": "Settled elsewhere.", "actor": SessionActor(),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("resolve the ask as %s: status=%d body=%s", kind, response.Code, response.Body.String())
+		}
 	}
-	var comments []model.Comment
-	if err := json.NewDecoder(response.Body).Decode(&comments); err != nil {
-		t.Fatalf("decode comments: %v", err)
-	}
-	return len(comments)
 }

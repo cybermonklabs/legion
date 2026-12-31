@@ -9,10 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
-// Store holds the paths and their changes in the tables of Schema, which logindb makes.
+// Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
+// counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
+// can have 25, and in that hour a path that has lapsed would count again.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
@@ -22,8 +25,8 @@ type Store struct {
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
 const (
-	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
@@ -63,7 +66,10 @@ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) 
 	return p, true, nil
 }
 
-const changeColumns = `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends`
+func (s Store) changeColumns() string {
+	return `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends or ` +
+		ends.Store{Schema: s.Schema}.PathIsCut("c.session", "c.cut_number")
+}
 
 func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 	var c RecordedChange
@@ -79,7 +85,7 @@ func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 }
 
 func (s Store) selectNewestChange() string {
-	return `select ` + changeColumns + ` from ` + s.table("session_path_changes") + ` c
+	return `select ` + s.changeColumns() + ` from ` + s.table("session_path_changes") + ` c
 		where c.session = $1 order by c.place desc limit 1`
 }
 
@@ -126,12 +132,14 @@ func (n rowAndNewestChange) place() *int64 {
 	return &n.newest.Place
 }
 
+// selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.
 func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
-			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
+			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
+				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
+					and ` + countsAtTheStart + ` limit 1) stored
 				order by replaced.place limit 1) end
 		from (select $1::text as session) asked
 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
@@ -405,11 +413,13 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	return tag.RowsAffected() == 1, nil
 }
 
-// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
-// their age once more at the delete: a connection can renew its path while the delete waits for the row.
+// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It leaves a row
+// that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
+// that waits for one row while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
-		where not `+counts+` order by p.used_at limit $1) and not `+counts)
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select p.session from `+s.table("session_paths")+` p
+		where not `+counts+` order by p.used_at limit $1 for update skip locked)
+		delete from `+s.table("session_paths")+` kept using over where kept.session = over.session`)
 	if err != nil {
 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 	}

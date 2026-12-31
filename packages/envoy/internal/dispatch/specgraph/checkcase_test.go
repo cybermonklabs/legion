@@ -104,10 +104,7 @@ func newCheckCase(t *testing.T) *checkCase {
 	if problems := Validate(s.parse(), Options{}); len(problems) != 0 {
 		t.Fatalf("the base is not a valid tree: %+v", problems)
 	}
-	tie, err := NewTie(checkStateTie)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tie := Tie{Paths: checkStateTie, Known: true}
 	s.Ties = CommitTies{"c1": {s.check: tie, checkStateProductionProgram.ID: tie}}
 	s.Subject = Point{Commit: "c1", Branch: "b"}
 	s.Results = []Result{checkRun("c1", OutcomePass, checkStateRun), caughtFault("c1", checkStateRun.Add(5*time.Minute))}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 type Owner struct {
@@ -36,11 +37,8 @@ func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
 
-func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
-	return model.Event{
-		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
-		Type: eventType, Actor: actor, Payload: payload,
-	}
+func (o Owner) Event(actor model.Actor) model.Event {
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {
@@ -213,13 +211,15 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
-// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
-func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return Errorf(apicode.DatabaseUnavailable, "database unavailable")
+// refuseOwnerBeforeLocking answers, from the pool and locking nothing, the refusal that the locked
+// check would give, before a comment's mentions are resolved or an upload's file is stored. The
+// locked check still decides, since the owner can close in between.
+func (s *Server) refuseOwnerBeforeLocking(ctx context.Context, owner Owner, write closedWrite) error {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
 	}
-	return OpenOwnerRefusal(ctx, s.Deps.Store.Pool, owner, write)
+	return OpenOwnerRefusal(ctx, pool, owner, write)
 }
 
 func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {
@@ -256,4 +256,8 @@ func IssueNotFoundOf(err error, key string) error {
 		return IssueNotFoundV2(key)
 	}
 	return err
+}
+
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
+	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

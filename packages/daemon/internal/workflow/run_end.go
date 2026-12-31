@@ -92,6 +92,11 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// DispatchResumeAtListedSeq reports whether the workflow took the event of key at seq, the
+// sequence a listing recorded while a stop held key, as the issue's own authorized move back to
+// todo: the custody write of this fact cleared the stop on it, and no handler applied an event at
+// seq before. A listing can only show that todo, so admission then takes the event as it takes one
+// the record has not reached, and the issue runs again once.
 func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq

@@ -1,12 +1,16 @@
 // Package outbox publishes the events that Dispatch appends to NATS, one process at a time: the
 // process that holds the publisher hold (Outbox).
 //
-// The record of the destinations that an event reached (published_destinations, recordBatch) is
+// The record of the destinations that an event reached (published_destinations) is written by
+// recordBatch, and by nameSessions for a session's copy whose answer came too late for it. It is
 // read outside this package too. GET /api/v1/agents/{session_id}/answers (sessionanswers.List)
-// lists what a person wrote to a session from that record. The Claude Code plugin shows that list
-// to its agents when a session starts and when a subagent starts, and the Codex plugin, built from
-// the same source, shows it when a session starts. So a change to the routes that reach a session,
-// or to what the record holds, changes what those agents are shown.
+// lists what a person wrote to a session from that record, from the session's message deliveries
+// and from its comment deliveries. A reader with commandOutcomes also gets each command that the
+// session accepted and that failed with a recorded outcome or the exact stopped receipt; any other
+// reader gets such a command only where another source lists it. The Claude Code plugin shows that
+// list to its agents when a session starts and when a subagent starts, and the Codex plugin, built
+// from the same source, shows it when a session starts. So a change to the routes that reach a
+// session, or to what the record holds, changes what those agents are shown.
 //
 // Where Deps.RoleSender is set, each copy of an event for a role goes through Envoy's role service
 // (roleForward.sendThroughRoleService), and none goes back to the forwards and keeps. Envoy keeps a

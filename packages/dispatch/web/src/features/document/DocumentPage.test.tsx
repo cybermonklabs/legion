@@ -279,19 +279,17 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
         unsettled: null,
       }));
       return {
-        items:
-          offset === 0
-            ? filler
-            : [
-                {
-                  ...row,
-                  latest_version: 1,
-                  latest_version_at: deleted.created_at,
-                  latest_version_size: null,
-                  version_count: versions?.length ?? 0,
-                  unsettled: null,
-                },
-              ],
+        items: [
+          ...filler,
+          {
+            ...row,
+            latest_version: 1,
+            latest_version_at: deleted.created_at,
+            latest_version_size: null,
+            version_count: versions?.length ?? 0,
+            unsettled: null,
+          },
+        ].slice(offset, offset + 200),
         limit: 200,
         offset,
         total: 201,
@@ -313,7 +311,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     const page = await screen.findByTestId("deleted-document");
     expect(listProjectArtifacts.mock.calls).toEqual([
       ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
-      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 200 }],
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 199 }],
     ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
@@ -708,6 +706,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const { queryClient, runtime, view } = renderDocumentPage();
   const opener = () =>
     within(screen.getByTestId("artifact-header")).getByRole<HTMLButtonElement>("button", {
+      hidden: true,
       name: /^(?:Name version|Naming…)$/,
     });
   try {

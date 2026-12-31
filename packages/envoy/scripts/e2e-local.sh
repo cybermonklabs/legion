@@ -243,8 +243,8 @@ else
   (
     cd "$envoy_dir"
     go build -o "$listener_binary" ./cmd/listener
-    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+    go build $(scripts/nats-server-stamp.sh) -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
   )
 fi
 
@@ -294,7 +294,7 @@ wait_for_nats
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
-printf 'provisioning NATS with the buckets a listener copies\n'
+printf 'provisioning NATS with the operator-managed buckets\n'
 "$fixturebuckets_binary" -url "$nats_url"
 
 start_listener() {

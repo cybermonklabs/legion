@@ -25,6 +25,7 @@ import {
   optionalNumber,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
@@ -166,13 +167,14 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  let refDocumentId: Promise<string> | undefined;
-  const documentIdOf = (ref: ParsedDispatchRef) => {
-    refDocumentId ??= resolveDocument(ref.owner, ref.artifact).then(
-      (resolved) => resolved.artifact.id
-    );
-    return refDocumentId;
+  let refDocument: Promise<ResolvedArtifact> | undefined;
+  const documentOf = (ref: ParsedDispatchRef) => {
+    refDocument ??= resolveDocument(ref.owner, ref.artifact);
+    return refDocument;
   };
+  const documentIdOf = async (ref: ParsedDispatchRef) => (await documentOf(ref)).artifact.id;
+  const refBySlug = async (ref: ParsedDispatchRef): Promise<ParsedDispatchRef> =>
+    ref.owner.kind === "issue" ? ref : { ...ref, artifact: (await documentOf(ref)).artifact.slug };
   const deletedPostClause = async (ref: ParsedDispatchRef): Promise<string> => {
     const item = ref.item;
     if (item === undefined || (item.kind !== "comment" && item.kind !== "message")) {
@@ -211,7 +213,7 @@ export async function readCommand(
     await refuseItemOffRef(input.tool, "ask", ref, stringArg(args, "ref"), askRead.ask, () =>
       documentIdOf(ref)
     );
-    const askRef = refTarget(ref, "ask", askRead.ask.id);
+    const askRef = refTarget(await refBySlug(ref), "ask", askRead.ask.id);
     const [pictures, incoming, outgoing] = await Promise.all([
       picturesOf(askTexts(askRead)),
       graphReferences(client, { to: askRef }, cut),
@@ -249,11 +251,12 @@ export async function readCommand(
       comment.comment,
       () => documentIdOf(ref)
     );
+    const commentRef = refTarget(await refBySlug(ref), "comment", id);
     if (history) {
       return {
         text: postHistorySummary(
           "Comment",
-          refTarget(ref, "comment", id),
+          commentRef,
           id,
           await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
         ),
@@ -263,7 +266,6 @@ export async function readCommand(
             : { issue: comment.comment.issue_key, comment: id },
       };
     }
-    const commentRef = refTarget(ref, "comment", id);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([comment.comment, ...(comment.replies ?? [])])),
       graphSections(client, commentRef, cut),

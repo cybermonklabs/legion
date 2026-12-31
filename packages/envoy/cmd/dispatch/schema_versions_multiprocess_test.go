@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
@@ -594,7 +593,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 			t.Fatalf("%s: send legacy task %s: %v", stage, id, err)
 		}
-		observeUntil := time.Now().Add(3 * time.Second)
 		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
 		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
 		if err != nil || outcome.Parked || len(outcome.Integrated) == 0 {
@@ -612,14 +610,9 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if pending := got.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
 			t.Errorf("%s: the room answered with parked content after the obsolete editor's edit: %+v", stage, pending)
 		}
-		testwait.Span(t, time.Until(observeUntil), "the ordered room answer only covers state already applied, "+
-			"and the server process runs outside synctest; a deferred write can reach the store after the answer")
-		head = storedHead(t, pair, document)
-		if head != before {
-			t.Errorf("%s: accepted incompatible task metadata from obsolete editor during the three-second observation (stored head %d before, %d after)", stage, before, head)
-		}
-		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial, %d after observation", stage, scope, id, before, head)
+		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial and after the room's answer", stage, scope, id, before)
 	}
+	beforeRefusals := storedHead(t, pair, document)
 	t.Run("notify held", func(t *testing.T) {
 		refused(t, "notify held", true)
 	})
@@ -633,6 +626,9 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
+	if head := storedHead(t, pair, document); head != beforeRefusals {
+		t.Errorf("the process that refused the obsolete editor stored its task metadata by its exit (stored head %d before the refusals, %d after the exit)", beforeRefusals, head)
+	}
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
 	if schema := pair.b.servedSchema(t); schema.Version != current.version {
@@ -684,6 +680,11 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		text := pair.a.documentText(t, document)
 		return text, strings.Contains(text, "#legacycontrol") && strings.Contains(text, `size="45m"`)
 	})
+	pair.b.Terminate(t)
+	pair.b.WaitExit(t, "SIGTERM")
+	if text := storedText(t, pair, document); strings.Contains(text, ":::plan_task{#refused") {
+		t.Errorf("after the exit of the restarted process that refused the obsolete editor the stored document holds a refused task:\n%s", text)
+	}
 }
 
 func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {

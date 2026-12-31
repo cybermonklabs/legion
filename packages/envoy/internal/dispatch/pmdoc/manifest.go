@@ -69,13 +69,6 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
-// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
-func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
-	return versions, declared
-}
-
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
@@ -184,11 +177,12 @@ func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
 // compileManifest refuses. A value compileManifest refuses installs nothing, and the process
 // keeps the manifest it has. A value whose encoding is the installed manifest's own installs
 // nothing either, so what the process keeps under that manifest (ServedSchema) stays current.
+//
+// A build holds back by its own manifest what it may not create yet (AsServed), so a migration that
+// stages an element raises the store's version alone: the rule and its reason stand in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Stored documents: the block schema".
 func Install(value BlockSchema) error {
-	if built := embedded.schema.Version; value.Version > built {
-		value = asOfVersion(value, built)
-	}
-	value.Nodes, value.Marks = embeddedElements(value.Version)
+	value = AsServed(value)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
 	encoded, err := json.Marshal(value)
@@ -717,10 +711,20 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest), or a
+// picture's link alone (CreateImageLinksForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged()
+	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
 }
+
+func isImageLink(element Element) bool {
+	return element == imageLinkElement || element == imageLinkTitleElement
+}
+
+var (
+	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
+	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
+)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -886,6 +890,12 @@ func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, false)
 }
 
+// RefuseUncreatable is what a write that puts written into held's document is refused for
+// (refuseUncreatableFragment).
+func RefuseUncreatable(written, held *Node) error {
+	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
+}
+
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
 // is true, and refuseUncreatableFragment otherwise.
 func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
@@ -901,7 +911,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -916,6 +926,9 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
+				}
+				if element == imageLinkElement {
+					present[imageLinkTitleElement] = true
 				}
 				return true
 			})

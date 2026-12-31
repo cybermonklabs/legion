@@ -13,7 +13,7 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 Its fixed outcome series start at zero and restart with the process.
 It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
 A search coverage report enters its queue in one write, so all its lines count as one.
-The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
+The event log writes to standard error by itself, so neither count holds its lines.
 
 ### Combining replicas
 
@@ -22,6 +22,13 @@ For a deployment-wide counter rate, take each process's rate before summing, so 
 Room and socket gauges describe each process alone.
 `envoy_dispatch_room_bus_sends_total{kind,result}` counts messages taken off the room bus's sending queue, with `result` set to `sent` or `failed`.
 `envoy_dispatch_room_bus_drops_total{kind}` counts room messages dropped at a queue or subscription bound, and messages the room bus refuses.
+`envoy_dispatch_room_sync_sends_total{channel}` counts awareness notifications accepted by Postgres.
+`envoy_dispatch_room_sync_drops_total{channel}` counts notifications dropped at the awareness receiving queue's bound and payloads left unsent on Postgres.
+A failed Postgres send counts the failed payload and every unattempted payload in its batch.
+A batch whose wait for the sending turn ends counts every payload as unsent.
+These Postgres drops count even when the same payload reached the room bus.
+Both room-sync counters have only `channel="dispatch_doc_awareness"`: a process sends there while its own room bus connection is down or while answering another process's outage mark heard on Postgres, for 25 seconds after its last mark.
+Postgres room notifications fall silent within 30 seconds after the last process's room bus connection recovers.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
 Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process from these observations alone.
 The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.
@@ -111,7 +118,7 @@ Each can make the pool open one connection in its place.
 Connections that a burst opens while a pool grows to its size are not counted here.
 
 `dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` while Dispatch had no cancel of its own under way for their connection.
-A `pg_cancel_backend` of an operator or of a job counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
+A `pg_cancel_backend` of an operator, of a job or of a migration counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
 A statement that ends at its `statement_timeout` does not count, although it fails with the same SQLSTATE.
 On a server whose `lc_messages` is not English the text is another one, so nothing counts here.
 
@@ -141,3 +148,12 @@ It includes time waiting in the stream and the intake's work before that commit,
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+
+### GitHub events that were not applied
+
+[`envoy_dispatch_delivery_unapplied_total`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go) counts the parts of GitHub's events that Dispatch did not apply as they came.
+Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
+Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
+[The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
+Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
+Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.

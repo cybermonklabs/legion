@@ -126,7 +126,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		w.admissionWaits.CompareAndDelete(issue.Key, c.Token)
 		return nil
 	}
-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
+	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || c.ServingGeneration == issue.Generation {
 		return nil
 	}
 	readmission := issue.Readmitted()
@@ -144,15 +144,15 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
 	if root.Issue != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.Revision < readmission.Seq ||
-		!root.Open || !root.Labeled || (root.Status != "todo" && root.Status != "in_progress") {
+		!root.Open || !root.Labeled || record.OutOfWorkflow(root.Status) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
-	superseded, err := intake.TaskRootStartSupersededBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
+	held, err := intake.TaskRootStartHeldBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)
 	}
-	if superseded != "" {
-		return fmt.Errorf("%s displaced the readmission of root %s at revision %d: %w", superseded, c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	if held != "" {
+		return fmt.Errorf("%s ended the readmission of root %s at revision %d: %w", held, c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
 }

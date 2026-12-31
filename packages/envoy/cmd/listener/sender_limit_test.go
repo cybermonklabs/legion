@@ -81,11 +81,13 @@ func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }
@@ -324,9 +326,14 @@ func (p pendingAnswer) awaitServerStored(t *testing.T, server *testnats.Server, 
 	t.Helper()
 	ctx := testwait.Context(t)
 	what := "the server itself to store the message on " + subject + " whose acknowledgement does not reach the listener"
+	var last uint64
 	testwait.Until(t, what, func() (uint64, bool) {
 		p.requireUnanswered(t, what)
-		stored := server.StoredOn(t, ctx, bus.Stream, subject)
+		stored, gaveUp := server.StoredOnInWait(t, ctx, bus.Stream, subject)
+		if gaveUp != nil {
+			return last, false
+		}
+		last = stored
 		return stored, stored == 1
 	})
 }
@@ -427,6 +434,7 @@ type limitedAnswer struct {
 	Burst             int    `json:"burst"`
 	EventID           string `json:"event_id"`
 	Holder            string `json:"holder"`
+	Recipient         string `json:"recipient"`
 	Kept              bool   `json:"kept"`
 	Duplicate         bool   `json:"duplicate"`
 }
@@ -501,6 +509,14 @@ func (a limitedAnswer) requireUnnamed(t *testing.T, what string) {
 	t.Helper()
 	if got, named := a.line["sender"]; named {
 		t.Fatalf("%s: the line names sender %v, want no sender field: the message cost nothing; line %v", what, got, a.line)
+	}
+}
+
+func (a limitedAnswer) requireCode(t *testing.T, what, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &answer); err != nil || answer.Code != code {
+		t.Fatalf("%s: answer %s (%v), want code %q", what, a.raw, err, code)
 	}
 }
 
@@ -1050,6 +1066,7 @@ func TestSenderLimitCost(t *testing.T) {
 		refused := full.sendFrom(t, sender, target, nil)
 		refused.requireStatus(t, "the send to a full stream", http.StatusServiceUnavailable)
 		refused.requireOutcome(t, "the send to a full stream", outcomeStreamFull)
+		refused.requireCode(t, "the send to a full stream", listenerwire.CodeStreamFull)
 		refused.requireNamed(t, "the send to a full stream", sender)
 		awaitWake(t, full.wakes, wakeKindAgent, target)
 		full.requireCount(t, sender, false)

@@ -198,7 +198,7 @@ func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at t
 	case set.Team && pr.ReviewDecision == "":
 		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
 	case slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }):
-		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners, Copied: true}
+		return false, time.Time{}, Readiness{Unread: ownersFact(set.Path, pr.Number), Fact: UnreadCodeOwners, Copied: true}
 	}
 	reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
 	if set.Team {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A blocked_by wait no longer holds on a blocker's planned merge whose task passed with no commit and no pull request and took no input: no blocker of its issue, no need, and no other task's result. Such a merge changes nothing and needs no protected write, as task readiness already reads it: the waiter is admitted once the blocker's other planned merges are delivered, and a blocker whose planned merges all changed nothing takes a verified close. A merge whose pass took an input still holds the wait until the blocker's verified close.
+time: 2026-12-31T07:47:08Z
+custom:
+  Issue: INFRA-3570

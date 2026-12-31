@@ -85,7 +85,7 @@ export function renderAdvice(
         ? "1 typed-block opening in this document is text, not a block"
         : `${unparsed.count} typed-block openings in this document are text, not blocks`;
     lines.push(
-      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Read \`skill://asking-well/references/sending.md#spec-ask-block\`.`
+      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Run \`dispatch doc-edit --help\` for how to write one.`
     );
   }
   if (
@@ -167,6 +167,13 @@ export function renderAdvice(
           `the same request back: ${command}. Not yours to hand back? Tell the issue's architect.`
       );
     }
+  }
+
+  for (const ask of advice.answered_asks_reverting ?? []) {
+    lines.push(
+      `This edit changed what the answered ask ${ask.id} asks: "${ask.question.slice(0, 80)}". ` +
+        "Dispatch writes back what the person answered when the document next settles, so this change does not last. A different question needs a new ask."
+    );
   }
 
   const superseded = advice.superseded_approval;

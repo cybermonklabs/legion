@@ -21,6 +21,7 @@ import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
 import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -62,6 +63,8 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { issueMarginCommentsKey } from "./useMarginItems";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -612,7 +615,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
 
 test("Margin surfaces and retries a failed read of the document's asks", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

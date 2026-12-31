@@ -14,8 +14,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1194,7 +1197,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 		if response := patch(key, link); response.Code != http.StatusOK {
 			t.Fatalf("PATCH %s: status=%d body=%s, want 200", key, response.Code, response.Body.String())
 		}
-		links := apitest.ReadTestIssue(t, handler, key).ExternalLinks
+		links := apitest.ReadIssue(t, handler, key, "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != link {
 			t.Fatalf("%s links = %#v, want %s alone", key, links, link)
 		}
@@ -1216,7 +1219,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 	} else if got := apitest.DecodeBody[struct{ Key string }](t, resolve); got.Key != keys[0] {
 		t.Errorf("resolve: got key %q, want %s", got.Key, keys[0])
 	}
-	if links := apitest.ReadTestIssue(t, handler, keys[1]).ExternalLinks; len(links) != 0 {
+	if links := apitest.ReadIssue(t, handler, keys[1], "alice").ExternalLinks; len(links) != 0 {
 		t.Errorf("%s links = %#v, want none after the refused patch", keys[1], links)
 	}
 	checkAccepted(keys[1], "https://github.com/Acme/Widgets/pull/201")
@@ -1272,7 +1275,7 @@ func TestIssuePatchKeepsItsOwnLinkWhenAnotherIssueHoldsAnOlderCaseVariant(t *tes
 		t.Fatalf("re-PATCH %s: status=%d body=%s, want 200", keys[0], response.Code, response.Body.String())
 	}
 	for i, want := range []string{held, other} {
-		links := apitest.ReadTestIssue(t, handler, keys[i]).ExternalLinks
+		links := apitest.ReadIssue(t, handler, keys[i], "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != want {
 			t.Errorf("%s links = %#v, want %s alone", keys[i], links, want)
 		}
@@ -1328,56 +1331,98 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
+type linkInsertEnd struct {
+	armed atomic.Bool
+	ended func()
+}
+
+type linkInsertKey struct{}
+
+func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
+		return context.WithValue(ctx, linkInsertKey{}, true)
+	}
+	return ctx
+}
+
+func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ended, _ := ctx.Value(linkInsertKey{}).(bool); ended && l.armed.CompareAndSwap(true, false) {
+		l.ended()
+	}
+}
+
+// A URL another issue takes while a patch waits on it refuses the patch 409 EXTERNAL_LINK_TAKEN
+// naming that URL alone, and the patch writes no link. The refusal names the URL the patch's own
+// insert found taken, so it does so even when the issue that took it drops it again before the
+// patch answers.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "CORE", "name": "Core",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	create := func(title string) model.Issue {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response)
-	}
-	first := create("First")
-	second := create("Second")
-	raced := "https://github.com/owner/repo/pull/9"
-	ctx := context.Background()
-	other, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other issue's link: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
-		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
-	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
-			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
-			"actor":          apitest.SessionActor(),
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the winner drops the URL before the answer: %t", dropped), func(t *testing.T) {
+			t.Parallel()
+			inserts := &linkInsertEnd{}
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: inserts})
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+				"key": "CORE", "name": "Core",
+			}, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+			}
+			create := func(title string) model.Issue {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+				}
+				return apitest.DecodeBody[model.Issue](t, response)
+			}
+			first := create("First")
+			second := create("Second")
+			raced := "https://github.com/owner/repo/pull/9"
+			ctx := context.Background()
+			other, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the other issue's link: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
+			if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
+				t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+			}
+			if dropped {
+				inserts.ended = func() {
+					if _, err := database.Pool.Exec(context.Background(),
+						`delete from issue_external_links where issue_key = $1 and url = $2`, first.Key, raced); err != nil {
+						t.Errorf("drop %s from %s: %v", raced, first.Key, err)
+					}
+				}
+				inserts.armed.Store(true)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+					"actor":          apitest.SessionActor(),
+				})
+			}()
+			apitest.WaitForLockWait(t, database, "%insert into issue_external_links%", answered)
+			if err := other.Commit(ctx); err != nil {
+				t.Fatalf("commit the other issue's link: %v", err)
+			}
+			answer := apitest.AwaitResponse(t, answered)
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+			}
+			want := raced + " is already linked from another issue"
+			if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+				t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+			}
+			if dropped && inserts.armed.Load() {
+				t.Fatal("the patch's insert never ended, so the winner never dropped the URL")
+			}
+			read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
+			if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+				t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
+			}
 		})
-	}()
-	apitest.WaitForLockWait(t, database, "%insert into issue_external_links%", answered)
-	if err := other.Commit(ctx); err != nil {
-		t.Fatalf("commit the other issue's link: %v", err)
-	}
-	answer := apitest.AwaitResponse(t, answered)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
-	}
-	want := raced + " is already linked from another issue"
-	if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
-		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
-	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
-	if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
-		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
 	}
 }
 
@@ -1544,7 +1589,7 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
 	}
-	sequence := apitest.ReadTestIssue(t, handler, patched.Key).LastSeq
+	sequence := apitest.ReadIssue(t, handler, patched.Key, "alice").LastSeq
 	for _, row := range []struct {
 		name       string
 		urls       []string
@@ -1562,10 +1607,10 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 		if code, text := testserver.RefusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
 			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
 		}
-		if after := apitest.ReadTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+		if after := apitest.ReadIssue(t, handler, patched.Key, "alice"); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
 			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
 		}
-		if links := apitest.ReadTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+		if links := apitest.ReadIssue(t, handler, holder.Key, "alice").ExternalLinks; len(links) != 1 || links[0].URL != held {
 			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
 		}
 	}

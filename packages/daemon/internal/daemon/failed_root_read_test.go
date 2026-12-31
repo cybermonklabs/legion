@@ -1,0 +1,231 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+type readFailingOnce struct {
+	*historyBoard
+	reads, fails atomic.Int64
+}
+
+func (b *readFailingOnce) unanswered(key string) error {
+	if key == xpRoot && b.reads.Add(1) == b.fails.Load() {
+		return &dispatch.TransientError{Err: errors.New("Dispatch does not answer this read")}
+	}
+	return nil
+}
+
+func (b *readFailingOnce) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if err := b.unanswered(key); err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return b.historyBoard.EventsPage(ctx, key, after)
+}
+
+func (b *readFailingOnce) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if err := b.unanswered(key); err != nil {
+		return nil, err
+	}
+	return b.historyBoard.EventsAfter(ctx, key, after)
+}
+
+func (b *readFailingOnce) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if err := b.unanswered(key); err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	return b.historyBoard.WorkflowSnapshot(ctx, key)
+}
+
+type listedEnd struct {
+	rootEnd
+	told string
+}
+
+func (b *readFailingOnce) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if err := b.unanswered(key); err != nil {
+		return dispatch.Issue{}, err
+	}
+	return b.historyBoard.IssueRow(ctx, key)
+}
+
+func (b *readFailingOnce) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if err := b.unanswered(key); err != nil {
+		return nil, false, err
+	}
+	return b.historyBoard.IssueEvent(ctx, key, id)
+}
+
+func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, renameOfAFreeRoot)
+}
+
+func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1])
+}
+
+func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, renameOfABoundRoot)
+}
+
+func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit) {
+	t.Helper()
+	for _, history := range []rootHistory{
+		{name: "known close, todo, a person's close, todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
+		{name: "known close, todo, a person's close, a session's todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, sessionTodo}, ends: "runs"},
+		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose}, ends: "stopped"},
+		{name: "a close, todo, a person's close, todo", steps: []rootStep{verifiedClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
+		{name: "a close", steps: []rootStep{verifiedClose}, ends: "stopped"},
+		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}, ends: "stopped"},
+		{name: "a close, label removed", steps: []rootStep{verifiedClose, unlabelled}, ends: "stopped"},
+		{name: "known park, todo", known: 1, steps: []rootStep{parkRoot, todoRoot}, ends: "runs"},
+		{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped", placeHeld: true},
+		{name: "label removed, a person's close", steps: []rootStep{unlabelled, otherClose}, ends: "stopped"},
+		{name: "label removed, a close", steps: []rootStep{unlabelled, verifiedClose}, ends: "stopped"},
+		{name: "a close, park, a person's close", steps: []rootStep{verifiedClose, parkRoot, otherClose}, ends: "stopped"},
+		{name: "a close, todo, a person's close", steps: []rootStep{verifiedClose, todoRoot, otherClose}, ends: "stopped"},
+		{name: "a close, an asked todo, a person's close", steps: []rootStep{verifiedClose, askedTodo, otherClose}, ends: "stopped"},
+		{name: "a person's close, todo", steps: []rootStep{otherClose, todoRoot}, ends: "runs"},
+		{name: "a person's close, an asked todo", steps: []rootStep{otherClose, askedTodo}, ends: "runs"},
+		{name: "a stop from above, park", steps: []rootStep{stopFromAbove, parkRoot}, ends: "stopped"},
+		{name: "a stop from above, label removed", steps: []rootStep{stopFromAbove, unlabelled}, ends: "stopped"},
+		{name: "a stop from above, a person's close", steps: []rootStep{stopFromAbove, otherClose}, ends: "stopped"},
+		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, verifiedClose}, ends: "stopped"},
+		{name: "a stop from above, an asked todo", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs"},
+		{name: "a stop from above, todo", steps: []rootStep{stopFromAbove, todoRoot}, ends: "runs"},
+		{name: "park, an asked todo", steps: []rootStep{parkRoot, askedTodo}, ends: "runs"},
+		{name: "a session's park, an asked todo", steps: []rootStep{sessionPark, askedTodo}, ends: "runs"},
+		{name: "known close, park", known: 1, steps: []rootStep{verifiedClose, parkRoot}, ends: "stopped"},
+	} {
+		for _, read := range []string{"a listing", "a restart"} {
+			t.Run(history.name+", by "+read, func(t *testing.T) {
+				t.Parallel()
+				listedOnce := func(fails int64) (listedEnd, int64) {
+					h := newHistoryRig(t, edit)
+					for _, step := range history.steps[:history.known] {
+						h.deliver(h.store(step))
+						h.admit()
+					}
+					board := &readFailingOnce{historyBoard: h.served}
+					h.w.dispatch, h.queue.client = board, board
+					board.fails.Store(fails)
+					h.storeAll(history.steps[history.known:])
+					if read == "a restart" {
+						h.restartOn(board)
+					}
+					h.list(false)
+					h.admit()
+					end, reads := listedEnd{}, board.reads.Load()
+					if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
+						select issue || ' ' || kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce(payload->>'role', '') as told from outbox where kind <> 'status') notices`).Scan(&end.told); err != nil {
+						t.Fatal(err)
+					}
+					end.rootEnd = h.end()
+					return end, reads
+				}
+				want, reads := listedOnce(0)
+				if want.Ends != history.ends || want.Failing != "" || reads == 0 {
+					t.Fatalf("premise: %s answered in full reads %d times and leaves\n%+v\nwant it %s", read, reads, want, history.ends)
+				}
+				for failed := int64(1); failed <= reads; failed++ {
+					got, _ := listedOnce(failed)
+					if history.placeHeld && got.Cursor < want.Cursor {
+						got.Cursor = want.Cursor
+					}
+					if got != want {
+						t.Errorf("with read %d of %d not answered once the root ends at\n%+v\nwant\n%+v", failed, reads, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+type gapLogBoard struct {
+	*historyBoard
+	lacks int64
+}
+
+func (b gapLogBoard) without(events []json.RawMessage) []json.RawMessage {
+	return slices.DeleteFunc(slices.Clone(events), func(raw json.RawMessage) bool {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		return json.Unmarshal(raw, &event) == nil && event.Seq == b.lacks
+	})
+}
+
+func (b gapLogBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	page, err := b.historyBoard.EventsPage(ctx, key, after)
+	if key == xpRoot {
+		page.Events = b.without(page.Events)
+	}
+	return page, err
+}
+
+func (b gapLogBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	events, err := b.historyBoard.EventsAfter(ctx, key, after)
+	if key == xpRoot {
+		events = b.without(events)
+	}
+	return events, err
+}
+
+func TestACloseAndALaterTodoThatListingsShowAreTakenWhereTheLogCannotBeUsed(t *testing.T) {
+	t.Parallel()
+	for _, history := range []rootHistory{
+		{name: "edit, a person's close", steps: []rootStep{editRoot, otherClose}},
+		{name: "edit, a verified close", steps: []rootStep{editRoot, verifiedClose}},
+		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}},
+		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose}},
+	} {
+		for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
+			for lacks := range len(history.steps) - history.known + 1 {
+				log := fmt.Sprintf("the log lacks missed event %d", lacks)
+				if lacks == 0 {
+					log = "Dispatch refuses the log"
+				}
+				t.Run(history.name+", "+edit.name+", "+log, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					for _, step := range history.steps[:history.known] {
+						h.deliver(h.store(step))
+						h.admit()
+					}
+					if lacks == 0 {
+						h.w.dispatch = unreadableLogBoard{h.served}
+					} else {
+						board := gapLogBoard{h.served, h.issue().LastDispatchSeq + int64(lacks)}
+						h.w.dispatch, h.queue.client = board, board
+					}
+					h.storeAll(history.steps[history.known:])
+					h.list(false)
+					h.admit()
+					if got := h.end(); got.Ends != "stopped" {
+						t.Fatalf("a listing that shows the close leaves %+v, want the root stopped", got)
+					}
+					if !h.labeled {
+						return
+					}
+					h.store(todoRoot)
+					h.list(false)
+					h.admit()
+					if got := h.end(); got.Ends != "runs" {
+						t.Errorf("a listing that shows a person's todo after that close leaves %+v, want the root running", got)
+					}
+				})
+			}
+		}
+	}
+}

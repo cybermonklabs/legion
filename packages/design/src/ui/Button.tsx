@@ -7,37 +7,74 @@ import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
+type LinkVariant = "link" | "link-danger";
+type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
-const COMPACT_SECONDARY =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
+const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`;
 
-const SMALL_SECONDARY =
-  "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50";
+const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50`;
 
-const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+const SMALL_FITS = "min-w-6 shrink-0 px-2.5 whitespace-nowrap md:min-w-0";
 
-const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
+const SMALL_WRAPS = "min-w-0 max-w-full px-[min(0.625rem,10px)] text-left wrap-anywhere";
 
-const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
-  "secondary-compact": COMPACT_SECONDARY,
-  "secondary-small": SMALL_SECONDARY,
-  link: `${TEXT_LINK} text-primary dark:text-accent`,
-  "link-danger": `${TEXT_LINK} text-danger`,
-  text: `${TEXT_NAME} text-sm font-medium text-text`,
-  "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
-  "text-inherit": TEXT_NAME,
-};
+const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-export { buttonLook };
+const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
 
 const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
+
+const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
+
+const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
+  link: "text-link",
+  "link-danger": "text-danger",
+};
+
+const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+const OWN_LOOK: Readonly<Record<"secondary-compact" | TextVariant, string>> = {
+  "secondary-compact": COMPACT_SECONDARY,
+  text: `${TEXT_NAME} text-sm font-medium text-text`,
+  "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
+  "text-inherit": TEXT_NAME,
+};
+
+const CORNER: Readonly<Record<TextCorner, string>> = {
+  lg: "rounded-lg any-pointer-coarse:before:rounded-lg",
+  full: "rounded-full any-pointer-coarse:before:rounded-full",
+};
+
+function isLink(
+  variant: StandardButtonVariant | OwnLookVariant | TextVariant
+): variant is LinkVariant {
+  return variant === "link" || variant === "link-danger";
+}
+
+function pressLook(
+  variant: StandardButtonVariant | OwnLookVariant | TextVariant,
+  square: boolean,
+  wrap: boolean | "over-a-note"
+): string {
+  if (isStandard(variant)) {
+    const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
+    return `${buttonLook(variant, square)}${wrap ? ` ${wraps}` : ""}`;
+  }
+  if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
+  if (variant === "secondary-small") {
+    return `${SMALL_SECONDARY} ${wrap ? SMALL_WRAPS : SMALL_FITS}`;
+  }
+  return OWN_LOOK[variant];
+}
+
+export { buttonLook };
 
 interface ShownReason {
   readonly id: string;
@@ -64,14 +101,25 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
+        readonly corner?: never;
         readonly type?: "button" | "submit";
       }
     | {
         readonly square: false;
-        readonly variant?: StandardButtonVariant | OwnLookVariant | TextVariant;
+        readonly variant?: StandardButtonVariant | OwnLookVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
+        readonly corner?: never;
+        readonly type?: "button" | "submit";
+      }
+    | {
+        readonly square: false;
+        readonly variant: TextVariant;
+        readonly presentation?: never;
+        readonly surface?: never;
+        readonly wrap?: never;
+        readonly corner?: TextCorner;
         readonly type?: "button" | "submit";
       }
     | ({
@@ -79,6 +127,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly type?: "button";
         readonly variant: "inline";
         readonly wrap?: never;
+        readonly corner?: never;
       } & InlinePresentation)
   );
 
@@ -93,10 +142,8 @@ function pressButtonLook(all: PressButtonProps): string {
       ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
       : INLINE_RETRY[all.surface];
   }
-  const variant = all.variant ?? "secondary";
-  const look = isStandard(variant) ? buttonLook(variant, all.square) : OWN_LOOK[variant];
-  if (!all.wrap) return look;
-  return `${look} ${all.wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS}`;
+  const look = pressLook(all.variant ?? "secondary", all.square, all.wrap ?? false);
+  return all.corner === undefined ? look : `${look} ${CORNER[all.corner]}`;
 }
 
 export function PressButton(all: PressButtonProps) {
@@ -106,6 +153,7 @@ export function PressButton(all: PressButtonProps) {
     presentation,
     surface,
     wrap,
+    corner,
     refused,
     pending = false,
     square,
@@ -117,8 +165,6 @@ export function PressButton(all: PressButtonProps) {
     children,
     ...props
   } = all;
-  const nativeFocus =
-    variant === "secondary-compact" || variant === "secondary-small" || variant === "inline";
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
@@ -133,7 +179,7 @@ export function PressButton(all: PressButtonProps) {
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
         className={look}
-        data-design-focus={nativeFocus ? undefined : ""}
+        data-design-focus={variant === "inline" ? undefined : ""}
         data-design-inline={variant === "inline" ? presentation : undefined}
         onClick={(event) => {
           if (held) {
@@ -161,18 +207,58 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
+interface CountFace {
+  readonly value: string;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+}
+
+type ButtonCount =
+  | (CountFace & { readonly place?: "after"; readonly unit: string })
+  | (CountFace & { readonly place: "before" });
+
+function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
+  const value = <span {...count.marks}>{count.value}</span>;
+  return count.place === "before" ? (
+    <span>
+      {value}
+      {` ${label}`}
+    </span>
+  ) : (
+    <span>
+      {label}
+      {" · "}
+      {value}
+      {` ${count.unit}`}
+    </span>
+  );
+}
+
 export type ButtonProps = PressProps &
   (
     | {
         readonly children: string;
+        readonly count?: ButtonCount;
         readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly children: string; readonly variant: OwnLookVariant; readonly icon?: never }
+    | {
+        readonly children: string;
+        readonly count?: ButtonCount;
+        readonly variant: "secondary-compact";
+        readonly icon?: never;
+      }
+    | {
+        readonly children: string;
+        readonly count?: ButtonCount;
+        readonly variant: LinkVariant | "secondary-small";
+        readonly icon?: never;
+        readonly wrap?: boolean;
+      }
     | {
         readonly "aria-label": string;
         readonly children?: never;
+        readonly count?: never;
         readonly variant: OwnLookVariant;
         readonly icon: IconName;
       }
@@ -188,11 +274,15 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
 
 export function Button(props: ButtonProps | InlineButtonProps) {
   if (props.variant === "inline") return <PressButton {...props} square={false} />;
-  const { children, icon, ...press } = props;
+  const { children, count, icon, ...press } = props;
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {children}
+      {count === undefined || children === undefined ? (
+        children
+      ) : (
+        <CountWords count={count} label={children} />
+      )}
     </PressButton>
   );
 }

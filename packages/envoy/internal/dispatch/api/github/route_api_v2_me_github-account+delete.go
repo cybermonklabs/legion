@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI},
+		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +

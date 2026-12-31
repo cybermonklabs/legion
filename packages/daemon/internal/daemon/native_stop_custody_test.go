@@ -48,7 +48,7 @@ func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board
 	t.Helper()
 	w := &workflowRuntime{pool: pool, dispatch: board, dispatchProject: "LEGION", projectID: "legion", records: records,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +120,9 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
+			for i, raw := range approvals.events {
+				board.events[1003+int64(i)] = raw
+			}
 			write := queuedHandover(t, pool, records, engine, key, spec, person)
 			if write.ApprovalSeq != 3 {
 				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)

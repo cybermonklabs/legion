@@ -7,8 +7,23 @@ body: |-
   The start waits for a stop that Dispatch holds and the daemon has not taken yet, and the refusal names that stop.
   A stop of a root is taken also when the history before it does not settle, for example a verified close that a person reopened straight to `in_progress`. Before, the root kept running.
   A person's `todo` after a verified close is taken also when a session moved the issue out of `done` before it. Before, that `todo` was lost.
-  A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it.
-  When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end. Before, the root lost its slot and its agents kept running.
+  A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it, or the parent kept waiting where that child was in progress.
+  A root that waits for a slot and that a person links under another issue waits for the live tree above it at once, and keeps its newest parent when an older `todo` is read later. Before, the daemon learned the new parent only from a later listing.
+  When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end, whatever status the listing shows. Before, the root's agents kept running.
+  The architect of a root that a parent task binds does not start after a `todo`, also where the root never closed on its checks. Before, it started.
+  A person's `todo` of a stopped root always starts it again: also when the daemon had already read past it, and when its event never arrives. Before, the root could stay still while Dispatch showed `todo`.
+  At its start the daemon logs each root that an older version left in that state and that it still records at `backlog` or `icebox`, with what a person does to start it.
+  A root that waits for its first slot stops where it stands when its `legion` label is removed, and the runs beneath it end. Before, it left the workflow.
+  A move forward after a person's `todo`, such as one to `in_progress`, no longer holds the start back. Before, the architect waited after such a move once the root had closed on its checks.
+  A person's `todo` after a later close or stop frees the start also when only a listing showed them. Before, the architect waited without an end.
+  A `todo` whose event never arrives is taken also when the root moved on to `in_progress` after it. Before, the root stayed stopped.
+  A verified close that only a listing showed can no longer be reopened by a session's `todo`.
+  A listing that shows an edit of a root closed on its checks keeps the record of those checks. Before, that record was lost, and a check that failed after the close was missing from the root's next change.
+  A session's `todo` that ends its own park of a root which a parent task binds is taken also when its event never arrives. Before, the root stayed stopped.
+  A listing no longer starts a waiting root over a stop that the daemon has not taken yet. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
+  A root at work stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running.
+  A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
+  A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
 time: 2026-12-30T15:05:00Z
 custom:
   Issue: INFRA-8526

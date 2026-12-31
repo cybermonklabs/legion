@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,9 +23,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -90,6 +91,7 @@ type windowTestGitHub struct {
 	rulesETag            string
 	restRetry            bool
 	pulls                []map[string]any
+	pullsPerPage         int
 	direct               map[int]map[string]any
 	rest                 map[int]map[string]any
 	readers              map[string]bool
@@ -107,6 +109,9 @@ type windowTestGitHub struct {
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	readinessReviewNode  map[string]any
+	readinessClassic     bool
+	readinessClassicGone bool
+	classicBranchReads   int
 	approvalCheckRefused bool
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -354,7 +359,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			}
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
-			end := min(start+100, len(state.pulls))
+			end := min(start+cmp.Or(state.pullsPerPage, 100), len(state.pulls))
 			source := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				source[i] = pull
@@ -496,6 +501,19 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
 			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
 		})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
+		state.mu.Lock()
+		state.classicBranchReads++
+		classic, gone := state.readinessClassic, state.readinessClassicGone
+		state.mu.Unlock()
+		if gone {
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
+		mustEncode(t, w, map[string]any{"name": req.PathValue("branch"), "protected": true,
+			"protection": map[string]any{"enabled": classic, "required_status_checks": map[string]any{"enforcement_level": "off", "contexts": []any{}, "checks": []any{}}}})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
@@ -1845,7 +1863,7 @@ func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
 func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
-	ci.set(holderWindowHead(cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	ci.set(holderWindowHead(cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{
 		"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	var rows int
@@ -1862,12 +1880,12 @@ func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 
 func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
-	state := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	state := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
 	ci := &windowTestCI{}
 	ci.set(holderWindowHead(state), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), nil); err != nil {
+	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(state), nil); err != nil {
 		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
 	}
 	var rows int
@@ -1885,15 +1903,15 @@ func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(
 func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
-	ci.set(holderWindowHead(cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+	ci.set(holderWindowHead(cirecord.State{Generation: 2, Checks: map[string]cirecord.Check{
 		"ci-ok": {Name: "ci-ok", CheckRunID: 2, Status: "completed", Conclusion: "success"}}}), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the reconcile: %v", err)
 	}
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), nil); err != nil {
+	older := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(older), nil); err != nil {
 		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
 	}
 	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
@@ -1904,10 +1922,10 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	t.Parallel()
 	const job, app = "test-x86_64 (1)", "15368"
-	completed := cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+	completed := cirecord.State{Generation: 2, Checks: map[string]cirecord.Check{
 		job: {Name: job, AppID: app, CheckRunID: 1, Status: "completed", Conclusion: "success"},
 	}}
-	queued := cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	queued := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{
 		job: {Name: job, AppID: app, CheckRunID: 1, Status: "queued"},
 	}}
 	ci := &windowTestCI{}
@@ -1924,10 +1942,10 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	now := r.clock.Now()
 	earlier := now.Add(-10 * time.Minute)
 	for _, read := range []struct {
-		state cistore.State
+		state cirecord.State
 		at    time.Time
 	}{{completed, now}, {queued, earlier}} {
-		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), nil); err != nil {
+		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(read.state), nil); err != nil {
 			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
 		}
 	}
@@ -1939,7 +1957,7 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	}
 }
 
-func holderWindowHead(state cistore.State) cievents.Head {
+func holderWindowHead(state cirecord.State) cievents.Head {
 	head := cievents.Head{Known: true, Generation: state.Generation}
 	for _, run := range state.Checks {
 		appID, _ := strconv.ParseInt(run.AppID, 10, 64)

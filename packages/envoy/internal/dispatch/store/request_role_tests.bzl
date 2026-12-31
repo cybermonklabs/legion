@@ -10,7 +10,7 @@ REQUEST_ROLE_TESTS = [
     "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
     "TestAWorkersRequestPoolHoldsRowSecurity",
     "TestAWriterOnTheRequestPoolKeepsItsViewerAndWaitsInTheServersOrder",
-    "TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestAnOwnerRuleInATurnsOpeningRunsAsTheOwnerAndGivesTheRequestBack",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",

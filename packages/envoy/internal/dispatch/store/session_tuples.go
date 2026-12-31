@@ -19,22 +19,6 @@ type SessionTuplesState struct {
 	Updated int
 }
 
-type sessionStepRowsKey struct{}
-type sessionStepObserverKey struct{}
-
-// WithSessionStepRowsForTest sets the positive number of tuples in one step.
-func WithSessionStepRowsForTest(ctx context.Context, rows int) context.Context {
-	if rows < 1 {
-		panic("a session tuple step needs a positive row count")
-	}
-	return context.WithValue(ctx, sessionStepRowsKey{}, rows)
-}
-
-// WithSessionStepObserverForTest calls observer after each committed step, returning its error.
-func WithSessionStepObserverForTest(ctx context.Context, observer func(SessionTuplesState) error) context.Context {
-	return context.WithValue(ctx, sessionStepObserverKey{}, observer)
-}
-
 // SessionTuplesMarkedSQL is a boolean expression that looks up sessionExpr in the mark's primary key.
 // Only the owner may read it; sessionExpr must be trusted SQL, not a session identifier's value.
 func SessionTuplesMarkedSQL(sessionExpr string) string {
@@ -84,19 +68,13 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 
 func (s *Store) stepSessionTuples(ctx context.Context, session, turn string) (SessionTuplesState, error) {
 	ctx = poolguard.WithTransactionTracking(WithSystemWork(ctx))
-	limit := sessionTupleStepRows
-	if rows, ok := ctx.Value(sessionStepRowsKey{}).(int); ok {
-		limit = rows
-	}
+	limit := sessionStepRows(ctx, sessionTupleStepRows)
 	var tries rowTries
 	for {
 		state, err := s.tryStepSessionTuples(ctx, session, turn, limit)
 		switch {
 		case err == nil:
-			if observer, _ := ctx.Value(sessionStepObserverKey{}).(func(SessionTuplesState) error); observer != nil {
-				return state, observer(state)
-			}
-			return state, nil
+			return state, afterSessionStep(ctx, state)
 		case !ranOutOfTime(ctx, err):
 			return SessionTuplesState{}, err
 		case limit > 1:

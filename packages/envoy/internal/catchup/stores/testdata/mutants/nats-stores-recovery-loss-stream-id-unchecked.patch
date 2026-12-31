@@ -1,0 +1,12 @@
+# nats-stores-recovery-loss-stream-id-unchecked: an earlier stream's loss settles the recovered identity.
+# package: ./internal/catchup/stores/
+# must fail: TestRecoveredReadsWithholdAllFactsUntilLossMatches
+--- a/packages/envoy/internal/catchup/stores/recovery.go
++++ b/packages/envoy/internal/catchup/stores/recovery.go
+@@ -16,5 +16,5 @@
+ func recoverySettled(recovering bool, streamID string, loss native.FanoutLoss) error {
+-	if recovering && (loss.Value == "" || loss.StreamID != streamID) {
++	if recovering && loss.Value == "" {
+ 		return ErrRecoveryNotSettled
+ 	}
+ 	return nil

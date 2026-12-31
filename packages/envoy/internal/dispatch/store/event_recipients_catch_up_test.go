@@ -386,7 +386,10 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 		asWriter := catchUpStoreAs(t, database, writer, writerPassword)
 		asOlder := catchUpStoreAs(t, database, older, olderPassword)
-		asReader := catchUpStoreAs(t, database, reader, readerPassword)
+		asReader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.User, config.ConnConfig.Password = reader, readerPassword
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		})
 
 		before := aPersonsComment(t, database)
 		beforeAt := publishAsAnOlderOutbox(t, database, before.ID, contracts.LegacyAgentSubject("session-before"))
@@ -415,26 +418,21 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("the first later pass read %d events, a hidden start: %t; want none read above the boot's read, under the hidden start", quiet.Read, quiet.Hidden)
 		}
 
+		late := aPersonsComment(t, database)
+		lateTx, lateStart := beginOpenTransaction(t, asWriter)
 		seen := aPersonsComment(t, database)
 		publishing, publishStart := beginOpenTransaction(t, asOlder)
 		publishIn(t, publishing, seen.ID, contracts.LegacyAgentSubject("session-seen"))
+		publishIn(t, lateTx, late.ID, contracts.LegacyAgentSubject("session-late"))
 		if across := passOn(t, asReader); !across.Hidden {
 			t.Fatal("the pass across the older process's open publish computed a bound; want the hidden start to stop it")
 		}
 		requireNoRows(t, database, seen.ID, "while its publish is open")
-		if err := publishing.Commit(ctx); err != nil {
-			t.Fatalf("commit the older process's publish: %v", err)
-		}
 		storetest.WaitPastTheCatchUpMargin(t, database, publishStart)
-		if after := passOn(t, asReader); after.Read != 1 {
-			t.Fatalf("the pass after the older process's publish committed read %d events; want that one, above the read end its open start held back", after.Read)
+		readEnd := publishStart.Add(-time.Microsecond)
+		if !lateStart.Before(readEnd) {
+			t.Fatalf("the hidden publish starts at %s; want it below the prior read's end %s, held by the readable publish at %s", lateStart, readEnd, publishStart)
 		}
-		requirePublishedRows(t, database, seen.ID, "session-seen")
-
-		late := aPersonsComment(t, database)
-		lateTx, lateStart := beginOpenTransaction(t, asWriter)
-		publishIn(t, lateTx, late.ID, contracts.LegacyAgentSubject("session-late"))
-		storetest.WaitPastTheCatchUpMargin(t, database, lateStart)
 		if met := passOn(t, asReader); !met.Hidden {
 			t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
 		}
@@ -442,10 +440,18 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("commit the hidden publish: %v", err)
 		}
 		if missed := passOn(t, asReader); !missed.Hidden || missed.Read != 0 {
-			t.Fatalf("the pass after a hidden publish below the last read's end read %d events, a hidden start: %t; want none, under the hidden start",
-				missed.Read, missed.Hidden)
+			t.Fatalf("the pass after the hidden publish at %s, below the prior read's end %s, read %d events, a hidden start: %t; want none",
+				lateStart, readEnd, missed.Read, missed.Hidden)
 		}
 		requireNoRows(t, database, late.ID, "while a hidden start holds the bound back")
+
+		if err := publishing.Commit(ctx); err != nil {
+			t.Fatalf("commit the older process's publish: %v", err)
+		}
+		if after := passOn(t, asReader); after.Read != 1 {
+			t.Fatalf("the pass after the older process's publish committed read %d events; want that one, above the read end its open start held back", after.Read)
+		}
+		requirePublishedRows(t, database, seen.ID, "session-seen")
 
 		if err := hidden.Rollback(ctx); err != nil {
 			t.Fatalf("end the hidden transaction: %v", err)
