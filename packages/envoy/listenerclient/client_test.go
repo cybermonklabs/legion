@@ -1,424 +1,246 @@
 package listenerclient_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerclient"
-	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func newClient(t *testing.T, o listenerclient.Options) *listenerclient.Client {
+type doerFunc func(*http.Request) (*http.Response, error)
+
+func (do doerFunc) Do(request *http.Request) (*http.Response, error) { return do(request) }
+
+func answering(t *testing.T, answer http.HandlerFunc) *listenerclient.Client {
 	t.Helper()
-	c, err := listenerclient.New(t.Context(), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
+	server := httptest.NewServer(answer)
+	t.Cleanup(server.Close)
+	return &listenerclient.Client{URL: server.URL, HTTP: server.Client()}
 }
 
-func wantError(t *testing.T, err error, code, applied string) *listenerclient.Error {
-	t.Helper()
-	var e *listenerclient.Error
-	if !errors.As(err, &e) || e.Code != code || e.Applied != applied {
-		t.Fatalf("error = %+v; want %s applied %s", err, code, applied)
-	}
-	return e
+func cutShort(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
 }
 
-func TestKeyedWriteRetriesAndPreservesAnswerBytes(t *testing.T) {
-	f := listenerclienttest.New(t)
-	const route = "/v1/messages/send"
-	const wire = " {\"recipient\":\"target\",\"state\":\"connected\"}\n"
-	f.Script("POST", route, listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Body: wire})
-	c := newClient(t, listenerclient.Options{BaseURL: f.URL(), UserAgent: "envoy/1 session send"})
-	result, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one message", IdempotencyKey: "send-7"}})
-	if err != nil || string(result.Raw) != wire || result.Value.Recipient != "target" {
-		t.Fatalf("result = %+v, %v", result, err)
-	}
-	record := f.Requests()
-	if len(record) != 2 || !bytes.Equal(record[0].Body, record[1].Body) {
-		t.Fatalf("attempts = %+v", record)
-	}
-	for _, req := range record {
-		if req.Header.Get("User-Agent") != "envoy/1 session send" || req.Header.Get("Envoy-Reads") != "key-taken" {
-			t.Fatalf("headers = %+v", req.Header)
-		}
-		var body map[string]any
-		if err := json.Unmarshal(req.Body, &body); err != nil || body["source"] != "agent" || body["idempotency_key"] != "send-7" || body["source_session"] != nil {
-			t.Fatalf("body = %s (%v)", req.Body, err)
-		}
-	}
-}
-
-func TestWriteOutcomes(t *testing.T) {
-	for _, tc := range []struct {
-		name, raw, code, applied string
-		status, calls            int
+func TestARefusalCarriesTheListenersStatusHeaderAndBody(t *testing.T) {
+	t.Parallel()
+	const lapsed = `{"error":"no live session holds the role","reason":"holder_lapsed","holder":"ses_a"}`
+	long := strings.Repeat("r", 300) + "TAIL"
+	for _, row := range []struct {
+		name   string
+		answer http.HandlerFunc
+		status int
+		body   string
+		text   string
 	}{
-		{"kept", `{"kept":true,"recipient":"target"}`, "KEPT", "yes", 202, 1},
-		{"refused", `{"code":"bad_source","error":"source refused","expected":["source_session"]}`, "bad_source", "no", 403, 1},
-		{"taken", `{"event_id":"held","dedupe_key":"agent-send:target:key","duplicate":true}`, "KEY_TAKEN", "conflict", 200, 1},
-		{"unconfirmed", `{"code":"maybe_stored","error":"did not answer"}`, "maybe_stored", "unknown", 503, 2},
+		{"a role whose holder lapsed", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, lapsed)
+		}, http.StatusNotFound, lapsed, "GET /v1/roles/a%2Fb returned 404: " + lapsed},
+		{"a body cut short", func(w http.ResponseWriter, _ *http.Request) {
+			cutShort(w, http.StatusServiceUnavailable, `{"error":"the bus`)
+		}, http.StatusServiceUnavailable, `{"error":"the bus`, `GET /v1/roles/a%2Fb returned 503: {"error":"the bus`},
+		{"no body", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}, http.StatusBadGateway, "", "GET /v1/roles/a%2Fb returned 502"},
+		{"a body longer than an error names", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, long)
+		}, http.StatusInternalServerError, long, "GET /v1/roles/a%2Fb returned 500: " + long[:300] + "…"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := listenerclienttest.New(t)
-			f.Script("POST", "/v1/messages/send", listenerclienttest.Answer{Status: tc.status, Header: http.Header{"X-Request-Id": {"req-7"}}, Body: tc.raw})
-			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-			_, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one", IdempotencyKey: "key"}})
-			got := wantError(t, err, tc.code, tc.applied)
-			if got.Status != tc.status || got.RequestID != "req-7" || len(f.Requests()) != tc.calls {
-				t.Fatalf("outcome = %+v, requests = %d", got, len(f.Requests()))
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := answering(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", "5")
+				row.answer(w, r)
+			})
+			_, err := client.Role(t.Context(), "a/b")
+			var refusal *listenerclient.Refusal
+			if !errors.As(err, &refusal) {
+				t.Fatalf("Role = %v, want a *Refusal", err)
 			}
-			if tc.status == 403 && !slices.Equal(got.Expected, []string{"source_session"}) {
-				t.Fatalf("expected = %v", got.Expected)
+			if refusal.Status != row.status || string(refusal.Body) != row.body || refusal.Header.Get("Retry-After") != "5" {
+				t.Errorf("refusal = %d %q with Retry-After %q, want %d %q with 5",
+					refusal.Status, refusal.Body, refusal.Header.Get("Retry-After"), row.status, row.body)
 			}
-			if tc.applied == "unknown" && got.IdempotencyKey != "key" {
-				t.Fatalf("lost key: %+v", got)
+			if err.Error() != row.text {
+				t.Errorf("refusal reads %q, want %q", err, row.text)
 			}
 		})
 	}
-	f := listenerclienttest.New(t)
-	c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-	_, err := c.Send(t.Context(), listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{IdempotencyKey: "invalid key"}})
-	wantError(t, err, "INVALID_IDEMPOTENCY_KEY", "no")
-	if len(f.Requests()) != 0 {
-		t.Fatal("an invalid key was sent")
+}
+
+func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var asked []string
+	client := answering(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		asked = append(asked, fmt.Sprintf("%s %s %q %q %s", r.Method, r.URL.RequestURI(),
+			r.Header.Values("Authorization"), r.Header.Values("Content-Type"), body))
+		mu.Unlock()
+		answer := `{}`
+		if r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/") {
+			answer = `[]`
+		}
+		_, _ = io.WriteString(w, answer)
+	})
+	for _, bearer := range []struct{ token, sent string }{{"", `[]`}, {"stack-token", `["Bearer stack-token"]`}} {
+		client.Token = bearer.token
+		for _, row := range []struct {
+			call func() error
+			want string
+		}{
+			{func() error {
+				_, err := client.Subscribe(t.Context(), listenerwire.SubscribeRequest{SessionID: "ses_a", Topics: []string{}, Capabilities: []string{}})
+				return err
+			}, `POST /v1/interests/subscribe %s ["application/json"] {"session_id":"ses_a","topics":[],"capabilities":[]}`},
+			{func() error {
+				_, err := client.Unsubscribe(t.Context(), listenerwire.UnsubscribeRequest{SessionID: "ses_a", Topics: []string{"t"}})
+				return err
+			}, `POST /v1/interests/unsubscribe %s ["application/json"] {"session_id":"ses_a","topics":["t"]}`},
+			{func() error {
+				return client.Publish(t.Context(), listenerwire.PublishRequest{Topic: "notifications.team.a"})
+			}, `POST /v1/messages/publish %s ["application/json"] {"topic":"notifications.team.a"}`},
+			{func() error {
+				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
+				return err
+			}, `GET /v1/sessions %s [] `},
+			{func() error {
+				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: []string{"a", "b"}, Unresponsive: true})
+				return err
+			}, `GET /v1/sessions?ids=a%%2Cb&include=unresponsive %s [] `},
+			{func() error {
+				_, err := client.Role(t.Context(), "team/lead")
+				return err
+			}, `GET /v1/roles/team%%2Flead?include=unresponsive %s [] `},
+			{func() error {
+				_, err := client.Interests(t.Context(), "")
+				return err
+			}, `GET /v1/interests/ %s [] `},
+			{func() error {
+				_, err := client.Interests(t.Context(), "team.a b")
+				return err
+			}, `GET /v1/interests/?subject=team.a+b %s [] `},
+			{func() error { return client.EndSession(t.Context(), "ses/a") }, `DELETE /v1/sessions/ses%%2Fa %s [] `},
+		} {
+			want := fmt.Sprintf(row.want, bearer.sent)
+			if err := row.call(); err != nil {
+				t.Errorf("%s: %v", want, err)
+			}
+			mu.Lock()
+			if !slices.Equal(asked, []string{want}) {
+				t.Errorf("the listener was asked %q, want %q once", asked, want)
+			}
+			asked = nil
+			mu.Unlock()
+		}
 	}
 }
 
-func TestPublishKeepPresence(t *testing.T) {
-	f := listenerclienttest.New(t)
-	f.Script("POST", "/v1/messages/publish", listenerclienttest.Answer{Body: `{"topic":"notifications.team.test"}`})
-	c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-	for i, tc := range listenerclienttest.KeepCases() {
-		_, err := c.Publish(t.Context(), listenerwire.PublishRequest{Topic: "notifications.team.test", Keep: tc.Keep, MessageBody: listenerwire.MessageBody{Message: "one"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body map[string]json.RawMessage
-		if err := json.Unmarshal(f.Requests()[i].Body, &body); err != nil {
-			t.Fatal(err)
-		}
-		if string(body["keep"]) != tc.Member {
-			t.Fatalf("%s: keep = %s; want %q", tc.Name, body["keep"], tc.Member)
-		}
+func TestATakenCallWhoseAnswerCannotBeReadIsAnUnreadError(t *testing.T) {
+	t.Parallel()
+	const list = `[{"session_id":"ses_a"}]`
+	whole := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
 	}
-}
-
-func TestCredentialSessionMismatchStopsBeforeSending(t *testing.T) {
-	cs := listenerclienttest.NewCredentialCase(t)
-	c := newClient(t, listenerclient.Options{BaseURL: cs.Listener.URL(), Lookup: cs.Broker.Lookup, OwnerSession: cs.Owner, Managed: true, UserAgent: "envoy/test session send"})
-	if c.CredentialSession() != cs.Owner {
-		t.Fatalf("credential session = %q", c.CredentialSession())
-	}
-	send := func(c *listenerclient.Client, source string) error {
-		_, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{SourceSession: source, Message: "hello"}})
+	sessions := func(client *listenerclient.Client) error {
+		rows, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
+		if err == nil && (len(rows) != 1 || rows[0].SessionID != "ses_a") {
+			return fmt.Errorf("Sessions = %+v, want the one session ses_a", rows)
+		}
 		return err
 	}
-	wantError(t, send(c, cs.Mismatched), "CREDENTIAL_SESSION_MISMATCH", "no")
-	if len(cs.Listener.Requests()) != 0 {
-		t.Fatal("mismatched traded credential reached listener")
+	publish := func(client *listenerclient.Client) error {
+		return client.Publish(t.Context(), listenerwire.PublishRequest{})
 	}
-	for _, s := range cs.Accepted {
-		if err := send(c, s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if names := cs.Broker.Sessions(); !slices.Equal(names, []string{cs.Owner}) {
-		t.Fatalf("trade names = %q", names)
-	}
-	if agents := cs.Broker.UserAgents(); !slices.Equal(agents, []string{"envoy/test session send"}) {
-		t.Fatalf("trade User-Agents = %q", agents)
-	}
-	bearer := newClient(t, listenerclient.Options{BaseURL: cs.Listener.URL(), Bearer: cs.ControlBearer, Lookup: cs.Broker.Lookup, OwnerSession: cs.Owner, Managed: true})
-	if e := wantError(t, send(bearer, cs.Owner), "FORBIDDEN", "no"); e.Status != 403 {
-		t.Fatalf("status = %d", e.Status)
-	}
-	if len(cs.Listener.Requests()) != len(cs.Accepted)+1 || len(cs.Broker.Sessions()) != 1 {
-		t.Fatal("bearer control did not reach the listener without trading")
-	}
-}
-
-func TestTradeNamesTheOwnerOrLeavesTheNameToTheBrokerClient(t *testing.T) {
-	broker := listenerclienttest.NewBroker(t)
-	f := listenerclienttest.New(t)
-	withSession := func(key string) string {
-		if key == cipherclient.SessionVar {
-			return "environment-session"
-		}
-		return broker.Lookup(key)
-	}
-	for _, tc := range []struct {
-		owner string
-		want  string
-	}{{"owner", "owner"}, {"", "environment-session"}} {
-		c := newClient(t, listenerclient.Options{BaseURL: f.URL(), Lookup: withSession, OwnerSession: tc.owner})
-		if c.CredentialSession() != tc.want {
-			t.Fatalf("owner %q: credential session = %q; want %q", tc.owner, c.CredentialSession(), tc.want)
-		}
-	}
-	if names := broker.Sessions(); !slices.Equal(names, []string{"owner", "environment-session"}) {
-		t.Fatalf("trade names = %q", names)
-	}
-	_, err := listenerclient.New(t.Context(), listenerclient.Options{BaseURL: f.URL(), Lookup: withSession, Managed: true})
-	wantError(t, err, "NOT_SIGNED_IN", "no")
-	_, err = listenerclient.New(t.Context(), listenerclient.Options{BaseURL: f.URL(), OwnerSession: "owner", Managed: true})
-	wantError(t, err, "NOT_SIGNED_IN", "no")
-	if len(broker.Sessions()) != 2 || len(f.Requests()) != 0 {
-		t.Fatalf("a managed call without a credential traded %d times and sent %d requests", len(broker.Sessions())-2, len(f.Requests()))
-	}
-	standalone := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-	if standalone.CredentialSession() != "" {
-		t.Fatalf("standalone credential session = %q", standalone.CredentialSession())
-	}
-}
-
-func TestFailedTradeSendsNothing(t *testing.T) {
-	broker := listenerclienttest.NewBroker(t)
-	broker.Refuse(true)
-	f := listenerclienttest.New(t)
-	_, err := listenerclient.New(t.Context(), listenerclient.Options{BaseURL: f.URL(), Lookup: broker.Lookup, OwnerSession: "owner"})
-	e := wantError(t, err, "NOT_SIGNED_IN", "no")
-	if len(broker.Sessions()) != 1 || len(f.Requests()) != 0 || strings.Contains(e.Error(), broker.Token) {
-		t.Fatalf("failed trade: %d trades, %d requests, %v", len(broker.Sessions()), len(f.Requests()), e)
-	}
-}
-
-func TestCredentialsNeverReachAnError(t *testing.T) {
-	broker := listenerclienttest.NewBroker(t)
-	f := listenerclienttest.New(t)
-	f.Script("POST", "/v1/messages/send", listenerclienttest.Answer{Status: 400, EchoCredentials: true})
-	for _, o := range []listenerclient.Options{{Bearer: "fixture-bearer-secret"}, {Lookup: broker.Lookup, OwnerSession: "owner"}} {
-		o.BaseURL = f.URL()
-		c := newClient(t, o)
-		_, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one"}})
-		e := wantError(t, err, "SERVER_REFUSED", "no")
-		request := f.Requests()[len(f.Requests())-1]
-		_, credential, _ := strings.Cut(request.Header.Get("Authorization"), " ")
-		proof := request.Header.Get("DPoP")
-		formatted := fmt.Sprintf("%v %+v %#v %v", e, *e, c, o)
-		if credential == "" || strings.Contains(formatted, credential) || proof != "" && strings.Contains(formatted, proof) || !strings.Contains(e.Detail, "[redacted]") {
-			t.Fatalf("error exposes a credential: %s", formatted)
-		}
-	}
-}
-
-func TestOutcomesOfWritesThatMayHaveLanded(t *testing.T) {
-	for _, tc := range []struct {
-		name, route, body string
-		status, calls     int
-		applied           string
-	}{
-		{"not sent", "/v1/messages/send", `{"error":"` + contracts.MessageNotSentPrefix + `: the bus refused it"}`, 503, 2, "no"},
-		{"unkeyed write", "/v1/interests/subscribe", `{"error":"the bus did not answer"}`, 503, 1, "unknown"},
-		{"timeout", "/v1/messages/send", `{"error":"timeout"}`, 408, 2, "unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := listenerclienttest.New(t)
-			f.Script("POST", tc.route, listenerclienttest.Answer{Status: tc.status, Body: tc.body})
-			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-			var err error
-			if tc.route == "/v1/messages/send" {
-				_, err = c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one", IdempotencyKey: "key"}})
-			} else {
-				_, err = c.Subscribe(t.Context(), listenerwire.SubscribeRequest{SessionID: "owner", Topics: []string{"notifications.team.test"}})
-			}
-			got := wantError(t, err, wantCode(tc.status), tc.applied)
-			if got.Status != tc.status || len(f.Requests()) != tc.calls {
-				t.Fatalf("outcome = %+v after %d requests; want %d", got, len(f.Requests()), tc.calls)
-			}
-		})
-	}
-	f := listenerclienttest.New(t)
-	f.Script("POST", "/v1/messages/send", listenerclienttest.Answer{Status: 202, Body: `{"event_id":"e1","recipient":"target","holder":"held-by","kept":true,"kept_until":1767139200000}`})
-	c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-	result, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one"}})
-	e := wantError(t, err, "KEPT", "yes")
-	if e.Kept == nil || !e.Kept.Kept || e.Kept.KeptUntil != 1767139200000 || e.Kept.Holder != "held-by" || e.IdempotencyKey == "" || len(result.Raw) == 0 {
-		t.Fatalf("kept = %+v, raw %s", e.Kept, result.Raw)
-	}
-}
-
-func wantCode(status int) string {
-	if status == 408 || status == 503 {
-		return "SERVER_REFUSED"
-	}
-	return ""
-}
-
-func TestRoleLookupWithNoHolder(t *testing.T) {
-	f := listenerclienttest.New(t)
-	f.Script("GET", "/v1/roles/reviewer", listenerclienttest.Answer{Status: 404, Body: `{"error":"no live holder","reason":"unclaimed","claim_revision":0}`})
-	f.Script("GET", "/v1/roles/lead", listenerclienttest.Answer{Body: `{"holder":"owner","role":"lead","holder_state":"connected","capabilities":[],"claim_revision":3,"dir":"/work","host":"h","last_seen":null,"machine_id":"m","title":"t"}`})
-	f.Script("GET", "/v1/roles/missing", listenerclienttest.Answer{Status: 404, Body: `{"error":"not found"}`})
-	c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-	none, err := c.Role(t.Context(), "reviewer")
-	if err != nil || none.Holder != nil || none.NoHolder == nil || none.NoHolder.Reason != "unclaimed" || len(none.Raw) == 0 {
-		t.Fatalf("no holder = %+v, %v", none, err)
-	}
-	held, err := c.Role(t.Context(), "lead")
-	if err != nil || held.Holder == nil || held.Holder.Holder != "owner" || held.NoHolder != nil {
-		t.Fatalf("holder = %+v, %v", held, err)
-	}
-	_, err = c.Role(t.Context(), "missing")
-	if e := wantError(t, err, "SERVER_REFUSED", "no"); e.Status != 404 {
-		t.Fatalf("plain 404 = %+v", e)
-	}
-}
-
-func sessionIDs(items []listenerwire.SessionInfo) []string {
-	ids := []string{}
-	for _, item := range items {
-		ids = append(ids, item.SessionID)
-	}
-	return ids
-}
-
-func TestAllSessionsIsOneReadOfTheWholeMatchingList(t *testing.T) {
-	query := listenerwire.SessionsQuery{IncludeUnresponsive: true, Dir: "/repo", Title: "lead", Machine: "m-1", OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{"self"}, Limit: 7}
-	sent := url.Values{"include": {"unresponsive"}, "dir": {"/repo"}, "title": {"lead"}, "machine": {"m-1"}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {"self"}}
-	paged := http.Header{listenerwire.SessionsTotalHeader: {"9"}, "Link": {`</v1/sessions?page_token=next>; rel="next"`}}
-	for _, tc := range []struct {
+	for _, row := range []struct {
 		name   string
-		header http.Header
-		body   string
-		want   []string
-		json   string
+		answer http.HandlerFunc
+		limit  int64
+		call   func(*listenerclient.Client) error
+		want   string
 	}{
-		{"the whole array", nil, `[{"session_id":"a"},{"session_id":"b"},{"session_id":"c"}]`, []string{"a", "b", "c"}, ""},
-		{"a total and a next link sent anyway", paged, `[{"session_id":"a"},{"session_id":"b"},{"session_id":"c"}]`, []string{"a", "b", "c"}, ""},
-		{"no session matches", nil, `[]`, []string{}, `{"items":[],"total":0}`},
+		{"a list of the limit's size", whole(list), int64(len(list)), sessions, ""},
+		{"a list past the limit", whole(list + " "), int64(len(list)), sessions,
+			"unreadable answer to GET /v1/sessions: it passes the limit of 24 bytes"},
+		{"a list cut short", func(w http.ResponseWriter, _ *http.Request) { cutShort(w, http.StatusOK, list) }, 0, sessions,
+			"unreadable answer to GET /v1/sessions: unexpected EOF"},
+		{"a null list", whole(`null`), 0, sessions, "unreadable answer to GET /v1/sessions: it is not a JSON array"},
+		{"an object for a list", whole(`{"sessions":[]}`), 0, sessions, "unreadable answer to GET /v1/sessions: it is not a JSON array"},
+		{"no body for a list", whole(``), 0, sessions, "unreadable answer to GET /v1/sessions: it is not a JSON array"},
+		{"a list that is not JSON", whole(`[<html>`), 0, sessions,
+			"unreadable answer to GET /v1/sessions: invalid character '<' looking for beginning of value"},
+		{"an answer nobody decodes, whole", whole(`taken`), 5, publish, ""},
+		{"an answer nobody decodes, past the limit", whole(`taken`), 4, publish,
+			"unreadable answer to POST /v1/messages/publish: it passes the limit of 4 bytes"},
+		{"an answer nobody decodes, cut short", func(w http.ResponseWriter, _ *http.Request) { cutShort(w, http.StatusOK, `taken`) }, 0, publish,
+			"unreadable answer to POST /v1/messages/publish: unexpected EOF"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := listenerclienttest.New(t)
-			f.Script("GET", "/v1/sessions", listenerclienttest.Answer{Header: tc.header, Body: tc.body}, listenerclienttest.Answer{Status: http.StatusBadRequest, Body: `{"error":"a second read"}`})
-			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-			list, err := c.AllSessions(t.Context(), query)
-			req := f.Requests()
-			if len(req) != 1 || !maps.EqualFunc(req[0].Query, sent, slices.Equal) {
-				t.Fatalf("requests %+v; want one GET /v1/sessions with query %v: the selectors, no limit and no page token", req, sent)
-			}
-			if err != nil || !slices.Equal(sessionIDs(list.Items), tc.want) || list.Total != len(tc.want) {
-				t.Fatalf("AllSessions = %v total %d, %v; want %v with total %d", sessionIDs(list.Items), list.Total, err, tc.want, len(tc.want))
-			}
-			if tc.json != "" {
-				if data, err := json.Marshal(list); err != nil || string(data) != tc.json {
-					t.Fatalf("JSON = %s, %v; want %s", data, err, tc.json)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := answering(t, row.answer)
+			client.AnswerLimit = row.limit
+			err := row.call(client)
+			if row.want == "" {
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
-	}
-}
-
-func refilling(retryAfter string) listenerclienttest.Answer {
-	return listenerclienttest.Answer{
-		Status: http.StatusServiceUnavailable,
-		Header: http.Header{"Retry-After": {retryAfter}},
-		Body:   `{"code":"refilling","error":"envoy: the agent list is refilling; try again in a moment"}`,
-	}
-}
-
-func TestAllSessionsReturnsNoItemsFromAFailedRead(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		answers []listenerclienttest.Answer
-		code    string
-		calls   int
-	}{
-		{"a refusal", []listenerclienttest.Answer{{Status: http.StatusBadRequest, Body: `{"code":"bad_query","error":"machine is repeated","expected":["machine"]}`}}, "bad_query", 1},
-		{"an answer that is not an array", []listenerclienttest.Answer{{Body: `{"items":[{"session_id":"a"}]}`}}, "INVALID_ANSWER", 1},
-		{"a copy that refills on both attempts", []listenerclienttest.Answer{refilling("0"), refilling("0"), {Body: `[{"session_id":"a"}]`}}, "refilling", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := listenerclienttest.New(t)
-			f.Script("GET", "/v1/sessions", tc.answers...)
-			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-			list, err := c.AllSessions(t.Context(), listenerwire.SessionsQuery{})
-			wantError(t, err, tc.code, "no")
-			if list.Items != nil || list.Total != 0 || len(f.Requests()) != tc.calls {
-				t.Fatalf("list %+v after %d requests; want no items after %d", list, len(f.Requests()), tc.calls)
-			}
-		})
-	}
-}
-
-func TestBoundedSessionsReadSendsTheLimitAndNeedsTheTotal(t *testing.T) {
-	const body = `[{"session_id":"a"},{"session_id":"b"}]`
-	for _, tc := range []struct {
-		name   string
-		query  listenerwire.SessionsQuery
-		header http.Header
-		sent   url.Values
-		code   string
-	}{
-		{"a page with its total", listenerwire.SessionsQuery{Limit: 2, Dir: "/repo"}, http.Header{listenerwire.SessionsTotalHeader: {"5"}}, url.Values{"limit": {"2"}, "dir": {"/repo"}}, ""},
-		{"an unreadable total", listenerwire.SessionsQuery{Limit: 2}, http.Header{listenerwire.SessionsTotalHeader: {"two"}}, url.Values{"limit": {"2"}}, "INVALID_SESSION_TOTAL"},
-		{"no total", listenerwire.SessionsQuery{Limit: 2}, nil, url.Values{"limit": {"2"}}, "INVALID_SESSION_TOTAL"},
-		{"a read with no limit needs no total", listenerwire.SessionsQuery{IDs: []string{"a"}, IncludeUnresponsive: true}, nil, url.Values{"ids": {"a"}, "include": {"unresponsive"}}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := listenerclienttest.New(t)
-			f.Script("GET", "/v1/sessions", listenerclienttest.Answer{Header: tc.header, Body: body})
-			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-			page, err := c.Sessions(t.Context(), tc.query)
-			req := f.Requests()
-			if len(req) != 1 || !maps.EqualFunc(req[0].Query, tc.sent, slices.Equal) {
-				t.Fatalf("requests %+v; want one with query %v", req, tc.sent)
-			}
-			if tc.code != "" {
-				wantError(t, err, tc.code, "no")
 				return
 			}
-			if err != nil || string(page.Raw) != body || !slices.Equal(sessionIDs(page.Value), []string{"a", "b"}) {
-				t.Fatalf("page = %+v, %v; want the answer's two sessions and bytes", page, err)
+			var unread *listenerclient.UnreadError
+			if !errors.As(err, &unread) || err.Error() != row.want {
+				t.Fatalf("the call = %v, want an *UnreadError reading %q", err, row.want)
 			}
-			if total, ok := listenerwire.SessionsTotal(page.Headers); tc.header != nil && (!ok || total != 5) {
-				t.Fatalf("total = %d, %t; want 5", total, ok)
+			if errors.Is(err, io.ErrUnexpectedEOF) != strings.HasSuffix(row.want, io.ErrUnexpectedEOF.Error()) {
+				t.Errorf("errors.Is(%v, io.ErrUnexpectedEOF) disagrees with its text", err)
 			}
 		})
 	}
 }
 
-func TestARefillingSessionReadTakesTheOrdinaryTwoAttempts(t *testing.T) {
+func TestADoersErrorPassesThroughUnchanged(t *testing.T) {
 	t.Parallel()
-	page := listenerclienttest.Answer{Header: http.Header{listenerwire.SessionsTotalHeader: {"1"}}, Body: `[{"session_id":"a"}]`}
-	read := func(t *testing.T, answers ...listenerclienttest.Answer) (listenerclient.Result[[]listenerwire.SessionInfo], time.Duration, int, error) {
-		f := listenerclienttest.New(t)
-		f.Script("GET", "/v1/sessions", answers...)
-		c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
-		start := time.Now()
-		result, err := c.Sessions(t.Context(), listenerwire.SessionsQuery{Limit: 1})
-		return result, time.Since(start), len(f.Requests()), err
+	failure := errors.New("the call window ended")
+	client := &listenerclient.Client{URL: "http://listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
+		return nil, failure
+	})}
+	status, err := client.Call(t.Context(), http.MethodGet, "/v1/sessions", nil, nil)
+	if err != failure || status != 0 { //nolint:errorlint // the very error, not one that wraps it
+		t.Fatalf("Call = %d, %v, want 0 and the Doer's own error", status, err)
 	}
-	t.Run("the second attempt does not wait for the Retry-After", func(t *testing.T) {
-		t.Parallel()
-		result, waited, calls, err := read(t, refilling("5"), page)
-		if err != nil || len(result.Value) != 1 || calls != 2 {
-			t.Fatalf("page = %+v, %v after %d requests; want the page after 2", result, err, calls)
+}
+
+func TestAURLThatDoesNotParseIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	client := &listenerclient.Client{URL: "http://listener:hunter%zzotter@listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("a request was sent to a URL that does not parse")
+		return nil, errors.New("sent")
+	})}
+	_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+	if err == nil || !strings.Contains(err.Error(), "GET /v1/sessions") {
+		t.Fatalf("Sessions = %v, want an error naming the route", err)
+	}
+	for _, part := range []string{"hunter", "otter", "%zz", "listener.example"} {
+		if strings.Contains(err.Error(), part) {
+			t.Errorf("the error %q holds %q of the URL", err, part)
 		}
-		if waited >= 2*time.Second {
-			t.Fatalf("the read took %v; the second attempt waited for the Retry-After of 5 s", waited)
-		}
-	})
-	t.Run("a second refilling answer fails the read", func(t *testing.T) {
-		t.Parallel()
-		_, _, calls, err := read(t, refilling("0"), refilling("0"), page)
-		e := wantError(t, err, "refilling", "no")
-		if !e.Retryable || e.Status != http.StatusServiceUnavailable || calls != 2 {
-			t.Fatalf("error = %+v after %d requests; want a retryable 503 after 2", e, calls)
-		}
-	})
+	}
+	var parse *url.Error
+	if errors.As(err, &parse) {
+		t.Errorf("the error wraps the parser's own, %v", parse)
+	}
 }

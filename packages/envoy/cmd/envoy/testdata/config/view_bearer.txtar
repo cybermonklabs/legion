@@ -69,6 +69,11 @@ cp false-token.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields seed
 stdout '^none$'
 
+# The help's exit 1 names the code each selected credential fails with.
+exec $CLI_BINARY config view --help
+stdout '^  1  .*BEARER_UNUSABLE'
+stdout '^  1  .*SEED_UNUSABLE'
+! stderr .
 rm $XDG_CONFIG_HOME/legion
 fake-idle listener
 

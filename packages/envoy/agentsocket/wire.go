@@ -11,12 +11,15 @@ import (
 	"unicode/utf8"
 )
 
-// Error describes a refused socket call or a local write with an unknown outcome.
+// Error describes a refused socket call or a local write with an unknown outcome. Retryable says
+// whether a second try of the same command can help: true for not_connected (503), false for
+// refused (403) and for every refusal the socket gives as final.
 type Error struct {
-	Code    string
-	Detail  string
-	Applied string
-	Status  int
+	Code      string
+	Detail    string
+	Applied   string
+	Status    int
+	Retryable bool
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("envoy socket: %s: %s", e.Code, e.Detail) }

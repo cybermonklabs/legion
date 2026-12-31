@@ -100,16 +100,23 @@ var markers = []string{OhMyPiMarker, ClaudeMarker}
 // order ENVOY_SESSION_ID, OMP_SESSION_ID, CLAUDE_CODE_SESSION_ID, AGENT_SESSION_OMP_ID,
 // CODEX_THREAD_ID, DISPATCH_SESSION_ID. Reason says in one line what decided, naming variables but
 // no value other than a session id.
+//
+// UnknownIdentity is true for an agent session whose identity cannot be read: a live harness
+// ancestor with no session variable and no registered thread, or an ancestry that cannot be read
+// whole while a session variable is set. Agent is then true and Session empty. A command that
+// needs the identity exits 1 with the reason and points to the socket; nothing is sent as a
+// process with no session.
 type Detection struct {
-	Agent        bool
-	Session      string
-	ReplyAddress string
-	Socket       string
-	GoHarness    bool
-	Harness      Harness
-	HarnessPID   int
-	AncestryErr  error
-	Reason       string
+	Agent           bool
+	Session         string
+	ReplyAddress    string
+	Socket          string
+	GoHarness       bool
+	Harness         Harness
+	HarnessPID      int
+	AncestryErr     error
+	UnknownIdentity bool
+	Reason          string
 }
 
 // Detect decides from the caller's environment and ancestry. Under a harness the session is the

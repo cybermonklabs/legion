@@ -276,6 +276,33 @@ func TestSeedKinds(t *testing.T) {
 	}
 }
 
+func TestBearerKinds(t *testing.T) {
+	t.Parallel()
+	tokenFile := filepath.Join(t.TempDir(), "bearer")
+	for _, tc := range []struct {
+		name    string
+		entries map[string]any
+		env     map[string]string
+		kind    string
+	}{
+		{"no bearer", map[string]any{"enabled": true}, nil, "none"},
+		{"Envoy off", map[string]any{"enabled": false, "token": "!false"}, map[string]string{"ENVOY_TOKEN": "fixture-env-secret"}, "none"},
+		{"a token file", map[string]any{"enabled": true, "token": "!false"}, map[string]string{"ENVOY_TOKEN_FILE": tokenFile + "-missing", "ENVOY_TOKEN": "fixture-env-secret"}, "file"},
+		{"a token variable", map[string]any{"enabled": true, "token": "!false"}, map[string]string{"ENVOY_TOKEN": "fixture-env-secret"}, "literal"},
+		{"a literal envoy.token", map[string]any{"enabled": true, "token": "fixture-file-secret"}, nil, "literal"},
+		{"a command envoy.token", map[string]any{"enabled": true, "token": "!false"}, nil, "command"},
+		{"an empty envoy.token", map[string]any{"enabled": true, "token": ""}, nil, "empty"},
+		{"an envoy.token the file does not turn on", map[string]any{"token": "fixture-file-secret"}, map[string]string{"ENVOY_URL": "https://listener.test"}, "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := envoysettings.Load(lookup(tc.env), config(t, tc.entries))
+			if err != nil || s.BearerKind != tc.kind {
+				t.Fatalf("bearer kind = %q from %q, %v; want %q", s.BearerKind, s.BearerSource, err, tc.kind)
+			}
+		})
+	}
+}
+
 func TestFileCommandThatOutlivesItsBoundIsStopped(t *testing.T) {
 	t.Parallel()
 	path := config(t, map[string]any{"enabled": true, "token": "!(sleep 11; printf late > late) & sleep 30"})

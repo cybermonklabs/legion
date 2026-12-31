@@ -17,7 +17,12 @@ const (
 	cobraPath  = "github.com/spf13/cobra"
 )
 
-var serverPackages = []string{"github.com/sjawhar/envoy/clikit/problem", "github.com/sjawhar/envoy/envoytools"}
+var serverPackages = []string{
+	"github.com/sjawhar/envoy/clikit/problem",
+	"github.com/sjawhar/envoy/envoyops",
+	"github.com/sjawhar/envoy/envoytools",
+	"github.com/sjawhar/envoy/slackpost",
+}
 
 // TestEnvoyLinksNoNATSClient builds envoy as the release builds it, with CGO_ENABLED=0, and reads
 // the packages of its function table. The control is a binary that calls nats.Connect, built the

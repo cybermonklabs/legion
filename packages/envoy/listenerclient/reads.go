@@ -17,7 +17,7 @@ type RoleLookup struct {
 }
 
 // Role reads a role, treating a 404 with a role refusal as a successful lookup.
-func (c *Client) Role(ctx context.Context, role string) (RoleLookup, error) {
+func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
 	result, fault := c.request(ctx, http.MethodGet, c.target("/v1/roles/"+url.PathEscape(role)), nil, "")
 	if fault != nil {
 		var refusal listenerwire.RoleRefusal
@@ -37,7 +37,7 @@ func (c *Client) Role(ctx context.Context, role string) (RoleLookup, error) {
 // matching sessions, and its Envoy-Total header (listenerwire.SessionsTotal) counts every session
 // the selectors keep; an answer without a readable total is INVALID_SESSION_TOTAL. Without a
 // Limit, the answer is the whole matching array, with no total.
-func (c *Client) Sessions(ctx context.Context, q listenerwire.SessionsQuery) (Result[[]listenerwire.SessionInfo], error) {
+func (c *Caller) Sessions(ctx context.Context, q listenerwire.SessionsQuery) (Result[[]listenerwire.SessionInfo], error) {
 	target := c.target("/v1/sessions")
 	if query := q.Values().Encode(); query != "" {
 		target += "?" + query
@@ -65,7 +65,7 @@ type SessionsList struct {
 // Limit in q). The listener answers the whole matching array from one read of its session copy,
 // and that array is the answer, so Total is len(Items). It follows no Link. A failed read returns
 // no items.
-func (c *Client) AllSessions(ctx context.Context, q listenerwire.SessionsQuery) (SessionsList, error) {
+func (c *Caller) AllSessions(ctx context.Context, q listenerwire.SessionsQuery) (SessionsList, error) {
 	q.Limit = 0
 	result, err := c.Sessions(ctx, q)
 	if err != nil {

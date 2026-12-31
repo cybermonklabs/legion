@@ -1,415 +1,227 @@
-// Package listenerclient is the Go client of the Envoy listener's HTTP API for the envoy command,
-// envoy mcp serve and other Go callers. Every request and answer is the listener's own type from
-// listenerwire, and every call gives the caller the answer's bytes as they came beside the decoded
-// value. It reads no process environment (the caller passes a lookup function), prints nothing,
-// and never puts a bearer, a traded token or a DPoP proof in an error or a String.
-//
-// A call ends in one of these outcomes. Done: a 2xx answer other than 202. Kept: a 202 answer, a
-// failure for the caller (code KEPT, Applied "yes"). A definite refusal: a 4xx answer the listener
-// gives as final, with its code, expected fields and request id (Applied "no"), or a local check
-// that refuses before any request (Applied "no"). Key taken: the listener answers a keyed write
-// whose idempotency key another sender's message holds with that message scrubbed of its sender
-// and body (the client advertises Envoy-Reads: key-taken for it); that is code KEY_TAKEN, Applied
-// "conflict". The same caller reusing its own key gets its earlier message back with duplicate set,
-// which is done. Unknown: a write whose request may have reached the listener and whose answer was
-// lost, or was a 5xx or 408 after the last attempt (Applied "unknown", with the key to send again).
-//
-// The retry schedule is the TypeScript transport's (packages/envoy-client/src/transport.ts, with
-// LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS and LISTENER_CALL_RETRY_DELAY_MS of
-// packages/contracts/src/envoy-session.ts): at most two attempts of at most 5 s each, and a pause
-// drawn at random from 125 to 250 ms between them. A read and a keyed write take the second attempt
-// after an answer that may come from a server that did not act (no answer, a 5xx or a 408); an
-// unkeyed write takes it only when its first attempt reached nothing, since sending it again could
-// act twice. The listener's subscribe route merges the topics it names into the session's topics,
-// so a subscribe that names one topic adds it and keeps the rest.
+// Package listenerclient calls the listener's HTTP API. The bodies that it sends and reads are
+// listenerwire's.
 package listenerclient
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
-	"regexp"
 	"strings"
-	"sync/atomic"
-	"time"
 
-	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The values of Error.Applied.
-const (
-	AppliedYes        = "yes"
-	AppliedNo         = "no"
-	AppliedUnknown    = "unknown"
-	AppliedAnswerLost = "answer_lost"
-	AppliedConflict   = "conflict"
-)
-
-// Options names the listener and the credential its calls carry.
-type Options struct {
-	// BaseURL is the listener's URL, envoysettings.Settings.URL.
-	BaseURL string
-	// UserAgent goes on every request, the broker trade's included.
-	UserAgent string
-	// Bearer, when set, is the credential, and no broker trade is made.
-	Bearer string
-	// Lookup reads the caller's environment for the broker route; nil reads nothing.
-	Lookup func(string) string
-	// OwnerSession is the session the broker trade names (the socket's session, or the detected
-	// session). When it is empty the broker client chooses the trade's name from Lookup.
-	OwnerSession string
-	// Managed says the caller runs under a socket or the Go harness: with no bearer it sends
-	// nothing unless a trade for OwnerSession succeeds.
-	Managed bool
-	// Transport carries the requests; nil is http.DefaultTransport.
-	Transport http.RoundTripper
+// Doer sends one request, as *http.Client does. A caller that finds its token anew for each call,
+// bounds a call or redacts its errors does so in a Doer of its own. A Doer that sends the request
+// more than once takes each body from GetBody.
+type Doer interface {
+	Do(request *http.Request) (*http.Response, error)
 }
 
-// String describes the options without credential data.
-func (Options) String() string { return "listenerclient.Options" }
-
-// GoString describes the options without credential data.
-func (Options) GoString() string { return "listenerclient.Options" }
-
-// Error is a call that did not end done: a refusal, a kept message, a taken key, or an outcome that
-// could not be confirmed. Code is the listener's code, or one of this package's (KEPT, KEY_TAKEN,
-// TRANSPORT, INVALID_ANSWER, NOT_SIGNED_IN, FORBIDDEN, SERVER_LACKS_OPERATION, SERVER_REFUSED,
-// RATE_LIMITED, CREDENTIAL_SESSION_MISMATCH, INVALID_IDEMPOTENCY_KEY, INVALID_INVOCATION_ID,
-// INVALID_LISTENER_URL, INVALID_REQUEST, INVALID_SESSION_TOTAL). RequestID is the answer's
-// X-Request-Id header, which the listener itself does not set; a proxy in front of it may. Kept is
-// the 202 answer of a send.
-type Error struct {
-	Code           string
-	Detail         string
-	Expected       []string
-	Status         int
-	RequestID      string
-	Applied        string
-	Retryable      bool
-	IdempotencyKey string
-	Kept           *listenerwire.KeptSendResponse
-}
-
-func (e *Error) Error() string { return fmt.Sprintf("envoy listener: %s: %s", e.Code, e.Detail) }
-
-// Result is one answer: the decoded value, the body as it came, the status and the headers.
-type Result[T any] struct {
-	Value   T
-	Raw     []byte
-	Status  int
-	Headers http.Header
-}
-
-// Client calls one listener with one credential. It is safe for concurrent use.
+// Client calls the listener's HTTP API. URL is the listener's address with no slash at its end,
+// and HTTP sends each request. Token goes as the bearer when it is not empty. AnswerLimit is the
+// most bytes of one answer the client reads; 0 is no limit.
+//
+// A call fails with one of four errors: a *Refusal, for a status outside 2xx; an *UnreadError, for
+// a 2xx whose answer cannot be read; the Doer's own error, unchanged; or, before anything is sent,
+// an error that names the route alone, since a URL and its parser's error can hold a password.
 type Client struct {
-	base           *url.URL
-	http           *http.Client
-	agent, session string
-	traded         bool
-	credentials    *credentialRecord
+	URL         string
+	Token       string
+	HTTP        Doer
+	AnswerLimit int64
 }
 
-// String describes the client without credential data.
-func (*Client) String() string { return "listenerclient.Client" }
+// Refusal is an answer whose status is not 2xx. Route is the method and the path with no query,
+// and Body is what could be read of the answer's, so a refusal cut short is still a refusal.
+type Refusal struct {
+	Route  string
+	Status int
+	Header http.Header
+	Body   []byte
+}
 
-// GoString describes the client without credential data.
-func (*Client) GoString() string { return "listenerclient.Client" }
+const refusalTextLimit = 300
 
-const attemptBound = 5 * time.Second
-
-// New checks the listener URL and settles the credential: the bearer, or a broker trade made now
-// (a failed trade is an error, and nothing is sent), or none for a standalone caller with no
-// broker route.
-func New(ctx context.Context, o Options) (*Client, error) {
-	base, err := url.Parse(strings.TrimRight(o.BaseURL, "/"))
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return nil, localError("INVALID_LISTENER_URL", "the listener address must be an http or https URL without credentials, a query or a fragment")
+// Error names the route, the status and the first 300 bytes of the body.
+func (r *Refusal) Error() string {
+	text := fmt.Sprintf("%s returned %d", r.Route, r.Status)
+	switch {
+	case len(r.Body) == 0:
+		return text
+	case len(r.Body) > refusalTextLimit:
+		return fmt.Sprintf("%s: %s…", text, r.Body[:refusalTextLimit])
 	}
-	c := &Client{base: base, agent: o.UserAgent, credentials: &credentialRecord{}}
-	transport, session, traded, err := credentialTransport(ctx, o, c.credentials)
+	return fmt.Sprintf("%s: %s", text, r.Body)
+}
+
+// UnreadError is a 2xx answer that broke off, passed the client's AnswerLimit or did not decode:
+// the listener did what the call asked, and only its answer is lost. Route is as in Refusal.
+type UnreadError struct {
+	Route string
+	Err   error
+}
+
+// Error names the route and why its answer cannot be read.
+func (e *UnreadError) Error() string {
+	return fmt.Sprintf("unreadable answer to %s: %v", e.Route, e.Err)
+}
+
+// Unwrap returns why the answer cannot be read.
+func (e *UnreadError) Unwrap() error { return e.Err }
+
+// Call sends body as JSON, or no body for nil, to path, which carries its own query, and decodes
+// the answer into answer, unless that is nil. It returns the answer's status, with a *Refusal or an
+// *UnreadError too, and 0 when no answer came.
+func (c *Client) Call(ctx context.Context, method, path string, body, answer any) (int, error) {
+	return c.call(ctx, method, path, body, func(read []byte) error {
+		if answer == nil {
+			return nil
+		}
+		return decodeFirst(read, answer)
+	})
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body any, decode func([]byte) error) (int, error) {
+	bare, _, _ := strings.Cut(path, "?")
+	route := method + " " + bare
+	var sent io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, fmt.Errorf("encode %s body: %w", route, err)
+		}
+		sent = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, sent)
+	if err != nil {
+		return 0, fmt.Errorf("build %s request: the listener's URL cannot be used", route)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	read, err := c.read(response.Body)
+	if response.StatusCode/100 != 2 {
+		return response.StatusCode, &Refusal{Route: route, Status: response.StatusCode, Header: response.Header, Body: read}
+	}
+	if err == nil {
+		err = decode(read)
+	}
+	if err != nil {
+		return response.StatusCode, &UnreadError{Route: route, Err: err}
+	}
+	return response.StatusCode, nil
+}
+
+func (c *Client) read(body io.Reader) ([]byte, error) {
+	if c.AnswerLimit == 0 {
+		return io.ReadAll(body)
+	}
+	read, err := io.ReadAll(io.LimitReader(body, c.AnswerLimit+1))
+	if int64(len(read)) > c.AnswerLimit {
+		return read[:c.AnswerLimit], fmt.Errorf("it passes the limit of %d bytes", c.AnswerLimit)
+	}
+	return read, err
+}
+
+func decodeFirst(read []byte, answer any) error {
+	return json.NewDecoder(bytes.NewReader(read)).Decode(answer)
+}
+
+func list[Row any](ctx context.Context, c *Client, path string) ([]Row, error) {
+	var rows []Row
+	_, err := c.call(ctx, http.MethodGet, path, nil, func(read []byte) error {
+		if !bytes.HasPrefix(bytes.TrimSpace(read), []byte("[")) {
+			return errors.New("it is not a JSON array")
+		}
+		return decodeFirst(read, &rows)
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.session, c.traded = session, traded
-	c.http = &http.Client{Transport: transport, Timeout: attemptBound, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return c, nil
+	return rows, nil
 }
 
-// CredentialSession is the session the broker trade named, or empty for a bearer or no
-// credential.
-func (c *Client) CredentialSession() string { return c.session }
-
-// BroadcastKey is session broadcast's idempotency key for one recipient: the version-5 UUID of the
-// recipient's session id in the namespace of the invocation id.
-func BroadcastKey(invocationID, session string) (string, error) {
-	ns, err := uuid.Parse(invocationID)
-	if err != nil {
-		return "", localError("INVALID_INVOCATION_ID", "the invocation id must be a UUID")
-	}
-	return uuid.NewSHA1(ns, []byte(session)).String(), nil
+// Subscribe registers a session, or renews it, and its topics.
+func (c *Client) Subscribe(ctx context.Context, r listenerwire.SubscribeRequest) (listenerwire.SubscribeResponse, error) {
+	var answer listenerwire.SubscribeResponse
+	_, err := c.Call(ctx, http.MethodPost, "/v1/interests/subscribe", r, &answer)
+	return answer, err
 }
 
-func localError(code, detail string) *Error {
-	return &Error{Code: code, Detail: detail, Applied: AppliedNo}
+// Unsubscribe removes topics from a session's interests and returns the topics the listener says
+// it removed.
+func (c *Client) Unsubscribe(ctx context.Context, r listenerwire.UnsubscribeRequest) ([]string, error) {
+	var answer listenerwire.UnsubscribeResponse
+	_, err := c.Call(ctx, http.MethodPost, "/v1/interests/unsubscribe", r, &answer)
+	return answer.Removed, err
 }
 
-var keyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
-
-func (c *Client) prepare(message *listenerwire.MessageBody) error {
-	message.Source = "agent"
-	if message.IdempotencyKey == "" {
-		message.IdempotencyKey = uuid.NewString()
-	}
-	if !keyPattern.MatchString(message.IdempotencyKey) {
-		return localError("INVALID_IDEMPOTENCY_KEY", "the idempotency key must match "+contracts.IdempotencyKeyPattern)
-	}
-	return c.checkOwner(message.SourceSession)
+// Publish publishes a message on a topic. A caller that needs the listener's answer, a
+// listenerwire.PublishResponse, asks by Call.
+func (c *Client) Publish(ctx context.Context, r listenerwire.PublishRequest) error {
+	_, err := c.Call(ctx, http.MethodPost, "/v1/messages/publish", r, nil)
+	return err
 }
 
-func (c *Client) checkOwner(source string) error {
-	source = strings.TrimSpace(source)
-	if !c.traded || source == "" {
-		return nil
-	}
-	owner, alias := contracts.TaskSubagentOwner(source)
-	if !alias {
-		owner = source
-	}
-	if c.session != owner {
-		return localError("CREDENTIAL_SESSION_MISMATCH", "the credential is for session "+c.session+", which does not own the source session "+source)
-	}
-	return nil
+// SessionsQuery narrows a read of the sessions. No IDs asks for every session, and one read takes
+// at most listenerwire.MaxSessionQueryIDs of them. Unresponsive asks for the sessions that are past
+// the live window but not gone beside the live ones.
+type SessionsQuery struct {
+	IDs          []string
+	Unresponsive bool
 }
 
-const sendRoute = "/v1/messages/send"
-
-// Send sends one direct message (POST /v1/messages/send) with source "agent" and an idempotency
-// key (a random one when the request has none).
-func (c *Client) Send(ctx context.Context, body listenerwire.SendRequest) (Result[listenerwire.SendResponse], error) {
-	if err := c.prepare(&body.MessageBody); err != nil {
-		return Result[listenerwire.SendResponse]{}, err
+// Sessions reads the sessions the listener holds a registration for.
+func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]listenerwire.SessionInfo, error) {
+	query := url.Values{}
+	if len(q.IDs) > 0 {
+		query.Set("ids", strings.Join(q.IDs, ","))
 	}
-	return call[listenerwire.SendResponse](ctx, c, http.MethodPost, c.target(sendRoute), body, body.IdempotencyKey)
+	if q.Unresponsive {
+		query.Set("include", "unresponsive")
+	}
+	path := "/v1/sessions"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	return list[listenerwire.SessionInfo](ctx, c, path)
 }
 
-// Publish publishes one message to a topic (POST /v1/messages/publish), as Send does. A nil Keep
-// sends no keep key.
-func (c *Client) Publish(ctx context.Context, body listenerwire.PublishRequest) (Result[listenerwire.PublishResponse], error) {
-	if err := c.prepare(&body.MessageBody); err != nil {
-		return Result[listenerwire.PublishResponse]{}, err
-	}
-	return call[listenerwire.PublishResponse](ctx, c, http.MethodPost, c.target("/v1/messages/publish"), body, body.IdempotencyKey)
+// Role reads who holds a role. A role with no live holder is a *Refusal with status 404, whose body,
+// a listenerwire.RoleRefusal, names the holder and its state where the role has one that is
+// unresponsive or gone.
+func (c *Client) Role(ctx context.Context, role string) (listenerwire.RoleHolder, error) {
+	var answer listenerwire.RoleHolder
+	_, err := c.Call(ctx, http.MethodGet, "/v1/roles/"+url.PathEscape(role)+"?include=unresponsive", nil, &answer)
+	return answer, err
 }
 
-// Subscribe adds the named topics to the session's topics (POST /v1/interests/subscribe).
-func (c *Client) Subscribe(ctx context.Context, body listenerwire.SubscribeRequest) (Result[listenerwire.SubscribeResponse], error) {
-	if err := c.checkOwner(body.SessionID); err != nil {
-		return Result[listenerwire.SubscribeResponse]{}, err
+// Interests reads the stored topic subscriptions, or with a subject only the rows with a topic
+// that delivers a message published on it, each narrowed to those topics.
+func (c *Client) Interests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
+	path := "/v1/interests/"
+	if subject != "" {
+		path += "?subject=" + url.QueryEscape(subject)
 	}
-	return call[listenerwire.SubscribeResponse](ctx, c, http.MethodPost, c.target("/v1/interests/subscribe"), body, "")
+	return list[listenerwire.InterestRow](ctx, c, path)
 }
 
-// Unsubscribe removes the named topics, or every topic when it names none (POST
-// /v1/interests/unsubscribe).
-func (c *Client) Unsubscribe(ctx context.Context, body listenerwire.UnsubscribeRequest) (Result[listenerwire.UnsubscribeResponse], error) {
-	if err := c.checkOwner(body.SessionID); err != nil {
-		return Result[listenerwire.UnsubscribeResponse]{}, err
-	}
-	return call[listenerwire.UnsubscribeResponse](ctx, c, http.MethodPost, c.target("/v1/interests/unsubscribe"), body, "")
-}
-
-// Interest reads a session's interest record (GET /v1/interests/<session>).
-func (c *Client) Interest(ctx context.Context, session string) (Result[listenerwire.InterestRow], error) {
-	return call[listenerwire.InterestRow](ctx, c, http.MethodGet, c.target("/v1/interests/"+url.PathEscape(session)), nil, "")
-}
-
-// SetRole claims a role for a session (POST /v1/roles/set).
-func (c *Client) SetRole(ctx context.Context, body listenerwire.RoleSetRequest) (Result[listenerwire.RoleSetResponse], error) {
-	if err := c.checkOwner(body.SessionID); err != nil {
-		return Result[listenerwire.RoleSetResponse]{}, err
-	}
-	return call[listenerwire.RoleSetResponse](ctx, c, http.MethodPost, c.target("/v1/roles/set"), body, "")
-}
-
-func (c *Client) target(path string) string { return strings.TrimRight(c.base.String(), "/") + path }
-
-func call[T any](ctx context.Context, c *Client, method, target string, input any, key string) (Result[T], error) {
-	var body []byte
-	if input != nil {
-		var err error
-		if body, err = json.Marshal(input); err != nil {
-			return Result[T]{}, localError("INVALID_REQUEST", "the listener request could not be encoded")
-		}
-	}
-	raw, fault := c.request(ctx, method, target, body, key)
-	return decode[T](c, method, key, raw, fault)
-}
-
-func decode[T any](c *Client, method, key string, raw Result[struct{}], fault *Error) (Result[T], error) {
-	result := Result[T]{Raw: raw.Raw, Status: raw.Status, Headers: raw.Headers}
-	if fault != nil {
-		if fault.Code == "KEPT" {
-			_ = json.Unmarshal(raw.Raw, &result.Value)
-		}
-		return result, fault
-	}
-	if err := json.Unmarshal(raw.Raw, &result.Value); err != nil || bytes.Equal(bytes.TrimSpace(raw.Raw), []byte("null")) {
-		e := localError("INVALID_ANSWER", "the listener's answer could not be read")
-		e.Status, e.RequestID = raw.Status, c.redact(requestID(raw.Headers))
-		if method != http.MethodGet {
-			e.Applied, e.IdempotencyKey = AppliedAnswerLost, key
-		}
-		return result, e
-	}
-	return result, nil
-}
-
-// request makes at most two attempts.
-func (c *Client) request(ctx context.Context, method, target string, body []byte, key string) (Result[struct{}], *Error) {
-	const attempts = 2
-	var latest Result[struct{}]
-	var fault, unknown *Error
-	for attempt := 1; ; attempt++ {
-		latest, fault = c.attempt(ctx, method, target, body, key)
-		if fault == nil || !fault.Retryable {
-			break
-		}
-		if fault.Applied == AppliedUnknown {
-			unknown = fault
-			if method != http.MethodGet && key == "" {
-				break
-			}
-		}
-		if attempt >= attempts || !pause(ctx) {
-			break
-		}
-	}
-	if fault != nil && fault.Applied == AppliedNo && unknown != nil {
-		return latest, unknown
-	}
-	return latest, fault
-}
-
-func pause(ctx context.Context) bool {
-	timer := time.NewTimer(time.Duration(125+rand.IntN(126)) * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func (c *Client) attempt(ctx context.Context, method, target string, body []byte, key string) (Result[struct{}], *Error) {
-	var connected atomic.Bool
-	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
-	request, err := http.NewRequestWithContext(traced, method, target, bytes.NewReader(body))
-	if err != nil {
-		return Result[struct{}]{}, localError("INVALID_REQUEST", "the listener request could not be built")
-	}
-	request.GetBody = nil
-	if c.agent != "" {
-		request.Header.Set("User-Agent", c.agent)
-	}
-	if len(body) > 0 {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	if key != "" {
-		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
-	}
-	resp, err := c.http.Do(request)
-	if err != nil {
-		return Result[struct{}]{}, transportFault(method, key, connected.Load())
-	}
-	defer resp.Body.Close()
-	result := Result[struct{}]{Status: resp.StatusCode, Headers: resp.Header}
-	if result.Raw, err = io.ReadAll(resp.Body); err != nil {
-		e := transportFault(method, key, true)
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 && method != http.MethodGet {
-			e.Applied, e.Retryable = AppliedAnswerLost, false
-		}
-		e.Status, e.RequestID = resp.StatusCode, c.redact(requestID(resp.Header))
-		return result, e
-	}
-	return result, c.classify(method, target, key, result)
-}
-
-func transportFault(method, key string, connected bool) *Error {
-	e := localError("TRANSPORT", "the listener did not answer")
-	e.Retryable = true
-	if method != http.MethodGet && connected {
-		e.Applied, e.IdempotencyKey = AppliedUnknown, key
-	}
-	return e
-}
-
-func (c *Client) classify(method, target, key string, result Result[struct{}]) *Error {
-	status := result.Status
-	id := c.redact(requestID(result.Headers))
-	if status >= 200 && status < 300 {
-		if key != "" && keyTaken(result.Raw) {
-			return &Error{Code: "KEY_TAKEN", Detail: "another sender's message holds this idempotency key", Applied: AppliedConflict, Status: status, RequestID: id, IdempotencyKey: key}
-		}
-		if status != http.StatusAccepted {
-			return nil
-		}
-		e := &Error{Code: "KEPT", Detail: "no live session took the message, and the listener keeps it", Applied: AppliedYes, Status: status, RequestID: id, IdempotencyKey: key}
-		if strings.HasSuffix(target, sendRoute) {
-			var kept listenerwire.KeptSendResponse
-			if json.Unmarshal(result.Raw, &kept) == nil {
-				e.Kept = &kept
-			}
-		}
-		return e
-	}
-	var answer listenerwire.APIError
-	_ = json.Unmarshal(result.Raw, &answer)
-	if answer.Code == "" {
-		answer.Code = fallbackCode(status)
-	}
-	if answer.Error == "" {
-		answer.Error = http.StatusText(status)
-	}
-	e := &Error{Code: c.redact(answer.Code), Detail: c.redact(answer.Error), Status: status, RequestID: id, Applied: AppliedNo}
-	for _, field := range answer.Expected {
-		e.Expected = append(e.Expected, c.redact(field))
-	}
-	e.Retryable = status >= 500 || status == http.StatusRequestTimeout
-	if method != http.MethodGet && e.Retryable && !strings.HasPrefix(answer.Error, contracts.MessageNotSentPrefix) {
-		e.Applied, e.IdempotencyKey = AppliedUnknown, key
-	}
-	return e
-}
-
-func keyTaken(raw []byte) bool {
-	var held listenerwire.SendResponse
-	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" && held.Source == "" && held.SourceSession == "" && held.PayloadSummary == ""
-}
-
-func (c *Client) redact(text string) string { return c.credentials.redact(text) }
-
-func requestID(header http.Header) string { return header.Get("X-Request-Id") }
-
-func fallbackCode(status int) string {
-	switch status {
-	case http.StatusUnauthorized:
-		return "NOT_SIGNED_IN"
-	case http.StatusForbidden:
-		return "FORBIDDEN"
-	case http.StatusTooManyRequests:
-		return "RATE_LIMITED"
-	case http.StatusMethodNotAllowed, http.StatusNotImplemented:
-		return "SERVER_LACKS_OPERATION"
-	default:
-		return "SERVER_REFUSED"
-	}
+// EndSession removes a session's registration.
+func (c *Client) EndSession(ctx context.Context, id string) error {
+	_, err := c.Call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
+	return err
 }
