@@ -13,6 +13,8 @@ const COMES_MS = 60_000;
 /** A turn that waits for the background agent never starts here, because the row holds that agent for as long as it looks. */
 const AT_ONCE_MS = 10_000;
 const QUIET_MS = 4_000;
+/** A card that waits at a turn's end goes to the model with the prompt that quotes it, in one request. */
+const CARD_AND_QUOTE = 2;
 const PLACES = ["in-the-last-answer", "in-the-last-answer", "after-the-turn"] as const;
 
 async function soon(read: () => boolean, ms: number): Promise<boolean> {
@@ -83,14 +85,15 @@ async function besideIt(scenarios: Scenarios, host: Host, dir: string, place: (t
     const isTheOtherStillAtWork = other.abortedAt === undefined && model.held.has(task);
     model.release(task);
     await Bun.sleep(QUIET_MS * 2);
-    const last = reading().at(-1);
+    const timesIn = (request: Json | undefined): number =>
+      request === undefined ? 0 : JSON.stringify(request.input.messages).split(words).length - 1;
     return {
       place,
       wasReadBefore,
       cameAfterMs,
       isTheOtherStillAtWork,
-      timesInTheLastRequest:
-        last === undefined ? 0 : JSON.stringify(last.input.messages).split(words).length - 1,
+      timesAtFirst: timesIn(reading()[0]),
+      timesAtTheEnd: timesIn(reading().at(-1)),
       requests: reading().length,
       isDone: relay.answered(host.id, words) !== undefined,
     };
@@ -134,7 +137,10 @@ export async function claudeBesideABackgroundAgent(
     `A message waited for a background agent: ${told}`
   );
   assert(
-    tested.every(({ timesInTheLastRequest }) => timesInTheLastRequest === 1),
+    tested.every(
+      ({ place, timesAtFirst, timesAtTheEnd }) =>
+        timesAtFirst === timesAtTheEnd && timesAtFirst <= (place === "in-the-last-answer" ? CARD_AND_QUOTE : 1)
+    ),
     `The agent read a message beside a background agent more than once: ${told}`
   );
   assert(
