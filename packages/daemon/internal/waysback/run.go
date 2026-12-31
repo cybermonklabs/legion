@@ -404,6 +404,11 @@ func census(ctx context.Context, tx *pg.MigrationTx) ([]string, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("read the tables that name a project: %w", err)
 	}
+	// PostgreSQL keeps a transaction's first read of pg_stat_activity until it ends, and the second
+	// census, just before the commit, must read the sessions as they are then.
+	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return nil, fmt.Errorf("clear the snapshot of the sessions of the database: %w", err)
+	}
 	parts = append(parts, `select split_part(substr(application_name, 8), ' boot ', 1) from pg_stat_activity
 		where datname = current_database() and pid <> pg_backend_pid() and application_name like 'legion % boot %'`)
 	rows, err = tx.Query(ctx, `select distinct project from (`+strings.Join(parts, " union ")+`) p (project)

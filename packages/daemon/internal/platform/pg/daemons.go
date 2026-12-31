@@ -11,11 +11,9 @@ import (
 // A DaemonHolder is a session that holds a lock a daemon holds while it runs or writes, or a session
 // named as a daemon's hold.
 type DaemonHolder struct {
-	// Project is the project whose lock the session holds, or that its name names; "" for the
-	// claim index build's lock.
-	Project string
-	// Lock names the lock: "daemon", "leader gate", "claim index build" or "hold session".
-	Lock string
+	// Holds names what the session holds, such as "project LEGION's daemon lock" or "the name of
+	// project LEGION's daemon hold".
+	Holds []string
 	// PID is the session's server process; 0 where no server process holds the lock, as for a
 	// prepared transaction.
 	PID         int32
@@ -23,17 +21,44 @@ type DaemonHolder struct {
 }
 
 func (h DaemonHolder) String() string {
-	what := "the claim index build's lock"
-	switch {
-	case h.Lock == "hold session":
-		what = fmt.Sprintf("the name of project %s's daemon hold", h.Project)
-	case h.Project != "":
-		what = fmt.Sprintf("project %s's %s lock", h.Project, h.Lock)
-	}
+	what := strings.Join(h.Holds, ", ")
 	if h.PID == 0 {
 		return fmt.Sprintf("a session the runner cannot see holds %s: no server process holds it, so a prepared transaction does (pg_prepared_xacts lists each)", what)
 	}
 	return fmt.Sprintf("the session %q (server pid %d) holds %s", h.Application, h.PID, what)
+}
+
+// lockName names one lock of daemonLocks.
+func lockName(project, lock string) string {
+	if project == "" {
+		return "the claim index build's lock"
+	}
+	return fmt.Sprintf("project %s's %s lock", project, lock)
+}
+
+// holderList gathers what each session holds, one DaemonHolder for each server process; each lock
+// that no server process holds stays a holder of its own.
+type holderList []DaemonHolder
+
+func (l *holderList) add(pid int32, application, what string) {
+	if pid != 0 {
+		for i := range *l {
+			if (*l)[i].PID == pid {
+				(*l)[i].Holds = append((*l)[i].Holds, what)
+				return
+			}
+		}
+	}
+	*l = append(*l, DaemonHolder{Holds: []string{what}, PID: pid, Application: application})
+}
+
+// clearStats makes the next read of pg_stat_activity in the transaction read the sessions as they
+// are now: PostgreSQL keeps the first read of a transaction until it ends or this clears it.
+func clearStats(ctx context.Context, q pgx.Tx) error {
+	if _, err := q.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return fmt.Errorf("clear the snapshot of the sessions of the database: %w", err)
+	}
+	return nil
 }
 
 // daemonLock is one advisory lock a daemon holds, as pg_locks shows it.
@@ -79,6 +104,9 @@ type lockGrant struct {
 // grants reads the granted advisory locks of the database: those of other sessions, or this
 // session's exclusive ones.
 func grants(ctx context.Context, q pgx.Tx, own bool) (map[grantedLock][]lockGrant, error) {
+	if err := clearStats(ctx, q); err != nil {
+		return nil, err
+	}
 	whose := `l.pid is distinct from pg_backend_pid()`
 	if own {
 		whose = `l.pid = pg_backend_pid() and l.mode = 'ExclusiveLock'`
@@ -108,19 +136,22 @@ func grants(ctx context.Context, q pgx.Tx, own bool) (map[grantedLock][]lockGran
 
 // holdSessions reads each other session of the database named as a daemon's hold, as
 // store/project_lock.go names it: "legion <project> boot <boot> pid <pid> host <host>".
-func holdSessions(ctx context.Context, q pgx.Tx) ([]DaemonHolder, error) {
+func holdSessions(ctx context.Context, q pgx.Tx) (holderList, error) {
+	if err := clearStats(ctx, q); err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `select pid, application_name from pg_stat_activity
 		where datname = current_database() and pid <> pg_backend_pid() and application_name like 'legion % boot %'
 		order by pid`)
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions of the database: %w", err)
 	}
-	var holders []DaemonHolder
+	var holders holderList
 	var pid int32
 	var application string
 	_, err = pgx.ForEachRow(rows, []any{&pid, &application}, func() error {
 		project, _, _ := strings.Cut(strings.TrimPrefix(application, "legion "), " boot ")
-		holders = append(holders, DaemonHolder{Project: project, Lock: "hold session", PID: pid, Application: application})
+		holders.add(pid, application, fmt.Sprintf("the name of project %s's daemon hold", project))
 		return nil
 	})
 	if err != nil {
@@ -147,7 +178,7 @@ func (t *MigrationTx) DaemonHolders(ctx context.Context, projects []string) ([]D
 	}
 	for _, lock := range locks {
 		for _, grant := range granted[grantedLock{lock.classid, lock.objid, lock.objsubid}] {
-			holders = append(holders, DaemonHolder{Project: lock.project, Lock: lock.lock, PID: grant.pid, Application: grant.application})
+			holders.add(grant.pid, grant.application, lockName(lock.project, lock.lock))
 		}
 	}
 	return holders, nil
@@ -194,7 +225,7 @@ func (t *MigrationTx) HoldDaemonsOff(ctx context.Context, projects []string) ([]
 			found = []lockGrant{{}}
 		}
 		for _, grant := range found {
-			holders = append(holders, DaemonHolder{Project: lock.project, Lock: lock.lock, PID: grant.pid, Application: grant.application})
+			holders.add(grant.pid, grant.application, lockName(lock.project, lock.lock))
 		}
 	}
 	return holders, nil
@@ -216,11 +247,7 @@ func (t *MigrationTx) DaemonLocksNotHeld(ctx context.Context, projects []string)
 		if len(own[grantedLock{lock.classid, lock.objid, lock.objsubid}]) > 0 {
 			continue
 		}
-		if lock.project == "" {
-			missing = append(missing, "the claim index build's lock")
-		} else {
-			missing = append(missing, fmt.Sprintf("project %s's %s lock", lock.project, lock.lock))
-		}
+		missing = append(missing, lockName(lock.project, lock.lock))
 	}
 	return missing, nil
 }
