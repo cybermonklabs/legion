@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -96,7 +97,10 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
+			if r.Context().Done() == nil {
+				r = r.WithContext(ctx)
+			}
+			mux.ServeHTTP(w, r)
 		})
 	}
 	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
@@ -172,7 +176,7 @@ func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
 		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
-	apitest.RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	return apitest.CommandBarRuns + "/" + id, client
 }
 

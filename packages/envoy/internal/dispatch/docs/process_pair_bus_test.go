@@ -2,8 +2,12 @@ package docs
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -24,4 +28,12 @@ func newBusRooms(t *testing.T, url, name string) *envoybus.Rooms {
 	})
 	testwait.Eventually(t, name+"'s connection to the room bus", rooms.Connected)
 	return rooms
+}
+
+func newBusServiceOnClock(t *testing.T, database *store.Store, rooms *envoybus.Rooms, serviceClock clock.Clock) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Rooms, deps.TestHooks = roombus.Over(rooms), testHooksOn
+	deps.Settle, deps.Clock = time.Hour, serviceClock
+	return newSeamService(t, deps)
 }

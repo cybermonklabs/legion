@@ -25,12 +25,13 @@ func (p KeptPosition) Is(stored StoredMessage) bool {
 	return stored.Sequence == p.Sequence && stored.Time.Equal(p.Stored)
 }
 
-// KeptMessageAt reads the kept message at, and reports whether the stream still holds it.
+// KeptMessageAt reads the kept message at, and reports whether the stream still holds it. One that
+// the stream holds and the server cannot read is ErrUnreadableSubject, never one that left.
 func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMessage, bool, error) {
 	if at.Sequence == 0 {
 		return StoredMessage{}, false, nil
 	}
-	stored, err := c.NextStoredMessage(ctx, KeptFilter(), at.Sequence)
+	stored, err := c.StoredMessageAt(ctx, KeptFilter(), at.Sequence)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredMessage{}, false, nil
 	}
@@ -103,7 +104,8 @@ func (s KeptSearch) Covers(after uint64) bool {
 
 // NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
 // NextStoredMessage answers from the sequence past after, and how far the search got, with an error
-// too. It goes on from searched where that covers after and its leader still leads.
+// too. It goes on from searched where that covers after, its leader still leads and its Witness reads
+// back.
 //
 // nats-server answers a search by subject under its stream's lock, which every publish waits for,
 // and loads each block from the search's start to its match, however rare the subject. A search from
@@ -123,22 +125,23 @@ func (s KeptSearch) Covers(after uint64) bool {
 // crossed message counts only while the leader that the search began under still leads. A search
 // that no leader answers for in time begins past after, answers what it read, and keeps no progress.
 func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
+	unowned := ctx
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
 		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
 	}
 	var unread error
-	endOf := subject
-	newest, err := c.LastStoredMessage(ctx, endOf)
+	endOf, ends := subject, ctx
+	newest, err := c.LastStoredMessage(ends, endOf)
 	if errors.Is(err, ErrUnreadableSubject) {
-		unread, endOf = err, KeptFilter()
-		newest, err = c.LastStoredMessage(ctx, endOf)
+		unread, endOf, ends = err, KeptFilter(), unowned
+		newest, err = c.LastStoredMessage(ends, endOf)
 	}
 	if err != nil {
 		return StoredMessage{}, searched, err
 	}
 	witness := KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}
 	if witness.Sequence <= after {
-		end, err := c.storedEnd(ctx, storedRead{subject: endOf, read: "end"})
+		end, err := c.storedEnd(ends, storedRead{subject: endOf, read: "end"})
 		if err != nil {
 			return StoredMessage{}, searched, err
 		}
@@ -163,16 +166,18 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		if stands || err != nil {
 			return stored, searched, err
 		}
-		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
+		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
 	}
 	next := after + 1
 	if searched.Covers(after) && (unread != nil || !searched.pastUnread) && searched.Leader.Is(leader) {
-		_, stands, err := c.KeptMessageAt(ctx, searched.Witness)
-		if err != nil {
-			return StoredMessage{}, searched, err
-		}
-		if stands {
+		_, stands, err := c.KeptMessageAt(unowned, searched.Witness)
+		switch {
+		case stands:
 			next = searched.Through + 1
+		case err == nil || errors.Is(err, ErrUnreadableSubject):
+			searched = KeptSearch{}
+		default:
+			return StoredMessage{}, searched, err
 		}
 	}
 	for {
@@ -192,19 +197,19 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		}
 		stands := err == nil && witness.Is(stored)
 		if err == nil && !stands {
-			_, stands, err = c.KeptMessageAt(ctx, witness)
+			_, stands, err = c.KeptMessageAt(ends, witness)
 		}
 		switch {
 		case stands:
 			if next > after+1 && leader.Name != "" {
 				if now, err := c.StreamLeader(ctx); err != nil || !now.Is(leader) {
-					return c.NextKeptMessage(ctx, subject, after, searched)
+					return c.NextKeptMessage(unowned, subject, after, searched)
 				}
 			}
 			return stored, searched, nil
 		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
 			return StoredMessage{}, searched, err
 		}
-		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
+		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
 	}
 }

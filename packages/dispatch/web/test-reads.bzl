@@ -60,7 +60,6 @@ WEB_READS = WEB_WIDE_READS | {
     ],
     "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
-        "web/src/features/issue-page/IssueActionsMenu.tsx",
         "web/src/features/issue-page/IssueHeader.tsx",
         "web/src/features/issue-page/contents-frame.tsx",
         "web/src/features/margin/Margin.tsx",

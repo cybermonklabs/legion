@@ -19,10 +19,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A signed-in person without a verified browser principal, and every machine credential, " +
 			"are refused 403 BROWSER_SIGN_IN_REQUIRED, as GET /me/github-account refuses them.",
 		Handler:  (&Server{Server: s}).disconnectGitHubAccount,
-		Going:    goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
 		Resource: "github-account", Kind: core.KindSingletonForAPI,
-		Scope:    core.ScopeSessionForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Scope:       core.ScopeSessionForAPI,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
 	}
 })

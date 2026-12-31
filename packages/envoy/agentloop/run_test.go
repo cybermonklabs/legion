@@ -360,24 +360,43 @@ const (
 
 func TestALastReplyCutOffIsAFault(t *testing.T) {
 	t.Parallel()
-	s := newStandIn(t, anthropicStream("max_tokens", anthropicUsage{Input: 7, Output: 4000}, anthropicText(`{"answer":"pl`)))
-	f := newFixture(t, s, AnthropicMessages, 1)
-	f.req.Final = json.RawMessage(finalSchema)
-	result, err := Run(context.Background(), f.req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Fault != FaultLength {
-		t.Errorf("fault %q, want %q: %s", result.Fault, FaultLength, result.Detail)
-	}
-	if result.Value != nil {
-		t.Errorf("the cut-off reply gave the value %s", result.Value)
-	}
-	if len(result.Steps) != 1 || result.Steps[0].Finish != "length" {
-		t.Errorf("steps %+v, want the one call that was made", result.Steps)
-	}
-	if u := result.Usage; u.Input != 7 || u.Output != 4000 || !u.Metered {
-		t.Errorf("usage %+v, want the cut-off call's own", u)
+	const cutOff = `{"answer":"pl`
+	for _, c := range []struct {
+		name  string
+		kind  Kind
+		calls int
+		reply reply
+	}{
+		{name: "anthropic-messages", kind: AnthropicMessages, calls: 1,
+			reply: anthropicStream("max_tokens", anthropicUsage{Input: 7, Output: 4000}, anthropicText(cutOff))},
+		{name: "openai-responses with a call left", kind: OpenAIResponses, calls: 2,
+			reply: openaiStream(openaiUsage{Input: 7, Output: 4000}, "max_output_tokens", openaiMessage("msg_cut", cutOff))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, c.reply)
+			f := newFixture(t, s, c.kind, c.calls)
+			f.req.Final = json.RawMessage(finalSchema)
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fault != FaultLength {
+				t.Errorf("fault %q, want %q: %s", result.Fault, FaultLength, result.Detail)
+			}
+			if result.Value != nil {
+				t.Errorf("the cut-off reply gave the value %s", result.Value)
+			}
+			if n := len(s.requests()); n != 1 {
+				t.Errorf("%d model calls, want 1", n)
+			}
+			if len(result.Steps) != 1 || result.Steps[0].Finish != "length" {
+				t.Errorf("steps %+v, want the one call that was made", result.Steps)
+			}
+			if u := result.Usage; u.Input != 7 || u.Output != 4000 || !u.Metered {
+				t.Errorf("usage %+v, want the cut-off call's own", u)
+			}
+		})
 	}
 }
 
@@ -527,209 +546,6 @@ const cutSays = "The note says plum."
 
 var cutAnswer = `{"answer":"` + cutSays + strings.Repeat(`\n`, 64)
 
-// If this test fails because it is brittle, delete it.
-func TestACutReplyIsMadeAgainWithoutIt(t *testing.T) {
-	t.Parallel()
-	const cutItem, finalItem = "msg_cut", "msg_final"
-	anthropicCut := func() reply {
-		return anthropicStream("max_tokens", anthropicUsage{Input: 30, Output: 4000, CacheRead: 2200}, anthropicText(cutAnswer))
-	}
-	anthropicAnswer := func() reply {
-		return anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 5, CacheRead: 2200}, anthropicText(finalAnswer))
-	}
-	openaiCut := func() reply {
-		return openaiStream(openaiUsage{Input: 1000, Cached: 900, Output: 4000}, "max_output_tokens", openaiMessage(cutItem, cutAnswer))
-	}
-	openaiAnswer := func() reply {
-		return openaiStream(openaiUsage{Input: 1000, Cached: 900, Output: 5}, "", openaiMessage(finalItem, finalAnswer))
-	}
-	for _, c := range []struct {
-		name    string
-		kind    Kind
-		history func() []Message
-		replies func() []reply
-		cut     int
-	}{
-		{name: "anthropic-messages cut on its first call", kind: AnthropicMessages, history: anthropicAnswered,
-			replies: func() []reply { return []reply{anthropicCut(), anthropicAnswer()} }},
-		{name: "anthropic-messages cut after a tool call", kind: AnthropicMessages, history: anthropicAnswered, cut: 1,
-			replies: func() []reply {
-				return []reply{
-					anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 20, CacheWrite: 2200},
-						anthropicThinking("Read the note.", "sig-cut-1+/=="), anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
-					anthropicCut(), anthropicAnswer(),
-				}
-			}},
-		{name: "openai-responses cut on its first call", kind: OpenAIResponses, history: openaiHistory,
-			replies: func() []reply { return []reply{openaiCut(), openaiAnswer()} }},
-		{name: "openai-responses cut after a tool call", kind: OpenAIResponses, history: openaiHistory, cut: 1,
-			replies: func() []reply {
-				return []reply{
-					openaiStream(openaiUsage{Input: 1000, CacheWrite: 900, Output: 20, Reasoning: 10},
-						"", openaiReasoning("rs_c1", "gAAAAcut+/one==", "Reading the note"), openaiToolCall("fc_1", "call_1", toolName, map[string]any{"path": "note.txt"})),
-					openaiCut(), openaiAnswer(),
-				}
-			}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			run := func(callAgain int) (Result, []recorded, *fixture) {
-				t.Helper()
-				replies := c.replies()
-				s := newStandIn(t, replies...)
-				f := newFixture(t, s, c.kind, len(replies)+1)
-				f.req.History = c.history()
-				f.req.Final, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), callAgain
-				result, err := Run(context.Background(), f.req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return result, s.requests(), f
-			}
-			result, got, f := run(1)
-			if result.Fault != "" || string(result.Value) != finalAnswer {
-				t.Fatalf("fault %q (%s), value %s; want no fault and the reply after the cut's %s", result.Fault, result.Detail, result.Value, finalAnswer)
-			}
-			calls := c.cut + 2
-			if len(got) != calls {
-				t.Fatalf("%d model calls, want %d", len(got), calls)
-			}
-			if again, cut := got[c.cut+1].body, got[c.cut].body; !bytes.Equal(again, cut) {
-				t.Errorf("the call made again is\n%s\nwant it byte for byte the cut call's\n%s", again, cut)
-			}
-			for i, r := range got {
-				if bytes.Contains(r.body, []byte(cutSays)) {
-					t.Errorf("call %d carries the cut reply", i+1)
-				}
-			}
-			if len(result.Steps) != calls {
-				t.Fatalf("%d steps, want every one of the %d calls", len(result.Steps), calls)
-			}
-			var total Usage
-			for i, step := range result.Steps {
-				if step.Dropped != (i == c.cut) {
-					t.Errorf("step %d dropped %t, want the cut call's step dropped and no other", i+1, step.Dropped)
-				}
-				total = SumUsage(total, step.Usage)
-			}
-			if cut := result.Steps[c.cut]; cut.Finish != "length" || cut.Usage.Output != 4000 {
-				t.Errorf("the cut step %+v, want its length finish and its 4000 output tokens", cut)
-			}
-			if result.Usage != total || !result.Usage.Metered {
-				t.Errorf("usage %+v, want every call summed, the cut one's included: %+v", result.Usage, total)
-			}
-			if c.kind == OpenAIResponses {
-				for i, want := range map[int]string{c.cut: openaiMessage(cutItem, cutAnswer), c.cut + 1: openaiMessage(finalItem, finalAnswer)} {
-					if native := result.Steps[i].Native; len(native) != 1 || string(native[0]) != want {
-						t.Errorf("step %d's output items %s, want its own call's %s", i+1, native, want)
-					}
-				}
-			}
-			if made := len(f.tool.made()); made != c.cut {
-				t.Errorf("the tool was called %d times, want %d", made, c.cut)
-			}
-
-			plain, plainSent, _ := run(0)
-			if plain.Fault != FaultLength || plain.Value != nil {
-				t.Errorf("with no call again: fault %q, value %s; want %q", plain.Fault, plain.Value, FaultLength)
-			}
-			if len(plainSent) != c.cut+1 || len(plain.Steps) != c.cut+1 {
-				t.Fatalf("with no call again: %d model calls and %d steps, want %d, ending on the cut", len(plainSent), len(plain.Steps), c.cut+1)
-			}
-			for i, r := range plainSent {
-				if !bytes.Equal(r.body, got[i].body) {
-					t.Errorf("call %d with no call again is\n%s\nwant it byte for byte the run's that calls again\n%s", i+1, r.body, got[i].body)
-				}
-				if plain.Steps[i].Dropped {
-					t.Errorf("with no call again step %d is dropped", i+1)
-				}
-			}
-		})
-	}
-}
-
-func TestACutPastCallAgainIsALengthFault(t *testing.T) {
-	t.Parallel()
-	cut := func() reply {
-		return anthropicStream("max_tokens", anthropicUsage{Input: 30, Output: 4000}, anthropicText(cutAnswer))
-	}
-	answer := func() reply {
-		return anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 5}, anthropicText(finalAnswer))
-	}
-	for _, c := range []struct {
-		name    string
-		calls   int
-		replies []reply
-		dropped []bool
-	}{
-		{name: "cut twice", calls: 3, replies: []reply{cut(), cut(), answer()}, dropped: []bool{true, false}},
-		{name: "cut on the last allowed call", calls: 1, replies: []reply{cut(), answer()}, dropped: []bool{false}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			s := newStandIn(t, c.replies...)
-			f := newFixture(t, s, AnthropicMessages, c.calls)
-			f.req.Final, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), 1
-			result, err := Run(context.Background(), f.req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Fault != FaultLength || result.Value != nil {
-				t.Fatalf("fault %q (%s), value %s; want %q", result.Fault, result.Detail, result.Value, FaultLength)
-			}
-			if n := len(s.requests()); n != len(c.dropped) {
-				t.Errorf("%d model calls, want %d", n, len(c.dropped))
-			}
-			if len(result.Steps) != len(c.dropped) {
-				t.Fatalf("%d steps, want %d", len(result.Steps), len(c.dropped))
-			}
-			for i, step := range result.Steps {
-				if step.Dropped != c.dropped[i] || step.Finish != "length" {
-					t.Errorf("step %d dropped %t, finish %q; want dropped %t and length", i+1, step.Dropped, step.Finish, c.dropped[i])
-				}
-			}
-			if u := result.Usage; u.Output != 4000*len(c.dropped) || !u.Metered {
-				t.Errorf("usage %+v, want every cut call's 4000 output tokens", u)
-			}
-		})
-	}
-}
-
-func TestACutCallAnsweringACallOneOfIsMadeAgainRequiringItsTool(t *testing.T) {
-	t.Parallel()
-	s := newStandIn(t,
-		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(refusedAnswer)),
-		anthropicStream("max_tokens", anthropicUsage{Input: 1, Output: 4000}, anthropicText(cutAnswer)),
-		anthropicStream("tool_use", anthropicUsage{Input: 1, Output: 1}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
-		anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText(finalAnswer)),
-	)
-	f := newFixture(t, s, AnthropicMessages, 5)
-	f.req.Model.ID = "claude-opus-5-5"
-	f.req.Tools = append(f.req.Tools, Tool{
-		Name: "write", Description: "Write a file.",
-		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
-		Run:    func(context.Context, ToolCall) (string, bool) { return "done", false },
-	})
-	f.req.Final, f.req.AskAgain, f.req.CallAgainWhenCut = json.RawMessage(finalSchema), 1, 1
-	f.req.Check = func(value json.RawMessage) error {
-		if string(value) == refusedAnswer {
-			return CallOneOf{Sentence: askAgainSentence, Tools: []string{toolName}}
-		}
-		return nil
-	}
-	result, err := Run(context.Background(), f.req)
-	if err != nil || result.Fault != "" || string(result.Value) != finalAnswer {
-		t.Fatalf("result %+v, %v: want the answer of the fourth call", result, err)
-	}
-	got := s.requests()
-	for _, call := range []int{1, 2} {
-		tools, _ := got[call].decoded(t)["tools"].([]any)
-		if len(tools) != 1 {
-			t.Errorf("call %d offered %d tools, want only %s", call+1, len(tools), toolName)
-		}
-	}
-}
-
 const outOfFormSays = "Here is my reply to the question:"
 
 var outOfFormAnswer = outOfFormSays + " " + finalAnswer
@@ -745,7 +561,7 @@ func TestAReplyOutOfFormOnACallWithToolsIsDroppedAndTheNextCallIsTheLast(t *test
 				anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 5}, anthropicText(finalAnswer)),
 			)
 			f := newFixture(t, s, kind, 4)
-			f.req.Final, f.req.LastCall = json.RawMessage(finalSchema), lastCallSentence
+			f.req.Final = json.RawMessage(finalSchema)
 			result, err := Run(context.Background(), f.req)
 			if err != nil || result.Fault != "" || string(result.Value) != finalAnswer {
 				t.Fatalf("result %+v, %v; want no fault and the second reply's %s", result, err, finalAnswer)
@@ -777,8 +593,8 @@ func TestAReplyOutOfFormOnACallWithToolsIsDroppedAndTheNextCallIsTheLast(t *test
 					t.Errorf("the call after the reply out of form carries %q of that reply", said)
 				}
 			}
-			if sent, want := withoutLastCall(t, kind, last)["messages"], got[0].decoded(t)["messages"]; !reflect.DeepEqual(sent, want) {
-				t.Errorf("the last call's messages less its sentence are\n%v\nwant the dropped call's\n%v", sent, want)
+			if sent, want := last["messages"], got[0].decoded(t)["messages"]; !reflect.DeepEqual(sent, want) {
+				t.Errorf("the last call's messages are\n%v\nwant the dropped call's\n%v", sent, want)
 			}
 			if made := len(f.tool.made()); made != 0 {
 				t.Errorf("the tool was called %d times, want none", made)
@@ -820,7 +636,7 @@ func TestAReplyOutOfFormOnACallThatCarriedTheSchemaIsMalformed(t *testing.T) {
 			t.Parallel()
 			s := newStandIn(t, c.replies...)
 			f := newFixture(t, s, c.kind, c.calls)
-			f.req.Final, f.req.LastCall = json.RawMessage(finalSchema), lastCallSentence
+			f.req.Final = json.RawMessage(finalSchema)
 			if c.noTools {
 				f.req.Tools = nil
 			}
@@ -868,9 +684,9 @@ func TestADroppedReplyOutOfFormLeavesACutAndARefusalAsTheyWere(t *testing.T) {
 		value          string
 		dropped, asked []bool
 	}{
-		{name: "a cut and a refusal before the reply out of form", calls: 6, check: refuseEmptyAnswer,
-			replies: []reply{cut(), text(refusedAnswer), text(outOfFormAnswer), text(finalAnswer)}, value: finalAnswer,
-			dropped: []bool{true, false, true, false}, asked: []bool{false, true, false, false}},
+		{name: "a refusal before the reply out of form", calls: 6, check: refuseEmptyAnswer,
+			replies: []reply{text(refusedAnswer), text(outOfFormAnswer), text(finalAnswer)}, value: finalAnswer,
+			dropped: []bool{false, true, false}, asked: []bool{true, false, false}},
 		{name: "a refusal after the reply out of form", calls: 4, check: refuseEveryAnswer,
 			replies: []reply{text(outOfFormAnswer), text(refusedAnswer), text(finalAnswer)}, value: refusedAnswer,
 			dropped: []bool{true, false}, asked: []bool{false, false}},
@@ -882,8 +698,8 @@ func TestADroppedReplyOutOfFormLeavesACutAndARefusalAsTheyWere(t *testing.T) {
 			t.Parallel()
 			s := newStandIn(t, c.replies...)
 			f := newFixture(t, s, AnthropicMessages, c.calls)
-			f.req.Final, f.req.LastCall = json.RawMessage(finalSchema), lastCallSentence
-			f.req.Check, f.req.AskAgain, f.req.CallAgainWhenCut = c.check, 1, 1
+			f.req.Final = json.RawMessage(finalSchema)
+			f.req.Check, f.req.AskAgain = c.check, 1
 			result, err := Run(context.Background(), f.req)
 			if err != nil || result.Fault != c.fault || string(result.Value) != c.value || (c.fault != "" && result.Value != nil) {
 				t.Fatalf("result %+v, %v; want fault %q and the value %s", result, err, c.fault, c.value)
@@ -906,9 +722,6 @@ func TestADroppedReplyOutOfFormLeavesACutAndARefusalAsTheyWere(t *testing.T) {
 				t.Fatalf("%d model calls, want %d", len(got), len(c.dropped))
 			}
 			for i, r := range got {
-				if last := i == len(got)-1; bytes.Contains(r.body, []byte(lastCallSentence)) != last {
-					t.Errorf("call %d carries the last-call sentence: %t, want it on the run's last call alone", i+1, !last)
-				}
 				for _, said := range []string{cutSays, outOfFormSays} {
 					if bytes.Contains(r.body, []byte(said)) {
 						t.Errorf("call %d carries %q", i+1, said)
@@ -1403,165 +1216,6 @@ func TestTheLastAllowedCallStillCallingAToolIsPastTheCallBound(t *testing.T) {
 	}
 }
 
-const lastCallSentence = "This is your last call, and it offers no tool: answer now from what you know."
-
-func newestPart(t *testing.T, kind Kind, body map[string]any) string {
-	t.Helper()
-	if kind == OpenAIResponses {
-		items, _ := body["input"].([]any)
-		item, _ := items[len(items)-1].(map[string]any)
-		content, _ := item["content"].([]any)
-		switch {
-		case item["type"] == "function_call_output":
-			return "tool_result"
-		case item["role"] == "user" && len(content) == 1:
-			text, _ := content[0].(map[string]any)["text"].(string)
-			return text
-		}
-		t.Fatalf("the request ends with %v, neither a tool result nor a user text", item)
-	}
-	messages, _ := body["messages"].([]any)
-	message, _ := messages[len(messages)-1].(map[string]any)
-	content, _ := message["content"].([]any)
-	block, _ := content[len(content)-1].(map[string]any)
-	switch {
-	case block["type"] == "tool_result":
-		return "tool_result"
-	case message["role"] == "user" && block["type"] == "text" && block["cache_control"] != nil:
-		return "marked: " + block["text"].(string)
-	case message["role"] == "user" && block["type"] == "text":
-		return block["text"].(string)
-	}
-	t.Fatalf("the request ends with %v, neither a tool result nor a user text", block)
-	return ""
-}
-
-func withoutLastCall(t *testing.T, kind Kind, body map[string]any) map[string]any {
-	t.Helper()
-	if newest := newestPart(t, kind, body); newest != lastCallSentence {
-		t.Fatalf("the request ends with %q, want the last-call sentence, unmarked", newest)
-	}
-	if kind == OpenAIResponses {
-		items := body["input"].([]any)
-		body["input"] = items[:len(items)-1]
-		return body
-	}
-	messages := body["messages"].([]any)
-	message := messages[len(messages)-1].(map[string]any)
-	content := message["content"].([]any)
-	if len(content) == 1 {
-		body["messages"] = messages[:len(messages)-1]
-	} else {
-		message["content"] = content[:len(content)-1]
-	}
-	return body
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOnlyTheLastCallCarriesTheLastCallSentence(t *testing.T) {
-	t.Parallel()
-	openaiTools := func() []reply {
-		return []reply{
-			openaiStream(openaiUsage{Input: 100, Output: 5}, "", openaiToolCall("fc_1", "call_1", toolName, map[string]any{"path": "note.txt"})),
-			openaiStream(openaiUsage{Input: 120, Cached: 100, Output: 5}, "", openaiToolCall("fc_2", "call_2", toolName, map[string]any{"path": "other.txt"})),
-			openaiStream(openaiUsage{Input: 140, Cached: 120, Output: 8}, "", openaiMessage("msg_3", "The note says plum.")),
-		}
-	}
-	for _, c := range []struct {
-		name    string
-		kind    Kind
-		calls   int
-		history func() []Message
-		replies func() []reply
-		check   bool
-		after   string
-	}{
-		{name: "anthropic-messages calling the tool to the bound", kind: AnthropicMessages, calls: 3, history: anthropicHistory, replies: threeCallAnthropic, after: "tool_result"},
-		{name: "anthropic-messages with one call", kind: AnthropicMessages, calls: 1, history: anthropicHistory,
-			replies: func() []reply {
-				return []reply{anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum."))}
-			}, after: "marked: What does note.txt say?"},
-		{name: "anthropic-messages asking again on the last call", kind: AnthropicMessages, calls: 2, history: anthropicAnswered, check: true,
-			replies: func() []reply {
-				return []reply{
-					anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 20, CacheWrite: 2200}, anthropicThinking("Weigh the note.", "sig-ask-1+/=="), anthropicText(refusedAnswer)),
-					anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 5, CacheRead: 2200}, anthropicText(finalAnswer)),
-				}
-			}, after: "marked: " + askAgainSentence},
-		{name: "openai-responses calling the tool to the bound", kind: OpenAIResponses, calls: 3, history: openaiHistory, replies: openaiTools, after: "tool_result"},
-		{name: "openai-responses with one call", kind: OpenAIResponses, calls: 1, history: openaiHistory,
-			replies: func() []reply {
-				return []reply{openaiStream(openaiUsage{Input: 100, Output: 5}, "", openaiMessage("msg_1", "The note says plum."))}
-			}, after: "What does note.txt say?"},
-		{name: "openai-responses asking again on the last call", kind: OpenAIResponses, calls: 2, history: openaiHistory, check: true,
-			replies: func() []reply {
-				return []reply{
-					openaiStream(openaiUsage{Input: 1000, CacheWrite: 900, Output: 40}, "", openaiMessage("msg_a1", refusedAnswer)),
-					openaiStream(openaiUsage{Input: 1100, Cached: 900, Output: 10}, "", openaiMessage("msg_a2", finalAnswer)),
-				}
-			}, after: askAgainSentence},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			run := func(lastCall string) (Result, []recorded) {
-				t.Helper()
-				s := newStandIn(t, c.replies()...)
-				f := newFixture(t, s, c.kind, c.calls)
-				f.req.History = c.history()
-				f.req.LastCall = lastCall
-				if c.check {
-					f.req.Final, f.req.Check, f.req.AskAgain = json.RawMessage(finalSchema), refuseEmptyAnswer, 1
-				}
-				result, err := Run(context.Background(), f.req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got := s.requests()
-				if len(got) != c.calls {
-					t.Fatalf("%d model calls, want %d", len(got), c.calls)
-				}
-				return result, got
-			}
-			plain, plainSent := run("")
-			told, toldSent := run(lastCallSentence)
-			for i, r := range plainSent {
-				if bytes.Contains(r.body, []byte(lastCallSentence)) {
-					t.Errorf("call %d of the run with no LastCall carries the sentence", i+1)
-				}
-			}
-			last := c.calls - 1
-			for i := range last {
-				if !bytes.Equal(toldSent[i].body, plainSent[i].body) {
-					t.Errorf("call %d, not the last, is\n%s\nwant it byte for byte the run's with no LastCall\n%s", i+1, toldSent[i].body, plainSent[i].body)
-				}
-			}
-			body := toldSent[last].decoded(t)
-			if n := countKey(body, "cache_control"); n > 4 {
-				t.Errorf("the last call carries %d cache marks, more than the four Anthropic allows", n)
-			}
-			switch choice := body["tool_choice"]; {
-			case c.kind == OpenAIResponses && choice != "none":
-				t.Errorf("the last call's tool_choice %v, want none", choice)
-			case c.kind == AnthropicMessages && choice.(map[string]any)["type"] != "none":
-				t.Errorf("the last call's tool_choice %v, want none", choice)
-			}
-			stripped := withoutLastCall(t, c.kind, body)
-			if before := newestPart(t, c.kind, stripped); before != c.after {
-				t.Errorf("the last call carries the sentence after %q, want after %q", before, c.after)
-			}
-			if want := plainSent[last].decoded(t); !reflect.DeepEqual(stripped, want) {
-				t.Errorf("the last call less its sentence is\n%v\nwant the run's with no LastCall\n%v", stripped, want)
-			}
-			if !reflect.DeepEqual(told, plain) {
-				t.Errorf("the result %+v, want the run's with no LastCall %+v", told, plain)
-			}
-			if c.check && (len(told.Steps) != 2 || told.Steps[0].AskedAgain != askAgainSentence || string(told.Value) != finalAnswer) {
-				t.Errorf("steps %+v, value %s; want the refused reply asked again and the reply to it", told.Steps, told.Value)
-			}
-		})
-	}
-}
-
 func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOnTheMessagesAPI(t *testing.T) {
 	t.Parallel()
 	var final any
@@ -1590,7 +1244,7 @@ func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOn
 			t.Parallel()
 			s := newStandIn(t, c.replies...)
 			f := newFixture(t, s, c.kind, 3)
-			f.req.Final, f.req.LastCall = json.RawMessage(finalSchema), lastCallSentence
+			f.req.Final = json.RawMessage(finalSchema)
 			result, err := Run(context.Background(), f.req)
 			if err != nil || result.Fault != "" || string(result.Value) != finalAnswer || len(result.Steps) != 2 || result.Steps[0].Dropped || result.Steps[1].Dropped {
 				t.Fatalf("result %+v, %v; want the answer on the second of three allowed calls, no step dropped", result, err)
@@ -1620,9 +1274,6 @@ func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOn
 				case !anthropicKind(c.kind) && !reflect.DeepEqual(schema, final):
 					t.Errorf("call %d carries %v at %v, want the run's Final schema %s", i+1, schema, finalSchemaPath(c.kind), finalSchema)
 				}
-				if bytes.Contains(r.body, []byte(lastCallSentence)) {
-					t.Errorf("call %d, not the last allowed call, carries the last-call sentence", i+1)
-				}
 			}
 		})
 	}
@@ -1645,6 +1296,197 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	}
 	if result.Fault != FaultTime {
 		t.Errorf("fault %q, want %q: %s", result.Fault, FaultTime, result.Detail)
+	}
+}
+
+// pipedReply answers each model call with a stream the test writes one event at a time.
+type pipedReply struct{ opened chan *io.PipeWriter }
+
+func (p pipedReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	read, write := io.Pipe()
+	stop := context.AfterFunc(r.Context(), func() { read.CloseWithError(r.Context().Err()) })
+	p.opened <- write
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: readCloser{read, func() { stop(); _ = read.Close() }}, Request: r,
+	}, nil
+}
+
+type readCloser struct {
+	io.Reader
+	close func()
+}
+
+func (r readCloser) Close() error {
+	r.close()
+	return nil
+}
+
+func sendEvent(t *testing.T, to *io.PipeWriter, name string, v any) {
+	t.Helper()
+	var w sseWriter
+	w.event(name, v)
+	if _, err := to.Write(w.Bytes()); err != nil {
+		t.Fatalf("send the %s event: %v", name, err)
+	}
+}
+
+func restartingRun(t *testing.T, bound time.Duration) (*fixture, *clocktest.Fake, pipedReply, chan string) {
+	t.Helper()
+	f := newFixture(t, newStandIn(t), AnthropicMessages, 1)
+	fake := clocktest.New(fakeStart)
+	reply := pipedReply{opened: make(chan *io.PipeWriter, 1)}
+	pieces := make(chan string, 16)
+	f.req.Clock, f.req.base = fake, reply
+	f.req.Bounds.Time, f.req.Bounds.Restarts = bound, true
+	f.req.OnText = func(delta string) error {
+		pieces <- delta
+		return nil
+	}
+	return f, fake, reply, pieces
+}
+
+func startReply(t *testing.T, to *io.PipeWriter) {
+	t.Helper()
+	sendEvent(t, to, "message_start", map[string]any{"type": "message_start", "message": map[string]any{
+		"id": "msg_standin", "type": "message", "role": "assistant", "model": "claude-standin", "content": []any{},
+		"stop_reason": nil, "stop_sequence": nil, "usage": anthropicUsage{Input: 10, Output: 1}.object(),
+	}})
+	sendEvent(t, to, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "text", "text": ""}})
+}
+
+func sendPiece(t *testing.T, to *io.PipeWriter, text string) {
+	t.Helper()
+	sendEvent(t, to, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "text_delta", "text": text}})
+}
+
+// TestARunWhoseTimeRestartsKeepsAReplyThatKeepsComing streams a reply whose pieces come
+// three quarters of the bound apart, so the whole reply takes three times the bound: each piece
+// gives the run its time again, and the reply is kept whole.
+func TestARunWhoseTimeRestartsKeepsAReplyThatKeepsComing(t *testing.T) {
+	t.Parallel()
+	const bound = 200 * time.Millisecond
+	f, fake, reply, pieces := restartingRun(t, bound)
+	done := runApart(context.Background(), f.req)
+	to := testwait.Receive(t, "the model call", reply.opened)
+	startReply(t, to)
+	words := []string{"The ", "ferry ", "left ", "at noon."}
+	for _, word := range words {
+		sendPiece(t, to, word)
+		select {
+		case <-pieces:
+		case got := <-done:
+			t.Fatalf("the run ended %v into a reply that kept coming, before its piece %q: %q (%s), %v; want each piece to give it its time again",
+				fake.Now().Sub(fakeStart), word, got.result.Fault, got.result.Detail, got.err)
+		}
+		fake.Advance(bound * 3 / 4)
+	}
+	sendEvent(t, to, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	sendEvent(t, to, "message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": anthropicUsage{Input: 10, Output: 8}.object()})
+	sendEvent(t, to, "message_stop", map[string]any{"type": "message_stop"})
+	_ = to.Close()
+	got := testwait.Receive(t, "the run's return once its reply ended", done)
+	if got.err != nil || got.result.Fault != "" {
+		t.Fatalf("a reply that kept coming for %v under a bound of %v that each piece restarts ended %q (%s), %v; want it whole",
+			fake.Now().Sub(fakeStart), bound, got.result.Fault, got.result.Detail, got.err)
+	}
+	if want := strings.Join(words, ""); got.result.Text != want {
+		t.Errorf("the run's text = %q, want %q", got.result.Text, want)
+	}
+}
+
+// TestARunWhoseTimeRestartsEndsAReplyThatStops sends one piece and then nothing: the run ends
+// at its bound after that piece, with the time fault.
+func TestARunWhoseTimeRestartsEndsAReplyThatStops(t *testing.T) {
+	t.Parallel()
+	const bound = 200 * time.Millisecond
+	f, fake, reply, pieces := restartingRun(t, bound)
+	done := runApart(context.Background(), f.req)
+	to := testwait.Receive(t, "the model call", reply.opened)
+	defer to.Close()
+	startReply(t, to)
+	sendPiece(t, to, "The ferry ")
+	testwait.Receive(t, "the one piece at the run", pieces)
+	var got ran
+	testwait.Eventually(t, "the run's return once its reply went quiet past its bound", func() bool {
+		select {
+		case got = <-done:
+			return true
+		default:
+			fake.Advance(bound)
+			return false
+		}
+	})
+	if got.err != nil || got.result.Fault != FaultTime {
+		t.Fatalf("a reply that went quiet ended %q (%s), %v; want %q", got.result.Fault, got.result.Detail, got.err, FaultTime)
+	}
+}
+
+// limitedThenPiped answers the first model call with a 429 that names its wait, and each later
+// call with a stream the test writes.
+type limitedThenPiped struct {
+	pipedReply
+	wait  string
+	asked *atomic.Int32
+}
+
+func (l limitedThenPiped) RoundTrip(r *http.Request) (*http.Response, error) {
+	if l.asked.Add(1) > 1 {
+		return l.pipedReply.RoundTrip(r)
+	}
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {l.wait}, "Content-Type": {"application/json"}},
+		Body:    io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests."}}`)),
+		Request: r,
+	}, nil
+}
+
+// TestARunWhoseTimeRestartsRefusesAWaitPastItsBound gets a 429 that names a wait longer than the
+// run's bound: no piece can come in that wait, so the run answers the 429 at once and asks no
+// more.
+func TestARunWhoseTimeRestartsRefusesAWaitPastItsBound(t *testing.T) {
+	t.Parallel()
+	const bound = 500 * time.Millisecond
+	f, _, reply, _ := restartingRun(t, bound)
+	limited := limitedThenPiped{pipedReply: reply, wait: "1", asked: new(atomic.Int32)}
+	f.req.base = limited
+	got := testwait.Receive(t, "the run's return, with no wait past its bound", runApart(context.Background(), f.req))
+	if got.err != nil || got.result.Status != http.StatusTooManyRequests || limited.asked.Load() != 1 {
+		t.Fatalf("a 429 that names a wait of 1 s under a bound of %v ended with status %d (%q, %s), %v, after %d calls; want the 429 answered at once and no second call",
+			bound, got.result.Status, got.result.Fault, got.result.Detail, got.err, limited.asked.Load())
+	}
+}
+
+// TestARunWhoseTimeRestartsGivesARetryItsOwnBound waits out a 429's 2 s under a bound of 3 s, and
+// the retry's reply starts 2 s after the retry and 4 s after the first call: the retry restarts
+// the bound, so the reply is kept whole.
+func TestARunWhoseTimeRestartsGivesARetryItsOwnBound(t *testing.T) {
+	t.Parallel()
+	const bound, wait = 3 * time.Second, 2 * time.Second
+	f, fake, reply, pieces := restartingRun(t, bound)
+	limited := limitedThenPiped{pipedReply: reply, wait: "2", asked: new(atomic.Int32)}
+	f.req.base = limited
+	done := runApart(context.Background(), f.req)
+	fake.AwaitArmedAt(t, "the wait before the retry of the 429", fakeStart.Add(wait))
+	fake.Advance(wait)
+	to := testwait.Receive(t, "the retry of the model call", reply.opened)
+	fake.Advance(wait)
+	fake.AwaitArmedAt(t, "the bound of the retry, from the retry", fakeStart.Add(wait+bound))
+	startReply(t, to)
+	sendPiece(t, to, "The ferry left.")
+	testwait.Receive(t, "the retry's piece at the run", pieces)
+	sendEvent(t, to, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	sendEvent(t, to, "message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": anthropicUsage{Input: 10, Output: 4}.object()})
+	sendEvent(t, to, "message_stop", map[string]any{"type": "message_stop"})
+	_ = to.Close()
+	got := testwait.Receive(t, "the run's return once the retry's reply ended", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The ferry left." || limited.asked.Load() != 2 {
+		t.Fatalf("a retry whose reply began %v after it and %v after the first call, under a bound of %v, ended %q (%s) with %q, %v, after %d calls; want the reply whole after two calls",
+			wait, 2*wait, bound, got.result.Fault, got.result.Detail, got.result.Text, got.err, limited.asked.Load())
 	}
 }
 

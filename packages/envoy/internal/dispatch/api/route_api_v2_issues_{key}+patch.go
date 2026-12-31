@@ -53,10 +53,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
-			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
+			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
+			dependencyConflictText+
 			childReopenRuleText+
 			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
@@ -117,11 +118,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
 				{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusOK, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusRequestEntityTooLarge, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
@@ -129,8 +132,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor: (&server{Server: s}).patchIssueKeyedFor(),
-		Refusals: core.DocumentRefusals(issueFieldRefusals(
-			core.IssueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, core.IssueClosedRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
+			core.IssueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, graphMovedRefusal, core.IssueClosedRefusal, core.DocumentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -139,16 +142,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			core.IssueStatusInvalidRefusal,
-			parentStatusConflictRefusal,
+			core.ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
+			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			core.RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-		)...),
+			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
+		)...)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
