@@ -4,6 +4,9 @@
 set -Eeuo pipefail
 set +x
 
+phase_time() { printf 'nats-callout phase %s %s\n' "$EPOCHREALTIME" "$*" >&2; }
+phase_time process begin
+
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
@@ -290,6 +293,7 @@ host_names=(bun python3)
 host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
   refuse "a program the sessions start has no path of its own; host_tool said why above"
 PATH=$host_bin:$PATH
+phase_time host tools ready
 
 pack_pi_envoy() {
   local tarball
@@ -308,6 +312,7 @@ build_claude_envoy() {
 }
 
 omp_plugin_env=()
+phase_time host setup finished
 if [ "$packed" = true ]; then
   pack_pi_envoy
   mkdir -p "$work/pi-envoy/node_modules"
@@ -349,14 +354,20 @@ if [ "$hosts" = real ]; then
 fi
 
 codex_pack
+phase_time Codex pack finished
 
 wait_for() {
   local deadline=$((SECONDS + $1))
   shift
+  local started=$EPOCHREALTIME polls=0
   until "$@"; do
     ((SECONDS < deadline)) || return 1
     sleep 0.2
+    polls=$((polls + 1))
   done
+  if [ "$polls" -gt 0 ]; then
+    phase_time wait "$1" "$started" "$polls"
+  fi
 }
 
 stack_log=$evidence/dev-stack.log
@@ -366,6 +377,7 @@ stack_logs=${outputs:+$outputs/stack-logs}
 LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp DEV_STACK_LOG_DIR=$stack_logs \
   bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" >"$stack_log" 2>&1 &
 stack_pid=$!
+phase_time stack spawned
 stack_ready() {
   rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
   kill -0 "$stack_pid" 2>/dev/null || {
@@ -375,6 +387,7 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
+phase_time stack ready
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
@@ -414,6 +427,7 @@ register_session "$claude_session"
 for label in "${!codex_session[@]}"; do
   register_session "${codex_session[$label]}"
 done
+phase_time initial sessions registered
 session_of() {
   case $1 in
     omp) printf '%s' "$omp_session" ;;
@@ -479,6 +493,7 @@ client_fifo omp
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
+phase_time Oh My Pi ready
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
 claude_config=$work/claude-config
@@ -512,6 +527,7 @@ fi
 scenario_pids+=($!)
 wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
+phase_time Claude Code ready
 else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
@@ -584,6 +600,7 @@ else
 fi
 
 codex_start
+phase_time Codex sessions ready
 
 ran=0
 passed=0
@@ -819,6 +836,7 @@ for label in omp claude "${codex_labels[@]}"; do
   wait_for 60 admitted_as "$(session_of "$label")" || true
 done
 message_each receives
+phase_time initial deliveries done
 
 if [ "$packed" = true ]; then
   declare -A connected=() token_ends=()
@@ -844,11 +862,15 @@ if [ "$packed" = true ]; then
 fi
 
 restart listener USR2
+phase_time listener restarted
 message_each receives-after-listener-restart
+phase_time post-listener deliveries done
 
 restart natsd USR1
 message_each receives-after-hub-restart
+phase_time post-hub deliveries done
 [ "$hosts" = real ] || message_each_while_away
+phase_time offline deliveries done
 
 if [ "$hosts" = plugins ]; then
   omp_session=ses_ncs_omp_next_$run
@@ -866,6 +888,7 @@ if [ "$hosts" = plugins ]; then
     wait_for 60 admitted_as "$(session_of "$label")" || true
   done
   message_each receives-after-switch
+phase_time post-switch deliveries done
   for label in "${over_wss[@]}"; do
     if [ -z "${wss_missed[$label]:-}" ]; then
       pass "dials-wss ($label): at each of ${wss_looks[$label]} receives the hub listed the session's connection as a WebSocket over TLS"
@@ -926,6 +949,7 @@ done
 
 teardown
 codex_transcripts_in_evidence
+phase_time teardown and checks done
 
 echo "nats-callout-sessions: $passed of $ran checks passed (hosts: $hosts${control:+, control: $control})"
 [ "$ran" -gt 0 ] && [ "$passed" -eq "$ran" ]
