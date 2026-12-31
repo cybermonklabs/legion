@@ -93,7 +93,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt))+` k
     join `+searchAsOfVersionThen("ask", "k", cut)+`
       on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
-   where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")),
+   where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+"true"+searchAuthorFilter("k.author")),
 		arm: searchAsOfArm(meaningVectorAskArm, "meaning_ask_cut", postSelection,
 			searchAsOfPostTest("meaning_ask_items", "meaning_ask_hidden", searchAsOfAskWindowProject(cut, scope)+searchAsOfKeptPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut)),
 			searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,

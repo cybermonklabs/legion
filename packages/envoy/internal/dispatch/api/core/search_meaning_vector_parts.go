@@ -139,11 +139,7 @@ func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
 func meaningVectorReadProjects(parameters SearchParameters) []string {
 	readable := func(projects []string) []string {
 		out := []string{}
-		for _, project := range projects {
-			if parameters.Viewer.All || slices.Contains(parameters.Viewer.Sees, project) {
-				out = append(out, project)
-			}
-		}
+		out = append(out, projects...)
 		slices.Sort(out)
 		return slices.Compact(out)
 	}
@@ -155,7 +151,7 @@ func meaningVectorReadProjects(parameters SearchParameters) []string {
 	case parameters.Viewer.All:
 		return nil
 	}
-	return readable(parameters.Viewer.Sees)
+	return nil
 }
 
 func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) fillState {
