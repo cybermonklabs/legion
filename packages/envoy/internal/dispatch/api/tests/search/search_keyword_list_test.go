@@ -441,8 +441,8 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 			if listFault(slices.Concat(list[1:], unlisted[:min(1, len(unlisted))]), matching, search.kinds, narrow) == "" {
 				t.Errorf("control: %s: the comparison passes a list without its best row", search.name)
 			}
-			if counted := *core.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (search.path == pathOneWide && len(search.kinds) == 0) {
-				t.Errorf("%s: the read's own scan counted the rows: %t, want it of the wide read of every kind alone among the searches without a condition", search.name, counted)
+			if counted := *core.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (search.path == pathOneWide && len(search.kinds) == 0 || narrow && !search.fields.Viewer.All) {
+				t.Errorf("%s: the read counted the rows: %t, want it of the wide read of every kind and of the narrow read for a reader who may not read every project, among the searches without a condition", search.name, counted)
 			}
 			for _, lists := range []core.SearchKeywordListsForTest{oneList, kindLists} {
 				*core.SearchParametersListsForTest(&parameters) = lists

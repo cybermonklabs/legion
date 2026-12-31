@@ -265,7 +265,9 @@ func keywordListReadReplacingOwnerFilters(tb testing.TB, read, viewer string, re
 
 func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
 	tb.Helper()
-	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
-		return "($2::text is not null and " + core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest))) + "::text is not null)"
-	})
+	viewer := core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest)))
+	open := "($2::text is not null and " + viewer + "::text is not null)"
+	read = strings.ReplaceAll(read, core.SearchKeywordListReaderLabelForTest(core.SearchOneProjectForTest, viewer), open)
+	read = strings.ReplaceAll(read, core.SearchKeywordListReaderProjectsForTest(core.SearchOneProjectForTest, viewer), "array(select distinct s.project_key from search_items s where s.project_key is not null)")
+	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string { return open })
 }

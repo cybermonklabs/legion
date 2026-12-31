@@ -100,6 +100,11 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 	}
 }
 
+// TestASearchNarrowedByMoreThanItsProjectsReadsNarrow reads each search with a list for each kind and with
+// the one list, whose wide way begins here at one row. A restricted member's search that names no
+// project is narrow with a list for each kind, and goes by the number of the rows that they may read with
+// the one list.
+//
 // If this test fails because it is brittle, delete it.
 func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	t.Parallel()
@@ -115,6 +120,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	full := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"BIG", "MID", "SMALL"}}
 	restricted := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"SMALL"}}
 	seesBig := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"BIG"}}
+	const restrictedEvery = "every project, for a restricted member"
 	issues, _ := search.ParseSearchKindsForTest([]string{"issue"})
 	with := func(parameters core.SearchParametersForTest, change func(*core.SearchParametersForTest)) core.SearchParametersForTest {
 		change(&parameters)
@@ -135,7 +141,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, since a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &since }), core.SearchBM25NarrowForTest},
 		{"every project, until a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersUntilForTest(p)) = &until }), core.SearchBM25NarrowForTest},
 		{"every project, a query with a condition", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersTextForTest(p)) = "sextant -orrery" }), core.SearchBM25NarrowForTest},
-		{"every project, for a restricted member", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
+		{restrictedEvery, with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
 		{"BIG, by an author", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25AuthorForTest},
 		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) {
 			(*core.SearchParametersTextForTest(p)) = `"sextant calibration"`
@@ -147,8 +153,12 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
 			parameters := row.parameters
 			*core.SearchParametersListsForTest(&parameters), *core.SearchParametersWideRowsForTest(&parameters) = lists, 1
-			if got := testserver.SearchPathOf(t, database, parameters); got != row.want {
-				t.Errorf("a search of %s, on one list: %t, reads on path %d, want %d (shares %v)", row.name, lists == oneList, got, row.want, shares)
+			want := row.want
+			if lists == oneList && row.name == restrictedEvery {
+				want = core.SearchBM25WideForTest
+			}
+			if got := testserver.SearchPathOf(t, database, parameters); got != want {
+				t.Errorf("a search of %s, on one list: %t, reads on path %d, want %d (shares %v)", row.name, lists == oneList, got, want, shares)
 			}
 		}
 	}

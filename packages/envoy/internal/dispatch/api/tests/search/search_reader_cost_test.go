@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -195,8 +196,8 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 }
 
 // TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList compares the same
-// buffers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose count runs under plan_cache_mode =
-// force_custom_plan as its candidate read does.
+// buffers with DISPATCH_SEARCH_KEYWORD_LIST=one. Its candidate read gives the total too, so no count
+// runs. In its negative control the candidate read looks its matches up in every project.
 func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
 	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
@@ -216,8 +217,11 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 			read, _ := testserver.Bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
-		{name: "the count", of: core.SearchParametersBm25CountForTest},
 		{name: "the page", of: core.SearchParametersKeywordStatementForTest},
+		{name: "the count", of: core.SearchParametersBm25CountForTest},
+	}
+	if lists == oneList {
+		stages = stages[:2]
 	}
 	notices := &readerCostNotices{sent: make([]apitest.SentText, len(stages)), buffers: make([][]int, len(stages))}
 	for i := range stages {
@@ -297,6 +301,11 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		}
 	}
 
+	if lists == oneList {
+		requireAReadOfEveryProjectCostsMore(t, deps.Store, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+			Text: readerCostWord, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: restricted, Lists: lists}), alone[0])
+		return
+	}
 	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
 	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
@@ -313,6 +322,31 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		"a count that reads the hidden project's rows from one that does not", plan, func(tb testing.TB) {
 			top := explaintest.Nodes(tb, plan)[0]
 			buffers := int(top.SharedHitBlocks + top.SharedReadBlocks)
-			requireReaderCost(tb, "the count with VAULT left in", readerCost{first: buffers, later: buffers}, alone[1])
+			requireReaderCost(tb, "the count with VAULT left in", readerCost{first: buffers, later: buffers}, alone[2])
 		})
+}
+
+func requireAReadOfEveryProjectCostsMore(t *testing.T, database *store.Store, parameters core.SearchParametersForTest, alone readerCost) {
+	t.Helper()
+	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+		engine, err := core.ReadSearchEngineForTest(ctx, tx, parameters.Text)
+		if err != nil {
+			t.Fatalf("read %q: %v", parameters.Text, err)
+		}
+		if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+			t.Fatal(err)
+		}
+		read, names := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25NarrowForTest)
+		var raw json.RawMessage
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+bm25ReadWithoutOwnerFilter(t, read), core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
+			t.Fatalf("explain the read of every project: %v", err)
+		}
+		plan := explaintest.OnePlan(t, raw)
+		explaintest.RequireControlFails(t, "the candidate read of the reader of OPEN alone over every project", "the control",
+			"a read that looks up the hidden project's rows from one that does not", plan, func(tb testing.TB) {
+				top := explaintest.Nodes(tb, plan)[0]
+				buffers := int(top.SharedHitBlocks + top.SharedReadBlocks)
+				requireReaderCost(tb, "the candidate read over every project", readerCost{first: buffers, later: buffers}, alone)
+			})
+	})
 }

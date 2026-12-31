@@ -1193,7 +1193,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts searchQueryParts) (read string, names bool) {
-	if p.lists == searchOneKeywordList && parts != searchWordsAlone {
+	if p.lists == searchOneKeywordList && (parts != searchWordsAlone || path != searchBM25Wide && !access.SeesEveryRow(p.Viewer)) {
 		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
 	}
 	statements := p.statements()
@@ -1232,12 +1232,15 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		return searchBM25Author, nil
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
-	case parameters.everyProjectOfARestrictedMember():
-		return searchBM25Narrow, nil
-	case !parameters.namesProjects():
+	case !parameters.namesProjects() && !parameters.Viewer.Restricted:
 		return searchBM25Wide, nil
+	case !parameters.namesProjects() && parameters.lists == searchKindLists:
+		return searchBM25Narrow, nil
 	}
-	projects := parameters.readableProjects()
+	projects := parameters.Viewer.Sees
+	if parameters.namesProjects() {
+		projects = parameters.readableProjects()
+	}
 	if len(projects) == 0 {
 		return searchBM25Narrow, nil
 	}
