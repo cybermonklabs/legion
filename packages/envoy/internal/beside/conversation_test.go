@@ -161,6 +161,63 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// The program offers a message and has not read yet of a stop and of the next turn. The launcher takes the
+// message into that turn, so the stop says nothing of it.
+func TestAStopOfBeforeTheLauncherTookTheMessage(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.end(acp.StopReasonCancelled)
+	h.begin()
+	h.mu.Lock()
+	h.takeLocked("m1")
+	h.late(wentIn)
+	h.mu.Unlock()
+	r.catchUp(h)
+	h.wantCalls("m1", legionacp.MethodSteering)
+	h.save()
+	r.wantSettled("m1")
+}
+
+// A program that stood still for a moment reads the answer and the lines after it at once, and can come to the
+// lines first.
+func TestADropThatIsReadBeforeTheAnswer(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "slow"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.end(legionacp.StopReasonFailed)
+	h.mu.Lock()
+	h.late(wentIn)
+	h.mu.Unlock()
+	testwait.Span(t, 200*time.Millisecond, "the program would offer the message at once, and nothing says that it does not")
+	h.wantCalls("m1", legionacp.MethodSteering)
+	h.begin()
+	h.waitFor("m1")
+	h.wantCalls("m1", legionacp.MethodSteering, legionacp.MethodSteering)
+	h.save()
+	r.wantSettled("m1")
+}
+
+// The launcher gives a message up while no request for it is open.
+func TestAMessageThatTheLauncherGivesUpIsSettled(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	refused := make(chan string, 1)
+	r.Put(Message{ID: "m1", Blocks: []acp.ContentBlock{acp.TextBlock("one")}}, func(reason string) { refused <- reason })
+	h.waitFor("m1")
+	h.refuse("m1", "program_died")
+	require.Equal(t, "program_died", testwait.Receive(t, "m1 to be settled", refused))
+	r.catchUp(h)
+	h.wantCalls("m1", legionacp.MethodSteering)
+}
+
 func TestALineOfASubagentSaysNothingOfTheAgent(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -201,6 +258,13 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 			defer h.mu.Unlock()
 			h.late(wentIn)
 		}},
+		{"while the message is on its way into the turn", "silent", 1, func(h *hub) {
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.tellLocked("m1")
+			h.late(wentIn)
+		}},
 		{"and the launcher restarts", "", 2, func(h *hub) {
 			h.end(acp.StopReasonCancelled)
 			h.stop()
@@ -214,7 +278,7 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 			h.begin()
 			r := join(t, h)
 			r.put("m1")
-			h.waitFor("m1")
+			h.awaitAsked(1)
 			row.stop(h)
 			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
 			h.waitFor()

@@ -112,8 +112,11 @@ func (a *Agent) Shown(conversation string) []string {
 	}
 	var texts []string
 	for _, row := range rows {
-		if row.Type == "user" && row.Origin.Kind == "human" {
+		switch {
+		case row.Type == "user" && row.Origin.Kind == "human":
 			texts = append(texts, row.text())
+		case len(row.Attachment.Prompt) > 0:
+			texts = append(texts, textOf(row.Attachment.Prompt))
 		}
 	}
 	return texts

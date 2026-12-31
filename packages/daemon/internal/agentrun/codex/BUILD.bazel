@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "codex_test",
+    size = "small",
     srcs = [
         "codex_test.go",
         "jobs_test.go",
