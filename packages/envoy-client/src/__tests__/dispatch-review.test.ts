@@ -84,12 +84,14 @@ const server = Bun.serve({
     if (pathname === "/api/v2/projects/CORE/artifacts" && request.method === "GET") {
       const search = new URL(request.url).searchParams;
       const reference = search.get("reference");
+      const slug = search.get("slug");
       const limit = Number(search.get("limit"));
       const offset = Number(search.get("offset"));
       const { versions, ...summary } = NOTES;
-      const rows = [NOTES.id, NOTES.slug, NOTES.name].includes(reference ?? NOTES.id)
-        ? [{ ...summary, version_count: versions.length }]
-        : [];
+      const named =
+        [NOTES.id, NOTES.slug, NOTES.name].includes(reference ?? NOTES.id) &&
+        [NOTES.slug, NOTES.name].includes(slug ?? NOTES.slug);
+      const rows = named ? [{ ...summary, version_count: versions.length }] : [];
       return Response.json({
         items: rows.slice(offset, offset + limit),
         limit,
@@ -278,11 +280,11 @@ describe("dispatch review", () => {
   });
 
   test.each([
-    ["slug", "notes-md"],
-    ["id", "01234567-0000-4000-8000-00000000000b"],
+    ["slug", "notes-md", 1],
+    ["id", "01234567-0000-4000-8000-00000000000b", 2],
   ])(
     "an approval of a project document named by its %s goes to that document's reviews",
-    async (_by, reference) => {
+    async (_by, reference, reads) => {
       const { code, stdout, stderr } = await run([
         "review",
         "--project",
@@ -301,7 +303,7 @@ describe("dispatch review", () => {
         requests
           .filter((recorded) => recorded.method === "GET")
           .map(({ method, path }) => `${method} ${path}`)
-      ).toEqual(["GET /api/v2/projects/CORE/artifacts"]);
+      ).toEqual(Array(reads).fill("GET /api/v2/projects/CORE/artifacts"));
       expect(posted()).toEqual([
         {
           path: "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/reviews",

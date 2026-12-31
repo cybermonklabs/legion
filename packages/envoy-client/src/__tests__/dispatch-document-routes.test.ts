@@ -415,15 +415,23 @@ describe("a read of a block of a document", () => {
     changed_at: AT,
     text: "The page draws the asks.",
   };
-  const answerBlocks = (blocks: () => Response) => {
+  const answerBlocks = (blocks: () => Response, named: readonly object[] = [RUNBOOK]) => {
     answers.push((request) => {
       const { pathname, searchParams } = new URL(request.url);
       if (pathname === "/api/v1/references") return Response.json({ node, edges: [] });
-      return searchParams.get("include") === "blocks" ? blocks() : undefined;
+      if (pathname === "/api/v2/projects/DSP/artifacts") {
+        return searchParams.has("include")
+          ? problem(409, "DOC_SCHEMA", "a document of this list is outside the document schema")
+          : page(named);
+      }
+      return pathname === `/api/v2/artifacts/${RUNBOOK.id}` &&
+        searchParams.get("include") === "blocks"
+        ? blocks()
+        : undefined;
     });
   };
 
-  test("prints the type and the attributes that the list of documents gives", async () => {
+  test("prints the type and the attributes of its own document, whatever another document of that name holds", async () => {
     const check = {
       id: "p-1",
       type: "check",
@@ -433,7 +441,10 @@ describe("a read of a block of a document", () => {
       references: { comments: 0, asks: 0 },
       attributes: [{ name: "surface", kind: "enum", value: "cli" }],
     };
-    answerBlocks(() => page([{ ...RUNBOOK, blocks: [check] }]));
+    answerBlocks(
+      () => Response.json({ ...RUNBOOK, blocks: [check] }),
+      [{ ...RUNBOOK, id: "runbook-4", slug: "runbook-md-2", name: "runbook-md" }, RUNBOOK]
+    );
 
     const { code, stdout } = await run(argv);
 
@@ -589,6 +600,12 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         ] as const
     ),
     [
+      "an edit whose first operation its document cannot store",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "operation 0: document too large to store: 300 KiB of text"],
+      "CAP_EXCEEDED: operation 0: document too large to store: 300 KiB of text",
+    ],
+    [
       "a comment past the bound of a request, whose codes are the same",
       (dispatch) => dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
       [413, "REQUEST_TOO_LARGE", "request body too large"],
@@ -600,6 +617,73 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
     answers.push((request) =>
       request.method === "GET" ? undefined : problem(status, code, error)
     );
+
+    expect(await refusalOf(call(client()))).toBe(printed);
+  });
+
+  const UNCONFIGURED = [503, "FILE_STORE_UNCONFIGURED", "no file store is configured"] as const;
+  const STORE_UNAVAILABLE = "FILE_STORE_UNAVAILABLE: no file store is configured";
+  const NO_VERSION = [404, "VERSION_NOT_FOUND", "the document has no such version"] as const;
+  const versionReads = {
+    "a version's text": (dispatch: DispatchClient, version: number) =>
+      dispatch.docRead("runbook-3", version),
+    "a version's bytes": (dispatch: DispatchClient, version: number) =>
+      dispatch.fileVersion("runbook-3", version),
+  };
+  const refusedReads: (readonly [
+    string,
+    (dispatch: DispatchClient) => Promise<unknown>,
+    readonly [number, string, string],
+    string,
+  ])[] = [
+    ...Object.entries(versionReads).flatMap(([name, call]) => [
+      [
+        `${name} in a store that is not set`,
+        (dispatch: DispatchClient) => call(dispatch, 2),
+        UNCONFIGURED,
+        STORE_UNAVAILABLE,
+      ] as const,
+      [
+        `${name} in a store that failed`,
+        (dispatch: DispatchClient) => call(dispatch, 2),
+        [502, "FILE_STORE_UNAVAILABLE", "the file store failed"],
+        "FILE_STORE_UNAVAILABLE: the file store failed",
+      ] as const,
+      [
+        `${name} that the document lacks`,
+        (dispatch: DispatchClient) => call(dispatch, 9),
+        NO_VERSION,
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} past the last number a version can have`,
+        (dispatch: DispatchClient) => call(dispatch, 2 ** 31),
+        NO_VERSION,
+        "INVALID_VERSION: version number must be from 1 to 2147483647",
+      ] as const,
+    ]),
+    [
+      "the text at a past time in a store that is not set",
+      (dispatch) => dispatch.docRead("runbook-3", undefined, { asOf: AT }),
+      UNCONFIGURED,
+      STORE_UNAVAILABLE,
+    ],
+    [
+      "the text of a document that is gone",
+      (dispatch) => dispatch.docRead("runbook-3"),
+      [404, "ARTIFACT_NOT_FOUND", "artifact not found"],
+      "ARTIFACT_TEXT_NOT_FOUND: This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
+    ],
+    [
+      "the spec form of version 0",
+      (dispatch) => dispatch.specForm("runbook-3", 0),
+      [400, "INVALID_QUERY", "version is from 1 to 2147483647"],
+      "INVALID_QUERY: version must be a whole number of 1 or more",
+    ],
+  ];
+
+  test.each(refusedReads)("%s", async (_name, call, [status, code, error], printed) => {
+    answers.push(() => problem(status, code, error));
 
     expect(await refusalOf(call(client()))).toBe(printed);
   });

@@ -648,8 +648,10 @@ function answerFor(
       return params.id === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
       return params.id === ASK ? askRead(when) : undefined;
-    case "GET /api/v2/artifacts/{id}":
-      return documentText(when, query.get("include") === "text,blocks");
+    case "GET /api/v2/artifacts/{id}": {
+      const include = query.get("include")?.split(",") ?? [];
+      return include.includes("text") ? documentText(when, include.includes("blocks")) : undefined;
+    }
     case "GET /api/v1/issues/{key}/results":
       return results(when);
     case "GET /api/v1/search":
