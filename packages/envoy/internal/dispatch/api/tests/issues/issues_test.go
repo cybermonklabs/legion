@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -434,13 +435,13 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 		{"project=TEST&open=true&" + since, []string{}},
 	} {
 		want := slices.Sorted(slices.Values(filter.want))
-		if got := slices.Sorted(slices.Values(listedKeys(t, handler, filter.query))); !slices.Equal(got, want) {
+		if got := slices.Sorted(slices.Values(issuestest.ListedKeys(t, handler, filter.query))); !slices.Equal(got, want) {
 			t.Errorf("?%s lists %v, want %v", filter.query, got, want)
 		}
-		if page, ok := readPage(t, handler, filter.query+"&limit=1"); ok &&
+		if page, ok := issuestest.ReadPage(t, handler, filter.query+"&limit=1"); ok &&
 			(page.Total != len(want) || len(page.Issues) != min(1, len(want)) ||
 				(len(page.Issues) == 1 && !slices.Contains(want, page.Issues[0].Key))) {
-			t.Errorf("?%s&limit=1 pages %v total %d, want one of %v total %d", filter.query, summaryKeys(page.Issues), page.Total, want, len(want))
+			t.Errorf("?%s&limit=1 pages %v total %d, want one of %v total %d", filter.query, issuestest.SummaryKeys(page.Issues), page.Total, want, len(want))
 		}
 	}
 
@@ -488,12 +489,12 @@ func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 		{"updated_since=" + after, []string{}},
 	} {
 		query := "project=TEST&" + strings.ReplaceAll(filter.query, ":", "%3A")
-		if got := listedKeys(t, handler, query); !slices.Equal(got, filter.want) {
+		if got := issuestest.ListedKeys(t, handler, query); !slices.Equal(got, filter.want) {
 			t.Errorf("?%s lists %v, want %v", query, got, filter.want)
 		}
-		if page, ok := readPage(t, handler, query+"&limit=1"); ok &&
-			(!slices.Equal(summaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
-			t.Errorf("?%s&limit=1 pages %v total %d, want %v", query, summaryKeys(page.Issues), page.Total, filter.want)
+		if page, ok := issuestest.ReadPage(t, handler, query+"&limit=1"); ok &&
+			(!slices.Equal(issuestest.SummaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
+			t.Errorf("?%s&limit=1 pages %v total %d, want %v", query, issuestest.SummaryKeys(page.Issues), page.Total, filter.want)
 		}
 	}
 }
@@ -935,12 +936,12 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	}
 
 	umlaut := create("Umlaut", []string{"\u00c4"})
-	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
+	if listed := issuestest.ListedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
 		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
 	}
 	lookAlike := create("Look-alike", []string{"LEG\u0130ON"})
 	labelled := create("Labelled", []string{"legion"})
-	if listed := listedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
+	if listed := issuestest.ListedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
 		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
 	}
 
@@ -978,7 +979,7 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 		{[]string{"frontend", "docs"}, second.Key},
 	} {
 		filter := url.Values{"label": tc.labels}.Encode()
-		if got := listedKeys(t, handler, "project=CORE&"+filter); !slices.Equal(got, []string{tc.want}) {
+		if got := issuestest.ListedKeys(t, handler, "project=CORE&"+filter); !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("/api/v1/issues labelled %q lists %v, want %s alone", tc.labels, got, tc.want)
 		}
 		if got := listedV2("project=CORE&" + filter); !slices.Equal(got, []string{tc.want}) {
