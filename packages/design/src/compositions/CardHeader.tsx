@@ -712,7 +712,7 @@ function useCompactKind(
 function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
+      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:min-h-9 [&>label]:gap-0 md:[&>label]:min-h-7 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
       data-place="mark"
     >
       <Checkbox
