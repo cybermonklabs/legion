@@ -4,11 +4,13 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -141,6 +143,7 @@ func testCrossRankBesideAnEarlierCreate(t *testing.T) {
 		requireEarlierCreateTakesRankKey(t, earlier, "TT")
 		requireCrossRank(t, "move", move, http.StatusOK)
 		r.Between(moved, a, b, false)
+		requireBackOffs(t, r, "move", 1)
 	})
 	t.Run("equal move", func(t *testing.T) {
 		r := testserver.NewCrossRankRig(t, nil)
@@ -153,7 +156,118 @@ func testCrossRankBesideAnEarlierCreate(t *testing.T) {
 		requireEarlierCreateTakesRankKey(t, earlier, "PP")
 		requireCrossRank(t, "equal move", move, http.StatusOK)
 		r.Between(moved, a, b, true)
+		requireBackOffs(t, r, "equal move", 1)
 	})
+}
+
+// testCrossRankWritesFinishUnderContention sends creates and board moves of two projects at once to one
+// build. A create that finds its project's board rank key held, and a move that holds a rank key and
+// finds an owner lock of a project whose order it publishes held, lets go of everything, waits for that
+// lock alone and starts again. Each write of the wave must answer within bound of the wave's start, and
+// none may start again more often than there are other writes in the wave: a write starts again only
+// after another write let go of the lock it waited for, so one that started again more often than that
+// would be losing its lock to writes again and again.
+func testCrossRankWritesFinishUnderContention(t *testing.T) {
+	const creates, bound = 24, 60 * time.Second
+	r := testserver.NewCrossRankRig(t, nil)
+	ordinal := 0
+	issue := func(project, rank string) string {
+		ordinal++
+		return r.Issue(project, rank, ordinal)
+	}
+	// Each move has neighbours of its own that are next to each other on the board and that no other
+	// write of the wave moves, and the creates land after the projects' last cards, so a move meets the
+	// others only on their locks.
+	type move struct {
+		moved, after, before string
+		equal                bool
+	}
+	moves := []move{
+		{moved: issue("AA", "U"), after: issue("BB", "B"), before: issue("BB", "D")},
+		{moved: issue("BB", "V"), after: issue("AA", "F"), before: issue("AA", "H")},
+		{moved: issue("AA", "W"), after: issue("BB", "J"), before: issue("BB", "L")},
+		{moved: issue("BB", "X"), after: issue("AA", "N"), before: issue("AA", "P")},
+		{moved: issue("BB", "Y"), after: issue("AA", "R"), before: issue("BB", "R"), equal: true},
+		{moved: issue("AA", "Z"), after: issue("AA", "T"), before: issue("BB", "T"), equal: true},
+	}
+	issue("AA", "x")
+	issue("BB", "y")
+	type write struct {
+		name   string
+		status int
+		answer <-chan *httptest.ResponseRecorder
+	}
+	ctx, cancel := context.WithTimeout(testwait.Context(t), bound)
+	defer cancel()
+	start := time.Now()
+	var writes []write
+	for index := range creates {
+		project := []string{"AA", "BB"}[index%2]
+		name := fmt.Sprintf("create %d in %s", index, project)
+		writes = append(writes, write{name, http.StatusCreated, r.Send(ctx, name, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": project, "title": "Wave " + name, "force": true})})
+	}
+	for index, m := range moves {
+		name := fmt.Sprintf("move %d of %s", index, m.moved)
+		writes = append(writes, write{name, http.StatusOK, r.Send(ctx, name, http.MethodPatch, "/api/v1/issues/"+m.moved,
+			apitest.CrossRankPlace(m.after, m.before))})
+	}
+	for _, w := range writes {
+		select {
+		case answer := <-w.answer:
+			if answer.Code != w.status {
+				t.Errorf("%s: %d %s, want %d", w.name, answer.Code, answer.Body, w.status)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s did not answer within %s of the wave's start", w.name, bound)
+		}
+	}
+	t.Logf("the wave of %d writes answered in %s", len(writes), time.Since(start).Round(time.Millisecond))
+	most := 0
+	for _, w := range writes {
+		backOffs, ok := crossRankBackOffs(r.Trace.Of(w.name))
+		if !ok {
+			t.Errorf("%s: its statements hold no try of a lock, so its back-offs are UNKNOWN", w.name)
+			continue
+		}
+		t.Logf("%s started again %d times", w.name, backOffs)
+		most = max(most, backOffs)
+		if backOffs > len(writes)-1 {
+			t.Errorf("%s started again %d times, more than the %d other writes of the wave", w.name, backOffs, len(writes)-1)
+		}
+	}
+	t.Logf("the most back-offs of one write: %d", most)
+	for _, m := range moves {
+		r.Between(m.moved, m.after, m.before, m.equal)
+	}
+}
+
+// crossRankBackOffs counts the times a write started again after it found a lock it tried held. Each
+// attempt of a create tries its project's board rank key once; each attempt of a move between unequal
+// neighbours tries the owner locks of the projects whose order it publishes; each attempt of a move
+// between equal neighbours tries its rank keys, and then those owners where it got the keys. ok is false
+// where the statements hold no try at all, which counts nothing.
+func crossRankBackOffs(statements []apitest.CrossRankStatement) (backOffs int, ok bool) {
+	rankTries, ownerTries := 0, 0
+	for _, s := range statements {
+		switch {
+		case strings.Contains(s.SQL, "pg_try_advisory_xact_lock"):
+			rankTries++
+		case strings.Contains(s.SQL, "owner_lock('try'"):
+			ownerTries++
+		}
+	}
+	attempts := max(rankTries, ownerTries)
+	return max(attempts-1, 0), attempts > 0
+}
+
+// requireBackOffs fails unless the request name started again want times after a lock it tried was held.
+func requireBackOffs(t *testing.T, r *apitest.CrossRankRig, name string, want int) {
+	t.Helper()
+	backOffs, ok := crossRankBackOffs(r.Trace.Of(name))
+	if !ok || backOffs != want {
+		t.Errorf("%s started again %d times (a try seen: %t), want %d", name, backOffs, ok, want)
+	}
 }
 
 // requireEarlierCreateTakesRankKey takes project's board rank key in earlier, which holds the project's

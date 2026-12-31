@@ -231,6 +231,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
 	overtaken := false
+	backOffs := 0
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -309,7 +310,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			pool, err := s.ReadyPool()
+			err := s.backOff(r.Context(), input.Project, &backOffs)
+			var pool *store.Pool
+			if err == nil {
+				pool, err = s.ReadyPool()
+			}
 			if err == nil {
 				err = boardrank.WaitKey(r.Context(), pool, contended)
 			}
@@ -443,6 +448,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		break
 	}
+	s.noteBackOffs(r.Context(), input.Project, backOffs)
 	markdown = specWrite.Markdown
 	documentReadBack := specWrite.ReadBack
 	specChanges, specBlocks := specWrite.Changes, specWrite.Blocks

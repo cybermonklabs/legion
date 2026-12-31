@@ -113,6 +113,29 @@ func (s *Server) rankOrdersUnder(ctx context.Context, tx pgx.Tx, seeds, also []s
 		"projects", projects, "attempts", ParentLockAttempts)
 }
 
+// lockBackOffs bounds how many times one write lets go of everything to wait for a lock it only
+// tried (a board rank key, or the owner locks of the projects whose delivery order it publishes) and
+// starts again. Each wait ends when the holder commits or rolls back, so a write backs off again
+// only when another write took the lock first; the bound turns a write that loses that race at
+// every attempt into WRITE_CONFLICT, which applied nothing, in place of a wait without end.
+const lockBackOffs = 100
+
+// backOff counts one more back-off of a write and refuses it past lockBackOffs.
+func (s *Server) backOff(ctx context.Context, write string, backOffs *int) error {
+	if *backOffs++; *backOffs > lockBackOffs {
+		return s.writeConflict(ctx, "it let go of its locks to wait for a lock it tried at each of its attempts",
+			"write", write, "back_offs", lockBackOffs)
+	}
+	return nil
+}
+
+// noteBackOffs logs how many times a write that ended backed off, where it backed off at all.
+func (s *Server) noteBackOffs(ctx context.Context, write string, backOffs int) {
+	if backOffs > 0 {
+		s.Log().InfoContext(ctx, "dispatch: lock back-offs", "route", RouteName(ctx), "write", write, "back_offs", backOffs)
+	}
+}
+
 // rankOrderOwnersHeld is tryRankOrders' answer when another transaction holds owners it tried.
 type rankOrderOwnersHeld struct {
 	Owners []store.Owner

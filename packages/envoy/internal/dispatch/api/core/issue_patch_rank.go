@@ -71,26 +71,23 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 			call.rankVisibility = access.VisibilityArgument(viewer)
 		}
 	}
-	changed := 0
+	changed, backOffs := 0, 0
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		var held *rankOrderOwnersHeld
 		switch {
-		case errors.As(err, &contended):
+		case errors.As(err, &contended), errors.As(err, &held):
+			if err := s.backOff(ctx, call.Key, &backOffs); err != nil {
+				return IssueWriteResult{}, err
+			}
 			pool, err := s.ReadyPool()
+			if err == nil && contended != nil {
+				err = boardrank.WaitKey(ctx, pool, contended)
+			} else if err == nil {
+				err = waitRankOrderOwners(ctx, pool, held)
+			}
 			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
-				return IssueWriteResult{}, err
-			}
-		case errors.As(err, &held):
-			pool, err := s.ReadyPool()
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			if err := waitRankOrderOwners(ctx, pool, held); err != nil {
 				return IssueWriteResult{}, err
 			}
 		case move != nil && errors.Is(err, boardrank.ErrPlanChanged):
@@ -98,6 +95,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 				return IssueWriteResult{}, rankPlacementChanged()
 			}
 		default:
+			s.noteBackOffs(ctx, call.Key, backOffs)
 			return written, err
 		}
 	}
