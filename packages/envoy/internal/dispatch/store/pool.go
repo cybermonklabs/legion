@@ -782,7 +782,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
+// search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
+// session that waits for a step the lease search-index-compaction-end
+// (EndSearchIndexStepWaitedFor). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
@@ -1256,7 +1258,11 @@ var productionPoolSizes = PoolLimits{
 //     acquireStepConn), and the index retirement (RetireIndexes) and, in a process whose roles do
 //     not include worker, the background index builds, whose lock watch reads on a second while
 //     their statement runs on the first; in a worker process those builds take both from their own
-//     pool (IndexBuildConnections). The watch runs independently while a statement runs, and a
+//     pool (IndexBuildConnections). A step of the search index compaction holds one as well while
+//     its process looks on another whether the step has to end (lookAfterSearchIndexStep), and waits
+//     for no such look: with two connections, a retirement beside a step takes the look's, and an
+//     index build then waits for the retirement, for the step's own end or for its own bound. The
+//     watch runs independently while a statement runs, and a
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound
 //     (indexBuildWatchConn), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
@@ -2224,6 +2230,13 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 
 func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	options = effectiveTransactionOptions(options)
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
 	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
 	if p.request != nil {
 		carried, _ := ctx.Value(scopeKey{}).(*scope)
@@ -2235,7 +2248,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 				return nil, ErrNoTransactionViewer
 			}
 			if source != nil {
-				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source)
+				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source, committed)
 			}
 		}
 	}
@@ -2246,7 +2259,7 @@ func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	if settings == nil {
 		source = nil
 	}
-	return target.begin(ctx, settings, options, source)
+	return target.begin(ctx, settings, options, source, committed)
 }
 
 var closedViewer, _ = Prepare(Viewer{})
@@ -2267,7 +2280,7 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 	return options
 }
 
-func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2281,12 +2294,13 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 		tx = request
 	}
-	beforeCommit, waits := beforeCommitOf(ctx), turnRequestOf(ctx)
-	if options.AccessMode == pgx.ReadOnly {
+	readOnly := options.AccessMode == pgx.ReadOnly
+	beforeCommit, waits := beforeCommitOf(ctx, readOnly), turnRequestOf(ctx)
+	if readOnly {
 		waits = nil
 	}
-	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn, request: waits}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || committed != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, committed: committed, releaseConn: releaseConn, request: waits}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2376,9 +2390,12 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
 // What a step writes commits with the transaction's own writes or not at all. A request's context
-// holds steps in three slots, which a transaction takes in this order: the Legion fence's
-// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
-// (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
+// holds steps in four slots, which a transaction takes in this order: the Legion fence's
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
+// (WithBeforeWriteCommit), which a read-only transaction does not take, and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. The fence's and the request-write
+// steps can wait for a lock, and the write check judges what ended during those waits, so it
+// follows them. A ReadSnapshot takes none of them.
 // After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
 // a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -2433,10 +2450,14 @@ func CommitStoredNothing(err error) bool {
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-func beforeCommitOf(ctx context.Context) BeforeCommit {
+func beforeCommitOf(ctx context.Context, readOnly bool) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
+	steps := ordinary
+	if !readOnly {
+		steps = chainBeforeCommit(writeCheckOf(ctx).commit, steps)
+	}
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, steps))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2455,9 +2476,10 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
-// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
-// without removing ordinary steps.
+// context derived from it, but a ReadSnapshot, before the write check's and the ordinary steps.
+// Steps in this slot run in installation order. A side record of the request must omit them with
+// WithoutBeforeCommit, which omits the key's commit mark too: a record that marks the key would
+// have a repeat told that the write landed.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -2466,6 +2488,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
 // It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
@@ -2506,6 +2529,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	committed    func()
 	releaseConn  func()
 	request      *turnRequest
 	ended        bool
@@ -2529,6 +2553,9 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	err := Commit(ctx, t.Tx)
 	if t.request != nil && !storedNothing(err) {
 		t.request.noteCommit()
+	}
+	if err == nil && t.committed != nil {
+		t.committed()
 	}
 	return err
 }

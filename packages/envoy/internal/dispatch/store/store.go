@@ -38,6 +38,7 @@ type Store struct {
 	searchItemsQueueRows       atomic.Int64
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -52,6 +53,7 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
 	searchIndexStepIdleTimeout     time.Duration
@@ -80,6 +82,7 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 		Pool: pool,
 		storeSettings: storeSettings{
 			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
 			locking:                 s.locking,
 		},
 		system: s,
@@ -875,7 +878,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		if err := quietly(ctx, tx, migration.Version, func() error {
+			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		}); err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)

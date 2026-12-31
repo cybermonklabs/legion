@@ -17,6 +17,8 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
+# The selection step runs this script of the tested checkout.
+SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
 def load_tests(loader, tests, pattern):
@@ -849,16 +851,20 @@ service_test rule {target}
         grant = 'packages/envoy/natsgrant'
         core = 'packages/envoy/infra/core'
         gcp = 'packages/envoy/infra/gcp'
-        for package in (grant, core, gcp):
+        dead_code = 'packages/envoy/checks/dead-code'
+        order = 'packages/envoy/checks/subject-order'
+        for package in (grant, core, gcp, dead_code, order):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(grant + '/daemon.go')
         head = self.commit()
-        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp, dead_code, order))
         tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
-                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4)),
+                 f'//{dead_code}:deadcode_test', f'//{order}:subject_order_test']
         rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
-            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test',
+            f'//{dead_code}:unused_test'])
         self.comparison(rows)
         result = self.select(head, rows)
         self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
@@ -869,6 +875,39 @@ service_test rule {target}
         self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
+    def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
+        server = 'packages/envoy/cmd/dispatch'
+        dead_code = 'packages/envoy/checks/dead-code'
+        order = 'packages/envoy/checks/subject-order'
+        for package in (server, dead_code, order):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(server + '/main.go')
+        head = self.commit()
+        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        added = f'//{order}:a_run_that_the_base_lacks_test'
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
+        rows += ''.join(f'sh_test rule {label}\n' for label in tests)
+        self.comparison(rows)
+        result = self.select(head, rows + f'sh_test rule {added}\n')
+        self.assertEqual(sorted(tests + [added, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+                         result.stdout.splitlines())
+
+    def test_the_dead_code_and_import_checks_follow_the_changed_envoy_package(self):
+        selector = runpy.run_path(str(SCRIPT))
+        definitions = {'packages/envoy/checks/dead-code': '100644'}
+        module = {'//packages/envoy/checks/dead-code:deadcode_test'}
+        server = module | {'//packages/envoy/checks/dead-code:unused_test'}
+        for changed, expected in (
+            ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
+            ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
+            ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
+            ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
+        ):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set()))
+                self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
 
     def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -1847,6 +1886,7 @@ sh_test rule //pkg/new:moved
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
         # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
         build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
@@ -1883,6 +1923,7 @@ sh_test rule //pkg/new:moved
         self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'skipped', 'skipped'),
