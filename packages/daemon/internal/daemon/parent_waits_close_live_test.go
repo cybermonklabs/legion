@@ -117,17 +117,16 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 			write, ok := statusWriteOf(row)
 			return ok && r.holdDone.Load() && write.Status == "done"
 		}
-		o.beforeOutboxStatusWrite = func(_ context.Context, row record.OutboxRow) error {
+		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
 			write, ok := statusWriteOf(row)
 			if row.Issue != r.child || !ok || write.Status != "done" {
-				return nil
+				return
 			}
 			select {
 			case r.closeBlocked <- struct{}{}:
 			default:
 			}
 			<-release
-			return nil
 		}
 		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 			r.appliers <- apply

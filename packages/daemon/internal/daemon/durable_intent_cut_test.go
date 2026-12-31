@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -76,13 +74,13 @@ func controlFailed(t *testing.T) {
 	}
 }
 
-func newCrashRig(t *testing.T, tune func(*overrides)) (*tasksRig, *dispatch.HTTPClient) {
+func newCrashRig(t *testing.T, configure func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	return newTunedTypedPlanRig(t, func(o *overrides) {
+	return newConfiguredTypedPlanRig(t, func(r *tasksRig) {
 		// The deposed daemon must outlive its deposal until the test stops it.
-		o.exitProcess = func(int, string) {}
-		if tune != nil {
-			tune(o)
+		r.tune = func(o *overrides) { o.exitProcess = func(int, string) {} }
+		if configure != nil {
+			configure(r)
 		}
 	})
 }
@@ -259,9 +257,9 @@ func launchOfAttempt(t *testing.T, pool *store.Pool, issue, attempt string) save
 }
 
 // TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce: plan version 2 removes the running
-// task a. The daemon closed a's grant in Dispatch and still held a's launch open with its process
-// generation, then died before the runtime stopped a's process. The next daemon stops that process
-// once, keeps Dispatch's release as it was, and ends the launch.
+// task a, so Dispatch cancels a's slot while the daemon still holds a's launch open on its process
+// generation. The daemon died before the runtime stopped a's process. The next daemon stops that
+// process once, ends the launch, and Dispatch closes a's release.
 func TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce(t *testing.T) {
 	t.Parallel()
 	cut := newIntentCut(t)
@@ -277,11 +275,11 @@ func TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce(t *testing.T) 
 	cut.armed.Store(true)
 	updateTypedPlan(r, artifact, 2, ":::plan_task{#b role=\"implementer\" merges=\"false\"}\nImplement another change.\n:::\n", http.StatusOK)
 	testwait.Receive(t, "the stop of a's process at its cut", cut.reached)
-	closed := typedPlanSlot(t, readTypedPlan(t, client, r.key), "a")
-	if !closed.Cancelled || closed.ClosedAt == nil || closed.ReleaseID == "" {
-		t.Fatalf("a's slot at the cut is %+v, want it cancelled and its release closed", closed)
+	if slot := typedPlanSlot(t, readTypedPlan(t, client, r.key), "a"); !slot.Cancelled || slot.Attempt != start.Run {
+		t.Fatalf("a's slot at the cut is %+v, want attempt %s cancelled", slot, start.Run)
 	}
-	if stored := launchOfAttempt(t, r.st.Pool(), r.key, start.Run); stored.ended || stored.generation == 0 {
+	stored := launchOfAttempt(t, r.st.Pool(), r.key, start.Run)
+	if stored.ended || stored.generation == 0 {
 		t.Fatalf("a's launch at the cut is %+v, want it open on its process generation", stored)
 	}
 
@@ -295,12 +293,14 @@ func TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce(t *testing.T) 
 	testwait.Eventually(t, "the end of a's launch", func() bool {
 		return launchOfAttempt(t, r.st.Pool(), r.key, start.Run).ended
 	})
-	if stops, releases := processEnds(r.rt, agent.token); stops != 1 || releases != 0 {
-		t.Fatalf("the runtime stopped a's process %d times and released it %d times, want one stop", stops, releases)
+	var stops []uint64
+	for _, call := range r.rt.CallsOf("Stop") {
+		if call.Locator.Claim == agent.token && call.Locator.Sandbox != nil {
+			stops = append(stops, call.Locator.Sandbox.Generation)
+		}
 	}
-	after := typedPlanSlot(t, readTypedPlan(t, client, r.key), "a")
-	if after.ReleaseID != closed.ReleaseID || after.ClosedAt == nil || !after.ClosedAt.Equal(*closed.ClosedAt) {
-		t.Fatalf("a's release after the restart is %s at %v, want %s at %v", after.ReleaseID, after.ClosedAt, closed.ReleaseID, closed.ClosedAt)
+	if len(stops) != 1 || stops[0] != stored.generation {
+		t.Fatalf("the runtime stopped a's process at the generations %v, want one stop at %d", stops, stored.generation)
 	}
 	controlFailed(t)
 }
@@ -333,56 +333,84 @@ func TestADaemonRestartDuringABranchRunKeepsTheAgentOnItsLaunch(t *testing.T) {
 	oneLaunchOf(t, client, r.key, "a", start.Run, start.Launch)
 }
 
-// TestADaemonCutBeforeAStatusWriteWritesItOnceFromItsRow: admission queued the move of a new issue
-// from todo to in_progress, and the daemon died before it read or wrote Dispatch. The next daemon
-// runs the same outbox row, and Dispatch records one move to in_progress.
-func TestADaemonCutBeforeAStatusWriteWritesItOnceFromItsRow(t *testing.T) {
+// TestADaemonCutBeforeTheAdmissionsStatusWriteWritesItOnceUnderItsKey: admission reserved a slot for
+// a new issue at todo and stored the reservation and its own-write record, and the daemon died
+// before its move of the issue to in_progress reached Dispatch. The next daemon sends that move
+// under the stored Idempotency-Key, and Dispatch records one move to in_progress.
+func TestADaemonCutBeforeTheAdmissionsStatusWriteWritesItOnceUnderItsKey(t *testing.T) {
 	t.Parallel()
-	cut := newIntentCut(t)
-	var root atomic.Pointer[string]
-	var held atomic.Int64
-	r, _ := newCrashRig(t, func(o *overrides) {
-		o.beforeOutboxStatusWrite = func(ctx context.Context, row record.OutboxRow) error {
-			if !cut.armed.Load() || row.Kind != record.OutboxKindDispatchStatus || row.Issue == *root.Load() {
-				return nil
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if write, ok := payload.(record.StatusWrite); err != nil || !ok || write.Status != "in_progress" {
-				return nil
-			}
-			held.CompareAndSwap(0, row.ID)
-			return cut.hold(ctx)
+	cut := &admissionCut{cut: newIntentCut(t)}
+	r, _ := newCrashRig(t, func(r *tasksRig) {
+		crash := r.tune
+		r.tune = func(o *overrides) {
+			crash(o)
+			o.beforeAdmissionMove = cut.move
 		}
 	})
-	root.Store(&r.key)
-	cut.armed.Store(true)
-	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "A child the daemon admits", "parent": r.key},
-		http.StatusCreated, &child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
-	testwait.Receive(t, "the move of "+child.Key+" to in_progress at its cut", cut.reached)
-	row := held.Load()
+	cut.cut.armed.Store(true)
+	var issue createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "An issue the daemon admits",
+		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &issue)
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &moved)
+	r.relayIssueEvent(issue.Key, "todo", "issue.updated", moved)
+	testwait.Receive(t, "the move of "+issue.Key+" to in_progress at its cut", cut.cut.reached)
+	held := cut.heldKey()
 
-	r.crashAt(cut, func(ctx context.Context, pool *store.Pool) {
-		if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, row); err != nil {
-			t.Fatal(err)
+	r.crashAt(cut.cut, func(ctx context.Context, pool *store.Pool) {
+		for _, table := range []string{"admission_slot_reservations", "own_write_askers"} {
+			if _, err := pool.Exec(ctx, `delete from `+table+` where issue = $1`, issue.Key); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 
-	testwait.Eventually(t, "the move of "+child.Key+" to in_progress", func() bool {
+	testwait.Eventually(t, "the move of "+issue.Key+" to in_progress", func() bool {
 		var shown struct {
 			Status string `json:"status"`
 		}
-		return r.personRead("/api/v1/issues/"+child.Key, &shown) == nil && shown.Status == "in_progress"
+		return r.personRead("/api/v1/issues/"+issue.Key, &shown) == nil && shown.Status == "in_progress"
 	})
-	testwait.Eventually(t, "the finish of outbox row "+fmt.Sprint(row), func() bool {
-		var left int
-		return r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where id = $1`, row).Scan(&left) == nil && left == 0
-	})
-	if moves := statusMoves(t, r, child.Key, "in_progress"); moves != 1 {
-		t.Fatalf("Dispatch recorded %d moves of %s to in_progress, want one", moves, child.Key)
+	if sent := cut.sentKeys(); len(sent) == 0 || slices.ContainsFunc(sent, func(key string) bool { return key != held }) {
+		t.Fatalf("the daemon sent the admission's move under the keys %v, want each %s, the key it held at the cut", sent, held)
+	}
+	if moves := statusMoves(t, r, issue.Key, "in_progress"); moves != 1 {
+		t.Fatalf("Dispatch recorded %d moves of %s to in_progress, want one", moves, issue.Key)
 	}
 	controlFailed(t)
+}
+
+// admissionCut holds the admission's move of an issue to in_progress at cut, and keeps the
+// Idempotency-Key of each move it lets through to Dispatch.
+type admissionCut struct {
+	cut  *intentCut
+	mu   sync.Mutex
+	held string
+	sent []string
+}
+
+func (a *admissionCut) move(ctx context.Context, _, operation string) error {
+	a.mu.Lock()
+	switch {
+	case !a.cut.armed.Load():
+		a.sent = append(a.sent, operation)
+	case a.held == "":
+		a.held = operation
+	}
+	a.mu.Unlock()
+	return a.cut.hold(ctx)
+}
+
+func (a *admissionCut) heldKey() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held
+}
+
+func (a *admissionCut) sentKeys() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.sent)
 }
 
 func statusMoves(t *testing.T, r *tasksRig, key, status string) int {
