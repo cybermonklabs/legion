@@ -1935,7 +1935,10 @@ case $verb in
       # refuses the guard on dispatch, FAKE_RANK_GUARD=broker the one on the ranking copy
       # (DSN_DBNAME=dispatch_rank), naming broker as the guard refuses a database that still holds
       # it; FAKE_GUARD=other-instance refuses the guard that is given an Auth Proxy, as one that reaches
-      # another server; any other value passes. Each call is recorded so a part sees it ran.
+      # another server; any other value passes. A -deadlock-timeout is held against what the fake tool set
+      # on the copy or, where the script names an instance of its own, on its 1x clone; FAKE_DEADLOCK_STUCK,
+      # main:VALUE or m1:VALUE, is the value that does not reach that server. Each call is recorded so a
+      # part sees it ran.
       *"copy -check-target"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
         guard_kind=${FAKE_GUARD:-pass}
@@ -1947,6 +1950,16 @@ case $verb in
         if [ "$guard_kind" = broker ]; then
           echo 'loadgen copy: refusing Cloud SQL clone: database "broker" still exists (INFRA-7289 deletes every database but dispatch and the system ones before the copy)' >&2
           exit 1
+        fi
+        if [[ $c == *" -deadlock-timeout "* ]]; then
+          side=main held=1s want=${c##* -deadlock-timeout }
+          want=${want%%[!0-9s]*}
+          [[ $c != *DSN_INSTANCE=* ]] || side=m1
+          [ ! -e "$FAKE_DIR/deadlock.$side" ] || held=10s
+          if [ "$held" != "$want" ] || [ "${FAKE_DEADLOCK_STUCK:-}" = "$side:$want" ]; then
+            echo "loadgen copy: deadlock_timeout is $([ "$want" = 10s ] && echo 1s || echo 10s) on the server after 1m0s, not $want" >&2
+            exit 1
+          fi
         fi
         exit 0
         ;;
@@ -2771,6 +2784,21 @@ case $verb in
             exit 0
             ;;
         esac
+        # prepare's set of deadlock_timeout changes that flag alone in the instance's last answer.
+        if [[ ${sq[0]} = set && ${sq[3]:-} = deadlock_timeout* ]]; then
+          side=main
+          [[ $inst != *-m1-* ]] || side=m1
+          if [ "${sq[2]} ${sq[3]}" = "--flag deadlock_timeout=10000" ]; then
+            : >"$FAKE_DIR/deadlock.$side"
+            change='.databaseFlags.deadlock_timeout = "10000"'
+          else
+            rm -f -- "$FAKE_DIR/deadlock.$side"
+            change='del(.databaseFlags.deadlock_timeout)'
+          fi
+          printf 'instance %s\n' "$(jq -c "$change" "$FAKE_DIR/answer.$inst" | tee "$FAKE_DIR/answer.$inst.new")"
+          mv -- "$FAKE_DIR/answer.$inst.new" "$FAKE_DIR/answer.$inst"
+          exit 0
+        fi
         tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on available=${FAKE_SCRATCH_AVAILABILITY:-ZONAL}
         held=${FAKE_SCRATCH_FLAGS:-} set_flags=()
         [ -n "$held" ] || held='{}'
@@ -2801,7 +2829,7 @@ case $verb in
           databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
           availabilityType: $av, dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
           dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: (($held
-            + ($ARGS.positional | map(capture("^(?<key>[^=]*)=(?<value>.*)$")) | from_entries) + {track_io_timing: $tio}) | del(.[$gone]))}' --args ${set_flags[@]+"${set_flags[@]}"})"
+            + ($ARGS.positional | map(capture("^(?<key>[^=]*)=(?<value>.*)$")) | from_entries) + {track_io_timing: $tio}) | del(.[$gone]))}' --args ${set_flags[@]+"${set_flags[@]}"} | tee "$FAKE_DIR/answer.$inst")"
         ;;
       *" job/migrate-probe "*)
         image=$(job_image migrate-probe)
@@ -4210,7 +4238,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_DEADLOCK_STUCK FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -11348,6 +11376,18 @@ scratch_doc() {
     PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)))'
 }
 scratch_verbs() { cut -d' ' -f2- "$fake/scratch-sql-calls" 2>/dev/null || true; }
+# deadlock_at main|m1 set|read 10s|1s: kubectl.log's line at which prepare set or read the deadlock_timeout of the
+# copy or of its 1x clone.
+deadlock_at() {
+  local on=$inst change=--no-flag
+  [ "$1" = main ] || on=$m1inst
+  [ "$3" = 1s ] || change=deadlock_timeout=10000
+  if [ "$2" = set ]; then
+    awk -v i="$on" -v c="$change" '$2 == "set" && $3 == i && index($0, c) { print $1; exit }' "$fake/scratch-sql-calls"
+  else
+    awk -v side="$1" -v want="-deadlock-timeout $3" '/ sh -c / { on = "main" } /DSN_INSTANCE=/ { on = "m1" } on == side && index($0, want) { print NR; exit }' "$fake/kubectl.log"
+  fi
+}
 kline() { grep -nF -- "$1" "$fake/kubectl.log" | cut -d: -f1 | if [ "${2:-first}" = last ]; then tail -n1; else head -n1; fi; }
 in_order() {
   local kv prev="" ok=true
@@ -11372,6 +11412,7 @@ for bad in "create Bad_Part $da|PART 'Bad_Part' is not" "create $long $da|PART '
   "create $part ${da%Z}|DELETE_AFTER '${da%Z}' is not a UTC time" "create $part 4|DELETE_AFTER '4' is not a UTC time" "create $part $far|at most 36 hours ahead" "create prepared-$part $farther|at most 85 hours ahead" \
   "clone $inst prepared-$part $da|PART 'prepared-$part' starts with prepared-, the name of a prepared copy" \
   "create $part $da --tier db-custom-2-7680;id|--tier 'db-custom-2-7680;id' is not" "create $part $da --flag max_connections|--flag 'max_connections' is not" \
+  "create $part $da --no-flag deadlock_timeout|--no-flag is set's alone" "set $inst --no-flag deadlock_timeout=1|--no-flag 'deadlock_timeout=1' is not" "set $inst --no-flag|--no-flag needs a value" \
   "create $part $da --edition STANDARD|--edition 'STANDARD' is not" "set $inst|set takes NAME and at least one SHAPE flag" \
   "set $inst --tier db-custom-2-7680 --zone us-central1-a|--zone is create's alone" "keep $inst $da|VERB 'keep' is not one of" \
   "clone $inst $da|clone takes SOURCE PART DELETE_AFTER" "clone other-instance $part $da|'other-instance' is not a scratch instance's name" \
@@ -11622,7 +11663,9 @@ runner.yaml 172800
 scratch-sql.yaml 9900" ] ||
   fail "a prepare in a run-job Job did not give its runner, restore and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
-verbs=$(scratch_verbs)
+[ "$(scratch_verbs | grep deadlock_timeout)" = "set $inst --flag deadlock_timeout=10000
+set $inst --no-flag deadlock_timeout" ] || fail "prepare did not set deadlock_timeout on the copy alone, once on and once away: $(scratch_verbs)"
+verbs=$(scratch_verbs | grep -v deadlock_timeout)
 [ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000 $closed_args" ] &&
   [[ $(sed -n 2p <<<"$verbs") =~ ^clone\ $inst\ prep1-m1\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
   [ "$(sed -n '3,$p' <<<"$verbs")" = "delete $m1inst" ] ||
@@ -11645,7 +11688,8 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "search-build-read=$(kline 'pg_stat_progress_create_index' last)" "search-build-log=$(kline 'exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read' last)" \
   "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')" "fill-deleted=$(kline 'delete deployment/dispatch-fill')" \
   "search-items=$(kline '/work/loadgen copy-fills -before-multiply')" "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" \
-  "rank-make=$(kline 'copy-rank-make')" "rank-drop=$(kline 'copy-rank-drop')" "multiply=$(kline 'copy-multiply')" \
+  "rank-make=$(kline 'copy-rank-make')" "rank-drop=$(kline 'copy-rank-drop')" "deadlock-on=$(deadlock_at main set 10s)" "deadlock-10s=$(deadlock_at main read 10s)" \
+  "multiply=$(kline 'copy-multiply')" "deadlock-off=$(deadlock_at main set 1s)" "deadlock-1s=$(deadlock_at main read 1s)" \
   "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')" "fills=$(kline 'copy-seed-finish')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" \
   "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'exec dispatch-5d9c -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read')" \
   "databases=$(kline 'select datname from pg_database order by 1')" "neighbour-seed=$(kline '/work/loadgen neighbour-seed')" \
@@ -11830,7 +11874,7 @@ grep -qF 'index meaning_vectors_p0_hnsw holds 81234567 bytes' "$tmp/out" || fail
 [ ! -f "$fake/lock.json" ] || fail "the refused prepare did not run down"
 grep -qF -- "instance --namespace $ns --instance-prefix $cloudsql_prefix --tool-configmap $tool_configmap --tool-key $tool_key delete $inst" "$tmp/out" ||
   fail "the refused prepare does not name the instance's delete command: $(cat "$tmp/out")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create clone delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) ||
+[ "$(scratch_verbs | grep -v deadlock_timeout | cut -d' ' -f1 | paste -sd' ')" = "create clone delete" ] && grep -qx "delete $m1inst" <(scratch_verbs) ||
   fail "the refused prepare deleted the instance a person reads, or not its 1x clone: $(scratch_verbs)"
 pass "prepare's seed-finishes take --graph-build-timeout's default, 20h; a refused compare stops prepare before the freeze naming the index, and leaves the instance with its delete command"
 }
@@ -11935,6 +11979,39 @@ FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster prepare "${up_args[@]}" --dis
   fail "prepare started a server on a 1x clone whose log can hold statements, or did not name the flag: exit $RC: $(cat "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the refused 1x clone was not deleted once: $(scratch_verbs)"
 pass "a 1x clone whose log can hold statements gets no server and is deleted"
+}
+
+part_prepare_deadlock_stops() {
+
+prepare_stop_setup "$tmp/root-prepare-deadlock-held"
+FAKE_SCRATCH_FLAGS='{"deadlock_timeout": "10000"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $inst: its flag deadlock_timeout is 10000" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "prepare went on with an instance that held deadlock_timeout before its multiply, or did not name it: exit $RC: $(cat "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-deadlock-on"
+FAKE_DEADLOCK_STUCK=main:10s run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'deadlock_timeout is 1s on the server after 1m0s, not 10s' "$tmp/out" && [ -z "$(kline '# copy-multiply')" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare multiplied a copy whose deadlock_timeout did not reach 10 s, or did not name it or run down: exit $RC: $(tail -n 5 "$tmp/out")"
+grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose deadlock_timeout did not reach 10 s does not name the instance's delete command: $(cat "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-deadlock-off"
+FAKE_DEADLOCK_STUCK=main:1s run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'deadlock_timeout is 10s on the server after 1m0s, not 1s' "$tmp/out" && [ -n "$(kline '# copy-multiply')" ] &&
+  [ -z "$(kline '# copy-fills')$(kline 'scale deployment dispatch --replicas 1')" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare went on after its multiply on a copy whose deadlock_timeout stayed at 10 s, or did not name it or run down: exit $RC: $(tail -n 5 "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-deadlock-m1-on"
+FAKE_DEADLOCK_STUCK=m1:10s run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
+((RC == 1)) && grep -qF 'deadlock_timeout is 1s on the server after 1m0s, not 10s' "$tmp/out" && [ -z "$(kline '# prepare-m1-multiply')" ] &&
+  [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare --scrub-first multiplied on a clone whose deadlock_timeout did not reach 10 s, or did not name it, delete the clone once and run down: exit $RC: $(tail -n 5 "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-deadlock-m1-off"
+FAKE_DEADLOCK_STUCK=m1:1s run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
+((RC == 1)) && grep -qF 'deadlock_timeout is 10s on the server after 1m0s, not 1s' "$tmp/out" && [ -n "$(kline '# prepare-m1-multiply')" ] &&
+  [ -z "$(kline '# prepare-m1-fills')$(kline 'scale deployment dispatch-m1 --replicas 1')" ] && [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare --scrub-first went on on a clone whose deadlock_timeout stayed at 10 s, or did not name it, delete the clone once and run down: exit $RC: $(tail -n 5 "$tmp/out")"
+pass "an instance that holds deadlock_timeout before its multiply gets no connection; a copy or a 1x clone whose deadlock_timeout does not reach 10 s is not multiplied, and one whose deadlock_timeout stays at 10 s after its multiply gets no fill and no server"
 }
 
 part_prepare_copy_stops() {
