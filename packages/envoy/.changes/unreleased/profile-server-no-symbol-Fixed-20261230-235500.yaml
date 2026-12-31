@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
-  The profile servers of the listener (`ENVOY_PROFILE_PORT`) and of Dispatch (`DISPATCH_PPROF_PORT`)
-  answer 404 to `/debug/pprof/symbol`. Its handler in `net/http/pprof` reads a request of any size
-  and holds its whole answer in memory, so one large request could use up the process's memory.
-  `go tool pprof` reads heap and CPU profiles from both servers as before.
+  One request can no longer use up the memory or the disk of the listener or of Dispatch through
+  their profile servers (`ENVOY_PROFILE_PORT`, `DISPATCH_PPROF_PORT`). Both answer 404 to
+  `/debug/pprof/symbol`, whose handler in `net/http/pprof` reads a request of any size and holds its
+  whole answer in memory. Both read at most 1 KiB of a request's body: the other routes read a
+  request's form, and held tens of megabytes of it in memory, and a larger file in the temporary
+  directory, for as long as the profile ran. `go tool pprof` reads each profile in its default format
+  as before. It fails on the text format (`?debug=1`) where it has no copy of the program.
 time: 2026-12-30T23:55:00Z
 custom:
   Issue: profile-server-no-symbol

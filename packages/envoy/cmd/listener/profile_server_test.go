@@ -175,7 +175,7 @@ func TestTheProfileServerStopsReadingALargeRequestBody(t *testing.T) {
 }
 
 // ENVOY_PROXY_PORT serves the API's mux behind its PROXY header, and so answers 404 to every
-// profile path, while the same process serves them on its profile port. The proxy port's answer
+// profile path, while the same process serves profiles on its profile port. The proxy port's answer
 // of /healthz is the control: a request this test sends there reaches the API's routes.
 func TestTheProxyPortServesNoProfile(t *testing.T) {
 	t.Parallel()

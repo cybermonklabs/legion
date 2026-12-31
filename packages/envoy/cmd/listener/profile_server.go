@@ -25,7 +25,7 @@ func profileHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	return mux
+	return http.MaxBytesHandler(mux, profileBodyLimit)
 }
 
 func startProfileServer(addr string, logger *logging.Logger) (*http.Server, error) {
