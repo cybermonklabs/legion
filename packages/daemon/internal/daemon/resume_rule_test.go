@@ -836,6 +836,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 		daemon.settle(t, sup, rt, root, architect, todo, "the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", daemon.launched, func() { tick(0) })
 		tick(0)
+		t.Logf("TESTER-DUMP the daemon logged:\n%s", logs.String())
 	}
 	return rt, sup, architect, implementer, readmit, tick
 }
