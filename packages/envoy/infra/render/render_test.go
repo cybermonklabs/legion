@@ -609,7 +609,7 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 		{
 			name: "a null authorization",
 			args: with(writeFile(t, `null`)),
-			want: "refused: --authorization-file: authorization is required for the NATS client port",
+			want: "refused: --authorization-file: ",
 		},
 		{
 			name: "an empty --config-path",

@@ -51,6 +51,7 @@ Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs, and take `natsUrls` from its `internalUrl`.
 Run Pulumi on a machine with Bash, the AWS CLI, and standard shell utilities.
 The AWS CLI uses its own credentials. It needs `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`, `ecs:RunTask`, and `iam:PassRole` for the services and roles involved.
+Give the AWS CLI credentials enough lifetime for the bucket provisioning command, which can take up to 115 minutes.
 The command waits up to 100 minutes for the current NATS task definition to have a healthy primary deployment in Amazon Elastic Container Service (ECS).
 The provisioning task connects to the first address in `natsUrls`.
 The listener's one-off task creates missing copied buckets at the listener's replica count before its service starts.
@@ -65,7 +66,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 This static bucket grant is for hubs without `privateProjects`.
-For a private-project hub, provision missing buckets with the authorized operator procedure before starting the listener.
+For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.
 If the stack creates the Secret, make the hub depend on it.
 The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.

@@ -92,6 +92,7 @@ nats_service=%s
 nats_revision=%s
 nats_region=%s
 nats_deadline=$(( SECONDS + %d ))
+nats_ready=false
 while (( SECONDS < nats_deadline )); do
   nats_primary=$(aws ecs describe-services --cluster "$nats_cluster" --services "$nats_service" --region "$nats_region" \
     --query "services[0].deployments[?status=='PRIMARY'] | [0].[id,taskDefinition]" --output text)
@@ -103,13 +104,14 @@ while (( SECONDS < nats_deadline )); do
       nats_status=$(aws ecs describe-tasks --cluster "$nats_cluster" --tasks "$nats_task" --region "$nats_region" \
         --query 'tasks[0].[startedBy,lastStatus,desiredStatus,healthStatus]' --output text)
       if [[ "$nats_status" == "$nats_deployment"$'\tRUNNING\tRUNNING\tHEALTHY' ]]; then
+        nats_ready=true
         break
       fi
     fi
   fi
   sleep 15
 done
-if (( SECONDS >= nats_deadline )); then
+if [[ "$nats_ready" != true ]]; then
   echo "NATS service $nats_service did not report a healthy task for $nats_revision before bucket provisioning timed out" >&2
   exit 1
 fi

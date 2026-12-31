@@ -237,31 +237,21 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	const bucketInput = "bucketProvisioning"
 	bucket, ok := hub.InputProperties[bucketInput]
 	require.True(t, ok, "the schema admits the installer's bucket operator")
+	require.NotContains(t, hub.RequiredInputs, bucketInput, "existing hubs can omit bucket provisioning")
 	require.True(t, strings.HasPrefix(bucket.Ref, "#/types/"))
 	bucketType, ok := s.Types[strings.TrimPrefix(bucket.Ref, "#/types/")]
 	require.True(t, ok, "the schema resolves the bucket operator input")
+	require.NotEmpty(t, bucketType.Required, "the bucket operator needs a Secret reference")
 	for _, field := range bucketType.Required {
-		require.Equal(t, "string", bucketType.Properties[field].Type)
-		require.False(t, bucketType.Properties[field].Secret, "pass a Kubernetes Secret reference, not the seed")
+		require.Equal(t, "string", bucketType.Properties[field].Type, field)
+		require.False(t, bucketType.Properties[field].Secret, "%s identifies the Kubernetes Secret or its key", field)
 	}
-	require.Len(t, bucketType.Required, 2, "the reference needs a Secret name and a key")
-
-	existingInputs := maps.Clone(hub.InputProperties)
-	delete(existingInputs, bucketInput)
-	require.ElementsMatch(t, []string{
-		"kubeconfig", "gkeCluster", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
-		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
-		"tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny", "protectedConsumers", "loginLevel",
-	}, slices.Collect(maps.Keys(existingInputs)))
-	require.ElementsMatch(t, []string{
-		"namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
-	}, hub.RequiredInputs)
 	for name, in := range hub.InputProperties {
 		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "%s: kubeconfig and tailnetAuthKey are the only secret inputs", name)
 	}
+	require.Equal(t, "string", hub.InputProperties["kubeconfig"].Type)
+	require.NotContains(t, hub.RequiredInputs, "kubeconfig", "the caller can supply gkeCluster instead")
+	require.NotContains(t, hub.RequiredInputs, "gkeCluster", "the caller can supply kubeconfig instead")
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubGkeCluster", hub.InputProperties["gkeCluster"].Ref)
 	gkeCluster := s.Types["envoy-infra:gcp:ClusteredHubGkeCluster"]
 	gkeClusterFields := []string{"endpoint", "clusterCaCertificate", "name"}

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -114,9 +115,8 @@ func TestDispatchInjectsItsOwnNATSSeedThroughECS(t *testing.T) {
 	m, _, err := constructDispatchFrom(t, "dispatch", in)
 	require.NoError(t, err)
 	children := childrenOf(t, m)
-	env, secrets := dispatchContainerOf(t, children)
-	assert.Equal(t, dispatchNatsSecret, secrets["NATS_NKEY_SEED"])
-	assert.NotContains(t, env, "NATS_NKEY_SEED")
+	env, _ := dispatchContainerOf(t, children)
+	dispatchNatsSeedSetting(t, children, env)
 	for _, task := range children {
 		if task.Type == "aws:ecs/taskDefinition:TaskDefinition" && task.Name != "dispatch-task" {
 			assert.NotContains(t, task.Inputs["containerDefinitions"].StringValue(), dispatchNatsSecret, task.Name)
@@ -156,6 +156,32 @@ func TestDispatchInjectsItsOwnNATSSeedThroughECS(t *testing.T) {
 			assert.NotContains(t, c.Inputs["policy"].StringValue(), dispatchNatsSecret, c.Name)
 		}
 	}
+}
+
+func dispatchNatsSeedSetting(t *testing.T, children map[string]pulumitest.Registration, env map[string]string) string {
+	t.Helper()
+	var matches []string
+	names := map[string]int{}
+	for _, container := range containerDefinitions(t, children, "dispatch-task") {
+		if container["name"] != "dispatch" {
+			continue
+		}
+		for _, entry := range container["secrets"].([]any) {
+			secret := entry.(map[string]any)
+			name := secret["name"].(string)
+			names[name]++
+			if secret["valueFrom"] == dispatchNatsSecret {
+				matches = append(matches, name)
+			}
+		}
+	}
+	require.Len(t, matches, 1, "the Dispatch container must inject its NATS seed ARN exactly once")
+	name := matches[0]
+	require.NotEmpty(t, name, "the seed needs an environment setting name")
+	require.Equal(t, 1, names[name], "%s must come from a single secret", name)
+	_, plaintext := env[name]
+	require.False(t, plaintext, "%s is also set in the plaintext environment", name)
+	return name
 }
 
 func TestDispatchRefusesASeedOrWildcardInsteadOfASecretARN(t *testing.T) {
@@ -199,16 +225,17 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 			}
 			m, _, err := constructDispatchFrom(t, "dispatch", in)
 			require.NoError(t, err)
-			env, secrets := dispatchContainerOf(t, childrenOf(t, m))
+			children := childrenOf(t, m)
+			env, secrets := dispatchContainerOf(t, children)
 			require.NotEmpty(t, env)
 			require.Contains(t, secrets, "DATABASE_URL")
 			home := t.TempDir()
-			values := []string{"XDG_CONFIG_HOME=" + home}
+			values := map[string]string{"XDG_CONFIG_HOME": home}
 			for name, value := range env {
 				if name == "HOME" {
 					value = home
 				}
-				values = append(values, name+"="+value)
+				values[name] = value
 			}
 			for name := range secrets {
 				value := "example-secret-value"
@@ -217,23 +244,35 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 					value = "postgres://dispatch:example@127.0.0.1/dispatch?sslmode=disable"
 				case "DISPATCH_APP_PEM_B64":
 					_, value = githubtest.Key(t)
-				case "NATS_NKEY_SEED":
-					value = testSeed
 				}
-				values = append(values, name+"="+value)
+				values[name] = value
 			}
 			check := func(extra ...string) (string, string, error) {
 				cmd := exec.CommandContext(t.Context(), binary, "config", "check")
 				cmd.Dir = home
-				cmd.Env = append(append([]string(nil), values...), extra...)
+				cmd.Env = make([]string, 0, len(values)+len(extra))
+				for name, value := range values {
+					cmd.Env = append(cmd.Env, name+"="+value)
+				}
+				cmd.Env = append(cmd.Env, extra...)
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				err := cmd.Run()
 				return stdout.String(), stderr.String(), err
 			}
+			var exit *exec.ExitError
+			if row.args.Listener != nil {
+				seedSetting := dispatchNatsSeedSetting(t, children, env)
+				values[seedSetting] = "not-a-valid-nkey-seed"
+				_, stderr, err := check()
+				require.ErrorAs(t, err, &exit, "config check must reject a malformed seed in %s", seedSetting)
+				require.Equal(t, 1, exit.ExitCode(), stderr)
+				require.Equal(t, seedSetting+": invalid\n", stderr)
+				values[seedSetting] = testSeed
+			}
+
 			const unknown = "DISPATCH_UNKNOWN_ECS_SETTING_TEST"
 			_, stderr, err := check(unknown + "=test")
-			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)
 			require.Equal(t, 1, exit.ExitCode(), stderr)
 			require.Contains(t, stderr, unknown+": unknown\n")

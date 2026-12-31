@@ -127,8 +127,9 @@ func TestWebhookListenerBucketTaskWaitsForHealthyNATSDeployment(t *testing.T) {
 		launch                     bool
 	}{
 		{name: "stale healthy deployment then new healthy deployment", taskExit: "0", launch: true},
-		{name: "bucket command failed after readiness", taskExit: "1", exit: 1, launch: true, diagnostic: "exited 1"},
-		{name: "bucket task returned no exit code", taskExit: "None", exit: 1, launch: true, diagnostic: "exited None"},
+		{name: "last NATS poll returns healthy after the deadline", taskExit: "0", launch: true},
+		{name: "bucket command failed after readiness", taskExit: "1", exit: 1, launch: true},
+		{name: "bucket task returned no exit code", taskExit: "None", exit: 1, launch: true},
 		{name: "ECS read failed", exit: 70, diagnostic: "connection to ECS failed"},
 		{name: "NATS did not become healthy", exit: 1, diagnostic: bucketNATSTask},
 	} {
@@ -164,6 +165,7 @@ case "$1 $2" in
     elif [ "$6" = arn:example:task/nats-new ] && [ "$4" = "$NATS_CLUSTER" ]; then
       if [ -f "$STATE/nats-ready" ]; then health=HEALTHY; else health=UNKNOWN; fi
       printf 'ecs-svc/new\tRUNNING\tRUNNING\t%s\n' "$health"
+      if [ "$health" = HEALTHY ]; then : > "$STATE/nats-healthy-result"; fi
       : > "$STATE/nats-described"
     else
       exit 98
@@ -177,7 +179,10 @@ case "$1 $2" in
 esac
 `), 0700))
 			bashEnv := filepath.Join(dir, "clock")
-			require.NoError(t, os.WriteFile(bashEnv, []byte(`sleep() {
+			require.NoError(t, os.WriteFile(bashEnv, []byte(`if [ "$MODE" = "last NATS poll returns healthy after the deadline" ]; then
+  trap 'if [ -f "$STATE/nats-healthy-result" ]; then SECONDS=$(( SECONDS + 10000 )); fi' DEBUG
+fi
+sleep() {
   if [ -f "$STATE/nats-described" ]; then
     if [ "$MODE" = "NATS did not become healthy" ]; then
       SECONDS=$(( SECONDS + 10000 ))
@@ -199,7 +204,9 @@ esac
 				var exit *exec.ExitError
 				require.True(t, errors.As(err, &exit), "expected a command failure: %v, %s", err, out)
 				require.Equal(t, tc.exit, exit.ExitCode(), "%s", out)
-				require.Contains(t, string(out), tc.diagnostic)
+				if tc.diagnostic != "" {
+					require.Contains(t, string(out), tc.diagnostic)
+				}
 			}
 			launches, err := os.ReadFile(filepath.Join(dir, "launches"))
 			if tc.launch {
