@@ -11,7 +11,21 @@ import (
 	"strings"
 )
 
-const listPageRows = 200
+const (
+	listPageRows         = 200
+	renderedListPageRows = 20
+)
+
+func listPageLimit(path string) int {
+	_, text, _ := strings.Cut(path, "?")
+	query, _ := url.ParseQuery(text)
+	for _, member := range strings.Split(query.Get("include"), ",") {
+		if member == "text" || member == "blocks" || member == "thread" {
+			return renderedListPageRows
+		}
+	}
+	return listPageRows
+}
 
 func readList[T any](ctx context.Context, a *api, path string, w who) ([]T, error) {
 	join := "?"
@@ -20,7 +34,7 @@ func readList[T any](ctx context.Context, a *api, path string, w who) ([]T, erro
 	}
 	rows := []T{}
 	for {
-		page := path + join + "limit=" + strconv.Itoa(listPageRows) + "&offset=" + strconv.Itoa(len(rows))
+		page := path + join + "limit=" + strconv.Itoa(listPageLimit(path)) + "&offset=" + strconv.Itoa(len(rows))
 		res := a.callRetry(ctx, http.MethodGet, page, w, nil)
 		if res.err != nil || res.status != http.StatusOK {
 			return nil, fmt.Errorf("GET %s: %d %s %v, want 200", page, res.status, trunc(res.body), res.err)

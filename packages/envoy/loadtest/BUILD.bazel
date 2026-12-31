@@ -320,6 +320,7 @@ go_binary(
 )
 
 # gazelle:exclude replay_due_date_test.go
+# gazelle:exclude replay_fetch_test.go
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
 # gazelle:exclude replay_reconstruction_fixture_test.go
@@ -329,6 +330,7 @@ go_test(
     size = "small",
     srcs = [
         "replay_due_date_test.go",
+        "replay_fetch_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
