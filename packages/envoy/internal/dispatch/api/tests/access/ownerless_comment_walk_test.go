@@ -166,7 +166,11 @@ func besideOf(private bool) string {
 func (walk *ownerlessWalk) readEach(t *testing.T) {
 	tour := walk.tour
 	for _, step := range walk.steps {
-		answer := tour.Send(t, step.route, step.request, "")
+		request := step.request
+		if step.name == "GET /api/v1/comments/{id}" {
+			request = request.WithID("00000000-0000-4000-8000-000000000001")
+		}
+		answer := tour.Send(t, step.route, request, "")
 		requireNoOwnerlessText(t, step.name+" of a comment on an issue", answer)
 		if answer.Code < http.StatusOK || answer.Code >= http.StatusMultipleChoices {
 			t.Errorf("%s of a comment on an issue: status=%d body=%s, want 2xx", step.name, answer.Code, answer.Body.String())
