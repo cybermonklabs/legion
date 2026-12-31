@@ -504,7 +504,7 @@ func TestFetchRechecksSupplierWithdrawalAfterDownload(t *testing.T) {
 	}
 	lifecycleExists(t, base, false)
 	lifecycleExists(t, tombstone, false)
-	if err := objects.Withdraw(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine, generation); err != nil {
+	if err := objects.WithdrawFromExistingIndex(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine, generation); err != nil {
 		t.Fatalf("publish withdrawal while the named database GET is blocked: %v", err)
 	}
 	published, _, err := objects.ReadIndex(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)

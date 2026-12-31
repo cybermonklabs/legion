@@ -451,7 +451,7 @@ func TestAdministrativeIndexRefusesMalformedGeneration(t *testing.T) {
 				t.Errorf("administrative read = %v, want an integrity error", err)
 			}
 			start := len(fake.history())
-			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestGeneration); err == nil {
+			if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), objectTestGeneration); err == nil {
 				t.Error("withdrawal rewrote an index with a malformed generation")
 			}
 			for _, request := range fake.history()[start:] {
@@ -507,7 +507,7 @@ func TestAdministrativeIndexRequiresMatchingObjectNames(t *testing.T) {
 				t.Errorf("administrative read returned %v, want an integrity error", err)
 			}
 			start := len(fake.history())
-			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index.Engine, unlisted); !errors.Is(err, ErrObjectIntegrity) {
+			if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, index.Engine, unlisted); !errors.Is(err, ErrObjectIntegrity) {
 				t.Errorf("withdrawal returned %v, want an integrity error", err)
 			}
 			for _, request := range fake.history()[start:] {
@@ -661,7 +661,7 @@ func TestIndexRewriteKeepsRetiredPublicationIdentity(t *testing.T) {
 				t.Fatalf("parent read refused the retired entry: %v", err)
 			}
 			const withdrawn = "00000000-0000-4000-8000-000000000009"
-			if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), withdrawn); err != nil {
+			if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), withdrawn); err != nil {
 				t.Fatalf("administrative rewrite: %v", err)
 			}
 			fake.mu.Lock()
