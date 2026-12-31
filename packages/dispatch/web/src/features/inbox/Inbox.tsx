@@ -53,6 +53,7 @@ import {
   type SelectionOverflow,
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
+import { textComing } from "../../components/text-hold";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -1938,9 +1939,9 @@ function InboxBody({
     paneSelection.paneId,
     paneRef
   );
-  const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
+  const openRow = (id: string, event?: Event, target?: ReadingViewTarget, holds = false) => {
     startOpenTiming(id, event);
-    landOnRow(id, target);
+    landOnRow(id, target, holds);
   };
   const rowActions = useRef({ mark: markRow, open: openRow });
   useLayoutEffect(() => {
@@ -1954,9 +1955,9 @@ function InboxBody({
   }, []);
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
    *  reading view: what Enter, `1`-`9`, `y` and `h` do there. */
-  const openFocused = (target?: ReadingViewTarget, event?: Event) => {
+  const openFocused = (target?: ReadingViewTarget, event?: Event, holds = false) => {
     const id = focusedRow()?.dataset.inboxRow;
-    if (id !== undefined) openRow(id, event, target);
+    if (id !== undefined) openRow(id, event, target, holds);
   };
   /** Keeps the row of `answered` at the place it has (`keptAt`), so a change of its answer saved
    *  from the ask's card moves no row (R4). */
@@ -2776,6 +2777,18 @@ function InboxBody({
         : modalOverList()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
+  const answerComing = () => {
+    const row = handRow();
+    return (
+      keysOnShownRow &&
+      !composing &&
+      !paneIsBehind() &&
+      row?.kind === "ask" &&
+      row.ask.kind !== "approval" &&
+      row.ask.state === "open" &&
+      textComing(paneRef.current)
+    );
+  };
   const pendingOptionAsk = () => {
     const id = paneSelection.paneId;
     const onSelectedStop =
@@ -2831,7 +2844,7 @@ function InboxBody({
         const id = pendingOptionAsk();
         const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
         if (id !== undefined && offered.some((key) => key === event.key)) {
-          landOnRow(id, { key: event.key, kind: "option" });
+          landOnRow(id, { key: event.key, kind: "option" }, event.key === offered.at(-1));
         }
       },
       when: () =>
@@ -2846,7 +2859,12 @@ function InboxBody({
       suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
+      run: () => {
+        const field = inAnswerHand("[data-ask-answer]");
+        const id = paneSelection.paneId;
+        if (field === null && id !== undefined) landOnRow(id, { kind: "answer" }, true);
+        else focusAnswerField(field);
+      },
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
@@ -2865,7 +2883,7 @@ function InboxBody({
           ? (focusedRow() !== null ||
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
-            inAnswerHand("[data-ask-answer]") !== null
+            (inAnswerHand("[data-ask-answer]") !== null || answerComing())
           : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
@@ -2964,7 +2982,7 @@ function InboxBody({
       const row = handRow();
       if (target !== undefined) openFocused({ kind: target }, event);
       else if (row?.kind === "ask" && row.ask.kind !== "approval") {
-        openFocused({ kind: "answer" }, event);
+        openFocused({ kind: "answer" }, event, true);
       } else openFocused(undefined, event);
     },
     opensRow: () => mode === "list" && focusedRow() !== null,
@@ -3003,7 +3021,7 @@ function InboxBody({
       run: (event) => {
         const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
         if (offered.some((key) => key === event.key)) {
-          openFocused({ key: event.key, kind: "option" }, event);
+          openFocused({ key: event.key, kind: "option" }, event, event.key === offered.at(-1));
         }
       },
       when: () => mode === "list" && focusedOptionCount() > 0,

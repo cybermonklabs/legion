@@ -28,6 +28,7 @@ import {
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { rowPaneKeys } from "../../components/row-pane-keys";
+import { textComing } from "../../components/text-hold";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
@@ -217,6 +218,7 @@ function useSingleView(
   shown: boolean,
   rowOf: (threadId: string) => string | undefined
 ): {
+  readonly hold: () => void;
   readonly land: (threadId: string, target?: ReadingViewTarget) => void;
   readonly openedBy: (opener: HTMLElement | undefined) => void;
   readonly remember: (threadId?: string) => void;
@@ -290,6 +292,7 @@ function useSingleView(
     }
   }, [box, phone, record, single]);
   return {
+    hold: landing.hold,
     land: (threadId, target = READING_VIEW_SCROLLER) => {
       landing.start(threadId, target, (at) => {
         if (!(at instanceof Element)) return false;
@@ -713,7 +716,12 @@ export default function ThreadsTab({
   useLayoutEffect(() => {
     if (record === undefined) fromList.current = false;
   }, [record]);
-  const open = (threadId: string | undefined, replace = columns, target?: ReadingViewTarget) => {
+  const open = (
+    threadId: string | undefined,
+    replace = columns,
+    target?: ReadingViewTarget,
+    holds = false
+  ) => {
     if (threadId !== undefined && record === undefined && !replace) {
       single.remember(threadId);
       single.land(threadId, target);
@@ -725,6 +733,7 @@ export default function ThreadsTab({
       `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}${location.search}`,
       { replace }
     );
+    if (holds) single.hold();
   };
   const changeView = (next: ThreadsView) => {
     navigate(`${location.pathname}${threadsSearch(location.search, next)}`, { replace: true });
@@ -850,7 +859,7 @@ export default function ThreadsTab({
       const row = rowInFocus();
       const asks = row?.kind === "ask" && row.ask.state === "open" && row.ask.kind !== "approval";
       const kind = target ?? (asks && !columns ? "answer" : undefined);
-      open(threadId, columns, kind === undefined ? undefined : { kind });
+      open(threadId, columns, kind === undefined ? undefined : { kind }, kind === "answer");
     },
     opensRow: () => {
       const id = focusedRow()?.dataset.inboxRow;
@@ -897,9 +906,17 @@ export default function ThreadsTab({
     keys: "Enter",
     label: "Put the cursor in the answer box",
     suppressRepeat: true,
-    run: () => focusAnswerField(answerBox()),
+    run: () => {
+      const field = answerBox();
+      if (field !== null || record === undefined) {
+        focusAnswerField(field);
+        return;
+      }
+      single.land(record, { kind: "answer" });
+      single.hold();
+    },
     when: () =>
-      answerBox() !== null &&
+      (answerBox() !== null || (openOptions() !== undefined && textComing(openPane()))) &&
       (focusFell() ||
         onPaneScroller() ||
         (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
@@ -926,6 +943,12 @@ export default function ThreadsTab({
         ? openPane()?.querySelector(ROW_SNOOZE_SELECTOR) != null && outsideAskCard()
         : snoozable(),
   };
+  const openOptions = () => {
+    const row = entryOf.get(rowIdOf(record) ?? "")?.row;
+    return reading && row?.kind === "ask" && row.ask.state === "open" && row.ask.kind !== "approval"
+      ? (row.ask.options?.length ?? 0)
+      : undefined;
+  };
   const optionsToOpen = () => {
     const row = keys.openRow.when?.() === true ? rowInFocus() : undefined;
     return row?.kind === "ask" && row.ask.state === "open" && row.ask.kind !== "approval"
@@ -943,24 +966,27 @@ export default function ThreadsTab({
     label: `Pick an option of the ${reading ? "open" : "focused"} question`,
     suppressRepeat: true,
     run: (event) => {
+      const at = ASK_OPTION_KEYS.indexOf(event.key as AskOptionDigit);
       const offered = optionsToOpen();
       if (offered === 0) {
-        askOptionForKey(openCard(), event.key)?.click();
+        const picked = askOptionForKey(openCard(), event.key);
+        const pending = openOptions() ?? 0;
+        if (picked !== null) picked.click();
+        else if (record !== undefined && pending > 0 && at <= pending) {
+          single.land(record, { key: event.key, kind: "option" });
+          if (at === pending) single.hold();
+        }
         return;
       }
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
-      if (
-        threadId === undefined ||
-        ASK_OPTION_KEYS.indexOf(event.key as AskOptionDigit) > offered
-      ) {
-        return;
-      }
-      open(threadId, columns, { key: event.key, kind: "option" });
+      if (threadId === undefined || at > offered) return;
+      open(threadId, columns, { key: event.key, kind: "option" }, at === offered);
     },
     when: () =>
       optionsToOpen() > 0 ||
       (((focusInList() && !onAnotherRow()) || onPaneScroller()) &&
-        inOwnCard(openCard(), "[data-ask-option]") !== null),
+        (inOwnCard(openCard(), "[data-ask-option]") !== null ||
+          ((openOptions() ?? 0) > 0 && textComing(openPane())))),
   };
   useAskCardKeys(
     () => (tabShown && (focusInList() || focusFell() || onPaneScroller()) ? openCard() : null),

@@ -468,7 +468,7 @@ function useHeldRepliesKept(threadId: string | null, ask: boolean): void {
   const client = useQueryClient();
   useEffect(() => {
     if (threadId === null) return;
-    return keepHeldWords(threadId, (words) => {
+    return keepHeldWords("reply", threadId, (words) => {
       if (ask) {
         setReplyDraft(threadId, (draft) => ({
           text: joinedDraft(draft.text, words),

@@ -163,11 +163,12 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
         if (page.reply.opensRow) {
           const origin = document.activeElement;
           page.openRow(event, "reply");
-          if (document.activeElement === origin) holdText({ label: "Reply", origin, place: null });
+          if (document.activeElement === origin)
+            holdText({ box: "reply", label: "Reply", origin, place: null });
           return;
         }
         const box = inHand(page.reply.box);
-        if (box === null) holdTextIn("Reply", page.reply.box, page.hand);
+        if (box === null) holdTextIn("reply", "Reply", page.reply.box, page.hand);
         else box.focus();
       },
       when: () =>

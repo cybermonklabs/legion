@@ -24,10 +24,11 @@ type Keep = (words: string) => void;
 
 const keepers = new Map<string, Keep>();
 
-export function keepHeldWords(id: string, keep: Keep): () => void {
-  keepers.set(id, keep);
+export function keepHeldWords(box: string, id: string, keep: Keep): () => void {
+  const name = `${box}:${id}`;
+  keepers.set(name, keep);
   return () => {
-    if (keepers.get(id) === keep) keepers.delete(id);
+    if (keepers.get(name) === keep) keepers.delete(name);
   };
 }
 
@@ -37,8 +38,10 @@ export function joinedDraft(draft: string, words: string): string {
 }
 
 export interface TextWait {
+  readonly box: string;
   readonly coming?: () => boolean;
   readonly find?: () => HTMLElement | null;
+  readonly id?: string;
   readonly label: string;
   readonly origin: Element | null;
   readonly place: HTMLElement | null;
@@ -65,8 +68,14 @@ export function textComing(place: ParentNode | null | undefined): boolean {
   return place?.querySelector(COMING_SELECTOR) != null;
 }
 
-export function holdTextIn(label: string, selector: string, hand: () => HTMLElement | null): void {
+export function holdTextIn(
+  box: string,
+  label: string,
+  selector: string,
+  hand: () => HTMLElement | null
+): void {
   holdText({
+    box,
     coming: () => textComing(hand()),
     find: () => hand()?.querySelector<HTMLElement>(selector) ?? null,
     label,
@@ -86,7 +95,7 @@ export function holdText(wait: TextWait): void {
     composing: false,
     due: undefined,
     field,
-    id: undefined,
+    id: wait.id,
     scope: wait.place,
     shown: false,
     stop: new AbortController(),
@@ -264,7 +273,8 @@ function end(hold: Hold, keeps: boolean, refocus: boolean): void {
   const words = field.value;
   const held = refocus && document.activeElement === field;
   finish(hold);
-  if (keeps && words !== "" && hold.id !== undefined) keepers.get(hold.id)?.(words);
+  if (keeps && words !== "" && hold.id !== undefined)
+    keepers.get(`${hold.box}:${hold.id}`)?.(words);
   if (held) {
     if (hold.origin instanceof HTMLElement && hold.origin.isConnected) focusNoScroll(hold.origin);
     else field.blur();

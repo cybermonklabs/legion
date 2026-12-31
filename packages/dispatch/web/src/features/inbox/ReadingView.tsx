@@ -3,6 +3,7 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { focusLost } from "../../components/focus-place";
 import {
   holdingText,
+  holdText,
   landText,
   pressForText,
   releaseText,
@@ -163,11 +164,13 @@ export function useAnswerFocusAcrossInboxSplit(
 interface Wanted {
   holding: boolean;
   readonly id: string;
+  readonly origin: Element | null;
   readonly target: ReadingViewTarget;
   readonly waitsAt: (at: Node | null) => boolean;
 }
 
 export interface PaneLanding {
+  readonly hold: () => void;
   readonly start: (
     id: string,
     target: ReadingViewTarget,
@@ -235,9 +238,28 @@ export function usePaneLanding({
     return () => observer.disconnect();
   }, [asked, openId, pending, shown]);
   return {
+    hold: () => {
+      const want = pending.held();
+      if (want === undefined || document.activeElement !== want.origin) return;
+      want.holding = true;
+      const answer = want.target.kind !== "reply";
+      holdText({
+        box: answer ? "answer" : "reply",
+        id: answer ? want.id : undefined,
+        label: answer ? "Your answer" : "Reply",
+        origin: want.origin,
+        place: null,
+      });
+    },
     start: (id, target, waitsAt) => {
       const stays = (at: Node | null) => holdingText(at) || waitsAt(at);
-      const want: Wanted = { holding: false, id, target, waitsAt: stays };
+      const want: Wanted = {
+        holding: false,
+        id,
+        origin: document.activeElement,
+        target,
+        waitsAt: stays,
+      };
       pending.start(want, stays);
       ask(want);
     },
@@ -254,10 +276,10 @@ export function useReadingViewLanding({
   open: (id: string) => void;
   openId: string | undefined;
   viewRef: RefObject<HTMLElement | null>;
-}): (id: string, target?: ReadingViewTarget) => void {
+}): (id: string, target?: ReadingViewTarget, holds?: boolean) => void {
   const landing = usePaneLanding({ openId, view: () => viewRef.current });
-  return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns || target.kind === "option") {
+  return (id, target = READING_VIEW_SCROLLER, holds = false) => {
+    if (holds || !columns || target.kind === "option") {
       const active = document.activeElement;
       const scroller =
         id === openId &&
@@ -273,6 +295,7 @@ export function useReadingViewLanding({
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });
     }
-    if (target.kind !== "option" || id !== openId) open(id);
+    if (id !== openId || (target.kind !== "option" && !holds)) open(id);
+    if (holds) landing.hold();
   };
 }
