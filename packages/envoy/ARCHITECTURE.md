@@ -45,7 +45,7 @@ The three share one module, which pins their dependency versions, and one image;
   The delivery probe (`cmd/envoy-probe`) is the one program that contains it, for a session with no role; its Bazel target names each package that may.
 
 - `envoy mcp serve` (`cmd/envoy`) serves the tool catalogue of `envoytools` to one Model Context Protocol client on stdin and stdout, for an agent without a shell.
-  `envoytools` is a library that links no command framework and no NATS client, so a harness can serve the same tools itself: `cmd/envoy`'s closure tests build a probe that calls only `envoytools` and check it links no cobra, and check that `envoy` links no NATS client.
+  `envoytools` is a library that links no command framework and no NATS client, so a harness can serve the same tools itself: `cmd/envoy`'s closure tests build a probe that calls only the packages a server may import (`clikit/problem`, `envoyops`, `envoytools` and `slackpost`) and check it links no cobra, and check that `envoy` links no NATS client.
   Each tool runs the `envoyops` operation that its `envoy` command runs, under the same settings, session, credential and retry rules.
   With `ENVOY_AGENT_SOCKET`, the tools act through the socket for the first session it names, for the server's life; without it, the server registers nothing, and the tools that need the local registration refuse.
   `slackpost` posts to Slack for `slack_post` and `envoy slack message send`: the bot token reaches only the child that `agent-secrets` runs, `envoy slack-poster serve`, which answers with one line on stdout.
