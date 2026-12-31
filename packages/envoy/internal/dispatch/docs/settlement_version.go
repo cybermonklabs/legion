@@ -188,7 +188,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !versioning {
-		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+		if err := s.endWithoutVersion(ctx, tx, room, st.versioned, st.credit.versionActor(), true); err != nil {
 			return false, err
 		}
 	}

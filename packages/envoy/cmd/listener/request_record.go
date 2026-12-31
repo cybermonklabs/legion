@@ -248,8 +248,8 @@ func (rec *requestRecord) refuseRoleClaimUnreadable(w http.ResponseWriter, role 
 	rec.write(writeRoleClaimUnreadable(w, role, err), outcomeRoleClaimUnreadable)
 }
 
-func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution) {
-	writeRoleHolderError(w, role, result)
+func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+	writeRoleHolderError(w, role, result, held)
 	outcome := outcomeRoleUnclaimed
 	if result.State == roles.Lapsed {
 		outcome = outcomeRoleLapsed
@@ -258,20 +258,20 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 	rec.write(http.StatusNotFound, outcome)
 }
 
-func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
+func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
 	code := ""
 	if rec.handedOver() {
 		code = listenerwire.CodeRoleNotKept
 	}
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
+	rec.refuseNothingKept(w, role, result, held, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
+	rec.refuseNothingKept(w, role, result, nil, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
 }
 
-func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why, code string) {
-	refusal := roleHolderRefusal(role, result)
+func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, held []string, why, code string) {
+	refusal := roleHolderRefusal(role, result, held)
 	refusal.Error += why
 	refusal.Code = code
 	writeJSON(w, http.StatusNotFound, refusal)
