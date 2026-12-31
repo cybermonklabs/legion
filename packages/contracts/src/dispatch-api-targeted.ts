@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  CommentDeliverySchema,
+  CommentEventDeliverySchema,
   CommentEventPayloadSchema,
   CommentMentionSchema,
 } from "./dispatch-api-comments";
@@ -43,7 +43,7 @@ export const DispatchTargetedCommentPayloadSchema = /* @__PURE__ */ lazySchema(
       reply_to: z.string().nullable(),
       ask_id: z.string().nullable(),
       mentions: z.array(CommentMentionSchema),
-      deliveries: z.array(CommentDeliverySchema),
+      deliveries: z.array(CommentEventDeliverySchema),
       created_at: z.string(),
       artifact_name: z.string(),
     })

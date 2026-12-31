@@ -65,6 +65,11 @@ export const CommentDeliverySchema = /* @__PURE__ */ lazySchema("CommentDelivery
   z.object(commentDeliveryFields)
 );
 
+export const CommentEventDeliverySchema = /* @__PURE__ */ lazySchema(
+  "CommentEventDeliverySchema",
+  () => CommentDeliverySchema.omit({ requested_by: true })
+);
+
 export const suggestionFields = /* @__PURE__ */ lazySchema("suggestionFields", () => ({
   replace_with: z.string(),
   accepted: z.boolean().nullable(),
@@ -110,7 +115,9 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
   () => ({
     ...commentFields,
     mentions: z.array(WrittenCommentMentionSchema).optional(),
-    deliveries: z.array(WrittenCommentDeliverySchema).optional(),
+    deliveries: z
+      .array(z.strictObject(commentDeliveryFields).omit({ requested_by: true }).readonly())
+      .optional(),
     body: commentFields.body.optional(),
     suggestion: commentFields.suggestion.optional(),
     deleted_at: commentFields.deleted_at.optional(),
@@ -179,7 +186,7 @@ export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
         deleted_at: commentFields.deleted_at.optional(),
         deleted_by: InboundActorSchema.nullish(),
         mentions: z.array(CommentMentionSchema).optional(),
-        deliveries: z.array(CommentDeliverySchema).optional(),
+        deliveries: z.array(CommentEventDeliverySchema).optional(),
         reply_block: ReplyBlockSchema.nullish(),
         thread_logins: threadLoginsFields.thread_logins,
         body_truncated: carriedBodyFields.body_truncated,
