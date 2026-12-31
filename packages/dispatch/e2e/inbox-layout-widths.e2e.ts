@@ -367,11 +367,67 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     await signIn(context, "alice");
     const page = await context.newPage();
     try {
+      await page.addInitScript(() => {
+        const marks = { inbox: false, reading: false };
+        const observer = new MutationObserver(() => {
+          if (!marks.reading && document.querySelector("[data-inbox-reading-row]")) {
+            performance.mark("census-reading-drawn");
+            marks.reading = true;
+          }
+          if (!marks.inbox && document.querySelectorAll("[data-inbox-row]").length === 7) {
+            performance.mark("census-list-drawn");
+            marks.inbox = true;
+          }
+          if (marks.inbox && marks.reading) observer.disconnect();
+        });
+        observer.observe(document, {
+          attributeFilter: ["data-inbox-row", "data-inbox-reading-row"],
+          childList: true,
+          subtree: true,
+        });
+        new PerformanceObserver((list) => {
+          for (const task of list.getEntries()) {
+            performance.measure("census-main-thread-task", {
+              start: task.startTime,
+              duration: task.duration,
+            });
+          }
+        }).observe({ type: "longtask", buffered: true });
+      });
+      const reportStartup = async (stage: string) => {
+        const timeline = await page.evaluate(() => ({
+          clock: performance.timeOrigin,
+          observed: performance.now(),
+          navigation: (performance.getEntriesByType("navigation") as PerformanceNavigationTiming[])
+            .map(({ responseEnd, domInteractive, loadEventEnd }) => ({
+              responseEnd,
+              domInteractive,
+              loadEventEnd,
+            })),
+          marks: performance
+            .getEntriesByType("mark")
+            .filter((entry) => entry.name.startsWith("census-")),
+          tasks: performance.getEntriesByName("census-main-thread-task"),
+          resources: (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+            .map((entry) => ({
+              kind: entry.initiatorType,
+              path: new URL(entry.name).pathname,
+              start: entry.startTime,
+              responseEnd: entry.responseEnd,
+            }))
+            .filter(
+              (entry) =>
+                entry.path.startsWith("/api/") || entry.kind === "script" || entry.kind === "link"
+            ),
+        }));
+        console.log("census swipe startup", named, stage, JSON.stringify(timeline));
+      };
       await page.goto("/");
       await expect(
         page.locator("[data-inbox-row]"),
         `${named}: the seven seeded items`
       ).toHaveCount(7);
+      await reportStartup("seven rows observed");
       // The list has drawn its seven rows, which the line above waited for, so this reads them.
       const [, , third, fourth, fifth] = await drawnIds(page);
       if (third === undefined || fourth === undefined || fifth === undefined) {
@@ -430,20 +486,21 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       expect(order.indexOf(secondReply), `${named}: the seeded replies are adjacent`).toBe(
         order.indexOf(firstReply) + 1
       );
-      const openReply = async (id: string) => {
+      const openReply = async (id: string, stage: string) => {
         await page.goto(`/?${new URLSearchParams({ item: id })}`);
         await opened("the seeded reply is open", id);
+        await reportStartup(stage);
       };
-      await openReply(firstReply);
+      await openReply(firstReply, "first reply observed");
       const firstAddress = page.url();
       const agentsAddress = new URL("/agents", firstAddress).href;
-      const openSecondAfterAgents = async () => {
+      const openSecondAfterAgents = async (stage: string) => {
         await page.goto(agentsAddress);
         await expect(page).toHaveURL(agentsAddress);
-        await openReply(secondReply);
+        await openReply(secondReply, stage);
       };
       await test.step(`${named}: native Back returns to Agents`, async () => {
-        await openSecondAfterAgents();
+        await openSecondAfterAgents("second reply before Back");
         await page.goBack();
         await expect(page).toHaveURL(agentsAddress);
         await expect(view).toHaveCount(0);
@@ -451,11 +508,12 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
         await page.goForward();
         await opened("the seeded reply is open", secondReply);
+        await reportStartup("second reply after Forward");
         await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
         await expect(page).toHaveURL(firstAddress);
       });
       await test.step(`${named}: Previous returns to the first seeded reply`, async () => {
-        await openSecondAfterAgents();
+        await openSecondAfterAgents("second reply before Previous");
         await moveTo(
           () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
           "one Previous press returns to the first seeded reply",
