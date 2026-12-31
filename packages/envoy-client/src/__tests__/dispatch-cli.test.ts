@@ -402,7 +402,7 @@ const server = Bun.serve({
           : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
         : await request.json();
@@ -460,7 +460,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
         id: "ask-a",
         issue_key: "DSP-1",
@@ -561,7 +561,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
-    if (pathname === "/api/v1/projects" && request.method === "POST") {
+    if (pathname === "/api/v2/projects" && request.method === "POST") {
       if (body.key === "TAKEN") {
         return Response.json(
           { code: "PROJECT_EXISTS", error: "a project with this key already exists" },
@@ -569,15 +569,16 @@ const server = Bun.serve({
         );
       }
       return Response.json(
-        { key: body.key, name: body.name, open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
+        { key: body.key, name: body.name, created_at: "2026-10-11T00:00:00Z" },
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/projects" && request.method === "GET") {
-      return Response.json([
-        { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-        { key: "SMOKE684", name: "Smoke", open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
-      ]);
+    if (pathname === "/api/v2/projects" && request.method === "GET") {
+      const items = [
+        { key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" },
+        { key: "SMOKE684", name: "Smoke", created_at: "2026-10-11T00:00:00Z" },
+      ];
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
     if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
       return Response.json({
@@ -878,8 +879,8 @@ const NOTES_HELD = {
   created_by: { kind: "user", id: "alice" },
   versions: [{ number: 1, authors: [{ kind: "user", id: "alice" }] }],
 };
-const ROUND_TRIP = "/api/v1/markdown/round-trip";
-const FILE_ROUND_TRIP = "/api/v1/markdown/file-round-trip";
+const ROUND_TRIP = "/api/v2/markdown-round-trips";
+const FILE_ROUND_TRIP = "/api/v2/markdown-file-round-trips";
 const markdownBody = (markdown: string): { markdown: string; new_document: true } => ({
   markdown,
   new_document: true,
@@ -911,13 +912,13 @@ const nul = (field: string, character: number): string =>
   `NUL_CHARACTER: ${field} holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store\n`;
 const MANY_ITEMS = "- a\n".repeat(12_000);
 const TOO_MANY_ELEMENTS = {
-  code: "CAP_EXCEEDED",
+  code: "REQUEST_TOO_LARGE",
   error:
     "document too large to store: this write's markdown makes more than 65536 elements, passing that at line 9362; a block weighs 3 elements, the empty block an empty container is read as holding 3, a table cell 4, a hard line break 3, an image 3, a piece of inline HTML 2, an autolink 2, a footnote reference 2, an escape 1, and each piece of inline syntax, mark and line of text 1. Shorten the change, or split the document; an upload of data rather than prose can go up as a file of another content type",
 };
 const BLANK_PAST_ELEMENTS = "\u00a0\n\n".repeat(20_000);
 const BLANK_TOO_MANY_ELEMENTS = {
-  code: "CAP_EXCEEDED",
+  code: "REQUEST_TOO_LARGE",
   error: TOO_MANY_ELEMENTS.error.replace("line 9362", "line 32769"),
 };
 const UNREADABLE_RENDERING = "2. [^N]:\n       12. *\n       --\n";
@@ -1037,6 +1038,10 @@ describe("the dispatch CLI", () => {
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
+          if (path === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
+            expect(await request.json()).toMatchObject({ status: "done", dry_run: true });
+            return Response.json({ issue, changed: [] });
+          }
           if (path === `/api/v1/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
@@ -1900,7 +1905,7 @@ describe("the dispatch CLI", () => {
   test("an upload's dry run passes a round trip refusal Dispatch does not mark, which the call reads as no answer", async () => {
     roundTrip = () =>
       Response.json(
-        { code: "CAP_EXCEEDED", error: "request body exceeds 6292480 bytes" },
+        { code: "REQUEST_TOO_LARGE", error: "request body exceeds 6292480 bytes" },
         { status: 413 }
       );
     const failure = `POST ${ROUND_TRIP} failed with CAP_EXCEEDED: request body exceeds 6292480 bytes`;
@@ -1986,7 +1991,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
-      { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
     ]);
   });
 
@@ -2288,7 +2293,7 @@ describe("the dispatch CLI", () => {
         requests
           .filter(
             (request) =>
-              request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+              request.method === "POST" && request.path === "/api/v2/issues/DSP-1/artifacts"
           )
           .map((request) => request.body),
         argv.join(" ")
@@ -2408,7 +2413,7 @@ describe("the dispatch CLI", () => {
     const tail = 'when="before_merge" negative_control="Run false."';
     const check = (attributes: string, id = "c") =>
       `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
-    const uploadPath = "/api/v1/issues/DSP-1/artifacts";
+    const uploadPath = "/api/v2/issues/DSP-1/artifacts";
 
     test.each([
       ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
@@ -2586,7 +2591,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       asked,
-      { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
     ]);
   });
 
@@ -2595,7 +2600,7 @@ describe("the dispatch CLI", () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "notes.md"];
     for (const [status, answer] of [
       [405, { code: "METHOD_NOT_ALLOWED", error: "method not allowed" }],
-      [413, { code: "CAP_EXCEEDED", error: "request body exceeds 6292480 bytes" }],
+      [413, { code: "REQUEST_TOO_LARGE", error: "request body exceeds 6292480 bytes" }],
       [503, { code: "UNAVAILABLE", error: "the database is restarting" }],
     ] as const) {
       roundTrip = () => Response.json(answer, { status });
@@ -2607,7 +2612,7 @@ describe("the dispatch CLI", () => {
         String(status)
       ).toEqual([
         { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
-        { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+        { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
       ]);
     }
   });
@@ -3489,7 +3494,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: expect.objectContaining({
           key: "SMOKE684",
           name: "Smoke",
@@ -3532,7 +3537,7 @@ describe("the dispatch CLI", () => {
     const { code, stdout } = await run(["projects"], omp);
     expect(code).toBe(0);
     expect(stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
-    expect(requests).toEqual([{ method: "GET", path: "/api/v1/projects", body: undefined }]);
+    expect(requests).toEqual([{ method: "GET", path: "/api/v2/projects", body: undefined }]);
   });
 
   test("dispatch doc-edit sends an insert's into as given, and its help names into", async () => {
@@ -3951,7 +3956,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual(
       Array.from({ length: 6 }, () => ({
         method: "GET",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: undefined,
       }))
     );
@@ -4592,8 +4597,8 @@ describe("the dispatch CLI's subscription note", () => {
     const creating = (refuse: boolean) =>
       keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
-        if (pathname === "/api/v1/projects/DSP/architecture-sources") {
-          return Response.json({ sources: [] });
+        if (pathname === "/api/v2/projects/DSP/architecture-sources") {
+          return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
         }
         if (pathname === "/api/v1/issues" && init?.method === "POST") {
           return refuse
@@ -4847,7 +4852,7 @@ describe("cliRefusals", () => {
       expect(cliRefusals(refused.stderr), name).toEqual(refusal(genuine, null));
       expect(cliRefusals(`${genuine}${warning}`), name).toEqual(refusal(genuine, null));
       expect(requests, name).toEqual([
-        { method: "GET", path: "/api/v1/projects", body: undefined },
+        { method: "GET", path: "/api/v2/projects", body: undefined },
       ]);
     }
   });

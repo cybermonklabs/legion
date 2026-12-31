@@ -775,15 +775,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           : event
       options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
-      if (awaitsSessionEvent) {
-        if (
-          (event.kind === "hello" || event.kind === "session-id") &&
-          event.sessionId === runtimeSession
-        ) {
-          awaitsSessionEvent = false
-        }
+      if (event.kind === "hello" || event.kind === "session-id") {
+        awaitsSessionEvent = event.sessionId !== runtimeSession
         continue
       }
+      if (awaitsSessionEvent) continue
       const firstStep =
         event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
       if (firstStep) {

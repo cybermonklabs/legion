@@ -52,6 +52,7 @@ import {
   writeMayHaveLanded,
 } from "./failures";
 import { linkFor } from "./links";
+import { comparedByMeaning } from "./meaning-check";
 import {
   refuseServerWithoutAdvances,
   refuseServerWithoutDueDate,
@@ -191,6 +192,27 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
     refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
+    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
+    const assigned =
+      created.assignee === undefined
+        ? ""
+        : created.assignee === null
+          ? "; unassigned"
+          : `; assigned to ${created.assignee}`;
+    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
+    const issueLine = created.created
+      ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
+      : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`;
+    const advice = await comparedByMeaning(
+      context,
+      {
+        line: issueLine,
+        project: created.project,
+        issue: created.key,
+        checked: { title: created.title, ...defined("text", spec) },
+      },
+      created.advice
+    );
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -204,22 +226,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(componentGuidance === undefined ? [] : [componentGuidance]),
       ];
     });
-    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
-    const assigned =
-      created.assignee === undefined
-        ? ""
-        : created.assignee === null
-          ? "; unassigned"
-          : `; assigned to ${created.assignee}`;
-    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
     const result: DispatchToolResult = {
       text: [
-        created.created
-          ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
-          : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
+        issueLine,
         ...(created.created
           ? [
-              ...relatedCheckLines(created.advice?.suggestions, {
+              ...relatedCheckLines(advice?.suggestions, {
                 project: created.project,
                 text: title,
                 linkBase,
@@ -231,7 +243,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ].join("\n"),
       details: {
         issue: created.key,
-        ...(created.advice === undefined ? {} : { advice: created.advice }),
+        ...(advice === undefined ? {} : { advice }),
       },
     };
     return withWriteRecipients(result, created);
@@ -313,9 +325,25 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
-  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+  const linked = existingLinks.map((link) => link.url);
+  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
+  const sentLinks =
+    remainingLinks ??
+    (requestedLinks === undefined
+      ? undefined
+      : requestedLinks.length === 0
+        ? []
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
+  const closeBasis = {
+    ...defined("external_links", sentLinks),
+    ...defined("repo", repo === "" ? null : repo),
+    ...defined("parent", parent === "" ? null : parent),
+  };
   let closingNote: ClosingNote | undefined;
+  // A fold posts no reason message ahead of its write, so only a close that posts one is checked
+  // first. A fold never comes with include_children or unlink_children: the command refuses that.
   if (reason !== undefined && foldedInto === undefined) {
+    await checkStatusChange(context, options, closeBasis);
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -341,15 +369,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (issuesBefore !== undefined) {
     return statusChangeCommand(context, before, options, issuesBefore, closingNote);
   }
-  const linked = existingLinks.map((link) => link.url);
-  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  const sentLinks =
-    remainingLinks ??
-    (requestedLinks === undefined
-      ? undefined
-      : requestedLinks.length === 0
-        ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   const rank =
     rankBefore === undefined && rankAfter === undefined
       ? undefined
@@ -369,12 +388,10 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
-      ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
+      ...closeBasis,
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
-      ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,

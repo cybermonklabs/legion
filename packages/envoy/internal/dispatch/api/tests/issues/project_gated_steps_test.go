@@ -402,19 +402,26 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	`).Scan(&updatedID, &at); err != nil {
 		t.Fatal(err)
 	}
-	const logPath = "/api/v1/events/log?limit=100"
-	for _, path := range []string{logPath, testserver.WithAsOfValue(t, logPath, at.UTC().Format(time.RFC3339Nano))} {
+	type loggedEvent struct {
+		ID      int64           `json:"id"`
+		Project string          `json:"project"`
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	const eventsPath = "/api/v2/events?limit=100"
+	for _, path := range []string{eventsPath, testserver.WithAsOfValue(t, "/api/v1/events/log?limit=100", at.UTC().Format(time.RFC3339Nano))} {
 		logged := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		if logged.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, logged.Code, logged.Body.String())
 		}
+		var rows []loggedEvent
+		if path == eventsPath {
+			rows = apitest.DecodeBody[core.LogPageForTest[loggedEvent]](t, logged).Items
+		} else {
+			rows = apitest.DecodeBody[[]loggedEvent](t, logged)
+		}
 		found := false
-		for _, row := range apitest.DecodeBody[[]struct {
-			ID      int64           `json:"id"`
-			Project string          `json:"project"`
-			Type    string          `json:"type"`
-			Payload json.RawMessage `json:"payload"`
-		}](t, logged) {
+		for _, row := range rows {
 			if row.Project == "RANK" {
 				requireNoRankOrder(t, fmt.Sprintf("GET %s event %d", path, row.ID), row.Payload)
 				found = found || row.ID == updatedID && row.Type == "project.updated"

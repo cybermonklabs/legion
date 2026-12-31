@@ -135,10 +135,9 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case <-g.inbox.filled:
+			ended := g.beforeHear()
 			h.hear(g, g.inbox.take())
-		case done := <-g.barrier:
-			h.catchUp(g)
-			close(done)
+			ended()
 		}
 	}
 }

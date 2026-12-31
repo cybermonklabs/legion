@@ -406,6 +406,7 @@ export function codexConversations() {
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
+    let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
     let refusesReleases = false
@@ -485,13 +486,15 @@ export function codexConversations() {
             confirmedGaps.push({ ...gap })
             gap = undefined
           }
+          const withoutKey = hasGapWithoutKey ? { gap: true } : {}
+          hasGapWithoutKey = false
           return Response.json({
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
             delivery: {
               ...consumerDelivery(asking),
-              ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
+              ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
             },
           })
         }
@@ -507,7 +510,8 @@ export function codexConversations() {
           unsubscribeReports.push(reported)
           const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
           if (at >= 0) unsubscribes.splice(at, 1)
-          return new Response(null, { status: 204 })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {
@@ -1037,16 +1041,27 @@ exit "$(cat "$call/exit")"
     }
 
     const clockThatJumps = (ahead = 0) => {
-      const jumped = join(root, "the-clock-jumped")
+      const jumps = join(root, "clock-jumps")
+      writeFileSync(jumps, "")
       const preload = join(root, "clock-that-jumps.ts")
       writeFileSync(
         preload,
-        `import { existsSync } from "node:fs"
+        `import { spyOn } from "bun:test"
+import { statSync } from "node:fs"
+import * as timers from "node:timers/promises"
 const now = Date.now
-Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+Date.now = () => now() + ${ahead} + statSync(${JSON.stringify(jumps)}).size * 120_000
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+  const end = Date.now() + ms
+  do {
+    await delay(Math.max(0, Math.min(20, end - Date.now())), undefined, options)
+  } while (Date.now() < end)
+  return value
+})
 `,
       )
-      return { preload, jump: () => writeFileSync(jumped, "") }
+      return { preload, jump: () => appendFileSync(jumps, "1") }
     }
 
     const runHook = async (
@@ -1155,6 +1170,9 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
         gap = loss
+      },
+      reportGapWithoutKey: (): void => {
+        hasGapWithoutKey = true
       },
       rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
         const rollout = writeRollout(home, { thread, ...of })

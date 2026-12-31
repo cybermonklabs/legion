@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type callerValueCheck struct {
@@ -119,7 +120,8 @@ var callerValueChecks = []callerValueCheck{
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[v.mount.segmentBefore("{id}")]
-			v.Exec(t, `update `+table+` set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
+			facts.ExecItems(t, v.w.database.Pool, `update `+table+` set author = $2::jsonb where id = $1::uuid`,
+				v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, built.send, built.target)
 		}},
 	{code: apicode.RetractionForbidden, check: "the retraction of a check result (results_retract.go)",
@@ -136,7 +138,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
 		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
-		witness: callerMounted{mount: "POST /api/v2/search-records/{id}/opened-hits"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "POST /api/v2/search-records/{id}/opened-hits"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			search, hit := v.ownSearch(t)
 			send := v.built.send.rekeyed()
@@ -144,7 +146,7 @@ var callerValueChecks = []callerValueCheck{
 			send.body, send.raw = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1}, nil
 			return v.Send(t, send, v.built.target)
 		}},
-	{code: apicode.SettleNotPermitted, check: "settleNode (maySettle)",
+	{code: apicode.SettleNotPermitted, check: "settleNodeFrom (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
 		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
 		vary: func(t *testing.T, v callerVary) callerReply {
@@ -270,7 +272,7 @@ var callerValueChecks = []callerValueCheck{
 	callerAuthority("PATCH /api/v2/asks/{id}", "the body's asked_of, which hands the ask to a person (askAskedOfAuthority)",
 		func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			v.Exec(t, `update asks set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
+			facts.SetAuthor(t, v.w.database.Pool, "ask", v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
 				delete(body, "asked_of")
 				body["question"] = "Which way does the tour go now?"
@@ -392,7 +394,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
-		mounts:  []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		mounts:  []string{"GET /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
 		witness: callerMounted{mount: "GET /api/v2/me/github-account"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			var person model.Actor

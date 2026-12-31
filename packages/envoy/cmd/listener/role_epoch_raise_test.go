@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,6 +67,23 @@ func requireRaised(t *testing.T, registry *store.Registry, before map[string]sto
 		after := epochLeaderClaim(t, registry, role)
 		if after.HolderSessionID != claim.HolderSessionID || after.ClientInstanceID != claim.ClientInstanceID || after.HolderEpoch() <= claim.HolderEpoch() {
 			t.Fatalf("after the raise the leader holds %+v for %s, want %s's claim at an epoch above %d", after, role, claim.HolderSessionID, claim.HolderEpoch())
+		}
+	}
+}
+
+func TestTheRaiseNamesEachFailedRoleThroughTheListenersLog(t *testing.T) {
+	t.Parallel()
+	const failed = 400
+	raise := store.HolderEpochRaise{}
+	for i := range failed {
+		raise.Failures = append(raise.Failures, fmt.Errorf("raise role raise-failed-%03d's holder epoch: %w", i, context.DeadlineExceeded))
+	}
+	var out, errOut bytes.Buffer
+	code := writeEpochRaise(raise, &out, logging.MaskText(&errOut))
+	requireRaiseAnswer(t, &out, code, raiseLine(0, 0, 0, failed), 1)
+	for i := range failed {
+		if role := fmt.Sprintf("raise-failed-%03d", i); !strings.Contains(errOut.String(), role) {
+			t.Fatalf("standard error names no %s, one of the %d roles whose raise failed, in its %d bytes", role, failed, errOut.Len())
 		}
 	}
 }
@@ -160,6 +178,30 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 			t.Fatalf("after the raise the leader holds %+v for %s, want the renewal that landed first at revision %d, at the epoch %d it had", after, changed, renewal.Load(), before[changed].HolderEpoch())
 		}
 		requireRaised(t, registry, map[string]store.RoleClaim{raised: before[raised]})
+	})
+
+	t.Run("a claim whose lookup failed: counted as failed, named, exit 1, and raised by the next run", func(t *testing.T) {
+		t.Parallel()
+		const failed, raised = "raise-lookup-a", "raise-lookup-b"
+		lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.RoleClaimBucket+"."+failed)
+		registry := openEpochListenerStore(t, setupPublishTestClientOn(t, lookups.URL()))
+		before := grantRaiseRoles(t, registry, failed, raised)
+		var out, errOut, nextOut, nextErrOut bytes.Buffer
+
+		lookups.Fail()
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut)
+		lookups.Mend(t)
+
+		requireRaiseAnswer(t, &out, code, raiseLine(1, 0, 0, 1), 1)
+		if named := errOut.String(); !strings.Contains(named, "raise role "+failed+"'s holder epoch") || !strings.Contains(named, testnats.LookupFailed) {
+			t.Fatalf("the raise wrote %q to standard error, want %s and %q", named, failed, testnats.LookupFailed)
+		}
+
+		code = raiseHolderEpochs(testwait.Context(t), registry, &nextOut, &nextErrOut)
+
+		requireRaiseAnswer(t, &nextOut, code, raiseLine(2, 0, 0, 0), 0)
+		requireNothingOnStderr(t, &nextErrOut)
+		requireRaised(t, registry, before)
 	})
 
 	t.Run("an unreadable record: counted, left, exit 1", func(t *testing.T) {
