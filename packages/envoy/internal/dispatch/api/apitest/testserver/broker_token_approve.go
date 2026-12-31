@@ -66,6 +66,13 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 
 func NewCredentialRelayRig(t *testing.T) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
+	return NewCredentialRelayRigServing(t, nil)
+}
+
+func NewCredentialRelayRigServing(t *testing.T, register RegisterServer) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
+	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{
+		AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register,
+	})
 }
