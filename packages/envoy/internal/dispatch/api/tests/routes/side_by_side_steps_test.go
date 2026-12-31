@@ -4,15 +4,15 @@ package routes_test
 
 import (
 	"encoding/json"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var _ func(group string, steps func() []testserver.TourStep) = testserver.AddTourSteps
@@ -73,9 +73,9 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	if line := sent[first][0]; line.Mount != written || string(line.Body) != reworded {
 		t.Errorf("the write is recorded as %s with the body %s, want %s with %s", line.Mount, line.Body, written, reworded)
 	}
-	w := newCallerWrites(t, callerServer{public: true}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines, _ = recordMounts(t, w, []string{written}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, _ callerRequest) {
-		rec.Callers(t, w, mount, callerTourWrite(callerTourWrites(registry.TourSteps())[written], written))
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	lines, _ = recordMounts(t, w, []string{written}, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, _ callerfixture.CallerRequest) {
+		rec.Callers(t, w, mount, callerfixture.CallerTourWrite(callerfixture.CallerTourWrites(registry.TourSteps())[written], written))
 	})
 	callers := map[string]bool{}
 	for _, line := range lines {
@@ -191,13 +191,13 @@ func singleReadStatus(t *testing.T, line sidebyside.Request) int {
 
 func recordTourSteps(t *testing.T, tour []testserver.TourStep) ([]sidebyside.Request, []sidebyside.Unbuilt) {
 	t.Helper()
-	w := newCallerWrites(t, callerServer{public: true}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Public: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	rec, written := recordInMemory(t, w)
 	var mounts []string
 	for _, step := range tour {
 		mounts = append(mounts, step.Route())
 	}
-	steps, unbuilt := sideBySideSteps(sidebyside.Selection{Mounts: mounts}, sideBySideWorld{server: w.server}, tour)
+	steps, unbuilt := sideBySideSteps(sidebyside.Selection{Mounts: mounts}, sideBySideWorld{server: w.Server}, tour)
 	unbuilt = append(unbuilt, rec.sendSteps(t, w, steps, t.Logf)...)
 	return decodeLines(t, written), unbuilt
 }

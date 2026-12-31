@@ -19,6 +19,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AnswerSetOfForTest = answerSetOf
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -71,6 +73,8 @@ var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
 func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { return v.reflector }
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
+
+var OpenAPIHookRoutesForTest = openAPIHookRoutes
 
 var OpenAPIRoutesForTest = openAPIRoutes
 
@@ -143,6 +147,8 @@ var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 var ServerJudgeRulesForTest = (*server).judgeRules
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
+
+func ServerOperationsForTest(v *server) map[string]core.ApiRoute { return v.operations }
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 

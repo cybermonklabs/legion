@@ -1,0 +1,595 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// TestEachServerServesItsOwnHandlers: a module is built for each server, so two servers of one
+// process each answer its operation from their own dependencies.
+func TestEachServerServesItsOwnHandlers(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	scratch := app.Module{Name: "scratch", Build: func(deps core.Deps) app.Built {
+		painted := func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+			return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: deps.NewIssueLabel}}, nil
+		}
+		return app.Built{Operations: []routing.Binding{routing.Bind(testserver.PaintOperation(nil), painted, routing.Hooks{
+			Project: func(context.Context, routing.PathValues) (string, bool, error) {
+				return apitest.BrokerTestProject, false, nil
+			},
+		})}}
+	}}
+	labels := []string{"red", "blue"}
+	var servers []*http.ServeMux
+	for _, label := range labels {
+		deps, mux := rig.Deps(), http.NewServeMux()
+		deps.NewIssueLabel = label
+		testcleanup.Add(t, app.Build(append(app.Modules(), scratch), deps).Mount(mux, t.Context()).Wait)
+		servers = append(servers, mux)
+	}
+	for index, mux := range servers {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/paints", testserver.Paint{Colour: "green"}))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"colour":"`+labels[index]+`"`) {
+			t.Errorf("the server of %s answered %d %s, want 200 and its own handler's answer", labels[index], response.Code, response.Body.String())
+		}
+	}
+}
+
+func composedAt(t *testing.T, binding routing.Binding) core.Route {
+	t.Helper()
+	composition := app.Build(append(app.Modules(), apptest.Serving("scratch", binding)), core.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the operation: %s", strings.Join(composition.Faults, "; "))
+	}
+	ref := binding.Facts().Ref
+	for _, route := range composition.Routes {
+		if route.Module == "scratch" && route.Key() == ref.Method+" /api/v2"+ref.Path {
+			return route.Route
+		}
+	}
+	t.Fatalf("the composition holds no route of %s %s", ref.Method, ref.Path)
+	return core.Route{}
+}
+
+// TestTheCompositionHoldsEachOperationAtItsVersions: a module's operation is in the composed list,
+// under its module, at each version it is served at, with its policy and its description, and it is
+// one declaration at both.
+func TestTheCompositionHoldsEachOperationAtItsVersions(t *testing.T) {
+	t.Parallel()
+	both := routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{})
+	onlyV2 := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/varnishes", routing.OnlyV2
+		operation.GoingExempt = "no tool varnishes"
+	}), testserver.Paints, routing.Hooks{})
+	composition := app.Build(append(app.Modules(), apptest.Serving("scratch", both, onlyV2)), core.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the operations: %s", strings.Join(composition.Faults, "; "))
+	}
+	var held []string
+	refs := map[core.RouteRef]bool{}
+	for _, route := range composition.Routes {
+		if route.Module != "scratch" {
+			continue
+		}
+		held = append(held, route.Key())
+		refs[route.Ref()] = true
+		if policy := route.Policy(); policy.Scope != routing.ScopeProject || policy.ProjectOf != routing.ProjectPathProject {
+			t.Errorf("%s holds the policy %+v, want its operation's", route.Key(), policy)
+		}
+		row := route.Route.Route
+		if row.Description != "Paint the project." {
+			t.Errorf("%s is described %q, want its operation's description", route.Key(), row.Description)
+		}
+		if exempt, want := row.GoingExempt, map[bool]string{true: "no tool varnishes"}[strings.HasSuffix(route.Pattern(), "/varnishes")]; exempt != want {
+			t.Errorf("%s is left out of the going catalogue for %q, want %q", route.Key(), exempt, want)
+		}
+	}
+	want := []string{"POST /api/v1/projects/{key}/paints", "POST /api/v2/projects/{key}/paints", "POST /api/v2/projects/{key}/varnishes"}
+	if !slices.Equal(held, want) {
+		t.Errorf("the composition holds %q of module scratch, want %q", held, want)
+	}
+	if len(refs) != 2 {
+		t.Errorf("the 3 routes of 2 operations hold %d references, want one for each operation", len(refs))
+	}
+}
+
+// TestTheServerRefusesAnOperationItCannotServe: a server does not start with an operation that has
+// no handler, that another module or package api declares, or whose policy a refusal of the route
+// table names, and its refusal names the route.
+func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
+	t.Parallel()
+	const path = "POST /api/v2/projects/{key}/paints"
+	bound := routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{})
+	for _, refused := range []struct {
+		why    string
+		module app.Module
+		want   string
+	}{
+		{"a nil handler", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(nil), testserver.PaintHandler(nil), routing.Hooks{})),
+			"scratch: " + path + " has no handler"},
+		{"another module's operation", apptest.Serving("other", bound), "other: " + path + " is a route of module scratch"},
+		{"an operation bound twice", apptest.Serving("scratch", bound, bound), path + " is declared by scratch and by scratch"},
+		{"a route of package api", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Huma.Path = "/issues"
+		}), testserver.Paints, routing.Hooks{})), "POST /api/v2/issues is declared by api and by scratch"},
+		{"no write scope", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Scope = ""
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " is a write with no write scope"},
+		{"no caller rule", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Caller = routing.Caller{}
+		}), testserver.Paints, routing.Hooks{})), path + ": states no caller rule (Caller)"},
+		{"no hook for a check its policy makes", apptest.Serving("scratch", bound), "POST /projects/{key}/paints of module scratch: its policy reads the Project hook, and its binding gives none"},
+		{"no sight class", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Sight = routing.SightUnset
+		}), testserver.Paints, routing.Hooks{})), path + ": no sight class"},
+	} {
+		t.Run(refused.why, func(t *testing.T) {
+			if refusal := apptest.StartRefusal(t, append(app.Modules(), refused.module), core.Deps{}); !strings.Contains(refusal, refused.want) {
+				t.Errorf("the server's start refused %q, want it to hold %q", refusal, refused.want)
+			}
+		})
+	}
+}
+
+func moving(row string, operation routing.Operation[testserver.PaintInput, testserver.PaintOutput]) []app.Module {
+	return apptest.Replacing([]routing.Binding{routing.Bind(operation, testserver.Paints, routing.Hooks{})}, row)
+}
+
+const (
+	revokeAtV1 = "POST /api/v1/machine-logins/{id}/revoke"
+	revokeAtV2 = "DELETE /api/v2/machine-logins/{id}"
+)
+
+func movedRevoke() []app.Module {
+	return moving(revokeAtV2, testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path = http.MethodDelete, "/machine-logins/{id}"
+		operation.Policy = routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Sight: routing.SightOwn, Scope: routing.ScopeDeployment,
+			Versions: routing.OnlyV2, IDs: &routing.IDRoute{Reason: "a machine login id"}, ApproveOnly: true,
+		}
+		operation.Body = routing.RequestBody{}
+	}))
+}
+
+// TestTheDocumentReadsTheServersPolicyOfAnOperation: the composition over an empty core.Deps, which
+// the published document reads, gives an operation the policy that a server holds it to, with the
+// grant to an approve-only token that the operation states.
+func TestTheDocumentReadsTheServersPolicyOfAnOperation(t *testing.T) {
+	t.Parallel()
+	composition := app.Build(movedRevoke(), core.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the moved route: %s", strings.Join(composition.Faults, "; "))
+	}
+	deps := core.Deps{}
+	var read routing.Policy
+	for _, route := range composition.Routes {
+		deps.Routes = append(deps.Routes, route.Route)
+		if route.Key() == revokeAtV2 {
+			read = route.Policy()
+		}
+	}
+	if served := testserver.ServedOperationPolicy(t, deps, revokeAtV2); !served.ApproveOnly || !reflect.DeepEqual(read, served) {
+		t.Errorf("the server holds %s to %+v and the document reads %+v, want one policy, with the approve-only admission", revokeAtV2, served, read)
+	}
+}
+
+// TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce: a server does not start with an
+// operation that grants a limited token what the gate of that token cannot hold it to, as it does not
+// with a row of package api, and its refusal names the operation.
+func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T) {
+	t.Parallel()
+	const paintsAtV2 = "POST /api/v2/projects/{key}/paints"
+	stating := func(state func(*routing.Policy)) []app.Module {
+		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			state(&operation.Policy)
+		}), testserver.Paints, routing.Hooks{})))
+	}
+	for _, refused := range []struct {
+		why     string
+		modules []app.Module
+		want    string
+	}{
+		{"an approval-asks mark without the approve-only admission", stating(func(policy *routing.Policy) { policy.ApproveApprovalAsks = true }),
+			paintsAtV2 + " limits what an approve-only token may do there and does not state ApproveOnly"},
+		{"an approve-only state that its body does not take", stating(func(policy *routing.Policy) {
+			policy.ApproveOnly, policy.ApproveStates = true, []string{"kept"}
+		}), paintsAtV2 + " names the states kept for an approve-only token, and takes no state"},
+		{"a delegated state that its body does not take", stating(func(policy *routing.Policy) {
+			policy.Delegation, policy.DelegationState = routing.DelegationResolve, "resolved"
+		}), paintsAtV2 + " names the state resolved for a delegated write, which it does not declare"},
+		{"a delegation read on a write that stores", stating(func(policy *routing.Policy) { policy.DelegationRead = true }),
+			paintsAtV2 + " states a computation read but is no POST computation that stores nothing"},
+	} {
+		t.Run(refused.why, func(t *testing.T) {
+			if refusal := apptest.StartRefusal(t, refused.modules, core.Deps{}); !strings.Contains(refusal, refused.want) {
+				t.Errorf("the server's start refused %q, want it to hold %q", refusal, refused.want)
+			}
+		})
+	}
+}
+
+// TestTheServerRefusesAModuleDefaultThatOnlyAnOperationStates: a server does not start with a module
+// whose set decides for its operations who may call them or what they read and write, and its
+// refusal names the module and each such field. A default that a set may give starts.
+func TestTheServerRefusesAModuleDefaultThatOnlyAnOperationStates(t *testing.T) {
+	t.Parallel()
+	with := func(defaults routing.Policy) []app.Module {
+		operation := testserver.PaintOperation(nil)
+		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(routing.Declare(routing.NewSet("scratch", defaults), operation), testserver.Paints, routing.Hooks{
+			Project: func(context.Context, routing.PathValues) (string, bool, error) { return "", false, nil },
+		})))
+	}
+	refusal := apptest.StartRefusal(t, with(routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Scope: routing.ScopeProject, CallerIntrospection: true,
+		ResultsScope: true, ApproveOnly: true, Judge: &routing.JudgeAdmission{}, DeploysScope: true, Delegation: routing.DelegationResolve,
+		DelegationRead: true, VariesOnAsks: true,
+	}), core.Deps{})
+	for _, field := range []string{"Caller", "Sight", "Scope", "CallerIntrospection", "ResultsScope", "ApproveOnly", "Judge", "DeploysScope", "Delegation", "DelegationRead"} {
+		if want := "module scratch: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
+			t.Errorf("the server's start refused %q, want it to hold %q", refusal, want)
+		}
+	}
+	if strings.Contains(refusal, "sets VariesOnAsks") {
+		t.Errorf("the server's start refused VariesOnAsks, which a set may give: %q", refusal)
+	}
+	if refusal := apptest.StartRefusal(t, with(routing.Policy{VariesOnAsks: true}), core.Deps{}); refusal != "" {
+		t.Errorf("a server with a set that gives only VariesOnAsks refused to start: %q", refusal)
+	}
+}
+
+// TestAnOperationsProjectCheckReadsItsProjectHook: the project check of a composed operation reads
+// the project and its privacy from the binding's Project hook. A session whose credential names one
+// project writes to that project and to a public one, and is refused a private one and a path that
+// names nothing.
+func TestAnOperationsProjectCheckReadsItsProjectHook(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for _, write := range []struct {
+		project string
+		private bool
+		runs    bool
+	}{
+		{"BRK", true, true},
+		{"SEEN", false, true},
+		{"HIDDEN", true, false},
+		{"", false, false},
+	} {
+		asked := 0
+		route := composedAt(t, routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{
+			Project: func(context.Context, routing.PathValues) (string, bool, error) {
+				asked++
+				return write.project, write.private, nil
+			},
+		}))
+		ran := false
+		response := rig.Send(t, route, func(w http.ResponseWriter, _ *http.Request) {
+			ran = true
+			w.WriteHeader(http.StatusOK)
+		}, "/api/v2/projects/NOWHERE/paints", testserver.Paint{Colour: "red"})
+		if asked != 1 {
+			t.Errorf("project %q, private %t: the project check asked the hook %d times, want once", write.project, write.private, asked)
+		}
+		if ran != write.runs || !write.runs && (response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"PROJECT_SCOPE"`)) {
+			t.Errorf("project %q, private %t: the write ran %t and answered %d %s, want it to run %t, and 403 PROJECT_SCOPE where it does not",
+				write.project, write.private, ran, response.Code, response.Body.String(), write.runs)
+		}
+	}
+}
+
+const (
+	paintedDocument   = "/api/v2/scratch/artifacts/{id}/paint"
+	paintedDocumentID = "0c0f8f1e-55a7-4d8e-9a53-0d6a4c7d9b10"
+)
+
+func paintedDocumentOf(project string) routing.Binding {
+	read := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path = http.MethodGet, strings.TrimPrefix(paintedDocument, "/api/v2")
+		operation.Policy = routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightUntilPrivate,
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+			IDs:  &routing.IDRoute{Reason: "a painted document's id"}, Refusals: []apicode.Refusal{core.DocumentMissingRefusal},
+		}
+		operation.Body = routing.RequestBody{}
+	})
+	return routing.Bind(read, testserver.Paints, routing.Hooks{
+		DocumentOwner: func(_ context.Context, path routing.PathValues) (string, bool, error) {
+			if path.PathValue("id") != paintedDocumentID {
+				return "", false, nil
+			}
+			return project, project == "HIDDEN", nil
+		},
+	})
+}
+
+// TestACapabilityCheckReadsAModulesDocumentByItsHook: a capability check says of a read of a module's
+// document what the read's own check does, by the binding's DocumentOwner hook, since no table of
+// package api's holds the document.
+func TestACapabilityCheckReadsAModulesDocumentByItsHook(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	deps := rig.Deps()
+	for project, want := range map[string]core.CapabilityStepAnswer{
+		"SEEN": api.AllowedStepForTest(), "": api.UnreadableTargetStepForTest(), "HIDDEN": api.UnreadableTargetStepForTest(),
+	} {
+		server := app.Build(append(app.Modules(), apptest.Serving("scratch", paintedDocumentOf(project))), deps).MountForTest(http.NewServeMux(), t.Context())
+		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, server) })
+		routes := api.ServerRoutesForTest(server)
+		index := slices.IndexFunc(routes, func(route core.ApiRoute) bool { return route.Pattern == paintedDocument })
+		if index < 0 {
+			t.Fatalf("the server serves no %s", paintedDocument)
+		}
+		check := rig.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil)
+		tx, err := deps.Store.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller, err := testserver.CheckCaller(server, check)
+		if err == nil {
+			caller, err = core.RuleCallerWithViewerForTest(caller, t.Context(), tx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged, err := api.ServerJudgeStepForTest(server, t.Context(), tx, check, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			Route: &routes[index], Path: strings.Replace(paintedDocument, "{id}", paintedDocumentID, 1), Values: core.StepPathForTest{"id": paintedDocumentID},
+		}), func(*core.Server, context.Context, core.Queryer, core.RuleCaller, core.RuleStep) (*core.RuleAtCall, error) {
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if judged.Verdict != want.Verdict || judged.Reason != want.Reason {
+			t.Errorf("a document of project %q is judged %+v, want %s %s", project, judged, want.Verdict, want.Reason)
+		}
+	}
+}
+
+// TestAnOperationsDocumentCheckReadsItsDocumentOwnerHook: the hidden-document check of a composed
+// operation reads the document's project from the binding's DocumentOwner hook, and answers a
+// document of a project the caller does not see as one that does not exist.
+func TestAnOperationsDocumentCheckReadsItsDocumentOwnerHook(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for project, status := range map[string]int{"SEEN": http.StatusOK, "": http.StatusOK, "HIDDEN": http.StatusNotFound} {
+		response := rig.Send(t, composedAt(t, paintedDocumentOf(project)), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
+			strings.Replace(paintedDocument, "{id}", paintedDocumentID, 1), nil)
+		if response.Code != status {
+			t.Errorf("a document of project %q answered %d %s, want %d", project, response.Code, response.Body.String(), status)
+		}
+	}
+}
+
+// TestAnOperationsShortIDIsResolvedByItsIDHook: a composed operation that takes an id written short
+// resolves it through the binding's ID hook, which gets the path's hole and the prefix; the handler
+// reads the whole id, and a prefix the hook finds nothing for answers the route's own 404.
+func TestAnOperationsShortIDIsResolvedByItsIDHook(t *testing.T) {
+	t.Parallel()
+	const prefix, whole = "0c0f8f1e", "0c0f8f1e-55a7-4d8e-9a53-0d6a4c7d9b10"
+	rig := testserver.NewOperationRig(t)
+	read := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path = http.MethodGet, "/paints/{id}"
+		operation.Policy = routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment,
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+			IDs:  &routing.IDRoute{Kind: "paint", NotFound: apicode.NotFound},
+		}
+		operation.Body = routing.RequestBody{}
+	})
+	route := composedAt(t, routing.Bind(read, testserver.Paints, routing.Hooks{
+		ID: func(_ context.Context, _ routing.PathValues, hole, written string) (string, error) {
+			if hole == "id" && written == prefix {
+				return whole, nil
+			}
+			return "", nil
+		},
+	}))
+	var seen string
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		seen = r.PathValue("id")
+		w.WriteHeader(http.StatusOK)
+	}
+	if response := rig.Send(t, route, handler, "/api/v2/paints/"+prefix, nil); response.Code != http.StatusOK || seen != whole {
+		t.Errorf("the short id %s answered %d %s and its handler read %q, want 200 and %s", prefix, response.Code, response.Body.String(), seen, whole)
+	}
+	if response := rig.Send(t, route, handler, "/api/v2/paints/deadbeef", nil); response.Code != http.StatusNotFound {
+		t.Errorf("a short id the hook finds nothing for answered %d %s, want 404", response.Code, response.Body.String())
+	}
+}
+
+func served(t *testing.T, deps core.Deps, bindings ...routing.Binding) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	testcleanup.Add(t, app.Build(append(app.Modules(), apptest.Serving("scratch", bindings...)), deps).Mount(mux, t.Context()).Wait)
+	return mux
+}
+
+// TestAnOperationsChainRefusesAPrivateProjectItsHookNames: a session whose credential names BRK
+// reaches a public project through an operation's chain and is refused a private one, and the
+// binding's Project hook alone says which the path names. The same project, named public by the
+// hook, is written to.
+func TestAnOperationsChainRefusesAPrivateProjectItsHookNames(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	private, ran := false, 0
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		ran++
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "HIDDEN", private, nil },
+	}))
+	for _, private = range []bool{false, true} {
+		ran = 0
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/HIDDEN/paints", testserver.Paint{Colour: "red"}))
+		if private && (ran != 0 || response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"PROJECT_SCOPE"`)) {
+			t.Errorf("the project the hook names private answered %d %s and ran the handler %d times, want 403 PROJECT_SCOPE and no run",
+				response.Code, response.Body.String(), ran)
+		}
+		if !private && (ran != 1 || response.Code != http.StatusOK) {
+			t.Errorf("the project the hook names public answered %d %s and ran the handler %d times, want 200 and one run",
+				response.Code, response.Body.String(), ran)
+		}
+	}
+}
+
+// TestAKeyedWriteIsHeldToItsModulesHooks: a write sent with an Idempotency-Key asks the binding's
+// AuthorizeRequestKey hook before its key is looked up, and AuthorizeStoredSuccess, which gets the
+// stored answer's body, before that answer is given again. A refusal of either answers the request
+// and the handler does not run. A write without a key asks neither.
+func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
+	var keyRefusal, storedRefusal error
+	var asked []string
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(nil), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		asked = append(asked, "the handler")
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body()}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeRequestKey: func(_ context.Context, request *routing.Request) error {
+			asked = append(asked, "the key of "+request.PathValue("key"))
+			return keyRefusal
+		},
+		AuthorizeStoredSuccess: func(_ context.Context, request *routing.Request, stored []byte) error {
+			var paint testserver.Paint
+			if err := json.Unmarshal(stored, &paint); err != nil {
+				t.Errorf("the hook is given %q, want the stored answer's body: %v", stored, err)
+			}
+			asked = append(asked, "the stored "+paint.Colour+" of "+request.PathValue("key"))
+			return storedRefusal
+		},
+	}))
+	for _, sent := range []struct {
+		why, key      string
+		refuse        *error
+		asked         []string
+		refused, kept bool
+	}{
+		{why: "with no key", asked: []string{"the handler"}},
+		{why: "with a new key", key: "one", asked: []string{"the key of BRK", "the handler"}},
+		{why: "again", key: "one", asked: []string{"the key of BRK", "the stored red of BRK"}, kept: true},
+		{why: "again, its stored answer refused", key: "one", refuse: &storedRefusal, asked: []string{"the key of BRK", "the stored red of BRK"}, refused: true},
+		{why: "again, its key refused", key: "one", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
+		{why: "with another key, refused", key: "two", refuse: &keyRefusal, asked: []string{"the key of BRK"}, refused: true},
+	} {
+		asked, keyRefusal, storedRefusal = nil, nil, nil
+		if sent.refuse != nil {
+			*sent.refuse = refusal
+		}
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+		if sent.key != "" {
+			request.Header.Set("Idempotency-Key", sent.key)
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if !slices.Equal(asked, sent.asked) {
+			t.Errorf("a write sent %s asked %q, want %q", sent.why, asked, sent.asked)
+		}
+		if sent.refused {
+			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), refusal.Message) || strings.Contains(response.Body.String(), "red") {
+				t.Errorf("a write sent %s answered %d %s, want the hook's 403 alone", sent.why, response.Code, response.Body)
+			}
+			continue
+		}
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"colour":"red"`) || (response.Header().Get("Idempotency-Replayed") == "?1") != sent.kept {
+			t.Errorf("a write sent %s answered %d %v %s, want the paint's 200, replayed: %t", sent.why, response.Code, response.Header(), response.Body, sent.kept)
+		}
+	}
+}
+
+// TestATypedWriteNamesItsRecipientsAsARowDoes: a typed write, whose answer Huma writes, answers the
+// bytes and the headers that the same write answers through WriteJSON, its write_recipients
+// included, sent alone, sent with an Idempotency-Key, and replayed from that key.
+func TestATypedWriteNamesItsRecipientsAsARowDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	hooks := routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }}
+	answer := testserver.Paint{Colour: "red & <blue>"}
+	typed := routing.Bind(testserver.PaintOperation(nil), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		return &testserver.PaintOutput{Status: http.StatusCreated, Body: answer}, nil
+	}, hooks)
+	written := routing.BindHandler(routing.Generated(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Path = "/projects/{key}/varnishes"
+	})), func(w http.ResponseWriter, _ *http.Request) { routing.WriteJSON(w, http.StatusCreated, answer) }, hooks)
+	server := served(t, rig.Deps(), typed, written)
+	for _, sent := range []struct{ why, key string }{{"alone", ""}, {"with a key", "a-key"}, {"replayed", "a-key"}} {
+		answers := map[string]*httptest.ResponseRecorder{}
+		for _, noun := range []string{"paints", "varnishes"} {
+			request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+noun, testserver.Paint{Colour: "red"})
+			if sent.key != "" {
+				request.Header.Set("Idempotency-Key", sent.key+"-"+noun)
+			}
+			answers[noun] = httptest.NewRecorder()
+			server.ServeHTTP(answers[noun], request)
+			header := answers[noun].Header()
+			if echoed := header.Get("Idempotency-Key"); echoed != request.Header.Get("Idempotency-Key") {
+				t.Errorf("sent %s, the write of %s gives back the key %q, want %q", sent.why, noun, echoed, request.Header.Get("Idempotency-Key"))
+			}
+			header.Del("Idempotency-Key")
+		}
+		got, want := answers["paints"], answers["varnishes"]
+		if want.Code != http.StatusCreated || !strings.Contains(want.Body.String(), `"write_recipients":`) ||
+			(want.Header().Get("Idempotency-Replayed") == "?1") != (sent.why == "replayed") {
+			t.Fatalf("sent %s, the write through WriteJSON answered %d %v %s, want 201 naming its recipients", sent.why, want.Code, want.Header(), want.Body.String())
+		}
+		if got.Code != want.Code || got.Body.String() != want.Body.String() || !reflect.DeepEqual(got.Header(), want.Header()) {
+			t.Errorf("sent %s, the typed write answered %d %v %s, and the write through WriteJSON %d %v %s",
+				sent.why, got.Code, got.Header(), got.Body.String(), want.Code, want.Header(), want.Body.String())
+		}
+	}
+}
+
+// TestTheCompositionAsksForTheHooksThatAPolicyReads: an operation needs a hook only where a layer of
+// its policy reads one, so a binding that gives none is refused there and no nil hook is reached at
+// a request.
+func TestTheCompositionAsksForTheHooksThatAPolicyReads(t *testing.T) {
+	t.Parallel()
+	read := func(sight routing.SightClass, ids *routing.IDRoute) routing.Policy {
+		return routing.Policy{Sight: sight, IDs: ids, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}}
+	}
+	for _, needing := range []struct {
+		why, method, path string
+		policy            routing.Policy
+		want              routing.HookNeeds
+	}{
+		{"a write to a project", http.MethodPost, "/projects/{key}/paints", routing.Policy{Scope: routing.ScopeProject, Sight: routing.SightPath}, routing.HookNeeds{Project: true}},
+		{"a write to the deployment", http.MethodPost, "/paints", routing.Policy{Scope: routing.ScopeDeployment, Sight: routing.SightOwn}, routing.HookNeeds{}},
+		{"a read of a document no statement holds yet", http.MethodGet, "/scratch/artifacts/{id}", read(routing.SightUntilPrivate, &routing.IDRoute{Reason: "a document id"}), routing.HookNeeds{DocumentOwner: true}},
+		{"a read of a document its sight class holds", http.MethodGet, "/scratch/artifacts/{id}", read(routing.SightPath, &routing.IDRoute{Reason: "a document id"}), routing.HookNeeds{}},
+		{"an id written short", http.MethodGet, "/paints/{id}", read(routing.SightDeployment, &routing.IDRoute{Kind: "paint"}), routing.HookNeeds{ID: true}},
+		{"a block id written short", http.MethodGet, "/paints/{id}/blocks/{block_id}", read(routing.SightDeployment, &routing.IDRoute{Blocks: true}), routing.HookNeeds{ID: true}},
+		{"an id taken whole", http.MethodGet, "/paints/{id}", read(routing.SightDeployment, &routing.IDRoute{Reason: "a paint id"}), routing.HookNeeds{}},
+	} {
+		facts := routing.OperationFacts{Huma: huma.Operation{Method: needing.method, Path: needing.path}, Policy: needing.policy}
+		if got := api.OperationNeeds(facts); got != needing.want {
+			t.Errorf("%s needs %+v, want %+v", needing.why, got, needing.want)
+		}
+	}
+}

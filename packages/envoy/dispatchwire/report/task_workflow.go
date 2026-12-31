@@ -171,7 +171,7 @@ type TaskSlot struct {
 	CancelReason           *string                `json:"cancel_reason"`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Child                  *TaskChild             `json:"child"`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`

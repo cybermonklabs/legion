@@ -32,6 +32,8 @@ func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.ro
 
 var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
+var AgentListenerServeReadForTest = (*AgentListener).serveRead
+
 type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites

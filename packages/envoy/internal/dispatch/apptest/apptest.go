@@ -1,18 +1,23 @@
 //go:build testhooks
 
 // Package apptest composes Dispatch's router over the module list of package app for a test: with
-// no database, an in-memory people store, header identity and the test hooks on, mounted on a
-// recording mux, so a test reads every route the server registers from the mounting itself.
+// no database and an in-memory people store unless an option gives a database, header identity and
+// the test hooks on, mounted on a recording mux, so a test reads every route the server registers
+// from the mounting itself.
 package apptest
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -21,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -36,7 +43,10 @@ type Option func(*settings)
 
 type settings struct {
 	modules     []app.Module
+	sets        []*routing.Set
 	noTestHooks bool
+	database    *store.Store
+	tokens      *ciphertoken.Verifier
 }
 
 // WithModule adds module to New's copy of the module list.
@@ -44,47 +54,91 @@ func WithModule(module app.Module) Option {
 	return func(set *settings) { set.modules = append(set.modules, module) }
 }
 
+// WithSet adds set, the operations that a module of WithModule declares, to New's copy of the list of
+// sets, so that the served document states them and an unbound one is refused.
+func WithSet(set *routing.Set) Option {
+	return func(chosen *settings) { chosen.sets = append(chosen.sets, set) }
+}
+
 // WithoutTestHooks composes the server a deployment serves, with no test hook.
 func WithoutTestHooks() Option {
 	return func(set *settings) { set.noTestHooks = true }
 }
 
-// New composes the API over the module list as each option changes it, failing the test on a
-// fault of the composition, then mounts the router on a recording mux and waits for the API's
-// background work once the test's lifetime has ended.
+// WithDatabase serves New's router over database, which keeps its people too.
+func WithDatabase(database *store.Store) Option {
+	return func(set *settings) { set.database = database }
+}
+
+// WithBrokerTokens lets the credentials that tokens verifies call New's router.
+func WithBrokerTokens(tokens *ciphertoken.Verifier) Option {
+	return func(set *settings) { set.tokens = tokens }
+}
+
+// New composes the API once over the module list as each option changes it, for the router's own
+// dependencies, failing the test on a fault of the composition, then mounts the router on a
+// recording mux and waits for the API's background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
-	set := settings{modules: app.Modules()}
+	set := settings{modules: app.Modules(), sets: humadoc.Sets()}
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, core.Deps{TestHooks: testHooks(!set.noTestHooks)})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
+	var composition app.Composition
+	mount := func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		composition = app.BuildSets(set.modules, set.sets, deps)
+		if len(composition.Faults) > 0 {
+			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
+		}
+		return composition.Mount(mux, lifetime)
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
+	background := routes.MountOn(appContext(t, set), mux, mount, roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Composed: composed}
+	return Server{Mux: mux, Composed: composition.Routes}
 }
 
-func appContext(t testing.TB, hooked bool) *routes.AppContext {
+// StartRefusal is what a server composed over modules with deps refuses to start with, and "" where
+// it starts.
+func StartRefusal(t testing.TB, modules []app.Module, deps core.Deps) (refusal string) {
 	t.Helper()
-	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			words, worded := recovered.(string)
+			if !worded {
+				t.Fatalf("the server's start panicked with %v, want a refusal in words", recovered)
+			}
+			refusal = words
+		}
+	}()
+	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
+	return ""
+}
+
+func appContext(t testing.TB, set settings) *routes.AppContext {
+	t.Helper()
+	signingKey := auth.SingleSigningKey("apptest-signing-key")
+	var people auth.PeopleStore = &memoryPeople{people: map[string]auth.PersonMembership{}}
+	if set.database != nil {
+		people = peoplestore.NewPgPeopleStore(set.database.Pool, signingKey, nil)
+	}
 	who := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Events: events.NewBroker(), Identity: who})
+	documents := docs.New(docs.Deps{Store: set.database, Events: events.NewBroker(), Identity: who})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
 	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey: auth.SingleSigningKey("apptest-signing-key"),
-		People:     people,
-		Identity:   who,
-		Docs:       documents,
-		Lifetime:   t.Context(),
-		TestHooks:  testHooks(hooked),
+		SigningKey:   signingKey,
+		People:       people,
+		Identity:     who,
+		Store:        set.database,
+		BrokerTokens: set.tokens,
+		Docs:         documents,
+		Lifetime:     t.Context(),
+		TestHooks:    testHooks(!set.noTestHooks),
 	})
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)
