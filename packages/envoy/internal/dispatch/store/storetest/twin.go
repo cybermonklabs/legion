@@ -48,7 +48,7 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 		if sessions != "" {
 			return sessions, false
 		}
-		copyErr, settingsErr := createDatabase(t, copyName, name, &cloneTiming{})
+		copyErr, settingsErr := createDatabase(t, copyName, name, &cloneTiming{}, fileCopy)
 		var pgError *pgconn.PgError
 		if errors.As(copyErr, &pgError) && pgError.Code == "55006" {
 			return pgError.Message, false

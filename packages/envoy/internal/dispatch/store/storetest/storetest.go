@@ -672,6 +672,10 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) (usable *store.Store) {
 	t.Helper()
+	strategy := fileCopy
+	if restCloneExperiment {
+		strategy = walLog
+	}
 	requested := time.Now()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	requireTurns(t, name)
@@ -680,14 +684,17 @@ func clone(t testing.TB, template string, again func() (string, error)) (usable 
 	defer func() {
 		if usable != nil {
 			ready := time.Now()
-			t.Logf("storetest: clone usable name=%s from=%s start_ns=%d ready_ns=%d elapsed_ns=%d wait_ns=%d create_ns=%d open_ns=%d",
+			t.Logf("storetest: clone usable name=%s from=%s start_ns=%d ready_ns=%d elapsed_ns=%d wait_ns=%d create_ns=%d open_ns=%d strategy=%s",
 				name, template, requested.UnixNano(), ready.UnixNano(), ready.Sub(requested).Nanoseconds(),
-				timing.wait.Nanoseconds(), timing.create.Nanoseconds(), timing.open.Nanoseconds())
+				timing.wait.Nanoseconds(), timing.create.Nanoseconds(), timing.open.Nanoseconds(), strategy)
 		}
 	}()
 	began := time.Now()
-	template = createTestDatabase(t, name, template, again, &timing)
+	template = createTestDatabase(t, name, template, again, &timing, strategy)
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
+	if restCloneAudit {
+		checkRESTClone(t, name, template)
+	}
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
 	database, err := store.Open(context.Background(), url, store.WithDecorator(defaultDecorators...))
@@ -828,7 +835,7 @@ func newTestDatabase(t testing.TB, template string) string {
 	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, template, nil, &timing)
+	createTestDatabase(t, name, template, nil, &timing, fileCopy)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
@@ -842,7 +849,7 @@ const testDatabasePrefix = "dispatch_test_"
 // interval starts over, at the next admin Acquire, so the rebuild again may have made of Open's
 // template stays out of the summary, as every template's making does; the wait and the failed
 // create before it still count.
-func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming) string {
+func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming, strategy cloneStrategy) string {
 	t.Helper()
 	if again != nil {
 		resolve := again
@@ -856,7 +863,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 	}
 	var settingsErr error
 	template, createErr := createFrom(template, again, func(from string) (err error) {
-		err, settingsErr = createDatabase(t, name, from, timing)
+		err, settingsErr = createDatabase(t, name, from, timing, strategy)
 		return err
 	})
 	if createErr != nil {
@@ -1387,10 +1394,21 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 	return entry.name, entry.err
 }
 
+type cloneStrategy string
+
+const (
+	fileCopy cloneStrategy = "file_copy"
+	walLog   cloneStrategy = "wal_log"
+)
+
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+	return cloneStatementUsing(name, template, fileCopy)
+}
+
+func cloneStatementUsing(name, template string, strategy cloneStrategy) string {
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy " + string(strategy)
 }
 
 func productionSettings(name, what string, run func(statement string) error) error {
@@ -1406,7 +1424,7 @@ func productionSettings(name, what string, run func(statement string) error) err
 // createDatabase creates name from template and sets JIT and the role's statement timeout on
 // one admin connection. It registers the drop as soon as creation succeeds, even if a later
 // setting fails, and returns the connection before its caller reports an error.
-func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
+func createDatabase(t testing.TB, name, template string, timing *cloneTiming, strategy cloneStrategy) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
@@ -1420,7 +1438,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		timing.end = time.Now()
 		timing.create += timing.end.Sub(executing)
 	}()
-	if _, err := connection.Exec(ctx, cloneStatement(name, template)); err != nil {
+	if _, err := connection.Exec(ctx, cloneStatementUsing(name, template, strategy)); err != nil {
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
