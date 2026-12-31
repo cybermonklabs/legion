@@ -607,7 +607,7 @@ type observedTerminal struct {
 	Verdict string `json:"verdict,omitempty"`
 }
 
-func (r *packageRun) selectedAncestorSkip(target testID) (observedTerminal, bool) {
+func (r *packageRun) selectedAncestorTerminal(target testID) (observedTerminal, bool) {
 	if !r.complete() || !r.invocation.selectsTest(target.name) {
 		return observedTerminal{}, false
 	}
@@ -620,8 +620,9 @@ func (r *packageRun) selectedAncestorSkip(target testID) (observedTerminal, bool
 			return observedTerminal{}, false
 		}
 		name = name[:slash]
-		if o := r.tests[name]; o != nil && o.terminal == "skip" && o.problem() == "" && r.selected[testID{target.pkg, name}] {
-			return observedTerminal{name, r.file, o.end, "SKIP"}, true
+		if o := r.tests[name]; o != nil && (o.terminal == "fail" || o.terminal == "skip") &&
+			o.problem() == "" && r.selected[testID{target.pkg, name}] {
+			return observedTerminal{name, r.file, o.end, strings.ToUpper(o.terminal)}, true
 		}
 	}
 }
@@ -629,7 +630,7 @@ func (r *packageRun) selectedAncestorSkip(target testID) (observedTerminal, bool
 func observedTerminals(runs []*packageRun, target testID) []observedTerminal {
 	var events []observedTerminal
 	for _, r := range runs {
-		if ancestor, skipped := r.selectedAncestorSkip(target); skipped {
+		if ancestor, observed := r.selectedAncestorTerminal(target); observed {
 			events = append(events, ancestor)
 		}
 		root := r.tests[target.name]
@@ -712,7 +713,7 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			incomplete = true
 			files = append(files, r.file)
 		}
-		_, observed := r.selectedAncestorSkip(target)
+		_, observed := r.selectedAncestorTerminal(target)
 		for name := range r.tests {
 			if name == target.name || strings.HasPrefix(name, prefix) {
 				observed = true
@@ -765,8 +766,8 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
 			if result.Verdict == "UNKNOWN" {
 				result.ObservedCurrentFailures = observedFailures(terminals)
-				if skip, ok := found[0].selectedAncestorSkip(target); ok {
-					result.ObservedCurrentVerdict = skip.Verdict
+				if ancestor, ok := found[0].selectedAncestorTerminal(target); ok {
+					result.ObservedCurrentVerdict = ancestor.Verdict
 					result.ObservedCurrentTerminals = terminals
 				}
 			}
