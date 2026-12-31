@@ -372,7 +372,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && !elsewhere.advisory.Last && w.queue.claimKnown(w.turn, true) {
 		return true, nil
 	}
 	pause := time.NewTimer(10*time.Millisecond + rand.N(20*time.Millisecond))
