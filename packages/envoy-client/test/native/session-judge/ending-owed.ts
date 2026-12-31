@@ -182,6 +182,10 @@ function isPlaceUnsaid(facts: Facts): boolean {
   return place > confirmedPlace && place > receipts.sent;
 }
 
+/** @internal An empty page brings a receipt too, though it moves no place. */
+const isEmptyPageUnsaid = ({ pagedAt, reached, receipts }: Facts): boolean =>
+  pagedAt > 0 && reached === 0n && !receipts.isAnswered;
+
 /** @internal Whether a receipt or a refusal is owed that can go: only the first page of the connection holds them, and while a
  * sign-in is owed none comes, unless the program only stops: then its lists still go. One that waits can go only if its pause ends
  * within the bound. What a receipt said that has heard of another mailbox, or had an answer of no use, is still to be said. */
@@ -219,13 +223,14 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
     return true;
   if (heldUntil(facts, "receipt", "receipt").least >= until) return false;
   if (isUnheard || elsewhereUntil(facts, "receipt", store).least > 0) return true;
+  if (isEmptyPageUnsaid(facts)) return true;
   const isPauseLong = low !== undefined && low.since + pauseOf(low) >= until;
   const isOwed = ([name, isOver]: readonly [string, boolean]) =>
     !isOver && !(isPauseLong && facts.namedGaps.has(name));
   if ([...gaps].some(isOwed) || !isNamed(facts)) return true;
+  if (facts.bad.has("receipt")) return true;
   if (low !== undefined && duePlace(facts) <= sent) return !isPauseLong;
   return (
-    facts.bad.has("receipt") ||
     sent > confirmedPlace ||
     [...taken.values()].some(({ confirmed }) => confirmed === undefined) ||
     copies.some(
