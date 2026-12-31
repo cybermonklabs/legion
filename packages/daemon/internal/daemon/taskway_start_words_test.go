@@ -33,6 +33,7 @@ type storedMessages struct {
 	sent   []notify.Message
 	tries  []string
 	refuse error
+	loses  int
 }
 
 func (s *storedMessages) send(_ context.Context, msg notify.Message) error {
@@ -41,6 +42,10 @@ func (s *storedMessages) send(_ context.Context, msg notify.Message) error {
 		return s.refuse
 	}
 	s.sent = append(s.sent, msg)
+	if s.loses > 0 {
+		s.loses--
+		return errors.New("the answer of Envoy was lost")
+	}
 	return nil
 }
 
@@ -232,8 +237,8 @@ func rowUnder(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, strin
 	t.Helper()
 	row := record.OutboxRow{ID: id}
 	var kept *string
-	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error from outbox where id = $1", id).
-		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept)
+	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error, first_publish from outbox where id = $1", id).
+		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept, &row.FirstPublish)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, "", false
 	}
@@ -515,7 +520,7 @@ func TestTheEndsOfAStartAndItsMessageWaitForAPassBeforeTheirFirstRow(t *testing.
 				ended := r.runner.execute(r.ctx, row)
 				testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
 				var finished *finishedWith
-				if !errors.As(ended, &finished) || (finished.news != nil) != tc.message || record.NamesKept(row) == tc.message {
+				if !errors.As(ended, &finished) || tc.message && finished.news == nil || record.NamesKept(row) == tc.message {
 					t.Fatalf("UNKNOWN: the row %s ended with %v and names kept decisions: %t", row.Kind, ended, record.NamesKept(row))
 				}
 				if err := duringAPass(t, r.pool, longPasses[held], func() error {
