@@ -3695,8 +3695,8 @@ interface Terminal {
   readonly tookMailBetween: boolean | null;
   /** The server died before the session changed, and Claude Code can have started a new one by itself since. */
   readonly died?: { readonly at: number; readonly switchedAt: number; readonly server: NewServer | null };
-  /** The turn that the person started right after the change of session. Its command runs until `call` is released. */
-  readonly turn?: { readonly call: string; readonly ranAt: number };
+  /** The person started a turn right after the change of session, and its command runs since then. */
+  readonly turnRanAt?: number;
 }
 
 interface NewServer {
@@ -3739,6 +3739,7 @@ async function terminalThatMoved(
   dir: string,
   moved: Moved,
   awayMs: number,
+  call: string,
   writes: (session: string) => Promise<void>
 ): Promise<Terminal> {
   const host = scenarios.host(dir, true);
@@ -3803,20 +3804,16 @@ async function terminalThatMoved(
           hook_event_name === "SessionStart" && source === "resume" && session_id === host.id
       )
     );
-    let turn: Terminal["turn"];
-    if (moved === "a-resume-into-a-turn") {
-      const call = randomUUID();
-      scenarios.model.holdShell(call);
-      try {
-        await next.prompt(`HOST-RECORDS-SHELL:${call}`);
-        await orRefuse("The agent ran no tool after the /resume", () => scenarios.model.ran(call) > 0);
-      } catch (error) {
-        scenarios.model.release(call);
-        throw error;
-      }
-      turn = { call, ranAt: Date.now() };
-    }
-    return { host: next, next: host, first: ofTheNext, tookMailBetween: null, died: { at, switchedAt, server: await came }, turn };
+    const server = await came;
+    const terminal = { host: next, next: host, first: ofTheNext, tookMailBetween: null, died: { at, switchedAt, server } };
+    if (moved === "a-resume-without-a-server") return terminal;
+    if (server === null) throw new Refusal("Claude Code started no server by itself after the /resume");
+    scenarios.model.holdShell(call);
+    await next.prompt(`HOST-RECORDS-SHELL:${call}`).catch((error: unknown) => {
+      throw new Refusal(`The terminal took no prompt after the /resume: ${error}`);
+    });
+    await orRefuse("The agent ran no tool after the /resume", () => scenarios.model.ran(call) > 0);
+    return { ...terminal, turnRanAt: Date.now() };
   }
   await next.prompt(`/resume ${host.id}`);
   await Bun.sleep(QUIET_MS);
@@ -3838,6 +3835,16 @@ const completionsOf = async (host: Host, messageId: string): Promise<string[]> =
  * notes each as handled.
  */
 async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
+  const call = randomUUID();
+  try {
+    await awayAfterAMove(scenarios, dir, moved, awayMs, call);
+  } finally {
+    scenarios.model.release(call);
+  }
+}
+
+/** `call` marks the command of a turn that the row holds. */
+async function awayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number, call: string): Promise<void> {
   const { model, relay } = scenarios;
   const own = join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`);
   const asked = model.requests.length;
@@ -3879,7 +3886,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     watched.push(soon(isMet, COMES_AGAIN_MS).then((hasMet) => (partsMet.at = hasMet ? Date.now() : null)));
   };
   const meanwhileRead: { at: number | null } = { at: null };
-  const { host, next, first, tookMailBetween, died, turn } = await terminalThatMoved(scenarios, own, moved, awayMs, async (session) => {
+  const { host, next, first, tookMailBetween, died, turnRanAt } = await terminalThatMoved(scenarios, own, moved, awayMs, call, async (session) => {
     watchTheMeeting(session);
     watched.push(
       soon(() => hasIt(words.meanwhile), COMES_AGAIN_MS).then((isRead) => (meanwhileRead.at = isRead ? Date.now() : null))
@@ -3897,7 +3904,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     await comes("before", Date.now());
     await soon(() => isNoted("before"), COMES_WITHIN_MS);
   }
-  if (turn === undefined) await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
+  if (turnRanAt === undefined) await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
   const killed = (await registered(scenarios, next.id).catch(() => null))?.client_instance_id;
   if (died === undefined) await killServers(host);
@@ -3916,16 +3923,17 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const second = serverStandings(host);
   await host.capture("the-server-is-back");
   let inTheTurn: Json | null = null;
-  if (turn !== undefined) {
+  if (turnRanAt !== undefined) {
     await soon(() => partsMet.at !== null, COMES_WITHIN_MS);
     await Bun.sleep(QUIET_MS);
     await host.capture("the-message-waits-for-the-turn");
     inTheTurn = {
-      partsMetAfterTheTurnRanMs: partsMet.at === null ? null : partsMet.at - turn.ranAt,
+      partsMetAfterTheTurnRanMs: partsMet.at === null ? null : partsMet.at - turnRanAt,
       isReadBefore: hasIt(words.meanwhile),
       isNotedBefore: ids.meanwhile !== undefined && (await isNoted("meanwhile")),
+      releasedAt: Date.now(),
     };
-    model.release(turn.call);
+    model.release(call);
   }
   const meanwhileComes = ids.meanwhile === undefined || died !== undefined ? undefined : comes("meanwhile", backAt);
   // A session that the listener lists can take mail again only once the plugin's two parts have met.
@@ -3935,7 +3943,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   await meanwhileComes;
   await Promise.all(watched);
   if (died !== undefined && ids.meanwhile !== undefined)
-    cameAfterMs.meanwhile = meanwhileRead.at === null ? null : meanwhileRead.at - backAt;
+    cameAfterMs.meanwhile = meanwhileRead.at === null ? null : meanwhileRead.at - (inTheTurn?.releasedAt ?? backAt);
   const isOneServer = wasTheSameServer && isTheSameServer();
   // A server has the message once it answers the listener.
   const answers = relay.deliveries
@@ -3949,6 +3957,11 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   }, COMES_WITHIN_MS);
   await Bun.sleep(QUIET_MS);
   await host.capture("after-the-last-message");
+  if (inTheTurn !== null) {
+    const goesOn = model.requests.slice(asked).find((each) => reads(each, `HOST-RECORDS-SHELL-RAN ${call}`));
+    const inIt = goesOn === undefined ? null : howItStandsIn(goesOn, words.meanwhile);
+    inTheTurn.withTheCommandsResult = inIt === null ? null : inIt.itself + inIt.quotes;
+  }
   const atTheEnd = serverStandings(host);
   const look = async (): Promise<Json> => {
     const seen: Json = {};
@@ -4013,8 +4026,12 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       throw new Refusal(`The row did not see when the server had the message: ${said}`);
     if (serverHasItAfterMs !== null && partsMetAfterMs !== null && partsMetAfterMs - serverHasItAfterMs < PARTS_MEET_LATER_MS)
       throw new Refusal(`The plugin's two parts met too soon after the server had the message: ${said}`);
-    if (inTheTurn !== null && (inTheTurn.isReadBefore || inTheTurn.isNotedBefore || !(inTheTurn.partsMetAfterTheTurnRanMs > 0)))
-      throw new Refusal(`The message did not wait for a turn that ran before the plugin's two parts met: ${said}`);
+    if (inTheTurn !== null) {
+      const { partsMetAfterTheTurnRanMs: metAfterMs, isReadBefore } = inTheTurn;
+      if (isReadBefore || (metAfterMs !== null && metAfterMs <= 0))
+        throw new Refusal(`The message did not wait for a turn that ran before the plugin's two parts met: ${said}`);
+      assert(!inTheTurn.isNotedBefore, `The message is noted as handled before the agent had it: ${said}`);
+    }
   }
   assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
   if (isTakenBefore !== null)
@@ -4031,6 +4048,12 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   for (const [name, each] of Object.entries(inTheSession) as [string, Json][])
     if (each.isRead)
       assert.deepEqual(each.completions, ["conversation"], `The session does not note once that "${name}" is handled: ${said}`);
+  if (inTheTurn !== null)
+    assert.equal(
+      inTheTurn.withTheCommandsResult,
+      1,
+      `The message does not stand once in the request that goes on with the running turn: ${said}`
+    );
   for (const at of [inTheSession, seen.afterARestart])
     for (const [name, each] of Object.entries(at) as [string, Json][])
       assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${said}`);

@@ -220,9 +220,9 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   judge(second, seen);
   if (withTheNextMail !== null)
     assert.deepEqual(
-      { rows: withTheNextMail.rows, itself: withTheNextMail.itself },
-      { rows: 1, itself: 1 },
-      `The agent does not read the notice once with its next mail: ${JSON.stringify(seen)}`
+      { isReadBefore: withTheNextMail.isReadBefore, rows: withTheNextMail.rows, itself: withTheNextMail.itself },
+      { isReadBefore: false, rows: 1, itself: 1 },
+      `The agent does not read the notice once, with its next mail: ${JSON.stringify(seen)}`
     );
   if (heartbeats.length < 2 || heartbeatsOnceBack.length < 1)
     throw new Refusal(`The listener heard too few heartbeats after the notice: ${JSON.stringify(seen)}`);
@@ -275,7 +275,10 @@ export async function roleTaken(two: TwoSessions): Promise<void> {
     ["while-it-runs", takenWhileItRuns],
     ["while-it-is-closed", takenWhileItIsClosed],
   ] as const) {
-    if (part === "while-it-is-closed" && two.isReadWithTheNextMail) continue;
+    if (part === "while-it-is-closed" && two.isReadWithTheNextMail) {
+      note(part, { isRun: false });
+      continue;
+    }
     try {
       await run(two, first, second, note);
     } catch (error) {
