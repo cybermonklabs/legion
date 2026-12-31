@@ -248,7 +248,8 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 			plan := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "before-the-listing-plan")
 			step := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-1", "step.recorded", "before-the-listing-step")
 			requireFrames(t, owner.receive(t, 2), plan, step)
-			requireFrames(t, service.receive(t, 2), plan, step)
+			dropped := rig.noneThroughMarker(t, service, serviceID)
+			awaitAcked(t, rig.consumers, serviceID, dropped.seq)
 			marker := rig.noneThroughMarker(t, other, privIntruder)
 			awaitAcked(t, rig.consumers, privIntruder, marker.seq)
 
@@ -266,10 +267,11 @@ func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.
 func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
+	checked := time.Now().UnixMilli()
 	for id, entry := range map[string]session.SessionEntry{
-		"ses_record_owner":        {MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true},
-		"ses_record_other":        {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true},
-		"ses_record_empty_broker": {MachineID: "test-machine", BrokerToken: true},
+		"ses_record_owner":        {MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: checked},
+		"ses_record_other":        {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: checked},
+		"ses_record_empty_broker": {MachineID: "test-machine", BrokerToken: true, ProjectsCheckedAt: checked},
 		"ses_record_service":      {MachineID: "test-machine"},
 	} {
 		if err := rig.deps.sessions.Put(id, entry); err != nil {
@@ -322,7 +324,7 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 				{"ses_record_owner", framePass},
 				{"ses_record_other", frameDrop},
 				{"ses_record_empty_broker", frameDrop},
-				{"ses_record_service", framePass},
+				{"ses_record_service", frameDrop},
 				{"ses_record_unrecorded", frameGiveBack},
 				{"ses_record_stale", frameGiveBack},
 				{"ses_record_missing", frameGiveBack},
@@ -435,7 +437,7 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
-		"ses_record_owner":   {MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true},
+		"ses_record_owner":   {MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()},
 		"ses_record_service": {MachineID: "test-machine"},
 	} {
 		if err := rig.deps.sessions.Put(id, entry); err != nil {
@@ -450,9 +452,9 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sessionID := range []string{"ses_record_owner", "ses_record_service"} {
-		if verdict := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(sessionID, bus.SessionMessage{Subject: subject, Data: validData}); verdict.action != framePass {
-			t.Fatalf("valid-frame control for %s: action %d (%q), want a pass", sessionID, verdict.action, verdict.reason)
+	for sessionID, want := range map[string]frameVerdict{"ses_record_owner": framePasses(), "ses_record_service": frameDrops(withheldPrivateProject)} {
+		if verdict := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(sessionID, bus.SessionMessage{Subject: subject, Data: validData}); verdict.action != want.action || verdict.reason != want.reason {
+			t.Fatalf("valid-frame control for %s: action %d (%q), want %d (%q)", sessionID, verdict.action, verdict.reason, want.action, want.reason)
 		}
 	}
 	for _, row := range []struct {
@@ -526,7 +528,7 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 	}
 
 	target, reader := "session:"+payloadSession, payloadSession
-	if err := rig.deps.sessions.Put(reader, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(reader, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV", "ELSE")}
