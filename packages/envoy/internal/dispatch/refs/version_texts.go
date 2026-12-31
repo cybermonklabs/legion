@@ -22,6 +22,7 @@ type versionKey struct {
 	artifactID string
 	version    int
 	schema     pmdoc.Schema
+	generation uint64
 }
 
 // versionBlocks is the text of each block of a stored version, or why this build cannot read them.
@@ -50,19 +51,21 @@ func (e *UnreadableVersionError) Error() string {
 func (e *UnreadableVersionError) Unwrap() error { return e.Cause }
 
 type VersionTexts struct {
-	mu      sync.Mutex
-	entries map[versionKey]*list.Element
-	order   list.List
-	parsing singleflight.Group
-	parses  atomic.Uint64
+	mu         sync.Mutex
+	entries    map[versionKey]*list.Element
+	order      list.List
+	parsing    singleflight.Group
+	parses     atomic.Uint64
+	generation atomic.Uint64
 }
 
 // BlockText is the text of a block of a stored version. held false says that the version was read and does not
 // hold the block. A version that nobody can read is an UnreadableVersionError.
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+	generation := c.generation.Load()
 	var stored *versions.Stored
 	blocks, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (versionBlocks, error) {
-		key := versionKey{artifactID: artifactID, version: version, schema: schema}
+		key := versionKey{artifactID: artifactID, version: version, schema: schema, generation: generation}
 		if blocks, found := c.get(key); found {
 			return blocks, nil
 		}
@@ -103,8 +106,18 @@ func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
+// Clear forgets version text and prevents reads already in progress from putting it back.
+func (c *VersionTexts) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation.Add(1)
+	clear(c.entries)
+	c.order.Init()
+}
+
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) versionBlocks {
-	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.FormatUint(key.schema.Serial(), 10), func() (any, error) {
+	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.FormatUint(key.schema.Serial(), 10) + "/" + strconv.FormatUint(key.generation, 10)
+	parsed, _, _ := c.parsing.Do(flight, func() (any, error) {
 		if blocks, found := c.get(key); found {
 			return blocks, nil
 		}
@@ -132,6 +145,9 @@ func (c *VersionTexts) get(key versionKey) (versionBlocks, bool) {
 func (c *VersionTexts) put(key versionKey, blocks versionBlocks) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if key.generation != c.generation.Load() {
+		return
+	}
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}
