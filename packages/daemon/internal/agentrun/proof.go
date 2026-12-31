@@ -211,7 +211,9 @@ func (r *runner) untilRead(id, turn, conversation string, place Place) {
 			return
 		}
 	}
-	r.mu.Lock()
+	if !r.untilNoRewind() {
+		return
+	}
 	defer r.mu.Unlock()
 	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() || !r.journal.Message(id).Unread {
 		return
@@ -219,6 +221,19 @@ func (r *runner) untilRead(id, turn, conversation string, place Place) {
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
 		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", turn, "error", err)
 	}
+}
+
+func (r *runner) untilNoRewind() bool {
+	r.mu.Lock()
+	for r.rewinding {
+		changed := r.changed
+		r.mu.Unlock()
+		if await(r.life, changed) != nil {
+			return false
+		}
+		r.mu.Lock()
+	}
+	return true
 }
 
 func (r *runner) watchUnread() {

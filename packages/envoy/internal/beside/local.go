@@ -277,8 +277,7 @@ func (l *link) leftOut(asking []string, registered listenerwire.SubscribeRespons
 	if len(missing) == 0 {
 		return nil
 	}
-	// One topic can keep others out, which come back without it.
-	defer l.again()
+	// One topic can keep others out, which come back without it in the next pass.
 	return l.change(func(a *asked) {
 		a.Topics = without(a.Topics, missing)
 		for _, topic := range missing {

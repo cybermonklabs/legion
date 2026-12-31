@@ -580,7 +580,20 @@ func TestAMessageThatWasTakenBackNeverStartsAgain(t *testing.T) {
 	failed := r.begin("message-2")
 	r.must(r.Steer("message-3", "", "words"))
 	r.fail(failed, r.at.Add(time.Minute))
+	r.must(r.Take("message-1", "message-2"))
+	r.reopen()
+	if taking := r.Taking(); !slices.Equal(taking, []string{"message-1", "message-2"}) {
+		t.Errorf("after a new start the launcher was taking back %q, want message-1 and message-2", taking)
+	}
+	r.must(r.Take())
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after the program refused, the launcher takes back %q", taking)
+	}
+	r.must(r.Take("message-1"))
 	r.must(r.TakeBack("message-1", "message-2", "message-3", "message-4"))
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after they were taken back, the launcher still takes back %q", taking)
+	}
 	r.at = r.at.Add(messageLife)
 	r.must(r.Save())
 	for message, turn := range map[string]string{"message-1": proven, "message-2": failed, "message-3": failed, "message-4": "message-4"} {
