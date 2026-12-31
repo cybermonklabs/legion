@@ -510,6 +510,35 @@ func TestARecordBasedRequestAndATrackedRequestOfOneSubjectTakeNoRefusalTheOtherC
 	})
 }
 
+func TestARefusedReadStillWaitingOnItsLibraryCallTakesNoLaterRefusalOfItsSubject(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	client, conn, refusals := peerClient(t, peer, true)
+	ctx := rowWait(t)
+	held, release := context.WithCancel(ctx)
+	defer release()
+	read := func(wait context.Context) func() (*nats.Msg, error) {
+		return func() (*nats.Msg, error) {
+			return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(wait, conn, refusedSubject) })
+		}
+	}
+
+	first := runCall(read(held))
+	peer.next(t, "the first read's publish", "PUB", refusedSubject)
+	peer.refuse(refusedSubject)
+	testwait.Receive(t, "the first read's refusal to reach the client", refusals)
+	if _, err := first.await(t, "the first read's answer"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the first read, alone on the wire when the server refused it, answered %v; want ErrPublishDenied", err)
+	}
+
+	second := runCall(read(ctx))
+	peer.next(t, "the second read's publish", "PUB", refusedSubject)
+	peer.refuse(refusedSubject)
+	if _, err := second.await(t, "the second read's answer"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the second read answered %v; want ErrPublishDenied: the first read, refused and still waiting on its library call, sends nothing more and cannot have drawn this refusal", err)
+	}
+}
+
 func TestARefusalOnABatchSubjectWhileTheBatchIsHeldStopsNoBatch(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

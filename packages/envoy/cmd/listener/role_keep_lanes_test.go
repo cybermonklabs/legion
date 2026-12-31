@@ -495,7 +495,7 @@ func TestALaneFailureAtShutdownThatMayBeARefusalIsKept(t *testing.T) {
 	}{
 		{name: "the shutdown's cancel", err: fmt.Errorf("drain: %w", context.Canceled), own: true},
 		{name: "a publish the shutdown left unconfirmed", err: fmt.Errorf("drain: %w", bus.ErrPublishUnconfirmed), own: true},
-		{name: "a refusal another send could have drawn", err: fmt.Errorf("drain: %w: %w", bus.ErrPublishUncertain, context.Canceled)},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("drain: %w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, context.Canceled)},
 		{name: "a refusal of the lane's own send", err: fmt.Errorf("drain: %w: %w", bus.ErrPublishDenied, context.Canceled)},
 		{name: "a request the reconnect lost", err: fmt.Errorf("drain: %w: %w", bus.ErrRequestLostWithConnection, context.Canceled)},
 	} {

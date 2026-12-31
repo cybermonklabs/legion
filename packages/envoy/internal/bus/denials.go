@@ -101,20 +101,21 @@ func (e *publishUncertain) Unwrap() []error {
 }
 
 type pendingSend struct {
-	owner    *Client
-	conn     *nats.Conn
-	subjects []string
-	matches  func(string) bool
-	single   bool
-	blind    bool
-	v0       error
-	v0Ran    bool
-	opened   uint64
-	told     chan struct{}
-	outcome  error
-	definite bool
-	ended    bool
-	settled  bool
+	owner     *Client
+	conn      *nats.Conn
+	subjects  []string
+	matches   func(string) bool
+	single    bool
+	pipelined bool
+	blind     bool
+	v0        error
+	v0Ran     bool
+	opened    uint64
+	told      chan struct{}
+	outcome   error
+	definite  bool
+	ended     bool
+	settled   bool
 }
 
 type connRefusals struct {
@@ -158,15 +159,34 @@ func (c *Client) refusalsOnLocked(conn *nats.Conn) *connRefusals {
 }
 
 func (c *Client) openSend(conn *nats.Conn, single bool, subjects []string, matches func(string) bool) *pendingSend {
+	return c.openSendAs(conn, single, false, subjects, matches)
+}
+
+func (c *Client) openPipelined(conn *nats.Conn, subjects []string) *pendingSend {
+	return c.openSendAs(conn, false, true, subjects, nil)
+}
+
+const unreadReconnects = ^uint64(0)
+
+func sendState(conn *nats.Conn) (connState, bool) {
+	return readHeldWithin(context.Background(), true, conn, func() connState {
+		return connState{lastError: conn.LastError(), reconnects: conn.Stats().Reconnects}
+	})
+}
+
+func (c *Client) openSendAs(conn *nats.Conn, single, pipelined bool, subjects []string, matches func(string) bool) *pendingSend {
 	if c == nil || conn == nil {
 		return nil
 	}
-	s := &pendingSend{owner: c, conn: conn, subjects: subjects, matches: matches, single: single, told: make(chan struct{})}
-	s.opened = conn.Stats().Reconnects
-	s.v0 = conn.LastError()
+	s := &pendingSend{owner: c, conn: conn, subjects: subjects, matches: matches, single: single, pipelined: pipelined, told: make(chan struct{})}
+	state, read := sendState(conn)
+	s.opened, s.v0 = state.reconnects, state.lastError
+	if !read {
+		s.opened, s.blind = unreadReconnects, true
+	}
 	c.sendsMu.Lock()
 	on := c.refusalsOnLocked(conn)
-	s.v0Ran = !countedViolation(s.v0) || SameError(s.v0, on.lastRan)
+	s.v0Ran = !read || !countedViolation(s.v0) || SameError(s.v0, on.lastRan)
 	waiting := !s.v0Ran
 	if waiting {
 		on.pendingV0[s.v0] = append(on.pendingV0[s.v0], s)
@@ -187,7 +207,10 @@ func (c *Client) openSend(conn *nats.Conn, single bool, subjects []string, match
 		c.sends[subject][s] = struct{}{}
 	}
 	c.sendsMu.Unlock()
-	if waiting && !SameError(conn.LastError(), s.v0) {
+	if !waiting {
+		return s
+	}
+	if now, read := sendState(conn); !read || !SameError(now.lastError, s.v0) {
 		c.sendsMu.Lock()
 		if !s.v0Ran {
 			s.v0Ran, s.blind = true, true
@@ -257,7 +280,7 @@ func (s *pendingSend) end(answered bool) {
 	case s.settled:
 	case answered:
 		c.acceptedLocked(s)
-	case s.single && s.definite:
+	case s.definite && !s.pipelined:
 		c.settleLocked(s)
 	case !s.ended:
 		s.ended = true
@@ -279,7 +302,7 @@ func (s *pendingSend) tellLocked(outcome error, definite bool) {
 		return
 	}
 	close(s.told)
-	if s.single && s.ended {
+	if !s.pipelined && s.ended {
 		s.owner.settleLocked(s)
 	}
 }
@@ -403,7 +426,7 @@ func (on *connRefusals) placeLocked(candidates []*pendingSend, uncertain *publis
 func (c *Client) candidatesLocked(nc *nats.Conn, subject string, violation error) []*pendingSend {
 	var found []*pendingSend
 	consider := func(s *pendingSend) {
-		if s.settled || s.conn != nc || (s.single && s.definite) || SameError(s.v0, violation) || !s.v0Ran || slices.Contains(found, s) {
+		if s.settled || s.conn != nc || (s.definite && !s.pipelined) || SameError(s.v0, violation) || !s.v0Ran || slices.Contains(found, s) {
 			return
 		}
 		found = append(found, s)

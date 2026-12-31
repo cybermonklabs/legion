@@ -284,6 +284,13 @@ func (s streamReadFunc) Stream(ctx context.Context, name string) (jetstream.Stre
 	return s.stream(ctx, name)
 }
 
+func (s streamReadFunc) Conn() *nats.Conn {
+	if s.JetStream == nil {
+		return nil
+	}
+	return s.JetStream.Conn()
+}
+
 func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothingLater(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_bounded_no_stream_caller")

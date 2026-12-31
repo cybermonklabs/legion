@@ -324,7 +324,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			subjects = append(subjects, msg.Subject)
 		}
 	}
-	sent := w.client.openSend(w.conn, false, subjects, nil)
+	sent := w.client.openPipelined(w.conn, subjects)
 	wrote, closing := false, false
 	defer func() {
 		if !closing {
