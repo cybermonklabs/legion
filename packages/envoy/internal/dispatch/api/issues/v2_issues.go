@@ -144,28 +144,31 @@ type projectIssuesV2Query struct {
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                 `json:"blocks,omitempty"`
-	PlanNeeds            *[]model.IssuePlanNeed    `json:"plan_needs,omitempty"`
-	PlanNeededBy         *[]model.IssuePlanNeed    `json:"plan_needed_by,omitempty"`
-	CommentCount         *int                      `json:"comment_count,omitempty"`
-	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
-	Children             *[]model.IssueChild       `json:"children,omitempty"`
-	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
-	Reach                *IssueReachV2             `json:"reach,omitempty"`
-	ReferencedByCount    *int                      `json:"referenced_by_count,omitempty"`
-	Legion               *core.LegionIssueResponse `json:"legion,omitempty"`
-	StartWait            string                    `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                    `json:"start_hold_reason,omitempty"`
-	BlockerEvidence      *issueBlockerEvidence     `json:"blocker_evidence,omitempty"`
-	ComponentsReasonTree displaymodel.DisplayTree  `json:"components_reason_tree,omitempty"`
+	Blocks               *[]string                        `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
+	CommentCount         *int                             `json:"comment_count,omitempty"`
+	Artifacts            []core.ArtifactV2                `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild              `json:"children,omitempty"`
+	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
+	Reach                *IssueReachV2                    `json:"reach,omitempty"`
+	ReferencedByCount    *int                             `json:"referenced_by_count,omitempty"`
+	Legion               *core.LegionIssueResponse        `json:"legion,omitempty"`
+	StartWait            string                           `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                           `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence            `json:"blocker_evidence,omitempty"`
+	PullRequest          *core.IssuePullRequest           `json:"pull_request,omitempty"`
+	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
 type IssueReachV2 struct {

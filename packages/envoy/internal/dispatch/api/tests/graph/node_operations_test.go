@@ -290,16 +290,22 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	}
 }
 
+func issueReadsOfConversationNodes(issue string) []string {
+	return []string{"/api/v1/issues/" + issue, "/api/v2/issues/" + issue + "?exclude=artifacts&include=conversation_nodes"}
+}
+
 func TestTheIssueReadSaysWhetherTheConversationHoldsARequirementOrACheck(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	other := apitest.CreateInteractionIssue(t, rig.handler, "SIDE", "Another conversation tree", "A spec.\n").Key
 	holds := func(when, issue string, want bool) {
 		t.Helper()
-		response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "bob"), http.StatusOK)
-		read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-		if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
-			t.Fatalf("%s, the read of %s answers conversation_nodes %q, want %s", when, issue, read["conversation_nodes"], wanted)
+		for _, target := range issueReadsOfConversationNodes(issue) {
+			response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob"), http.StatusOK)
+			read := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			if wanted, _ := json.Marshal(want); string(read["conversation_nodes"]) != string(wanted) {
+				t.Fatalf("%s, GET %s answers conversation_nodes %q, want %s", when, target, read["conversation_nodes"], wanted)
+			}
 		}
 	}
 
@@ -392,9 +398,11 @@ func TestConversationNodesIsWhetherTheReadersConversationListsARequirementOrAChe
 			if lists != reader.want {
 				t.Errorf("%s: %s's conversation read lists a requirement or a check: %t, want %t", row.name, reader.login, lists, reader.want)
 			}
-			response := apitest.WantStatus(t, "read "+issue, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader.login), http.StatusOK)
-			if field := apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]; string(field) != strconv.FormatBool(lists) {
-				t.Errorf("%s: %s's issue read answers conversation_nodes %s, and the conversation read lists a node: %t", row.name, reader.login, field, lists)
+			for _, target := range issueReadsOfConversationNodes(issue) {
+				response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, reader.login), http.StatusOK)
+				if field := apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]; string(field) != strconv.FormatBool(lists) {
+					t.Errorf("%s: %s's GET %s answers conversation_nodes %s, and the conversation read lists a node: %t", row.name, reader.login, target, field, lists)
+				}
 			}
 		}
 	}

@@ -7,7 +7,8 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share.
+package, which they share. So does each part that _PARTS lists after the package's first plain part: a
+part whose tests need the race detector comes before it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -145,6 +146,16 @@ _NO_DATABASE = {
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+} | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
@@ -325,6 +336,11 @@ _PARTS = {
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([_DISPATCH_BINARY, _LISTENER_BINARY])},
     ),
+    "report_authority_test": _part(
+        ["report_authority"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "round_trips_test": _part(
         ["round_trips"],
         check = _SKIPS_CHECK,
@@ -333,12 +349,13 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # Package routes' route tour, its other route inventory tests and its read routes' caller tests run
-    # in a part of their own, beside the go_test's shards. The tests need the go_test's tools and memory.
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
+        tags = [
+            "cpu:6",
+            "resources:memory:9600",
+        ],
         tools = [
             "git",
             "postgresql",
