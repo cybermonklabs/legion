@@ -663,7 +663,7 @@ function Editor({
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
-        writing={dispatchWritingBox("conversation-composer", "message-reply")}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
       />
     </span>
   );

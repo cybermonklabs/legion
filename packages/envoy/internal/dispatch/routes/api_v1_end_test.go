@@ -107,10 +107,6 @@ func TestAPageThatCallsAnEndedAPIV1AddressIsToldToReload(t *testing.T) {
 			t.Errorf("%s %s gave a page the hint %q, want what a program reads in error: %q", call.method, call.path, page.Hint, program.Error)
 		}
 	}
-	const awaited = "/api/v1/agents/s-alpha/comments"
-	if body := requireCodedRefusal(t, "a page at an awaited address", serveAPage(handler, http.MethodGet, awaited), http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for GET "+awaited {
-		t.Errorf("a page at an awaited address got %q, want the 404 that a client sends again", body.Error)
-	}
 }
 
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {

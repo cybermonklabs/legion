@@ -622,7 +622,7 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	requireReleaseOneReads(t, head, issue, direct, releaseOneTokenReader(broker, caller, sessions[1], roll.project), false, "the moved direct message")
 	requireReleaseOneReads(t, head, issue, direct, releaseOnePersonReader(), true, "the moved direct message")
 	runReleaseOneCensusTick(t, roll.database)
-	requireReleaseOneParties(t, roll.database, direct, []string{graphstore.PartyPerson(dispatchTestLogin), graphstore.PartySession(sessions[0])}, "after a census tick")
+	requireReleaseOneParties(t, roll.database, direct, []string{"person:" + dispatchTestLogin, graphstore.PartySession(sessions[0])}, "after a census tick")
 
 	drawn := map[string][2]int{
 		releaseOneMention(t, head, issue, "A comment of release 1 to nobody."):                                  {1, 0},

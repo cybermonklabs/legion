@@ -22,6 +22,8 @@ func (rig *DirectPostRig) PrivateProject(t *testing.T, key string) string {
 	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
+	apitest.SeedExec(t, rig.Database, "the project that the sessions' tokens list",
+		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict (key) do nothing`, apitest.BrokerTestProject)
 	issue := apitest.CreatedIssue(t, "an issue of "+key, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": key, "title": "A private issue", "force": true}, "alice")).Key
 	comment := PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": apitest.DirectText("A private issue's comment")}))

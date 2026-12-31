@@ -33,7 +33,7 @@ type SwitchPhase = "posting" | "waiting" | "unanswered" | "ended";
 export interface SwitchStatus {
   readonly words: string;
   readonly reply?: {
-    readonly author: Message["author"];
+    readonly author: CommentWithTrees["author"];
     readonly body: string;
     readonly id: string;
     readonly questionDocument: string | null | undefined;

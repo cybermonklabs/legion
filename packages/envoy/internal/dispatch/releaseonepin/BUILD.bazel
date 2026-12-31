@@ -37,6 +37,7 @@ go_test(
         "RELEASE_ONE_BASE_ROOT_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_280d0af4//:root_package_json)",
     },
     tags = [
+        "local",
         "no-sandbox",
         "requires-network",
     ],  # keep

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1301,7 +1300,7 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	runReleaseOneCensusTick(t, roll.database)
 	releaseCensus()
 	for _, id := range []string{post, written} {
-		requireReleaseOneParties(t, roll.database, id, []string{graphstore.PartyPerson(dispatchTestLogin), "session:" + s}, "after release 1's census tick")
+		requireReleaseOneParties(t, roll.database, id, []string{"person:" + dispatchTestLogin, "session:" + s}, "after release 1's census tick")
 		var state, author string
 		releaseOneScan(t, roll.database, "read the node of "+id,
 			`select state, coalesce(made_by->>'id', '') from graph_nodes where kind = 'comment' and id = $1`, []any{id}, &state, &author)

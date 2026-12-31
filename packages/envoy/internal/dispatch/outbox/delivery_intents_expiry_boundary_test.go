@@ -209,7 +209,7 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	freshPost := rig.directMessage(t, freshSession, "A fresh message.")
 	expired := requireCommittedIntents(t, rig.database, expiredPost, 1)[0]
 	fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
-	outcome, err := rig.relay(t.Context(), expired, nil, holdLostAfterTheSend())
+	outcome, err := rig.relay(t.Context(), expired, nil, holdLostAfterTheSend(listener, expired.DedupeID))
 	if err == nil || outcome.Settled {
 		t.Fatalf("the prior relay answered %+v, %v, want its settlement fenced", outcome, err)
 	}
