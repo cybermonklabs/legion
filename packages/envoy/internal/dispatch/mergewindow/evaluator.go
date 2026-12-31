@@ -95,25 +95,18 @@ type Evaluator struct {
 	mintFailures     map[string]mintFailure
 	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
-	botJudgements    map[string]int64
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
 
-// needsInputJudgement reports whether the pass over input must judge it again for the merge bot of
-// repo: where the bot holds no judgment of input from this evaluator, or where the judgment recorded
-// for repo (recorded, merge_window_decision_inputs) is not the one this evaluator gave its bot. A
-// bot starts a staging only under the recorded judgment (mergebotstore's start), so after another
-// replica judged the same input and left, this replica's bot holds a judgment no start accepts
-// until this replica judges again.
-func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
+func (e *Evaluator) needsInputJudgement(repo, input string) bool {
 	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
 		return false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.botInputs[repo] != input || e.botJudgements[repo] != recorded
+	return e.botInputs[repo] != input
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -527,7 +520,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	mintHeld := !e.ReadOnly && m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
-	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput, state.judgement):
+	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		if !state.retryAt.IsZero() && !m.now.Before(state.retryAt) {
@@ -649,9 +642,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		if evaluation.Judgement > 0 && !evaluation.PassAt.IsZero() {
 			e.mu.Lock()
 			if e.botInputs == nil {
-				e.botInputs, e.botJudgements = map[string]string{}, map[string]int64{}
+				e.botInputs = map[string]string{}
 			}
-			e.botInputs[m.repo], e.botJudgements[m.repo] = m.fingerprint, evaluation.Judgement
+			e.botInputs[m.repo] = m.fingerprint
 			e.mu.Unlock()
 		}
 	}

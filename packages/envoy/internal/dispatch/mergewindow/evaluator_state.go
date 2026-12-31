@@ -40,8 +40,6 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
-	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
-	judgement int64
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -51,10 +49,9 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
-		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
-		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
+		coalesce((select input from merge_window_decision_inputs where repo=$1), '')
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.judgement)
+		&mintRetry, &mintGiveWay, &s.observe, &s.decided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
