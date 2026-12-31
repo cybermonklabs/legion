@@ -153,6 +153,7 @@ import {
   onTestClock,
   type PassClock,
   type PiFixture,
+  rowLogSink,
   rowSessionShutdown,
   rowShutdown,
   sessionContext,
@@ -24485,7 +24486,8 @@ describe("envoy OMP extension", () => {
       file: string,
       sendMessage?: (
         content: string,
-        details?: Readonly<Record<string, unknown>>
+        details?: Readonly<Record<string, unknown>>,
+        options?: unknown
       ) => void | Promise<void>,
       restoredEntries?: readonly unknown[]
     ) => {
@@ -24495,7 +24497,8 @@ describe("envoy OMP extension", () => {
           ? fixture.pi
           : {
               ...fixture.pi,
-              sendMessage: (message) => sendMessage(message.content, message.details),
+              sendMessage: (message, options) =>
+                sendMessage(message.content, message.details, options),
             }
       );
       const initial = sessionWithTranscript(id, file, heartbeats);
@@ -24929,6 +24932,214 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  async function topicReaders(label: string) {
+    const topic = "notifications.team.saving";
+    const words = "a post that a subagent saves";
+    const fixture = transcriptFixture();
+    recordingRegistrations();
+    const host = await subagentProcess(
+      `topic-readers-${label.replaceAll(" ", "-")}`,
+      "ses_parent",
+      fixture.transcript
+    );
+    const ends: (() => Promise<unknown>)[] = [rowSessionShutdown(host.parent, host.parent.context)];
+    const follow = async (reader: typeof host.parent): Promise<void> => {
+      const tool = reader.tools.find(({ name }) => name === "envoy_subscribe");
+      const followed = await tool?.execute(
+        "",
+        { topics: [topic] },
+        undefined,
+        undefined,
+        reader.context
+      );
+      expect(followed?.isError).toBeFalsy();
+    };
+    return {
+      followByParent: () => follow(host.parent),
+      readByParent: () => host.parent.deliveries.filter(({ content }) => content.includes(words)),
+      saveByParent: async (): Promise<void> => {
+        const card = host.parent.deliveries.find(({ content }) => content.includes(words));
+        if (card === undefined) throw new Error("the main agent was not given the post");
+        const { options: _options, ...line } = card;
+        const message = { role: "custom", ...line };
+        await host.parent.handlers.get("message_end")?.({ message }, host.parent.context);
+      },
+      subagent: async (name: string, store: () => Promise<void>, isIdle = true) => {
+        const rows: unknown[] = [];
+        const read: string[] = [];
+        const notices: { readonly content: string; readonly options: unknown }[] = [];
+        let saves = 0;
+        const child = await host.boot(
+          `ses_${name.toLowerCase()}`,
+          fixture.transcript(`2026-09-23T00-00-00-000Z_ses_parent/${name}.jsonl`),
+          async (content, details, options) => {
+            if (details?.subagentDelivery === undefined) {
+              notices.push({ content, options });
+              return;
+            }
+            read.push(content);
+            const message = { role: "custom", customType: "envoy-message", content, details };
+            rows.push({ type: "custom_message", ...message });
+            const { sessionManager } = child.context;
+            const flushSyncThenConfirm = () => {
+              saves += 1;
+              return store();
+            };
+            const context = {
+              ...child.context,
+              sessionManager: { ...sessionManager, getEntries: () => rows, flushSyncThenConfirm },
+            };
+            void child.handlers.get("message_end")?.({ message }, context);
+          }
+        );
+        Object.assign(child.context, { isIdle: () => isIdle });
+        await follow(child);
+        const end = rowSessionShutdown(child, child.context);
+        ends.unshift(end);
+        return { read, notices, isSaving: () => saves > 0, end };
+      },
+      post: (copy: number): string => {
+        const inbox = `_INBOX.topic-readers.${copy}`;
+        const relay = natsState.controls.get(topic);
+        if (relay === undefined) throw new Error("the topic was not registered");
+        relay.push(
+          JSON.stringify({
+            event_id: "evt-saving",
+            source: "github",
+            source_event_id: "saving",
+            topic,
+            dedupe_key: "github.saving",
+            issued_at: 1,
+            payload_summary: words,
+            trace_id: "trace-saving",
+          }),
+          inbox,
+          {
+            [RelayHeader.subject]: topic,
+            [RelayHeader.streamSeq]: String(copy),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: String(copy),
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        return inbox;
+      },
+      answers: (inbox: string): string[] =>
+        natsState.published
+          .filter(({ subject }) => subject === inbox)
+          .map(({ data }) => new TextDecoder().decode(data))
+          .filter((answer) => answer === "done" || answer.startsWith("nak")),
+      close: async (): Promise<void> => {
+        for (const end of ends) await end();
+        fixture.remove();
+      },
+    };
+  }
+
+  test.each(["nobody else", "the main agent", "a second subagent"] as const)(
+    "a topic post that comes again while a task subagent saves it goes back, and shows once to it and to %s",
+    async (also) => {
+      const saved = Promise.withResolvers<void>();
+      const readers = await topicReaders(also);
+      const answered = (inbox: string) =>
+        until("the relay to be answered", () => readers.answers(inbox)[0]);
+      try {
+        const saving = await readers.subagent("Saving", () => saved.promise);
+        const others =
+          also === "a second subagent"
+            ? [await readers.subagent("Other", () => Promise.resolve())]
+            : [];
+        if (also === "the main agent") await readers.followByParent();
+        const first = readers.post(1);
+        await until("the subagent to save the post", saving.isSaving);
+        if (also === "the main agent") {
+          await until("the main agent's card", () => readers.readByParent().length > 0);
+          await readers.saveByParent();
+        }
+
+        expect(await answered(readers.post(2))).toMatch(/^nak/);
+        expect(readers.answers(first)).toEqual([]);
+
+        saved.resolve();
+        expect(await answered(first)).toBe("done");
+        expect(await answered(readers.post(3))).toBe("done");
+        expect([saving, ...others].map(({ read }) => read.length)).toEqual(
+          also === "a second subagent" ? [1, 1] : [1]
+        );
+        expect(readers.readByParent()).toHaveLength(also === "the main agent" ? 1 : 0);
+      } finally {
+        saved.resolve();
+        await readers.close();
+      }
+    }
+  );
+
+  test.each(["refuses the save", "never answers"] as const)(
+    "a topic post whose task subagent ends while its store %s is answered done, with a line in the log",
+    async (store) => {
+      const lines: string[] = [];
+      rowLogSink(({ level, message }) => {
+        if (level === "warn") lines.push(message);
+      });
+      const saved = Promise.withResolvers<void>();
+      const readers = await topicReaders(store);
+      try {
+        const saving = await readers.subagent("Ending", async () => {
+          if (store === "refuses the save") throw new Error("the subagent's journal is away");
+          await saved.promise;
+        });
+        const post = readers.post(1);
+        await until("the subagent to save the post", saving.isSaving);
+        await settle();
+        expect(readers.answers(post)).toEqual([]);
+
+        await onPassClock(async (clock) => {
+          await clock.stepping("the subagent's end", saving.end(), 15_000);
+        });
+        await settle();
+        expect(readers.answers(post)).toEqual(["done"]);
+        expect(lines).toContain("envoy: a topic event could not be written to its subagent");
+      } finally {
+        saved.resolve();
+        await readers.close();
+      }
+    }
+  );
+
+  test.each([
+    { state: "idle", deliverAs: "steer" },
+    { state: "working", deliverAs: "aside" },
+  ])(
+    "a task subagent that is $state is told of a store without an answer in a card that starts no turn",
+    async ({ state, deliverAs }) => {
+      const saved = Promise.withResolvers<void>();
+      const readers = await topicReaders(`told-${state}`);
+      try {
+        const saving = await readers.subagent("Told", () => saved.promise, state === "idle");
+        await onPassClock(async (clock) => {
+          readers.post(1);
+          await clock.wait("the subagent to save the post", saving.isSaving);
+          await clock.steps(65_000, 500);
+          expect(saving.notices).toEqual([
+            {
+              content: expect.stringContaining("Envoy inbound unavailable"),
+              options: { deliverAs, triggerTurn: false },
+            },
+          ]);
+          saved.resolve();
+          await clock.steps(2_000, 100);
+        });
+        expect(saving.notices.map(({ options }) => options)).toEqual([
+          { deliverAs, triggerTurn: false },
+          { deliverAs, triggerTurn: false },
+        ]);
+      } finally {
+        saved.resolve();
+        await readers.close();
+      }
+    }
+  );
+
   for (const removal of [
     "replayed parent removal",
     "replayed wildcard removal",
@@ -25304,13 +25515,17 @@ describe("envoy OMP extension", () => {
         childRows.push({ type: "custom_message", ...message });
         await child.handlers.get("message_end")?.({ message }, confirmedContext);
         await until("the child journal to be asked", () => saving);
-        expect(
+        const taken = () =>
           natsState.published.filter(
             ({ subject, data }) => subject === original && new TextDecoder().decode(data) === "done"
-          )
-        ).toEqual([]);
+          );
+        expect(taken()).toEqual([]);
         expect(writes).toBe(1);
         saved.resolve();
+        await settle();
+        expect(taken()).toEqual([]);
+        const answer = { role: "assistant", stopReason: "stop", content: [] };
+        await child.handlers.get("message_end")?.({ message: answer }, confirmedContext);
         expect(await settledAs(original)).toBe("done");
         expect(await settledAs(send(13))).toBe("done");
         expect(writes).toBe(1);
@@ -25378,8 +25593,13 @@ describe("envoy OMP extension", () => {
         const bootChild = async () => {
           scout.status = "running";
           scout.session = liveSession("ses_child");
-          const child = await host.boot("ses_child", childFile, (content) => {
+          const child = await host.boot("ses_child", childFile, (content, details) => {
             written.push(content);
+            const line = { role: "custom", customType: "envoy-message", content, details };
+            const answer = { role: "assistant", stopReason: "stop", content: [] };
+            for (const message of [line, answer]) {
+              void child.handlers.get("message_end")?.({ message }, child.context);
+            }
           });
           open.push(child);
           return child;
