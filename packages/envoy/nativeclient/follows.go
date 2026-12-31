@@ -34,6 +34,7 @@ type followChange struct {
 
 	wasFollowed bool
 	wasSaved    bool
+	isNamed     bool
 	brought     bool
 	word        followWord
 }
@@ -183,6 +184,7 @@ type follows struct {
 	adding       []string
 
 	changes  []*followChange
+	unnamed  map[string][]followChange
 	numbers  uint64
 	oneByOne bool
 	most     int
@@ -232,7 +234,7 @@ func newFollows(session string, limits followLimits, fresh bool, saved followRec
 		signs: followNeed{is: true}, owes: followNeed{is: true},
 		listWasAsked: saved.wasAsked,
 		restated:     map[followContexts]time.Time{}, gapped: map[native.SessionListBase]bool{},
-		removals: map[string]*followRemoval{}, refused: map[string]*followRefusal{},
+		removals: map[string]*followRemoval{}, refused: map[string]*followRefusal{}, unnamed: map[string][]followChange{},
 	}
 	if saved.at != nil {
 		f.log = saved.at.LogID
@@ -285,6 +287,10 @@ func (f *follows) addChange(c followChange) {
 	if c.number < madeHere {
 		f.numbers = max(f.numbers, c.number)
 	}
+	if c.ends {
+		c.before = append(slices.Clone(f.unnamed[c.topic]), c.before...)
+	}
+	delete(f.unnamed, c.topic)
 	if old := f.pending(c.topic); old != nil {
 		if c.number == old.number && c.id == old.id {
 			return
@@ -321,11 +327,13 @@ func (f *follows) hostList(changes []followChange, known bool, now time.Time) {
 	var topics []string
 	var numbers []uint64
 	if known {
+		f.endsUnnamed(changes)
 		for _, c := range changes {
 			if f.oneByOne && f.pending(c.topic) == nil {
 				f.pauses.changes = append(f.pauses.changes, c.number)
 			}
 			f.addChange(c)
+			f.pending(c.topic).isNamed = true
 			if !c.ends && !f.pending(c.topic).at.After(now) {
 				topics, numbers = append(topics, c.topic), append(numbers, c.number)
 			}

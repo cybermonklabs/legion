@@ -375,7 +375,11 @@ func TestFollows_FO6_WhatTheAgentSaysAroundTheNoticeBringsNoSecondOne(t *testing
 			r.brings("list start, on l2:5")
 			r.hears(changedList("l3", 8, topicB))
 			r.brings("asks the host")
-			r.f.hostList(nil, true, r.now)
+			var named []followChange
+			if c := r.f.pending(topicC); !c.ends {
+				named = append(named, *c)
+			}
+			r.f.hostList(named, true, r.now)
 			r.brings("save l3:8 [b]")
 			r.now = r.now.Add(5 * time.Second)
 			r.brings("list start, on l3:8")
@@ -1213,6 +1217,72 @@ func TestMailCore_FO26_NothingMovesTheStartOfALossWhileItIsOpen(t *testing.T) {
 	w.now = at("10:07:00")
 	w.answer(coreList(native.SessionListStatusStored, 130))
 	w.savesMissing(130, coverageWord{"P", given, at("10:07:00")}, coverageWord{"Q", confirmed, at("10:07:00")})
+}
+
+func TestFollows_MV3_TheListOfAnotherStayIsNoneToCompareWith(t *testing.T) {
+	t.Parallel()
+	saved := savedList(10, topicC, topicB)
+	saved.cameBy = 5
+	given := []followChange{hostChangeMarked(topicB, 40), hostChangeMarked(topicD, 41)}
+	recovers := func(r *followRun, base string) {
+		r.hears(noListIn(7))
+		r.brings("save marked")
+		r.saves()
+		r.brings("asks the host")
+		r.f.hostList(given, true, r.now)
+		r.brings("list start, whole [b d], since the move 7, on " + base)
+	}
+	for name, starts := range map[string]func(t *testing.T) (r *followRun, first, base string){
+		"the program runs through both moves": func(t *testing.T) (*followRun, string, string) {
+			r := signedInWith(t, topicC, topicB)
+			r.f.disconnect()
+			r.f.connect(true, r.now)
+			return r, "list on ", "l1:11"
+		},
+		"the program is stopped during both moves": func(t *testing.T) (*followRun, string, string) {
+			return runsWith(t, saved), "list start, on ", "l1:10"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, first, base := starts(t)
+			r.brings(first + base)
+			recovers(r, base)
+			r.hears(inStay(7, storedList("l1", 20, topicB, topicD)))
+			r.brings("save l1:20 [b d], followed b #40, followed d #41")
+			r.saves()
+			r.brings()
+		})
+	}
+	t.Run("the program stops before the first list of the new stay is saved", func(t *testing.T) {
+		t.Parallel()
+		r := runsWith(t, saved)
+		r.brings("list start, on l1:10")
+		recovers(r, "l1:10")
+		saved := saved
+		saved.wasAsked = true
+		r = runsWith(t, saved, given...)
+		r.brings("list start, on l1:10")
+		r.hears(inStay(7, changedList("l1", 20, topicB, topicD)))
+		r.brings("asks the host")
+		r.f.hostList(given, true, r.now)
+		r.brings("save l1:20 [b d]", "list start, on l1:20")
+	})
+	for _, stays := range [][2]uint64{{0, 0}, {7, 7}, {0, 7}, {5, 7}, {7, 0}} {
+		t.Run(fmt.Sprintf("the start is stored, saved %d and answered %d", stays[0], stays[1]), func(t *testing.T) {
+			t.Parallel()
+			saved := saved
+			saved.cameBy = stays[0]
+			r := runsWith(t, saved)
+			r.brings("list start, on l1:10")
+			r.hears(inStay(stays[1], storedList("l1", 20, topicB)))
+			want := "save l1:20 [b]"
+			if stays[0] == stays[1] {
+				want += ", off c changed_elsewhere"
+			}
+			r.brings(want)
+		})
+	}
 }
 
 func TestFollows_FO28_WithAnotherStayTheHostsOwnWishesGoOut(t *testing.T) {

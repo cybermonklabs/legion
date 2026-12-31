@@ -1667,6 +1667,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Where the host does not know what its agent follows either, the save that says so empties the saved list and keeps its number, so a list that the service has after all is told topic by topic.
   The word that the host gives for a lost list, its topics or that it knows none, counts for the stay that the service named with the loss: once the session has moved, the host is asked again.
+  A follow that the host named before and then names no more has ended on the other path, so the session drops it; a waiting follow that the host has never named still goes out.
+  An end of the topic that comes only after those names answers the dropped follow too: the host may still have it, strikes only the changes that it hears of, and would follow the topic again after its next start.
   The whole list that a loss asks for stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried; the mark of the loss and its number live on until the session's mailbox has been read to its end.
   Behind the other topics it also names one that the service has put off, if the session may have followed it before, since the service notes a gap only for a topic that the whole list names; a new follow waits for its own call.
   A new token counts only as long as the rights of the list stay those that it was fetched for.
