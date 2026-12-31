@@ -93,7 +93,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if issue.StoppedBy != "" {
 		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
 	}
-	releaseRestart := c.ReleaseStoppedRoot() && c.State == supervise.StateLaunching
+	releaseRestart := c.ReleaseStoppedRoot() && c.State == supervise.StateLaunching && record.InWorkflow(*issue)
 	if releaseRestart || record.HeldAcceptanceArchitect(*issue, c.Role) {
 		active, err := releasedArchitectInWorkflow(ctx, w.dispatch, *issue)
 		if err != nil {
