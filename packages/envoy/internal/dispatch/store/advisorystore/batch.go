@@ -180,8 +180,12 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 		if k := p.keys[q]; k != nil {
 			k.part = p
 			p.answers = append(p.answers, k)
-			k.probed, k.runs = true, true
-			sent = append(sent, q)
+			extra[0] = pgx.QueuedQuery{SQL: keyProbeSQL, Fn: k.probe}
+			if p.timed {
+				extra[0].SQL = clockSQL
+			}
+			sent = append(sent, &extra[0], q)
+			extra = extra[1:]
 			continue
 		}
 		a := p.takes[q]
