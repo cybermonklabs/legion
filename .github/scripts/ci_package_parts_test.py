@@ -228,6 +228,18 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(sibling=package + '-old'):
                 self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
+    def test_both_commands_and_load_tests_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        load = '//packages/envoy/loadtest:cluster_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(programs=[DISPATCH], vets=[listener, vet], other=[load])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, load)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/internal/dispatch/delivery'}),
+                         ['programs', 'api', 'other'])
+
     def test_listener_shares_tools_when_client_bus_and_api_change(self):
         client = '//packages/envoy-client:client_test'
         bus = '//packages/envoy/internal/bus:bus_test'
