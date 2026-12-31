@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,11 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The tests of this file hold the rule that recordWindowTaskBase states: a push stores its commit,
-// and for ten minutes a read that names another commit is not believed.
 
 func (f *pushCensusFixture) tipOf(t *testing.T, branch string) string {
 	t.Helper()
@@ -32,7 +32,6 @@ func (f *pushCensusFixture) tipOf(t *testing.T, branch string) string {
 	return sha
 }
 
-// pullAt is the answer GitHub gives for pull request number on branch at commit base.
 func pullAt(number int, branch, base, review string) map[string]any {
 	pull := windowTestPull(number, branch)
 	pull["reviewDecision"], pull["mergeable"] = review, "MERGEABLE"
@@ -262,8 +261,6 @@ func TestGitHubReadinessAttributedOpenedHeadWakesWindowReader(t *testing.T) {
 	}
 }
 
-// headWriteGate is a StatementGate that also records whether the head write stored its row
-// through insertHeadForAttribution, the path that wakes by attributionHeadOpenWake.
 type headWriteGate struct {
 	*storetest.StatementGate
 	attributionInsert atomic.Bool
@@ -380,9 +377,6 @@ func TestGitHubReadinessAnOpenOrSynchronizeReadsThePullOnce(t *testing.T) {
 				t.Fatal("the delivery's window part did not wake the reader")
 			}
 			f.runTargeted(t)
-			// Thirty seconds on, with the invalidation as old as everything else the fixture ages
-			// (pushCensusFixture.age leaves github_readiness_invalidated_at where it is), so a read
-			// owed later than the wake is counted and the read already made is not made due again.
 			f.advanceTo(t, f.clock.Now().Add(30*time.Second))
 			if _, err := f.r.pool.Exec(ctx, `update pull_request_window_facts
 				set github_readiness_invalidated_at = github_readiness_invalidated_at - interval '30 seconds'
@@ -435,7 +429,6 @@ func TestGitHubReadinessGapsListAtMostEveryFiveMinutes(t *testing.T) {
 				if got > 12 {
 					t.Errorf("gaps every %s made %d listings in an hour, want at most 12, one each five minutes", every, got)
 				}
-				// Gaps every two minutes are seen at 6, 12, ..., 54 minutes: nine listings.
 				if got < 9 {
 					t.Errorf("control: gaps every %s made only %d listings in an hour, want a listing about every five minutes", every, got)
 				}
@@ -507,5 +500,84 @@ func TestGitHubReadinessOldDetailedAnswerDoesNotHideAPush(t *testing.T) {
 	t.Logf("approved #7 was read at the pushed commit %s after the push", waited)
 	if limit := oldUntil.Sub(pushed) + windowReadinessRetry + 30*time.Second; waited > limit {
 		t.Errorf("approved #7 waited %s for a read at the pushed commit, want at most %s: five minutes after the detailed answer moves", waited, limit)
+	}
+}
+
+type statementFailure struct {
+	sql     string
+	mu      sync.Mutex
+	running map[*pgx.Conn]bool
+	once    sync.Once
+	failed  chan struct{}
+}
+
+func (s *statementFailure) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == s.sql {
+		s.mu.Lock()
+		s.running[conn] = true
+		s.mu.Unlock()
+	}
+	return ctx
+}
+
+func (s *statementFailure) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	s.mu.Lock()
+	ran := s.running[conn]
+	delete(s.running, conn)
+	s.mu.Unlock()
+	if ran && data.Err != nil {
+		s.once.Do(func() { close(s.failed) })
+	}
+}
+
+// An opened delivery whose head write fails at the statement that wakes the readiness reader for a
+// new open row (attributionHeadOpenWake) is handed back, and its next delivery stores the head row
+// once the fault ends. The fault is the merge window's repository table moved away until that
+// statement has failed once.
+func TestGitHubReadinessAnOpenedDeliveryWhoseWakeFailsStoresItsHeadRowLater(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, title, ref string
+		credited         bool
+	}{{"naming an issue", " the work", "legion/", true}, {"naming no issue", "plain work", "plain", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			seedWindowRepository(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 84)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, req *http.Request) { mustEncode(t, w, []any{}) })
+			tuningFor(t).headWriteRedeliverAfter = 50 * time.Millisecond
+			tuningFor(t).headWriteMaxDeliveries = 1000
+			fault := &statementFailure{sql: attributionHeadOpenWake, running: map[*pgx.Conn]bool{}, failed: make(chan struct{})}
+			client := intakeTestClient(t)
+			in := newIntake(tuningFor(t), client, storetest.Traced(t, pool, fault, nil), deliveryTestLeases(t, pool), fake.newTestClient(),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			startIntake(t, in)
+			awaitBoundDurable(t, client)
+			title, ref := row.title, row.ref
+			if row.credited {
+				title, ref = issue+title, ref+issue
+			}
+			if _, err := pool.Exec(ctx, `alter table merge_window_repositories rename to merge_window_repositories_away`); err != nil {
+				t.Fatal(err)
+			}
+			publishPullRequestEnvelope(t, client, "acme", "widgets", 185, map[string]string{"kind": "pr", "repo": "acme/widgets", "number": "185",
+				"action": "opened", "merged": "false", "title": title, "body": "The work, described at length.", "body_truncated": "true",
+				"head_ref": ref, "head_repo": "stranger/widgets", "head_sha": "8484848484848484848484848484848484848484", "base_ref": "main",
+				"url": "https://github.com/acme/widgets/pull/185", "updated_at": "2026-03-01T00:00:00Z"})
+			testwait.Receive(t, "the head write's wake for the new open row to fail", fault.failed)
+			if _, err := pool.Exec(ctx, `alter table merge_window_repositories_away rename to merge_window_repositories`); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "a later delivery of the opened event to store #185's head row", func() (int, bool) {
+				var rows int
+				if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 185`).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return rows, rows == 1
+			})
+		})
 	}
 }

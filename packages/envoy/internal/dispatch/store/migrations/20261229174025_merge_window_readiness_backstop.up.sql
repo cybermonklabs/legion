@@ -22,6 +22,8 @@ begin
   return null;
 end $$;
 
+revoke execute on function merge_window_readiness_backstop_notify() from public;
+
 create trigger merge_window_readiness_backstop_gap
   after insert on merge_window_event_gaps
   for each row execute function merge_window_readiness_backstop_notify();

@@ -848,7 +848,6 @@ func TestGitHubReadinessCensusReplacesStaleAnswerAfterOutOfOrderReleasePush(t *t
 	if f.named.Load()-before != 1 {
 		t.Fatalf("control: expected one immediate landing read, sent %d", f.named.Load()-before)
 	}
-	// A read that is not believed writes no evidence.
 	if got := evidence(); got != held || f.evidenceBase(t, 7) == "release-new" {
 		t.Fatalf("the old landing answer changed #7's evidence:\nbefore %s\nafter  %s", held, got)
 	}

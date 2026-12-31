@@ -333,8 +333,6 @@ func TestGitHubReadinessBackstopKeepsOnlyCompleteCoverage(t *testing.T) {
 	fake.mu.Lock()
 	fake.omitDirect[7] = true
 	fake.mu.Unlock()
-	// A gap lists at most once in five minutes from the start of the last listing: move that start
-	// back so that the gap's listing is due now.
 	if err := r.pool.QueryRow(ctx, `update merge_window_repositories
 		set github_readiness_complete_at = github_readiness_complete_at - $2::interval,
 			github_readiness_empty_at = github_readiness_empty_at - $2::interval
@@ -519,8 +517,6 @@ func TestReadinessBackstopSkipsCoveredRepository(t *testing.T) {
 		t.Errorf("a repository with no gap was listed %d more times", fake.listReads-listed)
 	}
 	clock.Advance(2 * windowWakeGap)
-	// A gap lists at most once in five minutes from the start of the last listing: move that start
-	// back so that the gap's listing is due now.
 	if _, err := r.pool.Exec(ctx, `update merge_window_repositories
 		set github_readiness_complete_at = github_readiness_complete_at - $1::interval,
 			github_readiness_empty_at = github_readiness_empty_at - $1::interval

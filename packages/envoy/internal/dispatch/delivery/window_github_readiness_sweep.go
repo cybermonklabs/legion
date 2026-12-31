@@ -130,9 +130,6 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		reason := "initial coverage"
 		switch {
 		case scope.gap != nil:
-			// A recorded gap lists at most once in five minutes from the start of the last listing,
-			// the cadence of main's listing, however often gaps are recorded. An owed push still
-			// lists at its own time.
 			reason = "recorded event gap"
 			if scope.gapSeconds != nil && *scope.gapSeconds > 0 {
 				wait := *scope.gapSeconds
@@ -736,6 +733,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err := lockReadinessPolicyShared(ctx, tx, repo.full); err != nil {
 		return false, err
 	}
+	if o != nil && o.BaseRef != "" && o.Base != "" {
+		if _, err := tx.Exec(ctx, `select from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2 for update`,
+			repo.full, o.BaseRef); err != nil {
+			return false, err
+		}
+	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err
@@ -866,9 +869,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		if err != nil {
 			return false, err
 		}
-		// A read that is not believed leaves the old evidence, and counts as answered: a census
-		// keeps the push owed, and a read by number records the wait before its next read, which a
-		// head repair's five-minute reservation would otherwise outlast.
 		if !believed {
 			if repo.staleCensusBase != nil {
 				*repo.staleCensusBase = true

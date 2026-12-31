@@ -28,17 +28,8 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 	return err
 }
 
-// windowReadinessPushHeld is how long a recorded push outranks a read that names another commit:
-// GitHub can still answer with the commit before the push for a few minutes.
 const windowReadinessPushHeld = windowReadinessPushDelay + windowReadinessRetry
 
-// recordWindowTaskBase stores a branch tip that a readiness read observed and reports whether the
-// read is believed. A read is not believed when the branch's recorded push of the last ten minutes
-// (windowReadinessPushHeld) names another commit: the caller then keeps the pull request's earlier
-// evidence, and the pull request stays due. Only a push is asked; the time of another read is not.
-// After ten minutes the read wins, and it clears the push. When the branch has no tip row yet,
-// held locks nothing: a push that inserts the row meanwhile is not seen, and the read is believed
-// and stores its pull request's evidence once. The update's own guard still keeps that push's tip.
 func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (moved, believed bool, err error) {
 	err = tx.QueryRow(ctx, `
 		with held as materialized (
@@ -62,8 +53,6 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 	return moved, believed, err
 }
 
-// advanceWindowTaskBase records a push to a watched repository's branch. A push that passes the
-// guard always stores its commit and its time, so the tip is unknown only after a deletion.
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
 	_, err := tx.Exec(ctx, `
 		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
@@ -71,7 +60,8 @@ func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, a
 		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
 		set sha = excluded.sha, observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
-		where case when held.sha is not distinct from excluded.sha then held.sha is not null and held.pushed_at is null
+		where case when held.sha is not distinct from excluded.sha then held.sha is not null
+				and (held.pushed_at is null or $5::timestamptz > held.pushed_at)
 			else held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5 end`, repo, base, before, after, at)
 	return err
 }

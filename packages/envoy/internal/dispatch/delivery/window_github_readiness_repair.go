@@ -101,8 +101,8 @@ const windowReadinessDue = `with open_pulls as (
 	select o.*, least(
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
-		case when landing and (evidence->>'base' is distinct from base_sha
-			or base_ref = trunk and evidence->>'conflict' = 'UNKNOWN')
+		case when landing and (evidence->>'base' is distinct from base_sha or (evidence->>'conflict' = 'UNKNOWN'
+			and (base_ref = trunk or evidence->>'mergeability_pending' is distinct from 'true')))
 			then '-infinity'::timestamptz end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
@@ -141,8 +141,8 @@ const windowReadinessDue = `with open_pulls as (
 		-- after 15 s and then 30 s more, and every five minutes otherwise. The count holds for one head
 		-- and one stored commit, and only reads refused while landing count, so a pull that starts to
 		-- land after a refused read waits five minutes like any other.
-		case when refused_at is not null and refused_same_head
-			and refused_base = coalesce(base_sha, '') and evidence->>'base' is distinct from base_sha
+		case when refused_at is not null and refused_same_head and refused_base = coalesce(base_sha, '')
+			and (evidence->>'base' is distinct from base_sha or refused_at > coalesce(invalidated_at, '-infinity'))
 			then refused_at + case when landing and refused_quick between 1 and 2
 				then $3::interval * refused_quick else $2::interval end end) as due_at
 	from candidates where due_at is not null
@@ -155,9 +155,6 @@ type windowReadinessRepair struct {
 	light, landing         bool
 }
 
-// recordWindowReadinessRefusal notes on the pull request's fence that a read by number was not
-// believed, for the due query's wait before the next read. It counts the refusals made while the
-// pull request lands, for one head and one stored commit, and starts again when either changes.
 func recordWindowReadinessRefusal(ctx context.Context, tx pgx.Tx, repo string, number int, at time.Time,
 	repair windowReadinessRepair, repairing bool) error {
 	if !repairing {

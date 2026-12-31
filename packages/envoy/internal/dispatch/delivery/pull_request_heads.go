@@ -540,8 +540,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
-			// This insert stores the row open before upsertHeadRow runs, so headOpenWake sees no
-			// move: wake the merge window's reader for the new open pull request here, by the same rule.
 			if head.State == "open" {
 				if _, err := tx.Exec(ctx, attributionHeadOpenWake, head.Repo, head.Number); err != nil {
 					return headWritten{}, err
@@ -1080,25 +1078,16 @@ var upsertHeadQuery = `
 	select exists (select from written), coalesce((select marked from written), false), (select issue_key from written)
 	from (` + headOpenWake + `) woken`
 
-// headOpenWake wakes the merge window's reader when a head write makes a row of a window repository
-// an open pull request, or moves an open one's head or base, while an event's invalidation of that
-// pull request's readiness is unread: the delivery's window part ran before this row was stored, so
-// its own wake found no open row to read. A delivery writes its head row before its window part, and
-// that part's invalidation wakes the reader after it commits; a wake here would let the reader read
-// before that commit and then read again for the invalidation.
 const headOpenWake = `select count(pg_notify('` + MergeWindowRefreshChannel + `', w.repo)) from written w
 	where w.moved_open and exists (select from merge_window_repositories m where m.repo = w.repo)
 	and exists (select from pull_request_window_facts f where f.repo = w.repo and f.number = w.number
 		and ` + headWakeUnreadInvalidation + `)`
 
-// attributionHeadOpenWake is headOpenWake for a new open row that insertHeadForAttribution wrote.
 const attributionHeadOpenWake = `select pg_notify('` + MergeWindowRefreshChannel + `', m.repo)
 	from merge_window_repositories m where m.repo = lower($1)
 	and exists (select from pull_request_window_facts f where f.repo = m.repo and f.number = $2
 		and ` + headWakeUnreadInvalidation + `)`
 
-// headWakeUnreadInvalidation holds for window facts f whose readiness an event invalidated after
-// the last read: windowReadinessDue makes such a pull request due at once.
 const headWakeUnreadInvalidation = `f.github_readiness_invalidated_at >=
 	coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')`
 

@@ -241,12 +241,10 @@ type windowReadinessFence struct {
 	HeadRepairHead      string                         `json:"head_repair_head,omitempty"`
 	HeadRepairBaseRef   string                         `json:"head_repair_base_ref,omitempty"`
 	HeadRepairBaseSHA   *string                        `json:"head_repair_base_sha,omitempty"`
-	// RefusedAt and the fields after it record the last read by number that was not believed
-	// (recordWindowReadinessRefusal); a read that is believed clears them.
-	RefusedAt    *time.Time `json:"refused_at,omitempty"`
-	RefusedHead  string     `json:"refused_head,omitempty"`
-	RefusedBase  string     `json:"refused_base,omitempty"`
-	RefusedQuick int        `json:"refused_quick,omitempty"`
+	RefusedAt           *time.Time                     `json:"refused_at,omitempty"`
+	RefusedHead         string                         `json:"refused_head,omitempty"`
+	RefusedBase         string                         `json:"refused_base,omitempty"`
+	RefusedQuick        int                            `json:"refused_quick,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -432,10 +430,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if commitid.Zero(after) {
 			after = ""
 		}
-		if err := resetWindowReadinessTarget(ctx, tx, source.repo, branch, after); err != nil {
+		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
 			return err
 		}
-		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
+		if err := resetWindowReadinessTarget(ctx, tx, source.repo, branch, after); err != nil {
 			return err
 		}
 		return recordWindowReadinessPush(ctx, tx, source.repo, branch)
@@ -616,11 +614,9 @@ func resetWindowReadinessTarget(ctx context.Context, tx pgx.Tx, repo, branch, af
 		with locked as (
 			select f.number from pull_request_window_facts f
 			where f.repo = $1 and f.github_readiness->>'base_ref' = $2
-			and (not exists (select from merge_window_repositories w where w.repo = $1 and w.default_branch = $2)
-				or (not exists (select from merge_window_repositories w
-						where w.repo = $1 and w.default_branch = $2 and w.base_sha = $3)
-					and exists (select 1 `+windowReadinessLanding+` and st.repo = f.repo
-						and (member->>'number')::int = f.number and member->>'head' = f.github_readiness->>'head')))
+			and f.github_readiness->>'base' is distinct from $3
+			and not exists (select from merge_window_repositories w
+				where w.repo = $1 and w.default_branch = $2 and w.base_sha = $3)
 			and (f.github_readiness->>'conflict' is distinct from 'UNKNOWN'
 				or f.github_readiness ?| array['mergeability_pending', 'merge_checks', 'non_candidate'])
 			order by f.number for update of f

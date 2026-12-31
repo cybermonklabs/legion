@@ -158,6 +158,7 @@ If a census request fails, the repair can read the pull by number while the cens
 A pull request ineligible for a full read gets at most one five-minute retry while its head and base stay the same.
 A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
 A landing pull targeting the default branch remains due while mergeability is unknown, subject to the repair worker's minimum interval and any retry delay for the same base.
+A landing pull targeting another branch is due at once when a push leaves its mergeability unknown, and an unknown answer from GitHub is retried as pending mergeability.
 When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
 The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.
 If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
@@ -172,10 +173,13 @@ When ordinary reconciliation discovers a different default-branch tip, it schedu
 A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
 A push to any target branch stores its pushed commit as the branch's tip, also when it arrives before the push that made its parent commit.
 Only a branch deletion leaves the tip unknown.
+A push marks the mergeability of its branch's pull requests unknown, except where their evidence already names the pushed commit, or where the branch is the default branch and the repository's record of it already holds that commit.
 For ten minutes after a push, Dispatch does not believe a read that names another commit for that branch, because GitHub's answer can still be stale.
+A newer push of the commit already stored, such as a push back to it, starts the ten minutes again.
 After ten minutes the read wins.
 A pull request read by number whose answer is not believed keeps its earlier evidence.
 While it lands, the repair reads it again after 15 seconds and then after 30 more seconds; otherwise, and after those two, it waits five minutes.
+The wait also holds when the pull request's evidence already names the stored commit, until an event of the pull request arrives after the refused read.
 The count starts again when the pull's head or the stored commit changes.
 A census whose answer for a branch is not believed keeps that branch's push owed for another census after five minutes.
 A write that makes a pull request open in a watched repository, or moves an open pull request's head or target branch, wakes the readiness reader only while an event's invalidation of that pull request is unread.
