@@ -5,6 +5,7 @@ package going_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,11 +14,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -116,29 +119,49 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 			c := startCommandCall(t, words)
 			written := c.W.RecordWrites()
 			held, let := holdWhenSent(t, c.W, commentsOn)
-			answered := make(chan error, 1)
+			type callAnswer struct {
+				answer agentwire.CallAnswer
+				err    error
+			}
+			row := c.Run.Rows[0]
+			request := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			answered := make(chan callAnswer, 1)
 			go func() {
-				row := c.Run.Rows[0]
-				_, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
-					Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-				answered <- err
+				answer, err := c.Client.Call(t.Context(), request)
+				answered <- callAnswer{answer, err}
 			}()
 			endSignInWhileHeld(t, c.W, held, let, signsOut)
-			err := testwait.Receive(t, "the call to answer", answered)
+			got := testwait.Receive(t, "the call to answer", answered)
+			answer, err := got.answer, got.err
 			made := c.Comments(t, words)
 			landed := apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id)
-			t.Logf("the call answered %v; its write answered %v; it made %d comments; the run keeps %d landings", err, written(), made, landed)
+			t.Logf("the call answered %d %s, error %v; its write answered %v; it made %d comments; the run keeps %d landings", answer.Status, answer.Body, err, written(), made, landed)
 			if !signsOut {
 				if made != 1 || landed != 1 {
 					t.Fatalf("control: with the sign-in standing the call made %d comments and the run keeps %d landings, want one of each", made, landed)
 				}
 				return
 			}
-			if made != 0 || landed != 0 || !slices.Equal(written(), []string{signInEnded}) {
-				t.Fatalf("after the sign-in ended behind the lock the call made %d comments, the run keeps %d landings and the write answered %v; want none, none and %s",
-					made, landed, written(), signInEnded)
+			if made != 0 || !slices.Equal(written(), []string{signInEnded}) {
+				t.Fatalf("after the sign-in ended behind the lock the call made %d comments and the write answered %v; want none and %s", made, written(), signInEnded)
+			}
+			requireGrantEnded(t, "after the sign-in ended behind the lock the call", answer, err)
+			again, err := c.Client.Call(t.Context(), request)
+			requireGrantEnded(t, "the same call asked again", again, err)
+			if made, landed := c.Comments(t, words), apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id); made != 0 || landed != 0 {
+				t.Fatalf("the same call asked again made %d comments and the run keeps %d landings; want none and none", made, landed)
 			}
 		})
+	}
+}
+
+func requireGrantEnded(t *testing.T, what string, answer agentwire.CallAnswer, err error) {
+	t.Helper()
+	var refusal *agentwire.Error
+	if !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != core.GoingGrantSessionEndedForTest {
+		t.Fatalf("%s answered %d %s, error %v; want the refusal %s for %s, which stops the run", what, answer.Status, answer.Body, err,
+			apicode.AgentGrantEnded.FrameName(), core.GoingGrantSessionEndedForTest)
 	}
 }
 
@@ -181,43 +204,108 @@ func TestAnUndoWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAFiledIssuesRouteWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
+type filingGrant struct {
+	name string
+	ask  func(*testing.T, testserver.CommandWitness, apiMoveGoing.GoingRunInputForTest) string
+	end  func(*testing.T, testserver.CommandWitness, string)
+}
+
+func askAtSignIn(t *testing.T, w testserver.CommandWitness, input apiMoveGoing.GoingRunInputForTest) string {
+	t.Helper()
+	return runIDOf(w.Ask(t, input))
+}
+
+func askBehindTheFrontDoor(t *testing.T, w testserver.CommandWitness, input apiMoveGoing.GoingRunInputForTest) string {
+	t.Helper()
+	run := askAtSignIn(t, w, input)
+	endNow(t, w, "give the run the grant of the front door's assertion", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null
+		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+	return run
+}
+
+func askByToken(t *testing.T, w testserver.CommandWitness, input apiMoveGoing.GoingRunInputForTest) string {
+	t.Helper()
+	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
+	apitest.RequireCommandStatus(t, "start a run with the personal token", created, http.StatusCreated)
+	return apitest.DecodeBody[struct{ ID string }](t, created).ID
+}
+
+func signOut(t *testing.T, w testserver.CommandWitness, _ string) {
+	t.Helper()
+	if err := peoplestore.NewPgSessionStore(w.Db.Pool).RevokeSessions(t.Context(), apitest.CommandWitnessAlice); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func endMembership(t *testing.T, w testserver.CommandWitness, _ string) {
+	t.Helper()
+	endNow(t, w, "end the person's membership", `update people set refresh_token = null, confirmed_at = null where email = $1`, apitest.CommandWitnessAlice)
+}
+
+func revokeRunToken(t *testing.T, w testserver.CommandWitness, run string) {
+	t.Helper()
+	endNow(t, w, "revoke the run's personal token", `update agent_tokens set revoked_at = now()
+		where id = (select token_id from going_run_grants where run_id = $1::uuid)`, run)
+}
+
+func endNow(t *testing.T, w testserver.CommandWitness, what, statement string, arguments ...any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if tag, err := w.Db.Pool.Exec(ctx, statement, arguments...); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("%s: %s (%v)", what, tag, err)
+	}
+}
+
+func TestAFiledIssuesRouteWhoseGrantEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 	t.Parallel()
-	for _, signsOut := range []bool{true, false} {
-		t.Run(fmt.Sprintf("signs out: %t", signsOut), func(t *testing.T) {
-			t.Parallel()
-			w := testserver.NewCommandWitness(t)
-			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-			session := "ses-0000000000000000000000000001"
-			api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
-			written := w.RecordWrites()
-			held, let := holdWhenSent(t, w, func(r *http.Request, body []byte) (string, string, bool) {
-				key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-				return holdIssue, key, issue && r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
-			})
-			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
-			path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-			endSignInWhileHeld(t, w, held, let, signsOut)
-			var state string
-			testwait.Until(t, "the run to end", func() (string, bool) {
-				if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, runIDOf(path)).Scan(&state); err != nil {
-					t.Fatal(err)
+	for _, grant := range []filingGrant{
+		{"sign-in", askAtSignIn, signOut},
+		{"front door", askBehindTheFrontDoor, endMembership},
+		{"personal token", askByToken, revokeRunToken},
+	} {
+		for _, ends := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s ends: %t", grant.name, ends), func(t *testing.T) {
+				t.Parallel()
+				w := testserver.NewCommandWitness(t)
+				testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+				session := "ses-0000000000000000000000000001"
+				api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
+				written := w.RecordWrites()
+				held, let := holdWhenSent(t, w, func(r *http.Request, body []byte) (string, string, bool) {
+					key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+					return holdIssue, key, issue && r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
+				})
+				run := grant.ask(t, w, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+				testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
+				testwait.Receive(t, "the route's write to reach its route", held)
+				apitest.AwaitLockWaiters(t, w.Db, 1)
+				if ends {
+					grant.end(t, w, run)
 				}
-				return state, goingrun.Ended(state)
-			})
-			made := w.Filed(t, newIssueTitle)
-			route := w.RouteOf(t, made.Key)
-			t.Logf("the run ended %s; its writes answered %v; %s is routed %q", state, written(), made.Key, route)
-			if !signsOut {
-				if want := "session:" + session; state != "done" || route != want {
-					t.Fatalf("control: with the sign-in standing the run ended %s and %s is routed %q; want done and %q", state, made.Key, route, want)
+				let()
+				var state string
+				testwait.Until(t, "the run to end", func() (string, bool) {
+					if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run).Scan(&state); err != nil {
+						t.Fatal(err)
+					}
+					return state, goingrun.Ended(state)
+				})
+				made := w.Filed(t, newIssueTitle)
+				route := w.RouteOf(t, made.Key)
+				t.Logf("the run ended %s; its writes answered %v; %s is routed %q", state, written(), made.Key, route)
+				if !ends {
+					if want := "session:" + session; state != "done" || route != want {
+						t.Fatalf("control: with the %s standing the run ended %s and %s is routed %q; want done and %q", grant.name, state, made.Key, route, want)
+					}
+					return
 				}
-				return
-			}
-			if route != "" || !slices.Contains(written(), signInEnded) {
-				t.Fatalf("after the sign-in ended behind the lock %s is routed %q and the writes answered %v; want no route and %s", made.Key, route, written(), signInEnded)
-			}
-		})
+				if route != "" || !slices.Contains(written(), signInEnded) {
+					t.Fatalf("after the %s ended behind the lock %s is routed %q and the writes answered %v; want no route and %s", grant.name, made.Key, route, written(), signInEnded)
+				}
+			})
+		}
 	}
 }
 
