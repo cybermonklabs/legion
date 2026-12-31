@@ -43,6 +43,7 @@ const (
 	cutBound         = 10 * time.Second
 	soon             = 30 * time.Second
 	hubClockAhead    = 6 * time.Second
+	listsLate        = 5 * time.Second
 	serverThatIsLate = "n3"
 )
 
@@ -54,7 +55,7 @@ type heldSignIn struct{ judged, goOn chan struct{} }
 
 // hubDoor is the one address of the hub's servers, as a Kubernetes Service is. It gives each connection a
 // server by chance, shows the auth processes the clock of one server ahead of the others, and can hold the
-// auth service's next answer to a sign-in.
+// auth service's next answer to a sign-in and have each list of one server come late.
 type hubDoor struct {
 	url   string
 	hubs  []*testnats.HubProcess
@@ -64,6 +65,7 @@ type hubDoor struct {
 	next      *heldSignIn
 	listOf    string
 	firstList chan time.Time
+	late      string
 	conns     map[net.Conn]struct{}
 }
 
@@ -185,24 +187,60 @@ func (d *hubDoor) holdNextAnswer() *heldSignIn {
 	return held
 }
 
+func (d *hubDoor) delayListsOf(server string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.late = server
+}
+
+func (d *hubDoor) isLate(list []byte) bool {
+	var from struct {
+		Server struct {
+			Name string `json:"name"`
+		} `json:"server"`
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.late != "" && json.Unmarshal(list, &from) == nil && from.Server.Name == d.late
+}
+
 func (d *hubDoor) passAnswers(name string, server, client net.Conn) {
+	var writing sync.Mutex
+	write := func(message []byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		_, err := client.Write(message)
+		return err
+	}
+	var held sync.WaitGroup
+	defer held.Wait()
 	lines := bufio.NewReader(server)
 	for {
 		line, payload, fields, err := testnats.ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
+		comesLate := false
 		if fields[0] == "MSG" {
 			late, isList := withClockAhead(payload)
 			if isList {
 				d.noteList(name)
+				comesLate = d.isLate(payload)
 			}
 			if isList && name == serverThatIsLate {
 				fields[len(fields)-1] = strconv.Itoa(len(late))
 				line, payload = []byte(strings.Join(fields, " ")+"\r\n"), append(late, "\r\n"...)
 			}
 		}
-		if _, err := client.Write(append(line, payload...)); err != nil {
+		message := append(line, payload...)
+		if comesLate {
+			held.Go(func() {
+				testwait.Within(d.ended, listsLate)
+				_ = write(message)
+			})
+			continue
+		}
+		if write(message) != nil {
 			return
 		}
 	}
@@ -259,6 +297,7 @@ type cutStand struct {
 	mailSeed  string
 	db        *pgxpool.Pool
 	moves     atomic.Int64
+	login     time.Duration
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
@@ -278,6 +317,13 @@ func newCutStand(t *testing.T, machines ...string) *cutStand {
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
 	t.Helper()
+	s := newStoppedCutStand(t, build, machines...)
+	s.startCutting(t, []string{offersNative}, []string{offersNative})
+	return s
+}
+
+func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	mailSeed, mailKey := testnats.User(t)
 	routes := startForwarder(t)
@@ -293,7 +339,10 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey}
+	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
+	if slices.Equal(build.Flags, frozenBuild().Flags) {
+		s.login = frozenLogin
+	}
 	s.pathStand = newPathStandAt(t, databaseURL, build, keys, s.door.url)
 	db, err := testpool.NewPool(t.Context(), databaseURL)
 	if err != nil {
@@ -311,7 +360,6 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	s.env = append(append(s.env, googleExchangeEnv(t, databaseURL, s.cluster, github, google, longAccessSeconds)...), services,
 		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, "BROKER_NATS_SERVER_NAMES=n1,n2,n3",
 		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
-	s.startCutting(t, []string{offersNative}, []string{offersNative})
 	t.Logf("each client is nats.go %s", nats.Version)
 	return s
 }
@@ -351,7 +399,7 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 
 type nativeMail struct{ to, from *mail }
 
-func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
 	t.Helper()
 	contextID, err := p.contextAt(conn)
 	if err != nil {
@@ -365,9 +413,15 @@ func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nati
 	if err != nil {
 		t.Fatal(err)
 	}
+	return answers + ".mail", heartbeat
+}
+
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+	t.Helper()
+	to, from := p.nativeSubjects(t, conn)
 	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", answers+".mail", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", heartbeat, conn, s.outsider),
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
@@ -385,10 +439,10 @@ func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Tim
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= frozenLogin {
-		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
+	if took := time.Since(signedIn); took >= s.login {
+		t.Fatalf("UNKNOWN: the connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
-	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())
+	t.Errorf("the connection of %s ended with another one: %v (%v)", whose, err, conn.LastError())
 }
 
 func onEachTransport(t *testing.T, hub *testnats.HubProcess, run func(t *testing.T, transport, url string)) {

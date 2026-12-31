@@ -149,6 +149,17 @@ LOGIN = [
 ]
 
 # keep
+LISTENER_ROLES = [
+    "TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone",
+    "TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone",
+    "TestAListenerReceivesItsOwnRoleRepliesAlone",
+    "TestAQuestionWhoHoldsARoleReachesOneListenerAndComesBack",
+    "TestDispatchAsksWhoHoldsARoleInItsOwnNameAlone",
+    "TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone",
+    "TestNobodyElseHoldsAListenersRoleRights",
+]
+
+# keep
 ROLES_AND_LONGEST = [
     "TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant",
     "TestAListenerTakesNoSecondCopyOfAHandOver",
@@ -255,6 +266,7 @@ go_test(
         "decide_test.go",
         "deny_test.go",
         "deps_test.go",
+        "dispatch_listener_test.go",
         "early_family_test.go",
         "ended_test.go",
         "expiry_image_test.go",
@@ -312,7 +324,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -339,6 +351,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -385,6 +398,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -431,6 +445,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -477,6 +492,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -523,6 +539,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -569,6 +586,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -615,6 +633,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -661,6 +680,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -707,6 +727,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -753,6 +774,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -799,6 +821,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -870,6 +893,19 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_listener_roles_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LISTENER_ROLES),
+        "-test.parallel=4",
     ],
     race = "on",
 )
