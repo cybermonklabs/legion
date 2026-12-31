@@ -241,11 +241,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, core.Errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	if input.Decision != "reject" && !s.worksRuns() {
-		return nil, core.Errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
-			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
-			"once both are set")
-	}
 	_, err = core.ReadGoingGrant(ctx, tx, id, true)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

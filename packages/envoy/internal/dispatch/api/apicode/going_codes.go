@@ -31,9 +31,4 @@ var (
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict, "The run the follow-up continues is not the conversation's newest run; continue from the newest.")
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests, "Too many runs are queued. Wait for one to start, or stop one.")
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests, "The run already has as many open streams as the server takes, or the caller already has as many streams open across their runs; close one first.")
-	// GoingChangesOff refuses the approval of a plan where nothing in the process carries out a
-	// command-bar run: no change planner, since the decision model or the command-bar model is
-	// not set, and no worker on the agent socket. The run would stay queued for ever, so the plan
-	// waits instead, and its person may still reject it.
-	GoingChangesOff = v2Only("GOING_CHANGES_OFF", http.StatusServiceUnavailable, "Nothing on this server carries out the changes of a command-bar run now. The plan keeps waiting: approve it again later, or reject it.")
 )

@@ -116,7 +116,6 @@ type changeWork struct {
 	step        int
 	tokens      int
 	lastClaim   bool
-	lastTry     bool
 	reading     sync.Mutex
 	unkept      []string
 	unmentioned []string
@@ -283,13 +282,11 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 			try.named = refusal
 		}
 		switch {
-		case w.lastTry:
-			try.final = true
 		case time.Since(started) < w.a.rowTime && pauseFor(tries, pause) == nil:
 		case !w.lastClaim || errors.Is(ctx.Err(), context.Canceled):
 			return refusal
 		default:
-			w.lastTry, try.final = true, true
+			try.final = true
 		}
 	}
 }

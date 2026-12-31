@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them.",
+    "description": "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them. It reports the fields kept because a later writer changed them, and each change whose reversal Dispatch refused, with the reason. A refused change keeps its Undo, so a later Undo tries it again.",
     "operationId": "putApiV2GoingRunsByIdReversal",
     "parameters": [
       {

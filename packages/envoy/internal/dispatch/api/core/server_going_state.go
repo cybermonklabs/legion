@@ -3,7 +3,6 @@ package core
 import (
 	"net/http"
 	"sync"
-	"sync/atomic"
 )
 
 type ServerGoingState struct {
@@ -15,5 +14,4 @@ type ServerGoingState struct {
 	GoingReaders       goingRunReaders      `json:"-" dispatch:"private"`
 	ShortCardSlotsOnce sync.Once            `json:"-" dispatch:"private"`
 	ShortCardSlots     chan struct{}        `json:"-" dispatch:"private"`
-	AgentSockets       atomic.Int64         `json:"-" dispatch:"private"`
 }

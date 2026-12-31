@@ -100,8 +100,6 @@ func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites
 
 var ServerHoldShortCardForTest = (*server).holdShortCard
 
-var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
-
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt

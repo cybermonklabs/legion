@@ -44,6 +44,4 @@ var (
 	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
 	// GoingRunQueueAtLimit is a start after the person filled their queue.
 	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
-	// GoingNoRunWorker is the approval of a plan where nothing carries out command-bar runs.
-	GoingNoRunWorker = Condition{"going plan approved where nothing carries out runs"}
 )

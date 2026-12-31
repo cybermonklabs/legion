@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -218,7 +217,7 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 	check("alice, who lost VAULT,", w.Alice, "", onlyUnfound)
 }
 
-func TestTheEventOfARefusedUndoNamesNoIssue(t *testing.T) {
+func TestAnUndoThatDispatchRefusedTellsNoEvent(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
@@ -228,93 +227,13 @@ func TestTheEventOfARefusedUndoNamesNoIssue(t *testing.T) {
 		map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
 	path := w.CarryOutAll(t, "move it back to todo", agentwire.PlanChange{Tool: "dispatch_issue_update",
 		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	before := w.RowsAndEnd(t, path)
 	line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
 	if len(line.Fields) != 1 || !strings.Contains(line.Fields[0].Message, issue+" stays todo") {
 		t.Fatalf("control: the Undo answers %+v, want the refusal that names %s", line, issue)
 	}
-	told := w.RowsAndEnd(t, path)
-	if want := (apitest.StreamedRun{Name: "row", Plan: 1, State: "kept", Reason: "kept; Dispatch refused to reverse it"}); told[len(told)-1] != want {
-		t.Errorf("the Undo's event is %+v, want %+v", told[len(told)-1], want)
-	}
-	apitest.SeedExec(t, w.Db, "make FERRY private to Bob", `update projects set owner = $1, visibility = 'private' where key = $2`,
-		apitest.CommandWitnessBob, apitest.CommandWitnessProject)
-	apitest.SeedExec(t, w.Db, "take FERRY from alice", `delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
-		apitest.CommandWitnessProject, apitest.CommandWitnessAlice)
-	apitest.RequireCommandStatus(t, "control: alice no longer reads "+issue,
-		apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue, nil, ""), http.StatusNotFound)
-	if events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n"); !strings.Contains(events, `"kept"`) || strings.Contains(events, apitest.CommandWitnessProject) {
-		t.Errorf("after alice lost %s the run's events are\n%s\nwant the kept change without the project's key", apitest.CommandWitnessProject, events)
-	}
-}
-
-func TestRefusedUndosOfOneRunTakeTurnsAtItsEvents(t *testing.T) {
-	t.Parallel()
-	ctx, w := testwait.Context(t), testserver.NewCommandWitness(t)
-	issues := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "One"), w.FileIssue(t, "Two"), w.FileIssue(t, "Three"), w.FileIssue(t, "Four")}
-	var renames []agentwire.PlanChange
-	for _, issue := range issues {
-		renames = append(renames, apitest.E4Rename(t, issue, "Renamed "+issue))
-	}
-	path := w.CarryOutAll(t, "rename all four", renames...)
-	run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
-	landings, err := goingplan.Landings(ctx, w.Db.Pool, run)
-	if err != nil || len(landings) != 4 {
-		t.Fatalf("the run holds %d landings (%v), want 4", len(landings), err)
-	}
-	session, ok := auth.VerifySession(w.AliceCookie.Value, apitest.TestSigningKey)
-	if !ok {
-		t.Fatal("the fixture's session did not verify")
-	}
-	signIn := *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires})
-	keep := func(l goingplan.Landing) error {
-		return api.ServerKeepRefusedGoingUndoForTest(w.Server, ctx, run, apitest.CommandWitnessAlice, signIn, l, goingplan.UndoLine{Plan: l.Plan, Row: l.Row,
-			Fields: []goingplan.UndoField{{Field: "title", Message: "kept; the write was refused"}}}, "kept; the write was refused")
-	}
-	for _, landing := range landings[:2] {
-		if err := keep(landing); err != nil {
-			t.Fatalf("control: one refused Undo after the other: %v", err)
-		}
-	}
-	apitest.SeedExec(t, w.Db, "make the function that holds each event of a kept change", `create function hold_kept_event() returns trigger
-		language plpgsql as $$ begin perform pg_advisory_xact_lock(158809); return new; end $$`)
-	apitest.SeedExec(t, w.Db, "hold each event of a kept change", `create trigger hold_kept_event before insert on going_run_events for each row
-		when (new.name = 'row' and new.data->>'state' = 'kept') execute function hold_kept_event()`)
-	holder, err := w.Db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158809)`); err != nil {
-		t.Fatal(err)
-	}
-	kept := make(chan error, 2)
-	for _, landing := range landings[2:] {
-		go func() { kept <- keep(landing) }()
-	}
-	testwait.Eventually(t, "both refused Undos to wait", func() bool {
-		var waiting int
-		if err := w.Db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting == 2
-	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := testwait.Receive(t, "a refused Undo to be kept", kept); err != nil {
-			t.Errorf("a refused Undo beside another was not kept: %v", err)
-		}
-	}
-	var rows []int
-	for _, event := range w.RowsAndEnd(t, path) {
-		if event.State == "kept" {
-			rows = append(rows, event.Row)
-		}
-	}
-	if slices.Sort(rows); !slices.Equal(rows, []int{0, 1, 2, 3}) {
-		t.Errorf("the events tell that the changes %v were kept, want all four", rows)
+	if told := w.RowsAndEnd(t, path); !slices.Equal(told, before) {
+		t.Errorf("after the refused Undo the run tells %+v, want what it told before, %+v: the change keeps its Undo", told, before)
 	}
 }
 
@@ -377,7 +296,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	}
 }
 
-func TestASavedUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
+func TestAnUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	api.ServerDepsForTest(w.Server).ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.CommandWitnessProject}})
@@ -416,16 +335,18 @@ func TestASavedUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	}
 
 	w.LeaveVault(t, private)
-	if got := told(send("")); got != fixed {
-		t.Errorf("after alice lost VAULT a repeat Undo says %q, want %q", got, fixed)
+	hides := func(got string) bool { return strings.HasPrefix(got, fixed) && !strings.Contains(got, private) }
+	if got := told(send("")); !hides(got) {
+		t.Errorf("after alice lost VAULT a repeat Undo says %q, want a refusal that does not name %s", got, private)
 	}
 	if res := send("before"); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
 		t.Errorf("after alice lost VAULT the first key answers HTTP %d %s, want 404", res.Code, res.Body)
 	}
-	if got := told(send("after")); got != fixed {
-		t.Errorf("after alice lost VAULT an Undo under a new key says %q, want %q", got, fixed)
+	after := told(send("after"))
+	if !hides(after) {
+		t.Errorf("after alice lost VAULT an Undo under a new key says %q, want a refusal that does not name %s", after, private)
 	}
-	if again := send("after"); !apitest.Replayed(again) || told(again) != fixed {
+	if again := send("after"); !apitest.Replayed(again) || told(again) != after {
 		t.Errorf("the new key answers %s again, want its first answer", again.Body)
 	}
 
@@ -433,7 +354,7 @@ func TestASavedUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	if got := told(send("")); got != whole {
 		t.Errorf("once alice reads VAULT again a repeat Undo says %q, want %q", got, whole)
 	}
-	if again := send("after"); !apitest.Replayed(again) || told(again) != fixed {
+	if again := send("after"); !apitest.Replayed(again) || told(again) != after {
 		t.Errorf("once alice reads VAULT again the new key answers %s, want its first answer", again.Body)
 	}
 }
