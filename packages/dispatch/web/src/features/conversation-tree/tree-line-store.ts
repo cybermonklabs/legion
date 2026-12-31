@@ -250,10 +250,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     const raw = readKept(written);
     if (raw === written) return;
     const kept = linesOfKept(raw);
+    const isOwn = ({ create, key, stored }: Line) =>
+      flying.has(key) ||
+      retries.has(key) ||
+      (isLive(key) && (create !== undefined || stored !== undefined));
     const own = lines().filter(
-      ({ key }) =>
-        (isLive(key) || flying.has(key) || retries.has(key)) &&
-        kept.every((each) => each.key !== key)
+      (line) => isOwn(line) && kept.every((each) => each.key !== line.key)
     );
     if (raw === null && own.length === 0) {
       emptied();

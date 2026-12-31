@@ -2099,6 +2099,31 @@ for (const kind of ["post", "requirement"] as const) {
     }
   });
 
+  test(`a new ${kind} that is open and never sent in one tab is written once when a second tab saves it and puts it away before the first one hears of it`, async () => {
+    const { restore, sent } = server(() => Promise.resolve(answer));
+    const first = tabOf([top]);
+    const closes = [first.attach()];
+    try {
+      first.store.open(line);
+      first.live(line.key);
+      first.store.type(line.key, "Begun.");
+      const second = tabOf([top]);
+      closes.push(second.attach());
+      expect(words(second)).toEqual(["Begun."]);
+      second.store.leave(line.key);
+      await Bun.sleep(5);
+      second.store.drop([line.key]);
+      heard();
+      first.live(null);
+      first.store.leave(line.key);
+      await Bun.sleep(5);
+      expect(sent).toHaveLength(1);
+    } finally {
+      for (const close of closes) close();
+      restore();
+    }
+  });
+
   test(`a new ${kind} that is open again while its save has no answer stays in its tab when a second tab, loaded meanwhile, gets the answer first`, async () => {
     const [own, others] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
     const { restore, sent, state } = server(() => own.promise);
