@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -238,11 +239,7 @@ func (issuePod) prepare(l *launch) error {
 }
 
 func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
-	working, err := workspace.Location(TreeRoot, repository, issue)
-	if err != nil {
-		return "", err
-	}
-	return working.Dir, nil
+	return rolestart.WorkspaceDir(repository, issue)
 }
 
 func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
@@ -636,10 +633,7 @@ func roleHomesVolumes() []corev1.Volume {
 }
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer, review []corev1.EnvVar
-	if l.spec.IssueTrailer != "" {
-		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
-	}
+	var review []corev1.EnvVar
 	if l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
@@ -655,12 +649,9 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			review = append(review, corev1.EnvVar{Name: workspace.ReviewCheckoutOnlyEnv, Value: "1"})
 		}
 	}
+	kind, _ := rolestart.AgentEnvironment(l.spec)
 	return slices.Concat(
-		[]corev1.EnvVar{
-			{Name: "LEGION_TREE", Value: l.spec.Tree},
-			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
-		},
-		trailer,
+		envVars(kind),
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
 		ghAgentEnv(l),
@@ -817,8 +808,8 @@ func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
 func (controllerPod) initVolumes(*Runtime, launch) []corev1.Volume { return nil }
 
 func (controllerPod) agentEnv(l launch) []corev1.EnvVar {
-	env := []corev1.EnvVar{{Name: "LEGION_CONTROLLER", Value: "1"}}
-	return append(env, ghAgentEnv(l)...)
+	kind, _ := rolestart.AgentEnvironment(l.spec)
+	return append(envVars(kind), ghAgentEnv(l)...)
 }
 
 func (controllerPod) provision(context.Context, *Runtime, *launch, *sandbox) error { return nil }

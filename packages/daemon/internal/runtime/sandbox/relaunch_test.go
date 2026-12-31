@@ -1249,7 +1249,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				}
 				return
 			}
-			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
 				if !strings.Contains(script, source) {
 					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
 				}

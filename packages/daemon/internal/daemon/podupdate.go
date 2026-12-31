@@ -18,7 +18,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -2720,7 +2720,7 @@ func blockedVolumeRestart(reason string) string {
 
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
 				saveOldWork
 		}
@@ -2785,7 +2785,7 @@ const saveOldWork = "Have each role resolve only its own unpublished work. Push 
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
 				return fmt.Sprintf("%[3]s is on that volume, "+
 					"in the workspace of `%[1]s` at `%[2]s`. "+

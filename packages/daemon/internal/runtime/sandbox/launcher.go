@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -419,7 +420,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
 		Directory:  l.workspace,
-		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
+		Executable: rolestart.ClaudeCodeBinary(rolestart.StateHome(slot), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
 	}
@@ -484,17 +485,17 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
 	}
 	slot := l.slot()
-	claudeDir, stateHome := "", roleStateHome(slot)
+	claudeDir, stateHome := "", rolestart.StateHome(slot)
 	if l.runsClaude() {
-		claudeDir = claudeConfigDir(slot)
+		claudeDir = rolestart.ClaudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
 	if l.spec.AgentProgram != "" {
 		agent = slices.Clone(agentAdapterArgv)
 	}
-	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
+	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
 		TaskScope: l.spec.TaskScope,

@@ -81,6 +81,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",

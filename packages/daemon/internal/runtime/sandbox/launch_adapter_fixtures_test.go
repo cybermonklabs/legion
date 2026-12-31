@@ -111,8 +111,8 @@ func agentOfStart(t *testing.T, start shimwire.LauncherStart) []string {
 func checkInstallingStart(t *testing.T, start shimwire.LauncherStart, legion, envoy string) {
 	t.Helper()
 	agent := agentOfStart(t, start)
-	if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != startName || agent[4] != "0" {
-		t.Fatalf("the installing launch's agent argv is %q, want /bin/sh -c <script> %s 0 <agent argv…>", agent, startName)
+	if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != wantStartName || agent[4] != "0" {
+		t.Fatalf("the installing launch's agent argv is %q, want /bin/sh -c <script> %s 0 <agent argv…>", agent, wantStartName)
 	}
 	for _, source := range []string{legion, envoy} {
 		if !strings.Contains(agent[2], source) {

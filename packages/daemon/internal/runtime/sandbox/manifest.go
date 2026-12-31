@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1185,7 +1186,7 @@ func composeEntry(env []corev1.EnvVar, name string, compose func(operator string
 }
 
 const (
-	xdgConfigHome = podHome + "/" + launcher.ConfigHomeDir
+	xdgConfigHome = rolestart.ConfigHome
 	xdgCacheHome  = podHome + "/.cache"
 	xdgDataHome   = podHome + "/.local/share"
 	xdgStateHome  = podHome + "/.local/state"
@@ -1200,30 +1201,26 @@ func xdgEnvironment() []corev1.EnvVar {
 	}
 }
 
-const scratchRoot = TreeRoot + "/scratch"
+const scratchRoot = rolestart.ScratchRoot
 
 func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
-	return []corev1.EnvVar{
-		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
-		{Name: "XDG_CACHE_HOME", Value: scratchRoot + "/cache"},
-		{Name: "XDG_DATA_HOME", Value: scratchRoot + "/data"},
-		{Name: "XDG_STATE_HOME", Value: roleStateHome(slot)},
-		{Name: "TMPDIR", Value: scratchRoot + "/tmp"},
-		{Name: "GOCACHE", Value: goBuildCache},
-		{Name: "GOMODCACHE", Value: goModCache},
-		{Name: "BUN_INSTALL_CACHE_DIR", Value: scratchRoot + "/bun/install/cache"},
+	return envVars(rolestart.RoleEnvironment(slot))
+}
+
+func roleStateHome(slot claim.Agent) string { return rolestart.StateHome(slot) }
+
+func claudeConfigDir(slot claim.Agent) string { return rolestart.ClaudeConfigDir(slot) }
+
+func envVars(pairs []string) []corev1.EnvVar {
+	env := make([]corev1.EnvVar, 0, len(pairs))
+	for _, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
+	return env
 }
 
-func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
-}
-
-func claudeConfigDir(slot claim.Agent) string {
-	return roleStateHome(slot) + "/claude"
-}
-
-const claudeRuntimeDir = StateDir + "/claude-run"
+const claudeRuntimeDir = rolestart.ClaudeRuntimeDir
 
 const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
 
@@ -1236,11 +1233,6 @@ const (
 func uvPythonDir(issue string) string {
 	return uvPythonRoot + "/" + dnsName(issue, maxNameLength)
 }
-
-const (
-	goBuildCache = TreeRoot + "/go/build"
-	goModCache   = TreeRoot + "/go/mod"
-)
 
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	cache := []corev1.EnvVar{
@@ -1277,9 +1269,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
-	add("LEGION_ROLE", string(spec.Role))
-	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
-	add("LEGION_PROJECT", spec.Project)
+	_, role := rolestart.AgentEnvironment(spec)
+	env = append(env, envVars(role)...)
 	if r.daemonURL != "" {
 		add("LEGION_DAEMON_URL", r.daemonURL)
 	}

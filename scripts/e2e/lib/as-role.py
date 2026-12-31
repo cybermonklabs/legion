@@ -19,13 +19,14 @@ a later argv word; own parent PID 1, which
 inside the role's PID namespace is its role-init, so /proc shows that role's processes alone;
 executing the image's root-owned /opt/legion/bin/legion, which rules out a renamed process or a
 copy of the binary) whose argv equals the shim's own argv after its first `--`, or, when that argv
-is the install wrapper `/bin/sh -c <script> legion-plugins <agent argv...>`
-(packages/daemon/internal/runtime/sandbox/plugins.go, installArgv), the argv after the wrapper's
-four leading elements, since the wrapper's `exec "$@"` replaces its image with the agent. A
-secrets-broker pod's shim also parents an `agent-secrets renew` process and briefly a `codegraph`
-warm-up, so parentage alone is ambiguous. The agent's /proc/<pid>/environ is read for two things: to
-compare what the agent was told (LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR, LEGION_GH_PATH) with the
-values the image fixes, a difference failing the check, and for the proxy variables (below).
+is the start wrapper `/bin/sh -c <script> legion-start <n> <n setup words...> <agent argv...>`
+(packages/daemon/internal/runtime/rolestart/argv.go, StartArgv), the argv after the wrapper's
+five leading elements and its n setup words, since the wrapper's `exec "$@"` replaces its image
+with the agent. A secrets-broker pod's shim also parents an `agent-secrets renew` process and
+briefly a `codegraph` warm-up, so parentage alone is ambiguous. The agent's /proc/<pid>/environ is
+read for two things: to compare what the agent was told (LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR,
+LEGION_GH_PATH) with the values the image fixes, a difference failing the check, and for the proxy
+variables (below).
 
 What the prober runs and trusts is the image's, never the agent's. The agent's own code runs in its
 process (the workspace's .omp/extensions, the profile plugins), and a process can rewrite its own
@@ -135,9 +136,11 @@ def resolve_agent(proc_root):
         len(direct) >= 5
         and direct[0] == b"/bin/sh"
         and direct[1] == b"-c"
-        and direct[3] == b"legion-plugins"
+        and direct[3] == b"legion-start"
+        and direct[4].isdigit()
+        and len(direct) >= 5 + int(direct[4])
     ):
-        expected.append(direct[4:])
+        expected.append(direct[5 + int(direct[4]) :])
 
     matches = []
     for pid in pids:
@@ -154,7 +157,7 @@ def resolve_agent(proc_root):
     if len(matches) != 1:
         fail(
             "expected exactly one child of worker-shim %s matching its own argv (directly, or through "
-            "the install wrapper's exec), found %d (%s)" % (shim, len(matches), " ".join(sorted(matches)))
+            "the start wrapper's exec), found %d (%s)" % (shim, len(matches), " ".join(sorted(matches)))
         )
     return matches[0]
 
