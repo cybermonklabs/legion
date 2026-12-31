@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` takes the optional input `privateProjectsDaemon`: the name of one entry of `users`, a login that Legion daemons share, which may stand beside the auth service's user while `privateProjects` is on.
+  That user reads every message of the hub's log and every answer on `_INBOX.>`, those of private projects too, so set the input only where the person who answers for the private projects accepts that.
+  The preview refuses each further user, the auth service's own user as the named one, the input without `privateProjects`, and a named user with a right that a daemon does not have.
+  It also refuses the input when no user with a key has that name: take the user and the input out in the same apply.
+  Without the input, the hub's file and each refusal stay as they were.
+time: 2026-12-30T16:30:00Z
+custom:
+  Issue: INFRA-9582

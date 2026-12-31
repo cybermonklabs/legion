@@ -215,10 +215,15 @@ func (s *Session) setError(msg string) {
 	s.lastError = msg
 }
 
+// refuse ends the session's enrolling for good, with reason as its last error. The session keeps
+// no enrollment id, so it signs nothing under one it came back holding, which the broker no longer
+// honoured when it was refused.
 func (s *Session) refuse(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastError = reason
+	s.enrollmentID, s.confirmed = "", false
+	s.settleLocked()
 	select {
 	case <-s.refused:
 	default:

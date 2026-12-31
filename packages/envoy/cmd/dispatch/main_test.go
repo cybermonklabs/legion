@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -1275,7 +1276,7 @@ func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (
 func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want map[string]map[string]any) {
 	t.Helper()
 	var order []string
-	for _, read := range githubreads.Reads() {
+	for _, read := range githubreadstest.Reads() {
 		order = append(order, string(read))
 	}
 	if keys := jsonObjectKeys(t, github); !slices.Equal(keys, order) {
@@ -1745,6 +1746,37 @@ func envGetter(values map[string]string) settingValues {
 
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+const fillLoadChildEnv = "DISPATCH_FILL_LOAD_CHILD_URL"
+
+func runFillDatabaseLoad(address string) int {
+	ctx := context.Background()
+	var connections []*pgx.Conn
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close(ctx)
+		}
+	}()
+	for range 10 {
+		conn, err := pgx.Connect(ctx, address)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "connect the external database load:", err)
+			return 1
+		}
+		connections = append(connections, conn)
+		if _, err := conn.Exec(ctx, "begin"); err != nil {
+			fmt.Fprintln(os.Stderr, "begin the external database load:", err)
+			return 1
+		}
+	}
+	fmt.Println("fill database load ready")
+	var release [1]byte
+	if _, err := os.Stdin.Read(release[:]); err != nil {
+		fmt.Fprintln(os.Stderr, "read the external database load release:", err)
+		return 1
+	}
+	return 0
+}
+
 const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 var dispatchTestParallelism = 8
@@ -1756,6 +1788,9 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
+	if address := os.Getenv(fillLoadChildEnv); address != "" {
+		os.Exit(runFillDatabaseLoad(address))
+	}
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)
@@ -1826,6 +1861,9 @@ func dispatchCopy(t *testing.T) string {
 }
 
 func dispatchCopyRefusal() error {
+	if os.Getenv(fillLoadChildEnv) != "" {
+		return errors.New("a database-load copy cannot start another copy")
+	}
 	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
 		if os.Getenv(marker) == "1" {
 			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)
@@ -2740,6 +2778,21 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	}
 }
 
+func TestExplainMigrateErrorNamesTheOwnersRightsOnADatabaseOwnerDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of database dispatch"}
+	original := fmt.Errorf("apply migration 20261230125920: execute migration: migration 20261230125920_one_process_maintenance.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"ALTER DATABASE", "owner's role with INHERIT", "not something retrying the migration fixes"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -2750,6 +2803,10 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
+		),
+		"must be owner of another kind of object": fmt.Errorf(
+			"apply migration 46: execute migration: migration 0046_other.up.sql: %w",
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `must be owner of table widgets`},
 		),
 		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
@@ -2961,15 +3018,13 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	t.Helper()
 	broker := events.NewBroker()
 	issue := textversionstest.Issue
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	ids := make([]int64, 0, count)
 	for written := 0; written < count; {
 		inThisOne := min(count-written, 500)
 		comments := make([]model.Event, 0, inThisOne)
 		for n := range inThisOne {
 			body := fmt.Sprintf("The signing keys of region %d rotate on Monday.", written+n)
-			comments = append(comments, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
-				Payload: map[string]any{"id": uuid.NewString(), "issue_key": issue, "body": body}})
+			comments = append(comments, textversionstest.PostEvent(issue, "comment.created", uuid.NewString(), body, false))
 		}
 		ids = append(ids, textversionstest.CommitEvents(t, database, broker, comments...)...)
 		written += inThisOne
