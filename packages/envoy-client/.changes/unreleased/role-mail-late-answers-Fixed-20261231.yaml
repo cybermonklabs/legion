@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Role mail: an answer that only shows a lease of this session from before a restore no longer ends the host's wish while an earlier claim can still win the role. Before, the host could hear `lost` and the role was given back once that claim won. A page that is not the first and shows a `gap_at` from before a gap that the host has saved is dropped too, so the host hears of the older gap and gets the new messages in order. The end of the program no longer asks for 10 more seconds about a claim that was told to wait once a `read` after that answer has shown no lease. A claim goes at once where a `read` shows that an old lease is gone while its release has no answer. The reads of role mail without a push end with the first heartbeat that stands, also where its answer comes after the next heartbeat has gone out.
+time: 2026-12-31T21:00:00Z
+custom:
+    Issue: INFRA-9025
