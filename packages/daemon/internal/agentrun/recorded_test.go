@@ -18,8 +18,8 @@ import (
 )
 
 // A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop, or around a
-// compaction in which a job ended. The files are in testdata/claude-code-stops. The first line of each names the programs and the day. Files in its directory
-// not-seen are written by hand, in the same form: no run has shown these orders.
+// compaction in which a job ended. The files are in testdata/claude-code-stops. The first line of each names the programs
+// and the day. Files in its directory not-seen are written by hand, in the same form: no run has shown these orders.
 type recorded struct {
 	At       float64        `json:"ms"`
 	Launcher string         `json:"launcher"` // prompt, steer or cancel
@@ -68,8 +68,12 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*ri
 		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
 		switch {
 		case line.Launcher == "cancel":
+			before := r.agent.Cancels()
 			cancel(r, r.running())
 			synctest.Wait()
+			if r.agent.Cancels() == before {
+				t.Fatal("the stop did not reach the program")
+			}
 		case line.Launcher != "":
 			asked = line.ID
 			if line.Launcher == "prompt" {
@@ -155,6 +159,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-steered-message-before-the-first-word-then-a-new-message": {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": free, "p3": read}},
 		"a-steered-message-runs-on":                                  {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
 		"a-steered-message-runs-on-together-with-a-new-message":      {[]launcherwire.EndReason{stopped, completed}, after{"p1": read, "p2": read, "p3": read}},
+		"a-steered-message-runs-after-the-result":                    {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
+		"a-steered-message-begins-after-the-stop":                    {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
 		"the-message-completes-after-the-stop":                       {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": held}},
 		"dropped-in-the-turn-of-a-job-that-completes":                {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-job-completed-before-the-stop":                            {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
@@ -245,5 +251,30 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// A compaction after a stop, of a person or of the daemon, is no reason to start what was stopped.
+func TestACompactionAfterAStopStartsNothing(t *testing.T) {
+	t.Parallel()
+	files, _ := filepath.Glob(filepath.Join("testdata", "claude-code-stops", "*.jsonl"))
+	if len(files) == 0 {
+		t.Fatal("no recorded file")
+	}
+	for _, file := range files {
+		name := strings.TrimSuffix(filepath.Base(file), ".jsonl")
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := play(t, readRecorded(t, name), byAPerson)
+				pass(time.Hour)
+				before := len(r.prompts())
+				r.compact()
+				pass(time.Hour)
+				if got := r.prompts()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "/compact") {
+					t.Fatalf("with a compaction after the stop the launcher sent %q", got)
+				}
+			})
+		})
 	}
 }

@@ -40,10 +40,9 @@ type item struct {
 	id     string
 	jobs   []journal.Held
 	blocks []acp.ContentBlock
-	// alone stands in the place of blocks when lost jobs start a turn.
-	alone  []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
+	lost   bool
 	// told is set when the model has the text of the item.
 	told bool
 	// asked is the last turn after which the runner asked untold again.
@@ -112,18 +111,11 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
 	text += "\n\nLook at what each job did before you start it again."
-	alone := text
 	if taskAgain {
-		text, alone = text+anew, text+goOn(true)
+		text += anew
 	}
-	return []*item{{
-		id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs,
-		blocks: []acp.ContentBlock{acp.TextBlock(text)}, alone: []acp.ContentBlock{acp.TextBlock(alone)},
-	}}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}, lost: true}}
 }
-
-// lost says whether the item names the jobs that a death took.
-func (it *item) lost() bool { return it.alone != nil }
 
 func (r *runner) hold(jobs ...journal.Held) {
 	if err := r.failure(r.journal.Hold(jobs...)); err != nil {
@@ -206,13 +198,14 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-// personStopped says whether a person stopped the turn that runs, or else the last one.
+// personStopped says whether a person stopped the turn that runs, or else the last one. A compaction after that one is no
+// message, so the agent still waits.
 func (r *runner) personStopped() bool {
 	if r.turn != nil {
 		return r.turn.stopped
 	}
 	last, _ := r.journal.LastEnd()
-	return last.Reason == launcherwire.EndReasonStopped
+	return last.Reason == launcherwire.EndReasonStopped || last.Rests
 }
 
 // before gives the text of the quiet items and of the lost jobs that goes before the prompt of this turn. A program reads a
@@ -225,7 +218,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	var items []*item
 	var lines []string
 	for _, it := range r.items {
-		if !it.sought && (it.quiet || it.lost() && r.journal.Message(it.id).State == journal.MessageUnknown) {
+		if !it.sought && (it.quiet || it.lost && r.journal.Message(it.id).State == journal.MessageUnknown) {
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
@@ -286,8 +279,8 @@ func (r *runner) nextItem() func() {
 		case it.sought, t != nil && t.message == it.id:
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
-		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t, t == nil && it.lost() && r.personStopped():
-		case r.starts():
+		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
+		case r.starts(it):
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
@@ -297,28 +290,26 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-// starts says whether the runner may start a turn for an item now.
-func (r *runner) starts() bool {
+// starts says whether the runner may start a turn for an item now. After a stop none starts for lost jobs.
+func (r *runner) starts(it *item) bool {
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !(it.lost && r.personStopped())
 }
 
-// startFor starts the turn of an item, or forgets the item when the model has its result.
+// startFor starts the turn of an item, or forgets the item when the model has its result. Another prompt can have taken
+// the item since the look that chose it.
 func (r *runner) startFor(it *item) {
 	blocks := it.blocks
-	switch {
-	case it.untold != nil:
+	if it.untold != nil {
 		blocks = it.untold()
-	case it.lost():
-		blocks = it.alone
 	}
 	r.mu.Lock()
 	var err error
 	switch {
 	case len(blocks) == 0:
 		r.went(it)
-	case it.told:
-	case r.starts():
+	case it.told, it.sought, !slices.Contains(r.items, it):
+	case r.starts(it):
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
 	}
@@ -395,7 +386,7 @@ func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 func (r *runner) pointTo(it *item, steps int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts() || r.steps != steps {
+	if !r.starts(it) || r.steps != steps {
 		return false
 	}
 	blocks := unreadPrompt()

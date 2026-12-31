@@ -21,7 +21,6 @@ const (
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
 	advice  = "\n\nLook at what each job did before you start it again."
 	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
-	goOn    = " Then go on with your work where it stopped."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
@@ -44,7 +43,7 @@ func afterDeath(death string) string {
 	if death == livesOn {
 		return advice
 	}
-	return advice + anew + goOn
+	return advice + anew
 }
 
 func wantTexts(t *testing.T, r *rig, want ...string) {
@@ -98,7 +97,7 @@ func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testin
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		message := began + ran + "\n- job One" + advice + anew + goOn
+		message := began + ran + "\n- job One" + advice + anew
 		if got := r.agent.Shown(r.opened); len(got) != 3 || got[0] != "Start them." || !strings.Contains(got[1], "was interrupted") || got[2] != message {
 			t.Fatalf("the conversation shows %q, want the message about the turn and then once %q", got, message)
 		}
@@ -121,7 +120,7 @@ func TestASecondDeathInTheTurnThatReadsOfTheFirstDoesNotTellItAgain(t *testing.T
 		r.agent.Play = nil
 		r.dies()
 		pass(time.Hour)
-		wantShown(t, r, began+ran+"\n- job One"+advice+anew+goOn, 1)
+		wantShown(t, r, began+ran+"\n- job One"+advice+anew, 1)
 		wantHeld(t, r)
 	})
 }
@@ -132,10 +131,13 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		ends, again bool
+		compacts    func(r *rig)
 		next        string
 	}{
 		"the stopped turn had ended":              {ends: true, next: "\nGo on."},
 		"the stopped turn was still open":         {next: "\nGo on."},
+		"a compaction came first":                 {ends: true, compacts: func(r *rig) { r.compact() }, next: "\nGo on."},
+		"two compactions came first":              {ends: true, compacts: func(r *rig) { r.compact(); pass(time.Hour); r.compact() }, next: "\nGo on."},
 		"a turn after the stop was still at work": {ends: true, again: true, next: "was interrupted"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -165,6 +167,11 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 				if !test.again {
 					if got := r.prompts()[before:]; len(got) != 0 {
 						t.Fatalf("a person stopped the work, and after its restart the launcher sent %q", got)
+					}
+					if test.compacts != nil {
+						test.compacts(r)
+						pass(time.Hour)
+						before = len(r.prompts())
 					}
 					wantHeld(t, r, "job:One")
 					r.turn("m-9", "Go on.").next()
@@ -392,7 +399,7 @@ func TestAResultThatTheLauncherHasOutlivesTheProgram(t *testing.T) {
 		pass(time.Minute)
 		close(finish)
 		pass(time.Hour)
-		wantTexts(t, r, "Start them.", "Do it.", result, began+ran+"\n- job Two"+advice)
+		wantTexts(t, r, "Start them.", "Do it.", began+ran+"\n- job Two"+advice+"\n"+result)
 		wantHeld(t, r)
 	})
 }
