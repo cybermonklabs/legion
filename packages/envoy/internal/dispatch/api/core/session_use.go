@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -74,6 +75,9 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
+		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+			return err
+		}
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
