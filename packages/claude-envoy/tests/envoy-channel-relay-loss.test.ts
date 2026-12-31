@@ -696,6 +696,14 @@ async function inSessionOfRefusingStore(
     })
     await until(`the message taken by ${sessionId}`, () => received() > receivedBefore)
   }
+  const end = async (): Promise<void> => {
+    let isOver = false
+    const ending = session.shutdown().finally(() => {
+      isOver = true
+    })
+    await until("the session's end", () => isOver)
+    await ending
+  }
   try {
     void session.follow([FOLLOWED])
     await until("a refused save of the first session", () => left.refusals > 0)
@@ -713,14 +721,11 @@ async function inSessionOfRefusingStore(
       messageWaits,
       repliesTo,
     })
-  } finally {
-    let isOver = false
-    const ending = session.shutdown().finally(() => {
-      isOver = true
-    })
-    await until("the session's end", () => isOver)
-    await ending
+  } catch (error) {
+    await end().catch(() => undefined)
+    throw error
   }
+  await end()
 }
 
 test("a save that the store of a left session still refuses is no outage of the next session", async () => {
