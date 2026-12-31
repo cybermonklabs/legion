@@ -25,9 +25,14 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks. " +
+	"A session that its recorded projects, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
+	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
+	"For any other session, answers and declines on asks with no project, comments on conversation files, and messages with no issue use no " +
+	"further check, so an agent with a personal token keeps its history: a session of a private project that nothing places there yet, " +
+	"such as one just started, is one of them. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
+	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
+	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
@@ -35,12 +40,24 @@ const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: rea
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
-// its own person.
-func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) error {
+// its own person. A refusal says that the session exists and works for somebody else, so a session
+// out of the caller's sight is not refused but answered hidden, and the read lists nothing.
+func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
 	if caller.Credential.Holds(model.ScopePerson) {
-		return nil
+		return false, nil
 	}
-	return s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	if refusal == nil {
+		return false, nil
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil {
+		return false, err
+	}
+	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
+		return hidden, err
+	}
+	return false, refusal
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +66,9 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := core.RequestSessionID(r)
+	hidden := false
 	if err == nil {
-		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -58,7 +76,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	if _, after := query["after"]; after {
-		s.listSessionAnswerChanges(w, r, caller, session, query)
+		s.listSessionAnswerChanges(w, r, caller, session, hidden, query)
 		return
 	}
 	now := s.Clock().Now().UTC()
@@ -82,7 +100,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
-	needsCursor, listed := !atCut && !limited, !since.After(now)
+	needsCursor, listed := !atCut && !limited, !hidden && !since.After(now)
 	var viewer model.Viewer
 	if needsCursor || listed {
 		if viewer, err = s.ViewerAt(r.Context(), caller); err != nil {
@@ -149,7 +167,7 @@ func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionA
 	}
 }
 
-func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
+func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, hidden bool, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
 		core.WriteError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
@@ -202,6 +220,9 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if hidden {
+		change.Changed, change.Removed = []model.SessionAnswer{}, []model.SessionAnswerRef{}
 	}
 	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
