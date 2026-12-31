@@ -690,7 +690,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			client := deniedGrantClient(t, "notifications.legion.*.wake", "private.*.notifications.legion.*.wake")
+			client := deniedGrantClient(t, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			const target = "ses_host_wake_target"
 			const durable = "host-wake-proof"
 			subject := contracts.LegacyAgentSubject(target)
@@ -834,7 +834,7 @@ func TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPubl
 			t.Parallel()
 			ctx := testwait.Context(t)
 			seed, public := testnats.User(t)
-			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", "private.*.notifications.legion.*.wake")
+			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			reader := setupPublishTestClientOn(t, uri)
 			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1))
 			if err != nil {
