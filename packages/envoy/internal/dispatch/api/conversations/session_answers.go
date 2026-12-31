@@ -73,7 +73,7 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 		refusal = nil
 	}
 	judge := sessionanswers.OutOfSight
-	if refusal == nil && !personal {
+	if _, atCut := asof.CutFrom(ctx); refusal == nil && !personal && !atCut {
 		judge = sessionanswers.Unfound
 	}
 	if hidden, err = judge(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
