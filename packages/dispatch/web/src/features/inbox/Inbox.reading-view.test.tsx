@@ -551,98 +551,106 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
   }
 });
 
-test("below the split width Request changes on the last approval leaves focus on the Inbox", async () => {
-  const user = userEvent.setup();
-  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
-    approval: {
-      artifact_id: "artifact-1",
-      documents: null,
+test.each([PHONE_LAYOUT_WIDTH, 1280])(
+  "at %i px Request changes on the last approval keeps focus through the empty reread",
+  async (width) => {
+    const user = userEvent.setup();
+    const viewport = movableReadingPaneWidth(width);
+    const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+      approval: {
+        artifact_id: "artifact-1",
+        documents: null,
+        name: "spec.md",
+        requested_version: 4,
+        version: 4,
+      },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+    });
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+    const getAsk = mockAskReads([only]);
+    const getIssue = mockIssueReads();
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+      created_at: only.created_at,
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-1",
+      issue_key: "CORE-1",
+      kind: "doc",
       name: "spec.md",
-      requested_version: 4,
-      version: 4,
-    },
-    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
-  const reread = Promise.withResolvers<InboxRow[]>();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
-  const getAsk = mockAskReads([only]);
-  const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
-    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-    created_at: only.created_at,
-    created_by: { id: "alice", kind: "user" },
-    id: "artifact-1",
-    issue_key: "CORE-1",
-    kind: "doc",
-    name: "spec.md",
-    primary: true,
-    project: "CORE",
-    ref_key: "CORE-1/spec",
-    session_id: null,
-    slug: "spec",
-    versions: [],
-  });
-  const written = Promise.withResolvers<InboxRow>();
-  const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
-  const reason = "Name the rollback step.";
-  const changesRequested: InboxRow = {
-    ...only,
-    answer: {
-      at: "2026-09-11T03:00:00Z",
-      selected: ["Request changes"],
-      text: reason,
-      user: "alice",
-    },
-    state: "answered",
-  };
-  const { unmount } = renderInbox();
-  try {
-    const inbox = await screen.findByRole("region", { name: "Inbox" });
-    await waitFor(() => expect(rowIds()).toEqual([only.id]));
-    await user.click(shortRow(only.id));
-    const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await within(view).findByRole("button", { name: "Request changes" });
-    act(() => opener.focus());
-    await user.keyboard("{Enter}");
-    const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
-    await user.type(box, reason);
-    const submit = within(view).getByRole("button", { name: "Send request for changes" });
-    act(() => submit.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
-      selected: ["Request changes"],
-      text: reason,
+      primary: true,
+      project: "CORE",
+      ref_key: "CORE-1/spec",
+      session_id: null,
+      slug: "spec",
+      versions: [],
     });
-    await afterFrameAndTasks();
-    expect(submit).toHaveFocus();
+    const written = Promise.withResolvers<InboxRow>();
+    const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
+    const reason = "Name the rollback step.";
+    const changesRequested: InboxRow = {
+      ...only,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: ["Request changes"],
+        text: reason,
+        user: "alice",
+      },
+      state: "answered",
+    };
+    const { unmount } = renderInbox();
+    try {
+      const split = width === 1280;
+      const landingName = split ? "Inbox list" : "Inbox";
+      await waitFor(() => expect(rowIds()).toEqual([only.id]));
+      const inbox = screen.getByRole("region", { name: landingName });
+      await user.click(shortRow(only.id));
+      const view = await screen.findByTestId(split ? "inbox-pane" : "inbox-reading-view");
+      const opener = await within(view).findByRole("button", { name: "Request changes" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
+      await user.type(box, reason);
+      const submit = within(view).getByRole("button", { name: "Send request for changes" });
+      act(() => submit.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
+        selected: ["Request changes"],
+        text: reason,
+      });
+      await afterFrameAndTasks();
+      expect(submit).toHaveFocus();
 
-    getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(changesRequested));
-    await waitFor(() => expect(view).not.toBeInTheDocument());
-    expect(rowIds()).toEqual([only.id]);
-    expect(inbox).toHaveFocus();
+      getInbox.mockReturnValue(reread.promise);
+      await act(async () => written.resolve(changesRequested));
+      await waitFor(() => expect(view).not.toBeInTheDocument());
+      expect(rowIds()).toEqual([only.id]);
+      expect(inbox).toHaveFocus();
 
-    await act(async () => reread.resolve([]));
-    await waitFor(() => expect(rowIds()).toEqual([]));
-    await afterFrameAndTasks();
-    expect(submit).not.toBeInTheDocument();
-    expect(inbox).toHaveFocus();
-  } finally {
-    await act(async () => {
-      written.resolve(changesRequested);
-      reread.resolve([]);
-    });
-    unmount();
-    answerAsk.mockRestore();
-    getArtifact.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+      await act(async () => reread.resolve([]));
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await afterFrameAndTasks();
+      expect(submit).not.toBeInTheDocument();
+      expect(screen.getByRole("region", { name: landingName })).toBe(inbox);
+      expect(inbox).toHaveFocus();
+    } finally {
+      await act(async () => {
+        written.resolve(changesRequested);
+        reread.resolve([]);
+      });
+      unmount();
+      viewport.restore();
+      answerAsk.mockRestore();
+      getArtifact.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 test("below the split width a snooze from the reading view's head reads the next row, and the last one goes back to the list", async () => {
   const user = userEvent.setup();
