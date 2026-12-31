@@ -343,3 +343,28 @@ type MessageWithdrawnEventPayload struct {
 	Target    string `json:"target"`
 	TurnID    string `json:"turn_id"`
 }
+
+// CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went
+// to took the post as AcceptedAs. It is never a second `comment.delivery` receipt; the attempt's
+// send still appends its own. DirectSessionID is the conversation's session, which owns the event.
+type CommentAcceptedEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	AcceptedAs      string `json:"accepted_as"`
+	Target          string `json:"target"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
+}
+
+// CommentWithdrawnEventPayload is `comment.withdrawn`: a Stop removed the post from SessionID's
+// queue, on the latest attempt to it. DirectSessionID is the session of the direct conversation
+// the post is of, which owns the event where no issue and no document does; absent on an issue's
+// or a document's comment.
+type CommentWithdrawnEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	Target          string `json:"target"`
+	TurnID          string `json:"turn_id"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
+}
