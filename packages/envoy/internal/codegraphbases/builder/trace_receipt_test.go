@@ -105,7 +105,7 @@ cat "$dir/manifest.json"
 					t.Fatalf("update write bytes = %v, want 24332", out.WriteBytes)
 				}
 				var prepared preparedBuild
-				prepared, err = b.compress(t.Context(), j, out, tracePath)
+				prepared, err = b.compress(t.Context(), j, out, tracePath, entry.Tree)
 				if err == nil {
 					defer prepared.generation.Close()
 					result, _, publishErr := b.publish(t.Context(), publicationWest, jobName, fixturePodUID, prepared)
