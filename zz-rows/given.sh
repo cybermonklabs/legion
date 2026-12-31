@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# given.sh <processor|any> <runs>: times edits of the document in $RT_INPUTS/given.md
+set -euo pipefail
+cd "$(dirname "$0")/../packages/envoy"
+processor=$1 runs=$2
+model=$(sed -n '/^model name/{s/^[^:]*: *//p;q}' /proc/cpuinfo)
+echo "processor = $model"
+echo "processors of the machine = $(grep -c '^processor' /proc/cpuinfo)"
+[[ $processor == any || $model == *"$processor"* ]] || { echo "given.sh: this processor is no $processor" >&2; exit 4; }
+[[ -f ${RT_INPUTS:?}/given.md ]] || { echo 'given.sh: no given.md' >&2; exit 2; }
+mkdir -p /work/out
+EDIT_TIME_GIVEN=$RT_INPUTS/given.md EDIT_TIME_RUNS=$runs EDIT_TIME_PROFILE=/work/out \
+  go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 150m -run '^TestEditsOfAGivenDocument$' ./internal/dispatch/api/tests/documents/ 2>&1 | tee /work/out/given.log
