@@ -94,7 +94,7 @@ async function seed(): Promise<Seeded> {
 
 type PageName = "threads" | "inbox";
 type Layout = "beside" | "alone";
-type Hold = "plain" | "control" | "list" | "thread" | "handoffs" | "marks" | "pane";
+type Hold = "plain" | "control" | "list" | "asks" | "thread" | "events" | "handoffs" | "marks";
 
 const SURFACES: Record<PageName, { readonly list: string; readonly pane: string }> = {
   inbox: {
@@ -109,6 +109,8 @@ const SURFACES: Record<PageName, { readonly list: string; readonly pane: string 
 
 interface Snap {
   readonly active: string;
+  readonly listSays: string;
+  readonly next: string;
   readonly fetching: number | null;
   readonly layout: string | null;
   readonly pane: string;
@@ -177,8 +179,22 @@ function recorder({
       .map(([name]) => name)
       .join(" ");
     const activity = window.__dispatchQueryActivity?.();
+    const nextControl = document.querySelector("[data-inbox-next]");
     return {
       active: focus,
+      listSays: (
+        document.querySelector("[data-issue-threads-scroller]")?.textContent ??
+        listBox?.textContent ??
+        ""
+      )
+        .trim()
+        .slice(0, 24),
+      next:
+        nextControl === null
+          ? "none"
+          : nextControl.getAttribute("aria-disabled") === "true"
+            ? "disabled"
+            : "enabled",
       fetching: activity === undefined ? null : activity.fetching,
       layout:
         document.querySelector("[data-issue-threads]")?.getAttribute("data-issue-threads") ?? null,
@@ -265,7 +281,7 @@ function recorder({
   );
 }
 
-type Category = "tablist" | "inbox" | "thread" | "handoffs" | "marks" | "pane" | "other";
+type Category = "tablist" | "asks" | "inbox" | "thread" | "events" | "handoffs" | "marks" | "other";
 
 function categoryOf(url: URL, key: string, record: string): Category | undefined {
   const path = url.pathname;
@@ -277,8 +293,8 @@ function categoryOf(url: URL, key: string, record: string): Category | undefined
   ) {
     return "tablist";
   }
-  if (path === `${issue}/asks` && url.searchParams.get("thread") === "1") return "tablist";
-  if (path === "/api/v1/inbox" || path.startsWith("/api/v1/inbox/")) return "inbox";
+  if (path === `${issue}/asks` && url.searchParams.get("thread") === "1") return "asks";
+  if (path === "/api/v2/me/inbox") return "inbox";
   if (
     [
       `/api/v1/asks/${record}`,
@@ -290,16 +306,15 @@ function categoryOf(url: URL, key: string, record: string): Category | undefined
     return "thread";
   }
   if (path.startsWith(`${issue}/handoffs`)) return "handoffs";
+  if (path === `${issue}/events`) return "events";
   if (path === "/api/v1/me/replies") return "marks";
-  if (url.href.includes(record)) return "pane";
   return "other";
 }
 
 function heldCategories(name: PageName, hold: Hold): readonly Category[] {
-  if (hold === "list") return name === "threads" ? ["tablist"] : ["inbox"];
-  if (hold === "thread" || hold === "handoffs" || hold === "marks" || hold === "pane")
-    return [hold];
-  return [];
+  if (hold === "list") return name === "threads" ? ["tablist", "asks"] : ["inbox"];
+  if (hold === "plain" || hold === "control") return [];
+  return [hold];
 }
 
 function recordIn(name: PageName, url: string): string {
@@ -325,6 +340,8 @@ function nameSnap(seeded: Seeded, name: PageName, snap: Snap | null | undefined)
     at: named(seeded, recordIn(name, snap.url)),
     fetching: snap.fetching,
     layout: snap.layout,
+    listSays: snap.listSays,
+    next: snap.next,
     pane: snap.pane,
     rows: snap.rows,
     selected: snap.selected.map((id) => named(seeded, id)),
@@ -376,19 +393,20 @@ function outcomeOf(
 ): { readonly latency: number | null; readonly outcome: string } {
   if (key === undefined) return { latency: null, outcome: "no keydown" };
   const after = navs.filter((nav) => nav.t >= key.t);
-  const records = after.map((nav) => recordIn(name, nav.url ?? ""));
-  const expected = seeded.ids.message;
-  const question = seeded.ids.question;
-  const reached = after.find((nav) => recordIn(name, nav.url ?? "") === expected);
+  const records = after.map((nav) => named(seeded, recordIn(name, nav.url ?? "")));
+  const expected = "message";
+  const question = "question";
+  const reached = after.find((nav) => named(seeded, recordIn(name, nav.url ?? "")) === expected);
   const latency = reached === undefined ? null : Math.round(reached.t - key.t);
   const left = records.some((record) => record !== question);
-  if (finalAt === expected) {
+  const finalName = named(seeded, finalAt);
+  if (finalName === expected) {
     if (records.some((record) => record !== expected && record !== question)) {
       return { latency, outcome: "moved through another row" };
     }
     return { latency, outcome: latency !== null && latency >= LATE_MS ? "address late" : "moved" };
   }
-  if (finalAt === question) return { latency, outcome: left ? "movement undone" : "no movement" };
+  if (finalName === question) return { latency, outcome: left ? "movement undone" : "no movement" };
   return { latency, outcome: "wrong row" };
 }
 
@@ -550,7 +568,16 @@ async function probe(page: Page, testInfo: TestInfo, name: PageName, layout: Lay
 
 const PAGES: readonly PageName[] = ["threads", "inbox"];
 const LAYOUTS: readonly Layout[] = ["beside", "alone"];
-const HOLDS: readonly Hold[] = ["plain", "control", "list", "thread", "handoffs", "marks", "pane"];
+const HOLDS: readonly Hold[] = [
+  "plain",
+  "control",
+  "list",
+  "asks",
+  "thread",
+  "events",
+  "handoffs",
+  "marks",
+];
 
 for (const name of PAGES) {
   for (const layout of LAYOUTS) {
