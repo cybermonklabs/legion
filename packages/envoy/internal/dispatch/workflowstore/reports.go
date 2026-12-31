@@ -365,18 +365,23 @@ func (id ReportPullIdentity) Known() bool { return id.RepositoryID > 0 && id.Pul
 var ErrReportPullObservationsDisagree = errors.New("Dispatch's observations of the pull request carry different IDs")
 
 // ReadReportPullIdentityInRepository returns complete identity evidence and whether the
-// requested name and number also hold an observation from another repository.
+// requested name and number also hold an observation from another repository. A row whose IDs
+// only a result's commit read gave (pull_request_commit_read_heads) gives no identity, but its IDs
+// still count when the observations disagree.
 func ReadReportPullIdentityInRepository(ctx context.Context, q store.Queryer, issue, repo string, number int, repositoryID int64, allowOtherNames bool) (ReportPullIdentity, bool, error) {
 	var id ReportPullIdentity
 	var otherRepositoryAtName bool
 	var pulls int
 	err := q.QueryRow(ctx, `
-		select count(distinct pull_request_id), coalesce(min(pull_repository_id), 0), coalesce(min(pull_request_id), 0),
-		       coalesce(bool_and(issue_key is not distinct from $1 and attribution_complete), false),
+		select count(distinct pull_request_id),
+		       coalesce(min(pull_repository_id) filter (where not seen.marked), 0),
+		       coalesce(min(pull_request_id) filter (where not seen.marked), 0),
+		       coalesce(bool_and(issue_key is not distinct from $1 and attribution_complete) filter (where not seen.marked), false),
 		       exists (select from pull_request_heads named
 		               where lower(named.repo) = lower($2) and named.number = $3
 		                 and $4::bigint > 0 and named.pull_repository_id > 0 and named.pull_repository_id <> $4)
-		from pull_request_heads
+		from pull_request_heads h
+		cross join lateral (select `+commitReadMarked("h")+` as marked) seen
 		where number = $3 and pull_repository_id > 0 and pull_request_id > 0
 		  and ($4 = 0 or pull_repository_id = $4)
 		  and ($5::boolean and $4 > 0 or lower(repo) = lower($2))
@@ -408,6 +413,7 @@ func ReadNamedPullIdentity(ctx context.Context, q store.Queryer, issue, repo str
 		from pull_request_heads named
 		where lower(named.repo) = lower($2) and named.number = $3
 		  and named.pull_repository_id > 0 and named.pull_request_id > 0
+		  and not `+commitReadMarked("named")+`
 		  and not exists (
 		    select from pull_request_heads newer
 		    where lower(newer.repo) = lower($2)
@@ -428,8 +434,9 @@ func ReadRepositoryIDByPullID(ctx context.Context, q store.Queryer, number int, 
 	var id int64
 	var repositories int
 	err := q.QueryRow(ctx, `
-		select count(distinct pull_repository_id), coalesce(min(pull_repository_id), 0)
-		from pull_request_heads where number = $1 and pull_request_id = $2 and pull_repository_id > 0
+		select count(distinct pull_repository_id), coalesce(min(pull_repository_id) filter (where not seen.marked), 0)
+		from pull_request_heads h cross join lateral (select `+commitReadMarked("h")+` as marked) seen
+		where number = $1 and pull_request_id = $2 and pull_repository_id > 0
 	`, number, pullID).Scan(&repositories, &id)
 	if err != nil {
 		return 0, err
@@ -440,6 +447,11 @@ func ReadRepositoryIDByPullID(ctx context.Context, q store.Queryer, number int, 
 	return id, nil
 }
 
+func commitReadMarked(row string) string {
+	return `exists (select from pull_request_commit_read_heads mark
+		where mark.repo = lower(` + row + `.repo) and mark.number = ` + row + `.number)`
+}
+
 // HeldRepositoryIDs returns IDs from the attempt's earlier receipts and from pull
 // requests attributed to the issue under the given repository name.
 func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo string) ([]int64, error) {
@@ -447,9 +459,9 @@ func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo st
 		select pull_repository_id from workflow_run_reports
 		where issue_key = $1 and run_id = $2 and pull_repository_id > 0
 		union
-		select pull_repository_id from pull_request_heads
-		where issue_key = $1 and attribution_complete and pull_repository_id > 0
-		  and lower(repo) = lower($3)
+		select h.pull_repository_id from pull_request_heads h
+		where h.issue_key = $1 and h.attribution_complete and h.pull_repository_id > 0
+		  and lower(h.repo) = lower($3) and not `+commitReadMarked("h")+`
 		order by 1
 	`, issue, run, repo)
 	if err != nil {
