@@ -101,8 +101,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
 fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
-infra module; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
-built with the tag natslive beside testhooks, and the latter read this checkout's
+infra module; the tests of the packages under ./internal/catchup/, of ./internal/privatelist/ and of
+./listenerwire/native/ are built with the tag natslive beside testhooks, and the last read this checkout's
 packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
@@ -653,7 +653,7 @@ nats_build() {
 	local root="$1" package="$2" bin="$3" log="$4" module="$1/packages/envoy" target="$2" tags=(-tags testhooks)
 	mkdir -p "$(dirname "$bin")"
 	: >"$log"
-	if [[ "$package" == ./internal/catchup/* || "$package" == ./listenerwire/native/ ]]; then
+	if [[ "$package" == ./internal/catchup/* || "$package" == ./internal/privatelist/ || "$package" == ./listenerwire/native/ ]]; then
 		tags=(-tags natslive,testhooks)
 	fi
 	if [[ "$package" == ./listenerwire/native/ ]]; then

@@ -1,0 +1,44 @@
+# nats-calls-refusal-judged-when-read: a refusal goes by the private projects from before the copy was read.
+# package: ./internal/catchup/calls/
+# must fail: TestARefusalGoesByTheProjectsOfItsAnswer
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -18,6 +18,7 @@
+ 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+ 	"github.com/sjawhar/envoy/internal/catchup/stores"
+ 	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/privatelist"
+ 	"github.com/sjawhar/envoy/internal/visible"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -144,6 +145,7 @@
+ }
+ 
+ func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailrules.RefusalFacts) (copies.Entry, error) {
++	private := c.settings.Private.List(ctx, c.conn)
+ 	page := c.store.OpenMailboxPage(own.Mailboxes)
+ 	entry, found := c.settings.Walker.One(ctx, page, at.Session, c.request.Seq)
+ 	closed, err := page.Close(ctx)
+@@ -163,12 +165,12 @@
+ 		}
+ 	case chains.Here:
+ 		facts.CopyState, facts.CopySession = "present", entry.Session
+-		facts.Visibility, err = c.visibility(ctx, own, at, entry)
++		facts.Visibility, err = c.visibility(ctx, own, at, entry, private)
+ 	}
+ 	return entry, err
+ }
+ 
+-func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry copies.Entry) (string, error) {
++func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry copies.Entry, private privatelist.List) (string, error) {
+ 	if entry.Gap != nil {
+ 		return "deny", nil
+ 	}
+@@ -185,7 +187,6 @@
+ 	for _, name := range names.Sessions {
+ 		reader.Replaced = append(reader.Replaced, name.Session)
+ 	}
+-	private := c.settings.Private.List(ctx, c.conn)
+ 	return accessOf(copies.Judge(copies.Viewer{
+ 		Reader: reader, Private: private.PrivateList, Channels: private.Channels, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+ 	}, entry)), nil

@@ -1,0 +1,14 @@
+# nats-privatelist-clock-set-back-makes-younger: a wall clock that was set back makes a reading younger.
+# package: ./internal/privatelist/
+# must fail: TestAReadingCountsForAMinuteByEachOfTwoClocks/after_more_with_the_wall_clock_set_back
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -122,7 +122,7 @@
+ }
+ 
+ func ranOut(asked, now time.Time) bool {
+-	return max(now.Sub(asked), now.Round(0).Sub(asked.Round(0))) > CountsFor
++	return now.Round(0).Sub(asked.Round(0)) > CountsFor
+ }
+ 
+ func (r *Reader) ask(ctx context.Context, asked time.Time) {

@@ -1,0 +1,14 @@
+# nats-privatelist-counts-for-two-minutes: the last reading counts for two minutes without an answer.
+# package: ./internal/privatelist/
+# must fail: TestAListCountsForAMinuteWithoutAnAnswer
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -15,7 +15,7 @@
+ 
+ // CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
+ // larger one by two clocks: the monotonic one stands still while the machine sleeps, and the wall clock can be set back.
+-const CountsFor = 60 * time.Second
++const CountsFor = 120 * time.Second
+ 
+ const (
+ 	askEvery   = time.Second

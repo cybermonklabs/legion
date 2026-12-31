@@ -1,0 +1,15 @@
+# nats-privatelist-lower-number-is-an-answer: a server that is behind brings back the list from before the last change.
+# package: ./internal/privatelist/
+# must fail: TestALowerNumberIsNoAnswerWhileTheReadingCounts
+# must fail: TestARestoredListIsReadOnceTheLastReadingHasRunOut
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -157,8 +157,6 @@
+ 	switch {
+ 	case !counts:
+ 		r.last = outcome{connection: r.last.connection}
+-	case at.store == r.shown.store && at.last < r.shown.last:
+-		return false
+ 	case at == r.shown.version && r.shown.asked.After(asked):
+ 		asked = r.shown.asked
+ 	}

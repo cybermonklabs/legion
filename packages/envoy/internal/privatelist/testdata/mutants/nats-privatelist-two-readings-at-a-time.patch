@@ -1,0 +1,15 @@
+# nats-privatelist-two-readings-at-a-time: a question that is answered during a reading begins a second one.
+# package: ./internal/privatelist/
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/the_same
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/a_newer_number
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -145,7 +145,7 @@
+ 	case at == version{}:
+ 		r.ends(outcome{connection: connection})
+ 		return false
+-	case r.reading, r.last.connection == connection && r.last.version == at:
++	case r.last.connection == connection && r.last.version == at:
+ 		return false
+ 	}
+ 	r.reading = true

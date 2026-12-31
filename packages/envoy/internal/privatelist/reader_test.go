@@ -1,0 +1,306 @@
+package privatelist
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/visible"
+)
+
+const noStream = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+
+type desk struct {
+	*Reader
+	t         *testing.T
+	began     time.Time
+	now       time.Time
+	questions *script
+	values    *script
+	heard     []string
+	endings   []error
+}
+
+func newDesk(t *testing.T) *desk {
+	t.Helper()
+	began := time.Now()
+	d := &desk{t: t, began: began, now: began, questions: &script{t: t}, values: &script{t: t}}
+	d.Reader = New(&nats.Conn{}, clocktest.WithNow(clock.Real(), func() time.Time { return d.now }),
+		func(err error) { d.endings = append(d.endings, err) },
+		func(value bus.StreamValue) {
+			d.heard = append(d.heard, fmt.Sprintf("%s %d", strings.TrimPrefix(value.Subject, prefix), value.Seq))
+		})
+	d.Reader.questions = bus.JetStreamAPI{Requests: d.questions}
+	d.Reader.values = bus.JetStreamAPI{Requests: d.values}
+	return d
+}
+
+func (d *desk) answers(asked time.Duration, answer string, values ...string) {
+	d.t.Helper()
+	d.questions.answers, d.values.answers = []string{answer}, values
+	d.ask(d.t.Context(), d.began.Add(asked))
+	require.Empty(d.t, d.values.answers, "no reading of the whole list took these answers")
+}
+
+func (d *desk) at(after time.Duration) { d.now = d.began.Add(after) }
+
+func (d *desk) requireList(want List, why string) {
+	d.t.Helper()
+	require.Equal(d.t, want.PrivateList, d.Now().PrivateList, why)
+}
+
+func whole(projects ...string) List {
+	return List{PrivateList: visible.PrivateList{State: visible.ListWhole, Projects: projects}}
+}
+
+func listOf(t *testing.T, store string, last uint64, projects ...string) []string {
+	t.Helper()
+	answers := []string{state(t, store, last, append(slices.Clone(projects), bus.PrivateProjectsSyncedKey)...)}
+	for _, project := range projects {
+		answers = append(answers, stored(t, project, last, "", "123 committed"))
+	}
+	return append(answers, stored(t, bus.PrivateProjectsSyncedKey, last, conditional, ""), state(t, store, last))
+}
+
+func TestAReadingCountsForAMinuteByEachOfTwoClocks(t *testing.T) {
+	setBack := func(began time.Time, d time.Duration) time.Time { return clocktest.AfterSleep(t, began.Add(d), -d) }
+	for _, row := range []struct {
+		name string
+		now  func(began time.Time) time.Time
+		want List
+	}{
+		{"at_once", func(began time.Time) time.Time { return began }, whole("AA")},
+		{"after_a_minute", func(began time.Time) time.Time { return began.Add(CountsFor) }, whole("AA")},
+		{"after_more_than_a_minute", func(began time.Time) time.Time { return began.Add(CountsFor + 1) }, List{}},
+		{"after_a_minute_of_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, CountsFor) }, whole("AA")},
+		{"after_a_longer_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, CountsFor+1) }, List{}},
+		{"after_a_minute_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, CountsFor) }, whole("AA")},
+		{"after_more_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, CountsFor+1) }, List{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newDesk(t)
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			d.now = row.now(d.began)
+			d.requireList(row.want, row.name)
+		})
+	}
+}
+
+func TestTheAgeCountsFromTheSendingOfTheLastAnsweredQuestion(t *testing.T) {
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+	d.at(15 * time.Second)
+	d.answers(10*time.Second, state(t, "private-a", 9))
+	d.at(16 * time.Second)
+	d.answers(5*time.Second, state(t, "private-a", 9))
+	d.at(10*time.Second + CountsFor)
+	d.requireList(whole("AA"), "a late answer to an earlier question makes the reading no older")
+	d.at(10*time.Second + CountsFor + 1)
+	d.requireList(List{}, "the answer came five seconds after its question")
+}
+
+func TestAReadingCountsFromItsLastQuestion(t *testing.T) {
+	d := newDesk(t)
+	d.values.before = func() { d.at(20 * time.Second) }
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+	d.at(20*time.Second + CountsFor)
+	d.requireList(whole("AA"), "its last question found the list as it was read")
+	d.at(20*time.Second + CountsFor + 1)
+	d.requireList(List{}, "its last question went out after twenty seconds")
+}
+
+func TestALowerNumberIsNoAnswerWhileTheReadingCounts(t *testing.T) {
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA", "BB")...)
+	d.at(time.Second)
+	d.answers(time.Second, state(t, "private-a", 8))
+	d.at(CountsFor)
+	d.answers(CountsFor, state(t, "private-a", 8))
+	d.requireList(whole("AA", "BB"), "a server that is behind brings no older list")
+	d.at(CountsFor + 1)
+	d.requireList(List{}, "and does not renew the reading")
+	d.answers(CountsFor+1, state(t, "private-a", 8), listOf(t, "private-a", 8, "AA")...)
+	d.requireList(whole("AA"), "a restored list, once the reading has run out")
+	require.Equal(t, []error{nil, nil}, d.endings)
+}
+
+func TestAReadingThatRanOutIsMadeAnewAlsoForTheSameNumber(t *testing.T) {
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+	d.at(CountsFor + 1)
+	d.answers(CountsFor+1, state(t, "private-a", 9), listOf(t, "private-a", 9, "BB")...)
+	d.requireList(whole("BB"), "a restored list can have come to the same number")
+}
+
+func TestAQuestionWithoutAnAnswerRenewsNothing(t *testing.T) {
+	for name, answers := range map[string][]string{
+		"no_answer":         nil,
+		"a_follower":        {byFollower(t, state(t, "private-a", 10))},
+		"a_server_too_busy": {`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`},
+		"no_state":          {`{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDesk(t)
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			d.at(CountsFor)
+			d.questions.answers = answers
+			d.ask(t.Context(), d.now)
+			d.requireList(whole("AA"), "the last answer is a minute old")
+			d.at(CountsFor + 1)
+			d.requireList(List{}, "the last answer is older than a minute")
+			require.Equal(t, []error{nil}, d.endings)
+		})
+	}
+}
+
+func TestAServerBehindAShownChangeBringsNoOldListBack(t *testing.T) {
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+	d.at(time.Second)
+	d.values.before = func() { d.requireList(List{}, "the values behind the change are not read yet") }
+	d.answers(time.Second, state(t, "private-a", 10))
+	d.requireList(List{}, "the values behind the change were not read")
+	d.at(2 * time.Second)
+	d.answers(2*time.Second, state(t, "private-a", 9))
+	d.requireList(List{}, "a server that is behind")
+	d.answers(2*time.Second, state(t, "private-a", 10), listOf(t, "private-a", 10, "AA", "BB")...)
+	d.requireList(whole("AA", "BB"), "the values are read")
+}
+
+func TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		shown version
+		later time.Duration
+		want  List
+	}{
+		{"the_same", version{"private-a", 9}, time.Second, whole("AA")},
+		{"an_older_number", version{"private-a", 8}, time.Second, whole("AA")},
+		{"a_newer_number", version{"private-a", 10}, time.Second, List{}},
+		{"another_store", version{"private-b", 9}, time.Second, List{}},
+		{"another_store_before_the_last_question", version{"private-b", 9}, -time.Second, whole("AA")},
+		{"no_store", version{}, time.Second, List{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newDesk(t)
+			d.at(5 * time.Second)
+			d.values.before = func() {
+				require.False(t, d.answered(row.shown, d.now.Add(row.later)), "one reading at a time")
+			}
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			d.requireList(row.want, row.name)
+		})
+	}
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 10, "AA", "BB")...)
+	d.requireList(whole("AA", "BB"), "the list changed between the question and the reading")
+}
+
+func TestAReadingOfTheLostConnectionSaysNothingOfTheNewOne(t *testing.T) {
+	d := newDesk(t)
+	d.values.before = func() { d.conn.Reconnects++ }
+	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA", "BB")...)
+	d.requireList(List{}, "the reading began on the lost connection")
+	d.answers(0, state(t, "private-a", 8), listOf(t, "private-a", 8, "AA")...)
+	d.requireList(whole("AA"), "a list that was restored while nobody was connected")
+}
+
+func TestAReadingIsMadeAgainOnlyWhereThatCanHelp(t *testing.T) {
+	d := newDesk(t)
+	d.answers(0, state(t, "private-a", 9))
+	d.requireList(List{}, "the index was not read")
+	d.answers(0, state(t, "private-a", 9), state(t, "private-a", 9, "AA", "synced"), stored(t, "AA", 8, "", "private"), stored(t, "synced", 9, conditional, ""))
+	d.requireList(List{}, "a value that nobody can read")
+	d.answers(0, state(t, "private-a", 9))
+	d.answers(0, state(t, "private-a", 10), state(t, "private-a", 10, "AA"), stored(t, "AA", 10, "", "123 committed"))
+	d.requireList(partial, "no synced")
+	d.answers(0, state(t, "private-a", 10))
+	d.requireList(partial, "no synced, and no change")
+	d.answers(0, state(t, "private-a", 11), listOf(t, "private-a", 11, "AA")...)
+	d.requireList(whole("AA"), "synced")
+	require.Len(t, d.endings, 4)
+	require.ErrorContains(t, d.endings[0], "the script has no more answers")
+	require.ErrorContains(t, d.endings[1], "the private project AA has an unknown value")
+	require.ErrorIs(t, d.endings[2], ErrUnsynced)
+	require.NoError(t, d.endings[3])
+}
+
+func TestEachEntryIsHeardOnceForEachNumber(t *testing.T) {
+	d := newDesk(t)
+	hears := func(ending string, heard ...string) {
+		t.Helper()
+		require.Equal(t, heard, d.heard)
+		require.ErrorContains(t, d.endings[len(d.endings)-1], ending)
+		d.heard = nil
+	}
+	d.answers(0, state(t, "private-a", 4), state(t, "private-a", 4, "AA", "BB", "CC", "synced"),
+		stored(t, "AA", 1, plainDelete, ""), stored(t, "BB", 2, "", "123 committed"), stored(t, "CC", 3, "", "124 committed"), stored(t, "synced", 4, "", "by hand"))
+	hears("no valid conditional-write proof", "AA 1", "BB 2", "CC 3", "synced 4")
+
+	d.answers(0, state(t, "private-a", 5), state(t, "private-a", 5, "AA", "BB", "CC", "synced"),
+		stored(t, "AA", 1, plainDelete, ""), stored(t, "BB", 2, "", "123 committed"), stored(t, "CC", 5, "", "private"), stored(t, "synced", 4, "", "by hand"))
+	hears("the private project CC has an unknown value", "CC 5")
+
+	d.answers(0, state(t, "private-b", 1), state(t, "private-b", 1, "AA"), stored(t, "AA", 1, plainDelete, ""))
+	hears("no valid conditional-write proof", "AA 1")
+}
+
+func TestAnEntryIsHeardWithItsHeaderBlockAsStored(t *testing.T) {
+	const twoBlocks = conditional + "NATS/1.0\r\nOther: 1\r\n\r\n"
+	d := newDesk(t)
+	var heard []string
+	d.stored = func(value bus.StreamValue) { heard = append(heard, string(value.Header)) }
+	d.answers(0, state(t, "private-a", 3), state(t, "private-a", 3, "AA", "synced"), stored(t, "AA", 2, deleted, ""), stored(t, "synced", 3, twoBlocks, ""))
+	require.Equal(t, []string{deleted, twoBlocks}, heard)
+	require.ErrorIs(t, d.endings[0], ErrProvenance)
+}
+
+func TestACallWaitsOnlyForTheFirstReadingOfItsConnection(t *testing.T) {
+	await := func(d *desk) (<-chan List, time.Time) {
+		got := make(chan List, 1)
+		ctx, cancel := context.WithTimeout(d.t.Context(), 4*time.Second)
+		d.t.Cleanup(cancel)
+		go func() { got <- d.Await(ctx) }()
+		synctest.Wait()
+		return got, time.Now()
+	}
+	t.Run("a_leader_that_does_not_answer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			got, began := await(newDesk(t))
+			require.Equal(t, List{}, <-got)
+			require.Equal(t, 4*time.Second, time.Since(began), "the call ends it")
+		})
+	})
+	t.Run("a_whole_list", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d := newDesk(t)
+			got, began := await(d)
+			require.Empty(t, got)
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			require.Equal(t, whole("AA").PrivateList, (<-got).PrivateList)
+			d.answers(0, state(t, "private-a", 10))
+			got, _ = await(d)
+			require.Equal(t, List{}, <-got, "a list that a change has made unread keeps nobody waiting")
+			require.Zero(t, time.Since(began))
+		})
+	})
+	t.Run("no_store", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d := newDesk(t)
+			got, began := await(d)
+			d.answers(0, noStream)
+			require.Equal(t, List{}, <-got)
+			require.Zero(t, time.Since(began))
+		})
+	})
+}

@@ -1,0 +1,23 @@
+# nats-privatelist-call-waits-for-a-whole-list: a call waits all its time where the list is unread, and not only for the first reading of its connection.
+# package: ./internal/privatelist/
+# must fail: TestACallWaitsOnlyForTheFirstReadingOfItsConnection/a_whole_list
+# must fail: TestACallWaitsOnlyForTheFirstReadingOfItsConnection/no_store
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -11,6 +11,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/visible"
+ )
+ 
+ // CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
+@@ -101,7 +102,7 @@
+ 		r.mu.Lock()
+ 		list, read, next := r.counting(connection, now), r.last.connection == connection, r.next
+ 		r.mu.Unlock()
+-		if read {
++		if read && list.State == visible.ListWhole {
+ 			return list
+ 		}
+ 		select {

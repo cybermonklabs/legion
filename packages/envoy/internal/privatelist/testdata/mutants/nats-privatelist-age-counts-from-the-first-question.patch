@@ -1,0 +1,13 @@
+# nats-privatelist-age-counts-from-the-first-question: a reading that took twenty seconds is twenty seconds old when it ends, though its last question found the list unchanged.
+# package: ./internal/privatelist/
+# must fail: TestAReadingCountsFromItsLastQuestion
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -91,7 +91,6 @@
+ 		got.State = visible.ListPartial
+ 		return got, ErrUnsynced
+ 	}
+-	got.asked = now()
+ 	settled, err := bus.ReadStreamInfo(ctx, api, stream)
+ 	switch {
+ 	case err != nil:

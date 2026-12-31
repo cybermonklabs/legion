@@ -1,0 +1,22 @@
+# nats-privatelist-partial-list-read-every-second: a list without its key synced is read whole again every second.
+# package: ./internal/privatelist/
+# must fail: TestAReadingIsMadeAgainOnlyWhereThatCanHelp
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -11,6 +11,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/visible"
+ )
+ 
+ // CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
+@@ -145,7 +146,7 @@
+ 	case at == version{}:
+ 		r.ends(outcome{connection: connection})
+ 		return false
+-	case r.reading, r.last.connection == connection && r.last.version == at:
++	case r.reading, r.last.connection == connection && r.last.version == at && r.last.State == visible.ListWhole:
+ 		return false
+ 	}
+ 	r.reading = true

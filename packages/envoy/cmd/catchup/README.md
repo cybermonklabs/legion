@@ -157,6 +157,11 @@ On any other build the call is `unavailable`, the mail is `unknown`, nothing is 
 
 Where the auth service does not grant one of the calls yet, the replica writes the error `the NATS server refuses catch-up the calls of` with its name for each connection, and goes on with the heartbeats and the other calls.
 
+Which projects are private stands in `envoy_private_projects`. Each replica asks its leader once a second whether that list has changed, and reads it again if it has.
+While the leader answers, a session that may not see a project gets none of its messages that were stored three seconds or more after the project's key.
+Without an answer, the last list counts for 60 seconds. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
+After a lost connection they wait too, until the replica has read the whole list on the new one.
+
 ## The mail of a session
 
 Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<context>`, and the three points above hold for them too.

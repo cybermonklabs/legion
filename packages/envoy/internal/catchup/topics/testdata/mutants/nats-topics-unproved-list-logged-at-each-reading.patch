@@ -1,9 +1,9 @@
-# nats-topics-unproved-list-logged-at-each-call: a list that Dispatch did not write brings a line with every call.
+# nats-topics-unproved-list-logged-at-each-reading: a list that Dispatch did not write brings a line with every reading.
 # package: ./internal/catchup/topics/
 # must fail: TestAListThatDispatchDidNotWriteIsLoggedOncePerFault
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -121,10 +121,9 @@
+@@ -76,10 +76,9 @@
  		why = err.Error()
  	}
  	p.mu.Lock()

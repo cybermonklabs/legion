@@ -1,0 +1,14 @@
+# nats-privatelist-reading-outlives-a-reconnect: the last reading counts on after the connection was lost and restored.
+# package: ./internal/privatelist/
+# must fail: TestARestoredConnectionHasNoListUntilItHasReadIt
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -112,7 +112,7 @@
+ 	}
+ }
+ 
+-func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
++func (r *Reader) connection() uint64 { return min(r.conn.Stats().Reconnects, 0) + 1 }
+ 
+ func (r *Reader) counting(connection uint64, now time.Time) List {
+ 	if r.last.connection != connection || r.last.version != r.shown.version || ranOut(r.shown.asked, now) {

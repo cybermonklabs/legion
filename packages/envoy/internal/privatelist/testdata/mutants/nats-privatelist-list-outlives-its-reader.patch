@@ -1,0 +1,13 @@
+# nats-privatelist-list-outlives-its-reader: the last reading counts on after nobody asks the leader any more.
+# package: ./internal/privatelist/
+# must fail: TestAChangeShowsWithinThreeSeconds
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -74,7 +74,6 @@
+ 		open.Wait()
+ 		r.mu.Lock()
+ 		defer r.mu.Unlock()
+-		r.shown = shown{}
+ 	}()
+ 	for {
+ 		asked := r.clock.Now()

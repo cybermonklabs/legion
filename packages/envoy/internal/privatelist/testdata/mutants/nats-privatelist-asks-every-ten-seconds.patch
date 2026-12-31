@@ -1,0 +1,14 @@
+# nats-privatelist-asks-every-ten-seconds: the leader is asked every ten seconds, so a project that became private stays open for as long.
+# package: ./internal/privatelist/
+# must fail: TestAChangeShowsWithinThreeSeconds
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -18,7 +18,7 @@
+ const CountsFor = 60 * time.Second
+ 
+ const (
+-	askEvery   = time.Second
++	askEvery   = 10 * time.Second
+ 	answerWait = 2 * time.Second
+ )
+ 

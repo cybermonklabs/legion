@@ -1,0 +1,14 @@
+# nats-privatelist-change-during-the-reading-counts: a list that changed while its values were read counts as whole.
+# package: ./internal/privatelist/
+# must fail: TestAReadingEndsAtTheLeaderThatItBeganWith/changed_in_between
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -100,7 +100,7 @@
+ 		return reading{}, bus.ErrStreamIdentityChanged
+ 	case settled.State.LastSeq < last:
+ 		return reading{}, bus.ErrStreamWentBack
+-	case settled.State.LastSeq != got.last:
++	case settled.State.LastSeq < got.last:
+ 		return reading{}, errors.New("privatelist: the list changed during the reading")
+ 	}
+ 	got.List = whole

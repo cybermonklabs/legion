@@ -1,0 +1,13 @@
+# nats-catchup-list-of-a-login-is-followed-by-nobody: a replica never asks for the list of private projects, so each topic and mail that names a project waits.
+# package: ./internal/catchup/
+# must fail: TestARunningReplicaHearsThatAProjectBecamePrivate
+--- a/packages/envoy/internal/catchup/logins.go
++++ b/packages/envoy/internal/catchup/logins.go
+@@ -174,7 +174,6 @@
+ 	p.gate = s.newGate(func() *nats.Conn { return p.answer.Conn }, func() *nats.Conn { return p.store.Conn })
+ 	s.knowsEnd(ctx, p.answer, p.answer.connection())
+ 	p.changed = p.answer.StatusChanged()
+-	p.unfollow = s.private.Follow(p.store.Conn)
+ 	if err := s.begin(p); err != nil {
+ 		return nil, err
+ 	}

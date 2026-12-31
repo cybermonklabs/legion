@@ -1,0 +1,18 @@
+# nats-privatelist-unanswered-question-renews-the-time: a question without an answer renews the time of the last reading.
+# package: ./internal/privatelist/
+# must fail: TestAQuestionWithoutAnAnswerRenewsNothing/no_answer
+# must fail: TestAQuestionWithoutAnAnswerRenewsNothing/a_follower
+# must fail: TestAQuestionWithoutAnAnswerRenewsNothing/a_server_too_busy
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -130,7 +130,9 @@
+ 	switch {
+ 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
+ 		r.answered(version{}, asked)
+-	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, asked):
++	case err != nil:
++		r.answered(r.last.version, asked)
++	case r.answered(version{info.ID, info.State.LastSeq}, asked):
+ 		r.readWhole(ctx)
+ 	}
+ }

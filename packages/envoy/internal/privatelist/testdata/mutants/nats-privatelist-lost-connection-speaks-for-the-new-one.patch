@@ -1,0 +1,14 @@
+# nats-privatelist-lost-connection-speaks-for-the-new-one: a reading that began on the lost connection holds the lower number of a restored list back on the new one.
+# package: ./internal/privatelist/
+# must fail: TestAReadingOfTheLostConnectionSaysNothingOfTheNewOne
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -174,7 +174,7 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	outdated := got.store != r.shown.store && r.shown.asked.After(got.asked)
+-	if began == connection && got.version != (version{}) && !outdated {
++	if got.version != (version{}) && !outdated {
+ 		r.shows(connection, got.version, got.asked, now)
+ 	}
+ 	r.reading = false

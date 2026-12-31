@@ -3,12 +3,12 @@
 # must fail: TestAListThatDispatchDidNotWriteIsLoggedOncePerFault
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -113,7 +113,7 @@
- 	defer cancel()
- 	got, err := privatelist.Read(ctx, bus.JetStreamAPI{Requests: store})
- 	r.list, r.channels = got.PrivateList, got.Channels
--	if err == nil || errors.Is(err, privatelist.ErrProvenance) {
-+	if errors.Is(err, privatelist.ErrProvenance) {
- 		p.unfinished(err)
- 	}
+@@ -68,7 +68,7 @@
  }
+ 
+ func (p *Private) ended(err error) {
+-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
++	if !errors.Is(err, privatelist.ErrProvenance) {
+ 		return
+ 	}
+ 	why := ""

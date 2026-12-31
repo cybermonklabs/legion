@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The read service asks NATS once a second whether the list of private projects has changed, so a
+  project that became private is hidden from who may not see it within three seconds, and not after up
+  to a minute. While NATS gives no answer, the last list counts for 60 seconds, as before.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8632

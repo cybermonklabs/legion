@@ -24,16 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/privacyentry"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
-const recordsStream = "KV_" + topology.SessionRecordsBucket
+const (
+	recordsStream = "KV_" + topology.SessionRecordsBucket
+	channel       = "C0123456789"
+	channelTopic  = "notifications.slack.T1." + channel + ".message"
+)
 
 type stocked struct {
 	*rig
@@ -177,6 +181,12 @@ func (s *stocked) replaces(session string, replaced ...string) {
 	}
 	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = append(record.Unfinished, replaced...) })
 	s.fanoutPasses(s.lastNumber())
+}
+
+func (s *stocked) hasTheChannel(project string) {
+	s.t.Helper()
+	s.put("$KV."+bus.PrivateProjectsBucket+"."+project, privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: []string{channel}}))
+	s.awaitPrivate("the project's channel", func(list privatelist.List) bool { return len(list.Channels[project]) != 0 })
 }
 
 func (s *stocked) notes(session string, gaps ...stores.StoredGap) {
@@ -536,17 +546,13 @@ func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
 func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
-	const session, replaced, topic = "ses_a", "ses_b", "notifications.slack.T1.C0123456789.message"
-	hasTheChannel := func(project string) {
-		t.Helper()
-		s.put("$KV."+bus.PrivateProjectsBucket+"."+project, privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: []string{"C0123456789"}}))
-	}
-	hasTheChannel("ALPHA")
+	const session, replaced = "ses_a", "ses_b"
 	s.listsPrivate()
+	s.hasTheChannel("ALPHA")
 	s.signIn(session, ownTopic)
 	s.replaces(session, replaced)
 	secret := func(session string) native.SessionPlace {
-		return s.holdsOf(session, topic, "", envelopeOn(topic, sentFrom), nil)
+		return s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
 	}
 	s.holds(session, nil)
 	own, others := secret(session), secret(replaced)
@@ -571,7 +577,7 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 		close(release)
 		return testwait.Receive(t, "the page", answers)
 	}
-	read := during(func() { hasTheChannel("SECRET") })
+	read := during(func() { s.hasTheChannel("SECRET") })
 	require.NoError(t, read.err)
 	require.Equal(t, map[string][]uint64{session: s.numbers[session][:1]}, seqsOf(read.page), "it goes by the projects of the answer, not of the reads")
 	require.Equal(t, map[string]uint64{session: own.Seq, replaced: others.Seq}, reached(read.page))
@@ -582,7 +588,6 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	position = mailrules.Position(others)
 	require.Equal(t, &position, s.numbersIn(replaced).WithheldNewest)
 	written := s.last(recordsStream)
-	s.advance(topics.PrivateFor + time.Second)
 	require.Equal(t, seqsOf(read.page), seqsOf(s.mail(session, nil)))
 	require.Equal(t, written, s.last(recordsStream))
 

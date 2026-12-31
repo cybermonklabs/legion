@@ -45,10 +45,13 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 	}
 	id := info.Config.Metadata[StreamIDMetadataKey]
 	if id == "" {
-		return StreamInfo{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
+		return StreamInfo{}, fmt.Errorf("%w: %s", ErrStreamUnnamed, stream)
 	}
 	return StreamInfo{ID: id, Config: info.Config, State: info.State}, nil
 }
+
+// ErrStreamUnnamed means that the leader answered for a stream whose settings name no store.
+var ErrStreamUnnamed = errors.New("bus: the stream names no " + StreamIDMetadataKey)
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
 var ErrWrongSequence = errors.New("bus: the stream returned a different sequence")
@@ -166,7 +169,7 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 		if identified {
 			id := info.Config.Metadata[StreamIDMetadataKey]
 			if id == "" {
-				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
+				return nil, StreamInfo{}, fmt.Errorf("%w: %s", ErrStreamUnnamed, stream)
 			}
 			if offset != 0 && (snapshot.ID != id || snapshot.State.LastSeq != info.State.LastSeq) {
 				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")

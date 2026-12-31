@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -210,6 +211,43 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	var refused *Refused
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: mailIdentity}, *refused)
+}
+
+func TestARefusalGoesByTheProjectsOfItsAnswer(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.listsPrivate()
+	s.hasTheChannel("ALPHA")
+	s.signIn(session, ownTopic)
+	inTheChannel := func() uint64 {
+		return s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil).Seq
+	}
+	open, hidden := inTheChannel(), inTheChannel()
+	status, err := s.refusalOf(s.replica, session, fullScope, session, open)
+	require.NoError(t, err)
+	require.Equal(t, native.SessionRefuseStatusRefused, status, "the channel is of the session's own project")
+	told, refused := s.letters(), s.refused(session)
+
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
+	slow := s.equips(s.startReplica(relay.URL()))
+	release, ctx := make(chan struct{}), s.context()
+	relay.HoldNext(release)
+	type answer struct {
+		status string
+		err    error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		status, err := s.refusalWithin(ctx, slow, session, fullScope, session, hidden)
+		answers <- answer{status, err}
+	}()
+	testwait.Until(t, "the get of the copy", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+	s.hasTheChannel("SECRET")
+	close(release)
+	require.Equal(t, answer{status: native.SessionRefuseStatusNotHere}, testwait.Receive(t, "the refusal", answers))
+	require.Equal(t, told, s.letters(), "nobody is told")
+	require.Equal(t, refused, s.refused(session))
 }
 
 func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {

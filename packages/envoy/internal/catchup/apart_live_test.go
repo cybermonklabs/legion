@@ -797,8 +797,7 @@ func TestAReplicaWithNoPlaceSendsASessionAwayOnlyWhereTheQueueTookItsHeartbeat(t
 				writes = append(writes, testwait.Receive(t, "a write to reach the store", s.writes))
 			}
 			above := session.begin(t, "above")
-			const placeTimeout = time.Second
-			r.clock.AwaitArmedAt(t, "the wait of the heartbeat above the limit for a place", r.clock.Now().Add(placeTimeout))
+			r.awaitWaitForAPlace(t)
 			r.advance(t, placeTimeout)
 			r.awaitOutcomes(t, "no_place", 1)
 			require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))

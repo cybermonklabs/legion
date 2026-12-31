@@ -1,0 +1,14 @@
+# nats-privatelist-failed-reading-is-not-made-again: a list whose reading lost a value stays unread until the next change.
+# package: ./internal/privatelist/
+# must fail: TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -60,7 +60,7 @@
+ 		}
+ 		value, err := bus.LastValue(ctx, api, stream, subject, "privatelist")
+ 		if err != nil {
+-			return reading{}, err
++			return got, err
+ 		}
+ 		if value.Seq == 0 {
+ 			return reading{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)

@@ -1,0 +1,14 @@
+# nats-privatelist-unsynced-list-is-unread: a list without its key synced counts as one that could not be read, so mail of the session's own projects goes out.
+# package: ./internal/privatelist/
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/project_without_synced
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/nothing_in_a_new_bucket
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -88,7 +88,6 @@
+ 		got.State = visible.ListPartial
+ 		return got, unproved
+ 	case !synced:
+-		got.State = visible.ListPartial
+ 		return got, ErrUnsynced
+ 	}
+ 	got.asked = now()

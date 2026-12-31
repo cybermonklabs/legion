@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/privacyentry"
@@ -31,63 +32,79 @@ var ErrUnsynced = errors.New("privatelist: the private projects have no synced k
 // ErrProvenance means that the stored header of synced or of a delete does not show that Dispatch wrote it.
 var ErrProvenance = errors.New("privatelist: a private project's completion or deletion has no valid conditional-write proof")
 
-// Read reads the list at the leader of its stream. It gives a partial list beside ErrUnsynced and ErrProvenance, and an
-// unread one beside another error: no list is short because a key that the index names could not be read.
-func Read(ctx context.Context, api bus.JetStreamAPI) (List, error) {
+type version struct {
+	store string
+	last  uint64
+}
+
+type reading struct {
+	version
+	asked time.Time
+	List
+}
+
+func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, stored func(store string, value bus.StreamValue)) (reading, error) {
+	asked := now()
 	subjects, index, err := bus.ListSubjectsInfo(ctx, api, stream, prefix+">")
 	if err != nil {
-		return List{}, err
+		return reading{}, err
 	}
-	partial := List{PrivateList: visible.PrivateList{State: visible.ListPartial}}
+	got := reading{version: version{index.ID, index.State.LastSeq}, asked: asked}
 	whole := List{visible.PrivateList{State: visible.ListWhole}, make(map[string][]string, len(subjects))}
+	var unknown, unproved error
 	synced, last := false, index.State.LastSeq
 	for _, subject := range subjects {
 		key, ok := strings.CutPrefix(subject, prefix)
 		if !ok {
-			return List{}, fmt.Errorf("privatelist: the index returned %q", subject)
+			return reading{}, fmt.Errorf("privatelist: the index returned %q", subject)
 		}
 		value, err := bus.LastValue(ctx, api, stream, subject, "privatelist")
 		if err != nil {
-			return List{}, err
+			return reading{}, err
 		}
 		if value.Seq == 0 {
-			return List{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)
+			return reading{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)
 		}
+		stored(index.ID, value)
 		last = max(last, value.Seq)
 		if value.Marker || key == bus.PrivateProjectsSyncedKey {
-			if err := checkProvenance(value); err != nil {
-				return partial, err
+			if err := checkProvenance(value); err != nil && unproved == nil {
+				unproved = err
 			}
-		}
-		if value.Marker {
-			continue
-		}
-		if key == bus.PrivateProjectsSyncedKey {
-			synced = true
+			synced = synced || !value.Marker
 			continue
 		}
 		entry, ok := privacyentry.Decode(value.Data)
-		if !ok {
-			return List{}, fmt.Errorf("privatelist: the private project %s has an unknown value", key)
+		if !ok && unknown == nil {
+			unknown = fmt.Errorf("privatelist: the private project %s has an unknown value", key)
 		}
 		whole.Projects = append(whole.Projects, key)
 		whole.Channels[key] = entry.SlackChannels
 	}
-	if !synced {
-		return partial, ErrUnsynced
+	switch {
+	case unknown != nil:
+		return got, unknown
+	case unproved != nil:
+		got.State = visible.ListPartial
+		return got, unproved
+	case !synced:
+		got.State = visible.ListPartial
+		return got, ErrUnsynced
 	}
+	got.asked = now()
 	settled, err := bus.ReadStreamInfo(ctx, api, stream)
 	switch {
 	case err != nil:
-		return List{}, err
-	case settled.ID != index.ID:
-		return List{}, bus.ErrStreamIdentityChanged
+		return reading{}, err
+	case settled.ID != got.store:
+		return reading{}, bus.ErrStreamIdentityChanged
 	case settled.State.LastSeq < last:
-		return List{}, bus.ErrStreamWentBack
-	case settled.State.LastSeq != index.State.LastSeq:
-		return List{}, errors.New("privatelist: the list changed during the reading")
+		return reading{}, bus.ErrStreamWentBack
+	case settled.State.LastSeq != got.last:
+		return reading{}, errors.New("privatelist: the list changed during the reading")
 	}
-	return whole, nil
+	got.List = whole
+	return got, nil
 }
 
 func checkProvenance(value bus.StreamValue) error {

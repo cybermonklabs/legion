@@ -1,0 +1,14 @@
+# nats-privatelist-late-answer-makes-older: a late answer to an earlier question takes back the time of a later one.
+# package: ./internal/privatelist/
+# must fail: TestTheAgeCountsFromTheSendingOfTheLastAnsweredQuestion
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -159,8 +159,6 @@
+ 		r.last = outcome{connection: r.last.connection}
+ 	case at.store == r.shown.store && at.last < r.shown.last:
+ 		return false
+-	case at == r.shown.version && r.shown.asked.After(asked):
+-		asked = r.shown.asked
+ 	}
+ 	r.shown = shown{connection, at, asked}
+ 	return true

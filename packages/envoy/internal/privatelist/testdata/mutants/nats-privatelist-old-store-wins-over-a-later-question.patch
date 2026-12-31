@@ -1,0 +1,15 @@
+# nats-privatelist-old-store-wins-over-a-later-question: a reading of the old store counts although a later question has shown another one.
+# package: ./internal/privatelist/
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/another_store
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/no_store
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -173,7 +173,7 @@
+ 	connection, now := r.connection(), r.clock.Now()
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+-	outdated := got.store != r.shown.store && r.shown.asked.After(got.asked)
++	outdated := got.store != r.shown.store && r.shown.asked.After(got.asked) && err != nil
+ 	if began == connection && got.version != (version{}) && !outdated {
+ 		r.shows(connection, got.version, got.asked, now)
+ 	}

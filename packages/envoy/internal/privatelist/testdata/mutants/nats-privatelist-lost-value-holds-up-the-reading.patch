@@ -1,0 +1,14 @@
+# nats-privatelist-lost-value-holds-up-the-reading: a reading waits ten seconds for a value whose answer was lost, and the list is unread for as long.
+# package: ./internal/privatelist/
+# must fail: TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -19,7 +19,7 @@
+ 
+ const (
+ 	askEvery   = time.Second
+-	answerWait = 2 * time.Second
++	answerWait = 10 * time.Second
+ )
+ 
+ // Reader keeps the list of private projects of one connection in memory. A lost and restored connection has no list until

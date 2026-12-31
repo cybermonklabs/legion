@@ -1,0 +1,14 @@
+# nats-privatelist-unproved-list-is-unread: a list that Dispatch has not shown to have finished counts as unread, so mail of the session's own projects goes out.
+# package: ./internal/privatelist/
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_synced
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_delete
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -85,7 +85,6 @@
+ 	case unknown != nil:
+ 		return got, unknown
+ 	case unproved != nil:
+-		got.State = visible.ListPartial
+ 		return got, unproved
+ 	case !synced:
+ 		got.State = visible.ListPartial

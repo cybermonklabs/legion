@@ -1,0 +1,14 @@
+# nats-privatelist-store-without-a-name-is-no-answer: the last reading counts on after the leader has shown a store that names no identity.
+# package: ./internal/privatelist/
+# must fail: TestAListBehindAShownChangeIsUnreadAtOnce/a_store_without_a_name
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -128,7 +128,7 @@
+ func (r *Reader) ask(ctx context.Context, asked time.Time) {
+ 	info, err := bus.ReadStreamInfo(ctx, r.questions, stream)
+ 	switch {
+-	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
++	case errors.Is(err, jetstream.ErrStreamNotFound):
+ 		r.answered(version{}, asked)
+ 	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, asked):
+ 		r.readWhole(ctx)

@@ -1424,7 +1424,7 @@ A package under `./infra/` is built from the copy's `packages/envoy/infra` modul
 Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd` from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline.
 It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
 No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
-The test binaries of the packages under `./internal/catchup/` are built with the tags `natslive` and `testhooks`, since many of their defects show only on a real server.
+The test binaries of the packages under `./internal/catchup/` and that of `./internal/privatelist/` are built with the tags `natslive` and `testhooks`, since many of their defects show only on a real server.
 So is that of `./listenerwire/native/`, since the tests that read the examples shared with TypeScript stand behind `natslive`.
 Those examples come from this checkout: the script links its `packages/contracts` into each of the two trees.
 The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.

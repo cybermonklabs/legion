@@ -343,6 +343,18 @@ func (r *replica) awaitNextNote(t *testing.T) {
 	})
 }
 
+const placeTimeout = time.Second
+
+func (r *replica) awaitWaitForAPlace(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the heartbeat above the limit to wait for a place", func() (int, bool) {
+		waiting := r.waits.count(func(begun *wait, due time.Time) bool {
+			return begun.lasts == placeTimeout && due.Equal(r.clock.Now().Add(placeTimeout))
+		})
+		return waiting, waiting > 0
+	})
+}
+
 func (r *replica) get(path string) (int, string) {
 	recorder := httptest.NewRecorder()
 	r.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))

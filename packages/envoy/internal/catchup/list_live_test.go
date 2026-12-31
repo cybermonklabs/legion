@@ -420,6 +420,24 @@ func TestAListAboveTheLimit(t *testing.T) {
 	t.Run("names that a list cannot hold", aListNamesWhatItCannotHold)
 }
 
+func TestARunningReplicaHearsThatAProjectBecamePrivate(t *testing.T) {
+	const session = "ses_a"
+	h := startMailHub(t, session)
+	h.private()
+	r := h.run(runsAs{})
+	program := h.session(session)
+	require.Equal(t, []string{ownTopic, publicTopic}, program.signIn(ownTopic, publicTopic).Topics)
+	h.private("BETA")
+	for range 3 {
+		r.clock.Advance(time.Second)
+	}
+	takenOff := testwait.Until(t, "a heartbeat to say that the topic is taken off", func() (map[string][]string, bool) {
+		got := program.comesToStand(r).TakenOff
+		return got, len(got) != 0
+	})
+	require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {publicTopic}}, takenOff)
+}
+
 func aListNamesWhatItCannotHold(t *testing.T) {
 	const own, stranger = "ses_a", "ses_b"
 	h := startMailHub(t, own)

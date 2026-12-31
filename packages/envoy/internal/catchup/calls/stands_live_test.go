@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -78,7 +79,7 @@ func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 
 	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), r.admin, synced, testnats.LastSequence(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
-	r.advance(topics.PrivateFor + time.Second)
+	r.awaitPrivate("the list without synced", func(list privatelist.List) bool { return list.State == visible.ListPartial })
 	unread := r.stands(session)
 	require.Equal(t, list.ListSeq, *unread.ListSeq, "what cannot be read closes nothing")
 	require.Empty(t, unread.TakenOff)

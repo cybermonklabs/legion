@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -26,10 +27,15 @@ var partial = List{PrivateList: visible.PrivateList{State: visible.ListPartial}}
 type script struct {
 	t       *testing.T
 	answers []string
+	before  func()
 }
 
 func (s *script) RequestWithContext(context.Context, string, []byte) (*nats.Msg, error) {
 	s.t.Helper()
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
+	}
 	if len(s.answers) == 0 {
 		return nil, errors.New("the script has no more answers")
 	}
@@ -40,7 +46,8 @@ func (s *script) RequestWithContext(context.Context, string, []byte) (*nats.Msg,
 
 func readScript(t *testing.T, answers ...string) (List, error) {
 	t.Helper()
-	return Read(t.Context(), bus.JetStreamAPI{Requests: &script{t: t, answers: answers}})
+	got, err := read(t.Context(), bus.JetStreamAPI{Requests: &script{t: t, answers: answers}}, time.Now, func(string, bus.StreamValue) {})
+	return got.List, err
 }
 
 func state(t *testing.T, store string, last uint64, keys ...string) string {
@@ -111,15 +118,17 @@ func TestAProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
 	require.Equal(t, List{}, got)
 }
 
+func byFollower(t *testing.T, answer string) string {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(answer), &body))
+	body["cluster"] = map[string]any{"leader": "n1", "replicas": []map[string]any{{"name": "n1"}}}
+	text, err := json.Marshal(body)
+	require.NoError(t, err)
+	return string(text)
+}
+
 func TestAReadingEndsAtTheLeaderThatItBeganWith(t *testing.T) {
-	follower := func(answer string) string {
-		var body map[string]any
-		require.NoError(t, json.Unmarshal([]byte(answer), &body))
-		body["cluster"] = map[string]any{"leader": "n1", "replicas": []map[string]any{{"name": "n1"}}}
-		text, err := json.Marshal(body)
-		require.NoError(t, err)
-		return string(text)
-	}
 	index := state(t, "private-a", 9, "PRJ", "synced")
 	for _, row := range []struct {
 		name            string
@@ -130,8 +139,8 @@ func TestAReadingEndsAtTheLeaderThatItBeganWith(t *testing.T) {
 		says            string
 	}{
 		{"settled", index, 7, 9, state(t, "private-a", 9), nil, ""},
-		{"index_of_a_follower", follower(index), 7, 9, state(t, "private-a", 9), nil, "not its leader"},
-		{"end_of_a_follower", index, 7, 9, follower(state(t, "private-a", 9)), nil, "not its leader"},
+		{"index_of_a_follower", byFollower(t, index), 7, 9, state(t, "private-a", 9), nil, "not its leader"},
+		{"end_of_a_follower", index, 7, 9, byFollower(t, state(t, "private-a", 9)), nil, "not its leader"},
 		{"project_above_the_end", index, 12, 9, state(t, "private-a", 9), bus.ErrStreamWentBack, ""},
 		{"synced_above_the_end", index, 7, 12, state(t, "private-a", 9), bus.ErrStreamWentBack, ""},
 		{"older_end", index, 7, 8, state(t, "private-a", 8), bus.ErrStreamWentBack, ""},

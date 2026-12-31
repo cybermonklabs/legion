@@ -90,6 +90,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/privacyentry",
+        "//packages/envoy/internal/privatelist",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",

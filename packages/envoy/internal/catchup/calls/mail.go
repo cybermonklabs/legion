@@ -343,8 +343,8 @@ func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error
 			reader.Replaced = append(reader.Replaced, name.Session)
 		}
 	}
-	private, channels := m.settings.Private.Look(ctx, m.conn, m.store)
-	return copies.Viewer{Reader: reader, Private: private, Channels: channels, MayFollow: m.settings.MayFollow}, nil
+	private := m.settings.Private.List(ctx, m.conn)
+	return copies.Viewer{Reader: reader, Private: private.PrivateList, Channels: private.Channels, MayFollow: m.settings.MayFollow}, nil
 }
 
 func (r *reading) namesOthersThan(reader visible.Reader) bool {

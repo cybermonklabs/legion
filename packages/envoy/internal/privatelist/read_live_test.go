@@ -5,6 +5,7 @@ package privatelist
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -62,7 +63,8 @@ func (h hub) finishList() uint64 {
 
 func (h hub) read() (List, error) {
 	h.t.Helper()
-	return Read(testnats.Context(h.t), bus.JetStreamAPI{Requests: h.admin})
+	got, err := read(testnats.Context(h.t), bus.JetStreamAPI{Requests: h.admin}, time.Now, func(string, bus.StreamValue) {})
+	return got.List, err
 }
 
 func TestTheListNeedsTheHeadersOfConditionalWrites(t *testing.T) {

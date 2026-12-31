@@ -1,0 +1,16 @@
+# nats-privatelist-lower-number-refused-for-ever: a list that was restored from a backup is never read, since its number is below the last one.
+# package: ./internal/privatelist/
+# must fail: TestARestoredListIsReadOnceTheLastReadingHasRunOut
+# must fail: TestALowerNumberIsNoAnswerWhileTheReadingCounts
+# must fail: TestAReadingThatRanOutIsMadeAnewAlsoForTheSameNumber
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -153,7 +153,7 @@
+ }
+ 
+ func (r *Reader) shows(connection uint64, at version, asked, now time.Time) bool {
+-	counts := r.shown.connection == connection && !ranOut(r.shown.asked, now)
++	counts := r.shown.connection == connection && !now.IsZero()
+ 	switch {
+ 	case !counts:
+ 		r.last = outcome{connection: r.last.connection}

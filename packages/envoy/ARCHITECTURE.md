@@ -39,21 +39,32 @@ The four share one module, which pins their dependency versions, and one image; 
   A write without an answer counts as neither stored nor refused: each key keeps one value, so a later write can hide it, and another value there proves no failure.
   All connections of one replica share 1,000 places for reads, divided among the kinds of request, so no kind keeps out another.
   The bound exists because a NATS server drops every JetStream request that waits there once 10,000 do, those of other programs too.
+  The questions about the list of private projects take none of these places: there is one a second for each connection.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
-  The list of private projects counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused, and the topology step does not write one for `envoy_session_records` yet.
+
+- `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
+  It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number or the store has changed.
+  No question waits for the one before, so one lost answer hides no change.
+  A list that the leader has shown to be out of date is unread at once, until the values are read.
+  Without an answer, the last reading counts for at most 60 seconds from the sending of the last question that was answered, by the monotonic clock and by the wall clock: the first stands still while a machine sleeps, and the second can be set back.
+  A lower number of the same store is no answer while a reading counts, since a server that is behind gives it.
+  After the 60 seconds it leads to a new reading, since a stream that was restored from a backup keeps its identity and has a lower number.
+  A lost and restored connection has no list until it has read the whole one.
+  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.
   One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
   `internal/catchup/forms` turns stored values into those of the rules and back.
-  `internal/catchup/topics` judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
+  `internal/catchup/topics` judges what a session may follow, by its rights and the private projects, whose list it keeps for each storage connection; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
   `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
+  A page of mail and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.

@@ -5,12 +5,12 @@
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_delete
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -57,7 +57,7 @@
- 			return List{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)
- 		}
+@@ -68,7 +68,7 @@
+ 		stored(index.ID, value)
  		last = max(last, value.Seq)
--		if value.Marker || key == bus.PrivateProjectsSyncedKey {
-+		if false {
- 			if err := checkProvenance(value); err != nil {
- 				return partial, err
+ 		if value.Marker || key == bus.PrivateProjectsSyncedKey {
+-			if err := checkProvenance(value); err != nil && unproved == nil {
++			if err := checkProvenance(value); err != nil && unproved != nil {
+ 				unproved = err
  			}
+ 			synced = synced || !value.Marker

@@ -1,0 +1,16 @@
+# nats-privatelist-last-reading-outlives-a-change: the last reading counts on after the leader has shown a change, until the values are read.
+# package: ./internal/privatelist/
+# must fail: TestAListBehindAShownChangeIsUnreadAtOnce/a_change
+# must fail: TestAListBehindAShownChangeIsUnreadAtOnce/another_store_with_the_same_number
+# must fail: TestAServerBehindAShownChangeBringsNoOldListBack
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -115,7 +115,7 @@
+ func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
+ 
+ func (r *Reader) counting(connection uint64, now time.Time) List {
+-	if r.last.connection != connection || r.last.version != r.shown.version || ranOut(r.shown.asked, now) {
++	if r.last.connection != connection || ranOut(r.shown.asked, now) {
+ 		return List{}
+ 	}
+ 	return r.last.List

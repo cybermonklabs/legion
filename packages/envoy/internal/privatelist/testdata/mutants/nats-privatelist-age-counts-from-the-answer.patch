@@ -1,0 +1,14 @@
+# nats-privatelist-age-counts-from-the-answer: the age of a reading counts from the coming of the answer and not from the sending of its question.
+# package: ./internal/privatelist/
+# must fail: TestTheAgeCountsFromTheSendingOfTheLastAnsweredQuestion
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -130,7 +130,7 @@
+ 	switch {
+ 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
+ 		r.answered(version{}, asked)
+-	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, asked):
++	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, r.clock.Now()):
+ 		r.readWhole(ctx)
+ 	}
+ }

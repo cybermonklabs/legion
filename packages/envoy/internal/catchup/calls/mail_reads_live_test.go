@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,7 @@ func TestAPageAsksForEachValueAndEachCopyOnce(t *testing.T) {
 	s := stock(r)
 	const quiet, one, many, successor = "ses_a", "ses_b", "ses_c", "ses_d"
 	s.listsPrivate()
+	s.advance(time.Minute + time.Second)
 	for _, session := range []string{quiet, one, many, successor} {
 		s.signIn(session, ownTopic)
 	}
