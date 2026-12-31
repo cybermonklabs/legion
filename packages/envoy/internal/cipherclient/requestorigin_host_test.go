@@ -18,7 +18,11 @@ func TestCredentialTransportRequestHost(t *testing.T) {
 			t.Helper()
 			env := tokenFileEnv(t)
 			replaceTokenFile(t, env[TokenFileVar], token, env[SessionVar], time.Now().Add(time.Hour))
-			return credentialFixture(t, SessionCredentialConfig{Origin: origin, Getenv: getenvOf(env)}).Transport(base)
+			credential, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Getenv: getenvOf(env)})
+			if err != nil {
+				t.Fatal("construct session credential")
+			}
+			return credential.Transport(base)
 		}},
 		{"dispatch files", "http://example.test", "example.test:80", func(t *testing.T, origin string, base http.RoundTripper) http.RoundTripper {
 			t.Helper()
