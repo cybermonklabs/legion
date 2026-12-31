@@ -637,3 +637,73 @@ func requireAFeedAndACreateCommitAtOnce(t *testing.T, published bool) {
 		t.Fatalf("TEAM's feeds name %v, want %v: %+v", kinds, want, feeds)
 	}
 }
+
+// TestAPriorityEditThatGivesNoFeedWaitsForNoProjectRow: a description edit of a priority that an
+// issue of TEAM serves gives no feed, so it commits while another write holds TEAM's row. A rename
+// of the same priority, the control, waits for the row and then gives TEAM its feed.
+func TestAPriorityEditThatGivesNoFeedWaitsForNoProjectRow(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "TEAM")
+	w := feedWrites{t, handler}
+	served := w.create(map[string]any{"project": "TEAM", "title": "An issue that serves the board"})
+	w.priority("create a priority", http.MethodPost, "/api/v1/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+	w.serve(served.Key+" serves the board", served.Key, "board")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, edit := range []struct {
+		what  string
+		patch prioritystore.AttributesPatch
+		waits bool
+		feeds int
+	}{
+		{"a description edit", prioritystore.AttributesPatch{Description: new("What the board is for")}, false, 0},
+		{"a rename", prioritystore.AttributesPatch{Title: new("The renamed board")}, true, 1},
+	} {
+		since := newestEventID(t, database)
+		held, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin the write that holds TEAM's row: %v", edit.what, err)
+		}
+		defer held.Rollback(ctx)
+		if _, err := held.Exec(ctx, `select 1 from projects where key = 'TEAM' for no key update`); err != nil {
+			t.Fatalf("%s: hold TEAM's row: %v", edit.what, err)
+		}
+		write, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.what, err)
+		}
+		defer write.Rollback(ctx)
+		if err := prioritystore.SetAttributes(ctx, write, "board", edit.patch, alice, time.Now().UTC()); err != nil {
+			t.Fatalf("%s: write the board: %v", edit.what, err)
+		}
+		written := make(chan error, 1)
+		go func() {
+			_, err := events.NewBroker().Append(ctx, write, model.PriorityUpdated.New(model.Event{}, alice,
+				model.PriorityEventPayload{ID: "board", Change: model.PriorityChanged}))
+			if err == nil {
+				err = write.Commit(ctx)
+			}
+			written <- err
+		}()
+		answer, early := storetest.WaitForQueuedBehind(t, held, write.Conn().PgConn().PID(), written)
+		switch {
+		case early && edit.waits:
+			t.Errorf("%s ended without waiting for TEAM's row: %v", edit.what, answer)
+		case !early && !edit.waits:
+			t.Errorf("%s gives no feed, yet it waited for TEAM's row", edit.what)
+		}
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatalf("%s: release TEAM's row: %v", edit.what, err)
+		}
+		if !early {
+			answer = testwait.Receive(t, edit.what, written)
+		}
+		if answer != nil {
+			t.Fatalf("%s: %v", edit.what, answer)
+		}
+		if feeds := feedsSince(t, database, since); len(feeds["TEAM"]) != edit.feeds || len(feeds) > 1 {
+			t.Errorf("%s wrote the feeds %+v, want %d to TEAM alone", edit.what, feeds, edit.feeds)
+		}
+	}
+}
