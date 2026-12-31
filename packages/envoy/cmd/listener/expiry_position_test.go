@@ -1217,6 +1217,8 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 			rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				rig.removeConsumer(t)
+				awaitLines(t, rig.relayRig, relayFoundNoConsumer, rig.sessionID, 1)
+				rig.setClock(rig.now().Add(relayMissingBound))
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
