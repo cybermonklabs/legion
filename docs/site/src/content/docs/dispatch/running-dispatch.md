@@ -1899,7 +1899,7 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
    ```
 
    `person_removed` means that `principal` was taken off the list, and `owner` that the project went from `principal` to `owner`.
-   For each person and project the last line counts.
+   For each person and project the last `person_added` or `person_removed` counts, and for each project the last `owner`.
    Read the lines of public projects too, since a project can have become private after the backup.
    Where you cannot read that database, ask each private project's owner.
    The event store's `project.access_changed` rows name the project, the change and the time, but not the person.
@@ -1923,6 +1923,7 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
 
 4. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> <email>` with the new owner.
    It needs no running Dispatch, and it records the change and the former owner's sessions itself.
+   It refuses an owner who has not signed in as far as the restored database knows: then give the project to another full member first, and to its owner once they have signed in again.
 
 5. Start Dispatch, then the broker.
 
