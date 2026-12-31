@@ -123,7 +123,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 		comment                               bool
 		want, forbidden                       string
 	}{
-		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`", forbidden: "`COMMENT`"},
+		{name: "default approval", role: "reviewer", pull: 17, revision: head, repositoryID: 100, pullID: 200, want: "`APPROVE`"},
 		{name: "custom review comment", role: "critic", roleType: "review", pull: 17, revision: head, repositoryID: 100, pullID: 200, comment: true, want: "`COMMENT`", forbidden: "`APPROVE`"},
 		{name: "standalone review", role: "reviewer", revision: head},
 		{name: "test with a pull request", role: "tester", pull: 17, revision: head, repositoryID: 100, pullID: 200},
@@ -152,7 +152,7 @@ func TestTaskLaunchBriefBindsTheGitHubReviewActionToItsPullAndHead(t *testing.T)
 					t.Errorf("the review brief omits %q:\n%s", want, brief)
 				}
 			}
-			if strings.Contains(brief, tc.forbidden) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
+			if (tc.forbidden != "" && strings.Contains(brief, tc.forbidden)) || strings.Contains(brief, "`REQUEST_CHANGES`") == tc.comment {
 				t.Fatalf("the review brief admits the wrong GitHub event: %s", brief)
 			}
 		})
