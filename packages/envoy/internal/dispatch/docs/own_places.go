@@ -37,7 +37,7 @@ type placeDecision struct {
 }
 
 func placeRowOf(mark anchoredMark, block *string) pmdoc.PlaceRow {
-	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote, Orphaned: mark.anchor.Orphaned}
+	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote}
 	if block != nil {
 		row.BlockID = *block
 	}
@@ -97,7 +97,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		if err != nil {
 			return placeDecision{}, fmt.Errorf("find the place of %s %s: %w", mark.markType, mark.id, documentSchemaError(err))
 		}
-		inserted := attrs.InsertsText()
+		inserted := insertsText(attrs)
 		if finder.NamesSeveral(row) {
 			decision.blocks[key] = nil
 			if !found && inserted {
@@ -124,6 +124,11 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		decision.outside = decision.outside || finder.MarkedOutside(mark, ranges)
 	}
 	return decision, nil
+}
+
+func insertsText(attrs pmdoc.MarkAttrs) bool {
+	suggestion, suggests := attrs.Core.(pmdoc.SuggestionMarkAttrs)
+	return suggests && suggestion.Kind.Value() == "insert"
 }
 
 func (d *placeDecision) nameBlocks(tree *pmdoc.Node) error {
