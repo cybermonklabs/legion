@@ -104,7 +104,11 @@ These bounds leave room for a loaded machine and still catch a delay of a few se
 Each case that sends a signal also checks, by the process ID its stand-in records, that the call it stops still runs just before the signal and is stopped after it.
 A process that has exited counts as ended, also before its parent waits for it.
 Each hung `/dev` probe case checks that the probe started, and that the probe's child still runs at the probe's deadline:
-the child's stand-in traps TERM and writes the time it takes the deadline's TERM, which must be at or after the deadline, and a child that ended before the deadline writes nothing.
+the child's stand-in traps TERM and writes the time it takes the first TERM, which must be at or after the deadline, and a child that ended before the deadline writes nothing.
+With that time, the stand-in writes the state of the probe's own process, the child's parent, which `timeout` runs, from `/proc/<pid>/status`:
+`ended` when it has exited or is gone, `pending` when TERM is set in its `SigPnd` or `ShdPnd`, and `running` otherwise.
+GNU `timeout` sends its TERM to the process it runs before it sends it to that process's group, so a child that takes the deadline's TERM finds its parent ended or with a TERM pending.
+The case fails on `running`, since then the child's TERM came from some other sender, also one that sends it after the deadline's time.
 No bound applies to the whole run, so a loaded machine slows a case without failing it:
 a cleanup that waits for the call's deadline starts late, and the test kills a run still going 45 seconds after it begins to wait for the run's end, which then fails its status check.
 The test checks that:

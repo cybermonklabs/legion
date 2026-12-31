@@ -141,8 +141,16 @@ SH
 printf '#!%s\n' "$BASH" >"$bin/probe-child"
 cat >>"$bin/probe-child" <<'SH'
 record() {
-  local now=${EPOCHREALTIME//[!0-9]/}
-  printf '%s\n' "${now:0:13}" >>"$FIXTURE/children.term"
+  local now=${EPOCHREALTIME//[!0-9]/} probe=ended status=() line
+  { mapfile -t status <"/proc/$PPID/status"; } 2>/dev/null || true
+  for line in "${status[@]}"; do
+    case $line in
+      State:[[:space:]][ZX]*) ;;
+      State:*) probe=running ;;
+      SigPnd:* | ShdPnd:*) [ "$probe" = ended ] || (((0x${line##*[[:space:]]} & 0x4000) == 0)) || probe=pending ;;
+    esac
+  done
+  printf '%s %s\n' "${now:0:13}" "$probe" >>"$FIXTURE/children.term"
 }
 case $1 in
   hang) trap 'record; exit 143' TERM ;;
@@ -298,12 +306,14 @@ ran_at_stop() {
 }
 
 child_ran() {
-  local at='' after=UNKNOWN
-  if [ -s "$fx/children.term" ]; then read -r at <"$fx/children.term"; fi
+  local at='' probe='' after=UNKNOWN
+  if [ -s "$fx/children.term" ]; then read -r at probe <"$fx/children.term"; fi
   if [ -z "$at" ]; then echo "UNKNOWN: the probe's child recorded no TERM in $fx/children.term"; fi
   if [ -n "$at" ] && [ -n "$probe_ms" ]; then after=$((at - probe_ms)); fi
   check "$1: its child still runs at the probe's deadline (it takes the deadline's TERM ${after}ms after the probe starts, want ${short}000ms or more)" \
     "$([ "$after" != UNKNOWN ] && [ "$after" -ge $((short * 1000)) ] && echo true || echo false)"
+  check "$1: its child takes its first TERM from the deadline (the probe's own process was ${probe:-UNKNOWN} then, want ended or pending)" \
+    "$(case $probe in ended | pending) echo true ;; *) echo false ;; esac)"
 }
 
 pg_name() { sed -n 's/^[^|]*|run -d --init --name \([^ ]*\) .*/\1/p' "$fx/docker.log"; }
