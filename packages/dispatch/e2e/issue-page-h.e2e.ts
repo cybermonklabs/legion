@@ -950,6 +950,18 @@ for (const width of [390, 1366]) {
           `a tap ${away} px from the middle of the repository's box takes the focus out of it`
         ).toBeFocused();
       }
+      const clear = row.getByRole("button", {
+        exact: true,
+        name: `Clear the repository of ${one}`,
+      });
+      await clear.scrollIntoViewIfNeeded();
+      expect(
+        await clear.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + 1));
+        }),
+        "the repository's box takes the presses on the top of the button under it"
+      ).toBe(true);
     } finally {
       await context.close();
     }
