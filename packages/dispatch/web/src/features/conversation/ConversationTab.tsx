@@ -343,7 +343,7 @@ export const ConversationTab = memo(function ConversationTab({
   const failures = [
     asks.isError ? "Could not load the questions." : undefined,
     messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
+    handoffs.isError && handoffs.data === undefined ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);

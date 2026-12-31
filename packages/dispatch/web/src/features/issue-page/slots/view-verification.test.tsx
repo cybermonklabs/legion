@@ -86,7 +86,7 @@ function answerVerificationReads(
   spyOn(api, "getArtifactBlocks").mockImplementation((id: string) =>
     answer([...(blocks[id] ?? [])])
   );
-  spyOn(api, "getIssueResults").mockImplementation(() =>
+  spyOn(api, "getIssueChecks").mockImplementation(() =>
     answer({
       checks: [check({ block_id: CHECK })],
       issue: KEY,

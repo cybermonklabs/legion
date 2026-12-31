@@ -2543,9 +2543,7 @@ async function askAfterAPause(answerCard: boolean) {
   const user = userOnFakeClock();
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2582,9 +2580,7 @@ test("with the answer card preview on, the same question reads the capability an
 
 async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_change: false,
+  const capability = spyOn(api, "getTextModelSetting").mockResolvedValue({
     model_configured: false,
   });
   try {

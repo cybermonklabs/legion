@@ -185,12 +185,10 @@ const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${IS
 
 function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
-  const prefix = `/api/v1/issues/${key}`;
+  const ofIssue = new RegExp(`^(/api/v[12]/issues/)${key}(?=/|$)`);
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      reads.push(`${ISSUE_PATH}${pathname.slice(prefix.length)}`);
-    }
+    if (ofIssue.test(pathname)) reads.push(pathname.replace(ofIssue, "$1<issue>"));
   });
   return reads;
 }

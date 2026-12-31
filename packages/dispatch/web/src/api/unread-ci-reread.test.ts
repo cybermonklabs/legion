@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { QueryObserver, type QueryObserverOptions } from "@tanstack/react-query";
 
 import { appQueryClient, inABrowser } from "../__tests__/app-query-client";
@@ -9,7 +10,6 @@ import { EVENT_FRESH } from "../features/refs/reference-target";
 import { ApiError, api } from "./client";
 import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import type { DispatchQueryClient } from "./query-client";
-import type { CheckBlock, IssueCheckResults } from "./types";
 
 const KEY = "CORE-1";
 const MINUTE_MS = 60_000;
@@ -71,7 +71,7 @@ function onAPage(
         readAt: [],
         readKeys: [],
       };
-      const results = spyOn(api, "getIssueResults").mockImplementation(async (issue) => {
+      const answer = async (issue: string) => {
         rig.readAt.push(Math.round((Date.now() - start) / 1_000));
         rig.readKeys.push(issue);
         return {
@@ -79,13 +79,17 @@ function onAPage(
           issue,
           verification_artifact_id: "artifact-verification",
         } satisfies IssueCheckResults;
-      });
+      };
+      const reads = [
+        spyOn(api, "getIssueChecks").mockImplementation(answer),
+        spyOn(api, "getIssueResults").mockImplementation(answer),
+      ];
       try {
         await body(rig);
       } finally {
         for (const view of views) view.destroy();
         client.clear();
-        results.mockRestore();
+        for (const read of reads) read.mockRestore();
         restorePageVisibility();
       }
     })

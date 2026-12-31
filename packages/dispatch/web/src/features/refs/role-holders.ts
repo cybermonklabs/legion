@@ -31,7 +31,7 @@ const recordedOf = new WeakMap<
 const NO_ROLES: ReadonlyMap<string, IssueCollaboratorLegionAgent> = new Map();
 
 function isLegionAgent(agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent {
-  return agent.legion !== null;
+  return agent.legion !== undefined;
 }
 
 export function recordedRoles(

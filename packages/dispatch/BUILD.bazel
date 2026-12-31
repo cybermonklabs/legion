@@ -792,6 +792,7 @@ filegroup(
         "scripts/dispatch-log-line.ts",
         "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
+        "web/src/api/whole-list.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
     ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
@@ -2261,6 +2262,7 @@ e2e_import_closure(
         "tsconfig.json",
         "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
+        "web/src/api/whole-list.ts",
     ],
     reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
     specs = [

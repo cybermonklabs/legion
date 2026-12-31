@@ -68,15 +68,13 @@ function visit(
 ) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["legion-issue", "CORE-1"], { configured: false, state: null });
+  const noChecks = { checks: [], issue: "CORE-1", verification_artifact_id: "" };
   const restore = stubViewRowReads([
     spyOn(api, "getIssue").mockReturnValue(issue),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-    spyOn(api, "getIssueResults").mockResolvedValue({
-      checks: [],
-      issue: "CORE-1",
-      verification_artifact_id: "",
-    }),
+    spyOn(api, "getIssueChecks").mockResolvedValue(noChecks),
+    spyOn(api, "getIssueResults").mockResolvedValue(noChecks),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),

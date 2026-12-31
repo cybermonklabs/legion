@@ -106,7 +106,7 @@ function answerReads() {
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
-    results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    results: spyOn(api, "getIssueChecks").mockResolvedValue({ checks: [] } as never),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };
 }

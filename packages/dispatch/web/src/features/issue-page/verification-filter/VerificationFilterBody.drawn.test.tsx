@@ -1611,7 +1611,7 @@ async function retried(
     new Error("The blocks read was asked.")
   );
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
-  const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);
+  const resultsRead = spyOn(api, "getIssueChecks").mockResolvedValue(NO_RESULTS);
   if (refused === "coverage") coverageRead.mockRejectedValueOnce(new Error("Refused."));
   else resultsRead.mockRejectedValueOnce(new Error("Refused."));
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1672,7 +1672,7 @@ async function refusedCoverage(): Promise<RefusedCoverage> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
   coverageRead.mockRejectedValueOnce(new Error("Refused."));
-  const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);
+  const resultsRead = spyOn(api, "getIssueChecks").mockResolvedValue(NO_RESULTS);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

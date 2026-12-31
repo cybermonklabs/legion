@@ -1,3 +1,4 @@
+import type { CheckBlock as StandingCheckBlock } from "@legion/contracts";
 import type { CheckBlock, CheckResult } from "../../../api/types";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
@@ -31,7 +32,9 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-export function check(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
+export function check(
+  partial: Partial<StandingCheckBlock> & { block_id: string }
+): StandingCheckBlock {
   const blockId = partial.block_id;
   return {
     artifact_id: "artifact-verification",

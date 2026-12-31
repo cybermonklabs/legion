@@ -63,7 +63,6 @@ export type {
   BroadcastSummary,
   ChangedReference,
   CheckBasis,
-  CheckBlock,
   CheckResult,
   ChildStatusEventPayload,
   ClaimHolderLiveness,
@@ -166,14 +165,10 @@ export type {
   Issue,
   IssueAskRow,
   IssueAskThreadRow,
-  IssueCheckResults,
   IssueChild,
   IssueClaim,
   IssueClaimEventPayload,
-  IssueCollaboratorAgent,
-  IssueCollaboratorLegion,
   IssueCollaboratorPerson,
-  IssueCollaborators,
   IssueComponents,
   IssueComponentsInput,
   IssueCoverage,
@@ -312,7 +307,33 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type {
+  IssueCollaboratorPerson,
+  CheckBlock as StandingCheckBlock,
+  IssueCheckResults as StandingCheckResults,
+} from "@legion/contracts";
+import type {
+  CheckV2,
+  CollaboratorV2,
+  IssueCollaboratorLegion,
+  IssueCollaboratorsV2,
+} from "@legion/contracts/dispatch-api-v2";
+
+export type CheckBlock = StandingCheckBlock | CheckV2;
+
+export type IssueCheckResults = Omit<StandingCheckResults, "checks"> & {
+  readonly checks: readonly CheckBlock[] | null;
+};
+
+export type IssueCollaboratorAgent = Omit<CollaboratorV2, "kind" | "login" | "session_id"> & {
+  readonly kind: "session";
+  readonly session_id: string;
+};
+
+export type IssueCollaborators = Pick<IssueCollaboratorsV2, "issue_key" | "legion_registry"> & {
+  readonly agents: readonly IssueCollaboratorAgent[];
+  readonly people: readonly IssueCollaboratorPerson[];
+};
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
