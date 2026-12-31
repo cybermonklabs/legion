@@ -3159,8 +3159,10 @@ pub enum Beside {
 }
 
 /// As [`take_in`], where the host says that the file at `beside` has the same bytes: in place of a copy, each part is compared
-/// with that file. It counts only where it is no link, nobody may write it, it is this user's on the file system of `objects`
-/// (a file there has `device`, which is not always the device of the directory), and where its open handle shows the same stamp before the read and after: a write moves its times. Where it is the same,
+/// with that file, and where the output is that file itself, as a checkout by hard links leaves it, it is read once alone. It
+/// counts only where it is no link, nobody may write it, it is this user's on the file system of `objects` (a file there has
+/// `device`, which is not always the device of the directory), and where its open handle shows the same stamp before the
+/// read and after: a write moves its times. Where it is the same,
 /// and is not the object of that digest in `objects` already, `scratch` becomes another name of it. Where it is that object
 /// already, its time of a change moves, as a new name's would: a collection takes the age of a file with several names from
 /// it, and this run names the object in a record only later.
@@ -3182,10 +3184,14 @@ pub fn take_in_beside(
             return Ok(Beside::Not);
         };
         let (mut file, is_written_to) = open(path)?;
-        if file.metadata()?.size() != before.size {
+        let opened = file.metadata()?;
+        if opened.size() != before.size {
             return Ok(Beside::Not);
         }
-        if IS_COUNTED.load(Ordering::Relaxed) {
+        // The output is the file beside itself, as a checkout by hard links leaves it: its bytes are those beside, and the one
+        // read gives their digest. Its stamp after the read still has to be the one before it.
+        let is_itself = (opened.dev(), opened.ino()) == before.file;
+        if IS_COUNTED.load(Ordering::Relaxed) && !is_itself {
             READ.lock().unwrap_or_else(PoisonError::into_inner).push(beside.to_owned());
         }
         let (mut part, mut theirs) = PARTS.take();
@@ -3201,11 +3207,13 @@ pub fn take_in_beside(
             profile::bytes(Class::Hash, size);
             hash.update(&part[..size]);
             see(&part[..size]);
-            is_same = is_same && other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size];
+            is_same = is_same
+                && (is_itself || (other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size]));
         }
         PARTS.set((part, theirs));
         let read = other.metadata()?;
-        if !(is_same && matches!(other.read(&mut [0]), Ok(0)) && Stamp::of(&read) == before) {
+        let is_whole = is_itself || matches!(other.read(&mut [0]), Ok(0));
+        if !(is_same && is_whole && Stamp::of(&read) == before) {
             return Ok(Beside::Other);
         }
         let digest = hex(hash);

@@ -198,6 +198,21 @@ fn an_output_that_is_the_copy_of_the_host_is_kept() {
     assert_eq!(number(&object(&scratch, b"made")), number(&scratch.path("out.txt")));
 }
 
+/// The output is the copy itself: the store reads its bytes once for their digest, and does not read the copy beside, which
+/// is the same file.
+#[test]
+fn an_output_that_is_the_copy_itself_is_read_once() {
+    let _alone = READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let mut plugin = checked_out_by_link(&scratch);
+    files_read();
+    let ends = scratch.drive(&mut plugin);
+    let read = files_read();
+    assert_eq!(ends["u"], End::Ran(Why::NoRecord, None));
+    let count = |path: PathBuf| read.iter().filter(|one| **one == path).count();
+    assert_eq!((count(scratch.path("out.txt")), count(copy_of(&scratch))), (1, 0), "{read:?}");
+}
+
 /// The units of the next two tests: `u` makes `out.txt` as the host does, a copy of the host's that nobody may write, as old as
 /// a tick when `u` ends, so that only the store's name of it is new then. `v` reads it, as a plug-in that names the moment of
 /// its read does: it asks for it before it runs and says when it read it. `edit` runs at the start of `v`, before its read.
