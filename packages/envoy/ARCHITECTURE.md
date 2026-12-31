@@ -293,6 +293,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Nested document, footnote-parse and tree reads share the preparation's captured schema and retry budget.
   Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
 
+- Document tokens keep the deployed `sha256:` contract: lowercase SHA-256 of exactly `ValidDocument.TokenJSON`'s bytes.
+  Transaction reads stream those bytes from live nodes and raw mark attributes without decoding untouched text runs into a second tree.
+  Whole-tree and live quote searches use one matcher and text reader, including UTF-16 positions, source markup and trailing whitespace.
+  The surrounding document step's schema check discards a result overtaken by an install; a streamed pass does not pin each parser call.
+
 - A release moves the block schema without closing a document connection of the release that still runs.
   A server reads the block types from the store at each change of them, installs them at its own version, and closes every open document connection where what it serves has changed, because an open page works by the schema that it loaded.
   So a migration raises the store's `version` and leaves alone each number that a running release serves, `creatable_since` and `issue_tree_creatable_since` above all.

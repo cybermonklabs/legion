@@ -759,11 +759,22 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	if err := validateEditPrecondition(precondition); err != nil {
 		return "", err
 	}
+	var currentDocument string
+	var current map[string]string
+	var err error
 	if precondition.Document != "" {
-		currentDocument, err := nodeToken(tree)
-		if err != nil {
-			return "", err
-		}
+		currentDocument, err = nodeToken(tree)
+	} else {
+		currentDocument, current, err = encodedTokens(tree)
+	}
+	if err != nil {
+		return "", err
+	}
+	return compareEditPrecondition(currentDocument, current, precondition)
+}
+
+func compareEditPrecondition(currentDocument string, current map[string]string, precondition model.EditPrecondition) (string, error) {
+	if precondition.Document != "" {
 		if precondition.Document == currentDocument {
 			return currentDocument, nil
 		}
@@ -773,11 +784,6 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 				Scope: "document", Expected: precondition.Document, Current: &currentDocument,
 			}},
 		}
-	}
-
-	currentDocument, current, err := encodedTokens(tree)
-	if err != nil {
-		return "", err
 	}
 	mismatches := make([]model.EditPreconditionMismatch, 0)
 	for _, expected := range precondition.Blocks {
