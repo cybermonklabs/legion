@@ -145,7 +145,7 @@ var myDismissedReachesQuery = `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
-		  and ` + agentRootSeen("d.message_id", "$4") + `
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.message_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {

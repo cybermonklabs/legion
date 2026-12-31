@@ -616,6 +616,16 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 				t.Errorf("%s pages through their dismissed conversations with %s and finds %v, oldest first, want %v", owner.login, position, got, want)
 			}
 		}
+		apitest.SeedExec(t, f.Rig.Database, "leave the dismissal of the conversation where "+hiddenWroteAlone+" as the newest",
+			`delete from user_agent_thread_dismissed where login = $1 and message_id = $2`,
+			model.CanonicalLogin(owner.login), owner.named(t, hiddenWroteBetween).root)
+		for minute, want := range map[int]bool{30: true, 31: owner.readsHidden, 32: false} {
+			after := base.Add(time.Duration(minute)*time.Minute).Format(time.RFC3339Nano) + "," + uuid.Nil.String()
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after="+url.QueryEscape(after), nil, owner.login)
+			if taken := response.Code == http.StatusOK; taken != want || !taken && apitest.ResponseCode(t, response) != "POSITION_INVALID" {
+				t.Errorf("%s asks for the conversations dismissed after minute %d: %d %s, want the position taken: %t", owner.login, minute, response.Code, response.Body.String(), want)
+			}
+		}
 		reset(owner)
 
 		asked := slices.IndexFunc(owner.conversations, func(conversation plantedConversation) bool { return conversation.name == hiddenWroteBetween })

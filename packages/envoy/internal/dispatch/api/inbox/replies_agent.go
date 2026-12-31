@@ -66,12 +66,9 @@ var (
 	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect("")
 )
 
-func myAgentRootSeen(root, viewerParam string) string {
-	return myAgentRootWhere(root, access.ConversationClause("seen_root", viewerParam))
-}
-
-func myAgentRootWhere(root, condition string) string {
-	return `exists (select 1 from messages seen_root where seen_root.id = ` + root + ` and ` + condition + ` offset 0)`
+func myAgentRootListed(root, viewerParam string) string {
+	return `exists (select 1 from messages seen_root where seen_root.id = ` + root + ` and ` + access.ConversationClause("seen_root", viewerParam) + `
+			and ` + inboxsql.MyAgentRootAnswered("seen_root", viewerParam) + ` offset 0)`
 }
 
 func withSeenConversations(roots, viewerParam string) string {
@@ -82,8 +79,7 @@ func withSeenConversations(roots, viewerParam string) string {
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
 		head := myAgentDismissedRootsHead + `
-		  and ` + myAgentRootWhere("d.message_id", access.ConversationClause("seen_root", viewerParam)+`
-			and `+inboxsql.MyAgentRootAnswered("seen_root", viewerParam))
+		  and ` + myAgentRootListed("d.message_id", viewerParam)
 		if forward {
 			return myAgentDismissedForward(head, from, viewerParam)
 		}
