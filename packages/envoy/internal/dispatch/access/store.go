@@ -322,7 +322,10 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // back. A revision has to stand for one switch. So no row changes its state, and where the clock is
 // not ahead of the newest row, the next revision is a random step above it: a database that was
 // restored can have given the very next number to another switch before. It appends
-// project.access_changed in tx.
+// project.access_changed in tx. A project that has the visibility already gets no event, since
+// nobody loses it, and no switch where its newest one says the same: committed for a private
+// project, cancelled or none for a public one. So a write of public cancels a switch that is
+// preparing.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
@@ -340,6 +343,15 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if visibility == model.ProjectPrivate {
 		state = switchCommitted
 	}
+	if event.ID == 0 {
+		says, err := newestSwitchSays(ctx, tx, key, state)
+		if err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+		if says {
+			return access, event, nil
+		}
+	}
 	if err := addSwitch(ctx, tx, key, state, by); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -347,6 +359,13 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 }
 
 func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	access, err := readProjectWritten(ctx, tx, key)
+	if err != nil || access.Visibility == visibility {
+		return access, model.Event{}, err
+	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -430,8 +449,9 @@ func principalOf(kind, principal string) (string, error) {
 	return "", fmt.Errorf("%w: a principal is a person or a group, not %q", ErrPrincipalInput, kind)
 }
 
-// AddPrincipal names a person or a group on project key's access list; a principal the list
-// names already stays as it was. A group must exist. It appends project.access_changed in tx.
+// AddPrincipal names a person or a group on project key's access list. A group must exist. It
+// appends project.access_changed in tx. A project whose list names the principal already is
+// answered as it is, and nothing is written: no event, no record.
 func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -443,7 +463,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 	}
 	// One statement, after the project's lock, reads the project, the group and the list's size,
 	// and writes the row only when all three allow it, so the answer says which refused.
-	var project, group, listed bool
+	var project, group, already, inserted bool
 	var size int
 	if err := tx.QueryRow(ctx, `
 		with target as (
@@ -464,8 +484,8 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 			returning 1
 		)
 		select exists (select 1 from target), $2 = 'person' or exists (select 1 from named_group),
-			exists (select 1 from already) or exists (select 1 from inserted), (select rows from size)
-	`, key, kind, name, by, MaxPrincipals).Scan(&project, &group, &listed, &size); err != nil {
+			exists (select 1 from already), exists (select 1 from inserted), (select rows from size)
+	`, key, kind, name, by, MaxPrincipals).Scan(&project, &group, &already, &inserted, &size); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("list a %s on project %s: %w", kind, key, err)
 	}
 	switch {
@@ -473,7 +493,10 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	case !group:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupNotFound, name)
-	case !listed:
+	case already:
+		access, err := readProjectWritten(ctx, tx, key)
+		return access, model.Event{}, err
+	case !inserted:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: project %s names %d already", ErrListFull, key, size)
 	}
 	change := model.AccessPersonAdded
