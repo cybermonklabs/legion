@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credentials that they hold replaced. A question that the caller may not see, or that is open again, is left out. " +
 			"Only the session that started the comparison reads it: the one that the credential proves, or else the one that session " +
 			"names (400 SESSION_REQUIRED, 403 ACTOR_SESSION_MISMATCH for the session of another person). The comparison of another " +
-			"session is 404 ASK_COMPARISON_NOT_FOUND, as is an id that none has.",
+			"session is 404 ASK_COMPARISON_NOT_FOUND, as is an id that none has, and a comparison whose question has its place on an " +
+			"issue or a document that the caller no longer sees.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ReadComparison(w, r)
 		},

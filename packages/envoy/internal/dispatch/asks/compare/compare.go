@@ -26,7 +26,8 @@ const (
 	mostShown   = 5
 )
 
-// ErrNotFound says that the session started no comparison with the id.
+// ErrNotFound says that the session started no comparison with the id, or that the viewer no longer
+// sees the issue or the document of its question.
 var ErrNotFound = errors.New("the session started no comparison with this id")
 
 // ErrBusy is the error of a Finder that let other searches run and had no turn for this one. The

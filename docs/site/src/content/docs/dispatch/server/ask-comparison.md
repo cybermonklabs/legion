@@ -72,7 +72,7 @@ Each process paces its own calls, so the provider must allow that quota once for
 ### The record
 
 The table `ask_comparisons` holds one row for each question that `dispatch ask` sends.
-The outcome is stored before the question is created, so `ask_id` says whether a question came of it.
+An outcome can be stored before the question is created, so read `ask_id` to see whether a question came of it.
 A row's `outcome` is one of these:
 
 | `outcome` | What happened |
