@@ -41,24 +41,6 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 	return func() { unlockTaskCopy(file) }, nil
 }
 
-func tryLockTaskCopy(dir string) (func(), error) {
-	file, err := openTaskCopyLock(dir)
-	if err != nil {
-		return nil, fmt.Errorf("open the lock of the working copy %s, without which no snapshot of it runs: %w", dir, err)
-	}
-	took, err := tryFlock(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	if !took {
-		path := file.Name()
-		_ = file.Close()
-		return nil, fmt.Errorf("the working copy %s is locked (a flock of %s is held by another holder); refusing to snapshot it", dir, path)
-	}
-	return func() { unlockTaskCopy(file) }, nil
-}
-
 func openTaskCopyLock(dir string) (*os.File, error) {
 	path := dir + taskCopyLockSuffix
 	return rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
