@@ -890,14 +890,14 @@ test("Codex phase notices use the configured listener and the parent thread's br
 test("Codex joint phase ordering resets the unanswered reminder count on a matched tool call", () =>
   checkPhaseNotice("tool-call"))
 
-function owingDaemon(beforeTask?: () => Promise<void>) {
+function owingDaemon(beforeTask?: () => Promise<void>, claim = () => registration) {
   return Bun.serve({
     port: 0,
     hostname: loopbackHost(),
     async fetch(request) {
       switch (new URL(request.url).pathname) {
         case "/legion/v1/claims/register":
-          return Response.json(registration)
+          return Response.json(claim())
         case "/legion/v1/claims/ready":
           return new Response(null, { status: 204 })
         case "/legion/v1/claims/owed":
@@ -1013,6 +1013,50 @@ test("a phase reminder that a stop finds on its way to Codex still arrives", asy
       ])
     } finally {
       await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
+test("a phase reminder that a killed lifecycle had not sent reaches Codex after the next start", async () => {
+  const home = scratch()
+  let active = registration
+  const daemon = owingDaemon(undefined, () => active)
+  const launch = (holdQueue?: "greeting") =>
+    startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: active.generation,
+      ...(holdQueue !== undefined && { holdQueue }),
+      env: { LEGION_STALL_REMINDER_MS: "25", LEGION_STALL_RESUME_MS: "25" },
+    })
+  try {
+    const first = await launch("greeting")
+    try {
+      await first.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await first.handled()
+      await until("the reminder to dial the native queue", () =>
+        first.queueMethods.includes("initialize"),
+      )
+    } finally {
+      await first.kill("SIGKILL")
+    }
+    expect(first.queued).toEqual([])
+    active = { ...registration, generation: registration.generation + 1 }
+    const next = await launch()
+    try {
+      const reminder = await until(
+        "the reminder to reach the native queue after the start",
+        () => next.queued[0],
+      )
+      expect(reminder.text).toContain("the implementation still owed")
+      expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(true)
+    } finally {
+      await next.kill()
     }
   } finally {
     await daemon.stop(true)
