@@ -201,6 +201,7 @@ function TabDecision({
   const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
+    content,
     reads,
     taskComments,
     tree: headingTree,
@@ -212,6 +213,7 @@ function TabDecision({
     authorLine: false,
     decision: shown,
     heading: {
+      content,
       node: (
         <MarkdownBody
           taskComments={taskComments}
