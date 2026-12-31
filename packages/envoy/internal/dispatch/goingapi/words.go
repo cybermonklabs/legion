@@ -1,194 +1,161 @@
 package goingapi
 
 import (
-	"bytes"
-	"encoding/json"
-	"slices"
+	"strings"
 )
 
-var wordlessFormats = []string{"date", "date-time", "email", "uuid"}
+const (
+	anchorHeading = "heading:"
+	calledRunes   = 60
+)
 
-// Bare is the call with every string of its query and its body replaced by hidden, except a string
-// that the operation's own schema or declaration makes a key, an id or one of a fixed set: a body
-// member the arm picks or that Records or People names, the project a KeptMade route makes its
-// issue in, a value the schema fixes with an enum or a const or gives a format that holds no words
-// (a date, a time, an email or a uuid), a query value the schema makes no text, and a reference to
-// an earlier row's record. The place of a string
-// decides, never its member's name: a member the schema does not declare holds words wherever it
-// stands. The method and the path stay, since the path names the records the row shows as its
-// item. A call the catalogue does not hold keeps no string of its query or its body.
-func (c Catalogue) Bare(call Call, hidden string) Call {
-	operation, _, _ := c.Match(call.Method, call.Path, call.Body)
-	bare := Call{Method: call.Method, Path: call.Path}
-	if call.Query != nil {
-		bare.Query = make(map[string]string, len(call.Query))
-		for key, value := range call.Query {
-			bare.Query[key] = c.BareQuery(operation, key, value, hidden)
-		}
-	}
-	if call.Body != nil {
-		bare.Body = c.bareBody(operation, call.Body, hidden)
-	}
-	return bare
+var personWords = map[string]string{
+	"assignee": "assignee", "branch": "branch", "description": "description", "labels": "labels", "label": "label",
+	"name": "name", "options": "options", "owner": "owner", "parent": "parent", "priority": "priority",
+	"project": "project", "question": "question", "reason": "reason", "status": "status", "summary": "summary",
+	"title": "title", "urgency": "urgency", "verdict": "verdict", "visibility": "visibility", "words": "words",
+	"due_date": "due date", "blocked_by": "blocked by",
 }
 
-// BareObject is a JSON object of the operation's body members, such as what a row shows before
-// and after its change, with each string Bare would hide replaced by hidden. A value that is no
-// object keeps no string; an empty value stays empty, and one that is no JSON becomes nil.
-func (c Catalogue) BareObject(operation Operation, raw json.RawMessage, hidden string) json.RawMessage {
-	if len(raw) == 0 {
-		return raw
+var pathNouns = map[string]string{"issues": "issue", "projects": "project"}
+
+// Head is what the operation does in a person's words, with the record its path names left for the
+// row to name after it: the words its route declares, else the words its description opens with.
+func (o Operation) Head() string {
+	if o.Row != "" {
+		return o.Row
 	}
-	var value any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&value) != nil {
-		return nil
-	}
-	if members, isObject := value.(map[string]any); isObject {
-		value = c.bareBody(operation, members, hidden)
-	} else {
-		value = c.bare(nil, value, hidden, 0)
-	}
-	kept, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	return kept
+	return o.Says()
 }
 
-// BareQuery is the value of one query key without its words: kept where the operation's schema
-// for the key takes no text or fixes it, hidden otherwise.
-func (c Catalogue) BareQuery(operation Operation, key, value, hidden string) string {
-	var schemas []map[string]any
-	for _, parameter := range operation.Query {
-		var schema map[string]any
-		if parameter.Name == key && json.Unmarshal(parameter.Schema, &schema) == nil && schema != nil {
-			schemas = append(schemas, schema)
-		}
+// Word is what a member or a path value of the operation holds, in a person's words: the word its
+// route declares, else the member's own name where that is a word a person uses, else "".
+func (o Operation) Word(member string) string {
+	if word := o.Words[member]; word != "" {
+		return word
 	}
-	var leaves []map[string]any
-	for _, schema := range schemas {
-		leaves = c.leaves(schema, leaves, 0)
-	}
-	if len(leaves) != 0 && !slices.ContainsFunc(leaves, takesText) || fixedText(leaves) {
-		return value
-	}
-	return hidden
+	return personWords[member]
 }
 
-// BareValue is one value of a row without its words, judged where it goes as Bare judges it. A
-// path value stays, as the path does.
-func (c Catalogue) BareValue(operation Operation, value Value, hidden string) Value {
-	switch value.In {
-	case "path":
-		return value
-	case "query":
-		var text string
-		if json.Unmarshal(value.Value, &text) == nil {
-			value.Value, _ = json.Marshal(c.BareQuery(operation, value.Name, text, hidden))
+// Lists is every read of the catalogue that lists the records the path pattern record names
+// ("/api/v2/artifacts/{id}"), by the name of each.
+func (c Catalogue) Lists(record string) []Operation {
+	var lists []Operation
+	for _, operation := range c.operations {
+		if !operation.Writes() && operation.Of == record {
+			lists = append(lists, operation)
 		}
-		return value
 	}
-	var held any
-	decoder := json.NewDecoder(bytes.NewReader(value.Value))
-	decoder.UseNumber()
-	if decoder.Decode(&held) != nil {
-		value.Value = nil
-		return value
-	}
-	if value.In == "body" {
-		held = c.bareBody(operation, map[string]any{value.Name: held}, hidden)[value.Name]
-	} else {
-		held = c.bare(nil, held, hidden, 0)
-	}
-	value.Value, _ = json.Marshal(held)
-	return value
+	return lists
 }
 
-func (c Catalogue) bareBody(operation Operation, body map[string]any, hidden string) map[string]any {
-	var schemas []map[string]any
-	var schema map[string]any
-	if json.Unmarshal(operation.Body, &schema) == nil && schema != nil {
-		schemas = append(schemas, schema)
-	}
-	bare, _ := c.bare(schemas, body, hidden, 0).(map[string]any)
-	for name, value := range body {
-		if operation.namesRecord(name) {
-			bare[name] = value
-		}
-	}
-	return bare
-}
-
-func (o Operation) namesRecord(member string) bool {
-	_, picked := o.Picks[member]
-	_, record := o.Records[member]
-	return picked || record || slices.Contains(o.People, member) || o.Kept == KeptMade && member == KeptMadeProject
-}
-
-func (c Catalogue) bare(schemas []map[string]any, value any, hidden string, depth int) any {
-	var leaves []map[string]any
-	if depth <= schemaDepth {
-		for _, schema := range schemas {
-			leaves = c.leaves(schema, leaves, depth)
-		}
-	}
-	switch typed := value.(type) {
-	case string:
-		if refers(typed) || fixedText(leaves) {
-			return typed
-		}
-		return hidden
-	case []any:
-		var items []map[string]any
-		for _, leaf := range leaves {
-			if item, held := leaf["items"].(map[string]any); held {
-				items = append(items, item)
-			}
-		}
-		bare := make([]any, len(typed))
-		for at, item := range typed {
-			bare[at] = c.bare(items, item, hidden, depth+1)
-		}
-		return bare
-	case map[string]any:
-		bare := make(map[string]any, len(typed))
-		for name, member := range typed {
-			var places []map[string]any
-			for _, leaf := range leaves {
-				properties, _ := leaf["properties"].(map[string]any)
-				if declared, held := properties[name].(map[string]any); held {
-					places = append(places, declared)
-				} else if extra, held := leaf["additionalProperties"].(map[string]any); held {
-					places = append(places, extra)
-				}
-			}
-			bare[name] = c.bare(places, member, hidden, depth+1)
-		}
-		return bare
-	}
-	return value
-}
-
-func takesText(leaf map[string]any) bool {
-	types := schemaTypes(leaf["type"])
-	return len(types) == 0 || slices.Contains(types, "string")
-}
-
-func fixedText(leaves []map[string]any) bool {
-	texts := 0
-	for _, leaf := range leaves {
-		if !takesText(leaf) {
+// Noun is what the value of one placeholder of a path pattern names, in a person's words: the noun
+// of the reads that list such records, else an issue or a project by the segment before it, else "".
+func (c Catalogue) Noun(pattern, placeholder string) string {
+	segments := strings.Split(pattern, "/")
+	for at, segment := range segments {
+		if segment != "{"+placeholder+"}" {
 			continue
 		}
-		texts++
-		_, constant := leaf["const"]
-		_, listed := leaf["enum"].([]any)
-		format, _ := leaf["format"].(string)
-		if !constant && !listed && !slices.Contains(wordlessFormats, format) {
-			return false
+		for _, list := range c.Lists(strings.Join(segments[:at+1], "/")) {
+			return list.Noun
+		}
+		if at > 0 {
+			return pathNouns[segments[at-1]]
 		}
 	}
-	return texts != 0
+	return ""
+}
+
+func opsWords(ops any) string {
+	listed, isList := ops.([]any)
+	if !isList || len(listed) == 0 {
+		return ""
+	}
+	words := make([]string, 0, len(listed))
+	for _, op := range listed {
+		said := opWords(op)
+		if said == "" {
+			return ""
+		}
+		words = append(words, said)
+	}
+	return strings.Join(words, "; ")
+}
+
+func opWords(op any) string {
+	members, isRecord := op.(map[string]any)
+	if !isRecord {
+		return ""
+	}
+	text := func(name string) string {
+		value, _ := members[name].(string)
+		return value
+	}
+	switch text("op") {
+	case "replace":
+		if text("find") == "" {
+			return ""
+		}
+		return "in place of “" + text("find") + "”: “" + text("with") + "”"
+	case "insert":
+		if text("markdown") == "" {
+			return ""
+		}
+		return anchorWords(text("after"), text("before")) + ": “" + text("markdown") + "”"
+	}
+	return ""
+}
+
+func anchorWords(after, before string) string {
+	anchor, side := after, "after"
+	if anchor == "" {
+		anchor, side = before, "before"
+	}
+	switch {
+	case anchor == "start":
+		return "at the start"
+	case anchor == "end":
+		return "at the end"
+	case strings.HasPrefix(anchor, "block:"):
+		return side + " one of its blocks"
+	case strings.HasPrefix(anchor, anchorHeading):
+		return side + " the heading “" + strings.TrimPrefix(anchor, anchorHeading) + "”"
+	}
+	return side + " “" + anchor + "”"
+}
+
+// Called is what a person calls one record that list lists: "the spec" for a record with a slug,
+// followed by "of" and of where of is not empty, else its label, quoted and cut, else "".
+func Called(list Operation, item map[string]any, of string) string {
+	if slug, _ := item["slug"].(string); strings.TrimSpace(slug) != "" {
+		called := "the " + strings.ReplaceAll(strings.TrimSpace(slug), "-", " ")
+		if of != "" {
+			called += " of " + of
+		}
+		return called
+	}
+	label, _ := item[list.Label].(string)
+	if label = strings.Join(strings.Fields(label), " "); label == "" {
+		return ""
+	}
+	if runes := []rune(label); len(runes) > calledRunes {
+		label = strings.TrimSpace(string(runes[:calledRunes])) + "…"
+	}
+	return "“" + label + "”"
+}
+
+// CalledAt is what a person calls the record item, which the path pattern record names, as the
+// reads that list such records show it, of the issue or the project it belongs to; "" where no read
+// lists such records.
+func (c Catalogue) CalledAt(record string, item map[string]any) string {
+	lists := c.Lists(record)
+	if len(lists) == 0 {
+		return ""
+	}
+	of, _ := item["issue_key"].(string)
+	if of == "" {
+		of, _ = item["project"].(string)
+	}
+	return Called(lists[0], item, of)
 }

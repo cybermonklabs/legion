@@ -378,6 +378,46 @@ test("a conversation continues in the side panel from its newest turn, with the 
   }
 });
 
+test("a conversation whose place is hidden names no place in History, in its view or in the panel", async () => {
+  const hidden = { context: null, latest_context: null };
+  const listed = open({ listed: [conversation(hidden)] });
+  try {
+    await flush();
+    expect(row("run-1").textContent).not.toContain("DEMO-15");
+    expect(row("run-1").textContent).not.toMatch(/\bon\b/u);
+  } finally {
+    listed.restore();
+  }
+  const page = open({ read: { ...readOf(), ...hidden } }, "/command-bar/run-1");
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    const head = screen.getByTestId("command-bar-conversation").querySelector("header");
+    expect(head?.textContent).not.toContain("DEMO-15");
+    expect(head?.textContent).not.toMatch(/\bon (the project )?[A-Z]/u);
+    await user.click(screen.getByRole("button", { name: "Continue in the panel" }));
+    const taking = panelState().taking;
+    expect(taking?.kind).toBe("run");
+    expect(taking?.kind === "run" ? taking.run.place : taking).toBeUndefined();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a conversation whose newest place is hidden continues in the panel with no place, not its first one", async () => {
+  const page = open({ read: { ...readOf(), latest_context: null } }, "/command-bar/run-1");
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(screen.getByRole("button", { name: "Continue in the panel" }));
+    const taking = panelState().taking;
+    expect(taking?.kind).toBe("run");
+    expect(taking?.kind === "run" ? taking.run.place : taking).toBeUndefined();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a conversation Dispatch no longer holds says it is kept for seven days", async () => {
   const page = open({}, "/command-bar/gone");
   try {

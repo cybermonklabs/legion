@@ -3,122 +3,51 @@ package goingapi
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 )
 
-const bareHidden = "HIDDEN"
-
-func bareCatalogue(t *testing.T) (Catalogue, Operation) {
-	t.Helper()
+func TestARowNamesWhatEachValueHoldsInAPersonsWords(t *testing.T) {
+	t.Parallel()
 	comment := Operation{
 		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
-		Description: "Add a comment to an issue.",
-		Records:     map[string]string{"reply_to": "GET /api/v2/issues/{key}/comments"},
-		People:      []string{"owner"},
-		Query:       []Parameter{{Name: "limit", Schema: json.RawMessage(`{"type":"integer"}`)}, {Name: "q", Schema: json.RawMessage(`{"type":"string"}`)}},
-		Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`),
+		Description: "Comment on an issue, a quote of one of its documents, or an ask.", Row: "Comment on", Words: map[string]string{"body": "comment"},
+		Body: json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"}}}`),
 	}
-	comments := Operation{Name: "GET /api/v2/issues/{key}/comments", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/comments"}
-	catalogue, err := New([]Operation{comment, comments}, nil, map[string]json.RawMessage{
-		"CommentInput": json.RawMessage(`{"type":"object","properties":{
-			"body":{"type":"string"},
-			"kind":{"type":"string","enum":["note","question"]},
-			"due":{"anyOf":[{"type":"string","format":"date"},{"type":"null"}]},
-			"assignee":{"anyOf":[{"type":"string","format":"email"},{"type":"null"}]},
-			"blocked_by":{"type":"array","items":{"type":"string"}},
-			"reply_to":{"type":"string"},
-			"owner":{"type":"string"},
-			"count":{"type":"integer"},
-			"parent":{"type":"string"},
-			"anchor":{"$ref":"#/components/schemas/Anchor"}}}`),
-		"Anchor": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"side":{"const":"left"}}}`),
-	})
+	edit := Operation{
+		Name: "POST /api/v2/artifacts/{id}/edits", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/edits",
+		Description: "Apply a batch of quote- and block-anchored edit ops to a document.", Row: "Edit", Words: map[string]string{"ops": "change"}, Edits: EditOps,
+		Body: json.RawMessage(`{"type":"object","properties":{"ops":{"type":"array","items":{"type":"object"}}}}`),
+	}
+	documents := Operation{
+		Name: "GET /api/v2/issues/{key}/artifacts", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/artifacts",
+		Description: "List an issue's documents.", Of: "/api/v2/artifacts/{id}", Noun: "document", Label: "name",
+	}
+	catalogue, err := New([]Operation{comment, edit, documents}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return catalogue, comment
-}
-
-func TestACallKeepsOnlyTheStringsItsRoutesSchemaFixesWhereverTheyStand(t *testing.T) {
-	t.Parallel()
-	catalogue, comment := bareCatalogue(t)
-	call := Call{Method: http.MethodPost, Path: "/api/v2/issues/FERRY-1/comments",
-		Query: map[string]string{"limit": "20", "q": "SECRET query"},
-		Body: map[string]any{
-			"body": "SECRET body", "kind": "note", "due": "2026-12-31", "assignee": "ana@example.com",
-			"blocked_by": []any{"SECRET-1"}, "reply_to": "c-1", "owner": "bob@example.com", "count": json.Number("3"),
-			"parent": "$0", "anchor": map[string]any{"body": map[string]any{"body": "SECRET deep"}, "side": "left"},
-			"undeclared": "SECRET undeclared",
-		}}
-	bare := catalogue.Bare(call, bareHidden)
-	raw, err := bare.Raw()
-	if err != nil {
-		t.Fatal(err)
+	said := Said(comment, catalogue.Values(comment, Call{Method: http.MethodPost, Path: "/api/v2/issues/DEMO-1/comments",
+		Body: map[string]any{"body": "It shipped."}}, map[string]string{"key": "DEMO-1"}))
+	if want := "Comment on: issue DEMO-1; comment It shipped."; said != want {
+		t.Errorf("the comment row says %q, want %q", said, want)
 	}
-	if strings.Contains(string(raw), "SECRET") {
-		t.Errorf("the bare call still holds words: %s", raw)
-	}
-	for _, kept := range []string{`"POST"`, `"/api/v2/issues/FERRY-1/comments"`, `"limit":"20"`, `"kind":"note"`, `"due":"2026-12-31"`,
-		`"assignee":"ana@example.com"`, `"reply_to":"c-1"`, `"owner":"bob@example.com"`, `"count":3`, `"parent":"$0"`, `"side":"left"`} {
-		if !strings.Contains(string(raw), kept) {
-			t.Errorf("the bare call lost %s: %s", kept, raw)
+	const sentence = "Column order is saved for each person."
+	for op, want := range map[string]string{
+		`{"op":"insert","after":"end","markdown":"` + sentence + `"}`:            "at the end: “" + sentence + "”",
+		`{"op":"insert","before":"start","markdown":"` + sentence + `"}`:         "at the start: “" + sentence + "”",
+		`{"op":"insert","after":"heading:Goals","markdown":"` + sentence + `"}`:  "after the heading “Goals”: “" + sentence + "”",
+		`{"op":"replace","find":"Fast to read.","with":"` + sentence + `"}`:      "in place of “Fast to read.”: “" + sentence + "”",
+		`{"op":"insert","after":"Fast to read.","markdown":"` + sentence + `"}`:  "after “Fast to read.”: “" + sentence + "”",
+		`{"op":"insert","before":"Fast to read.","markdown":"` + sentence + `"}`: "before “Fast to read.”: “" + sentence + "”",
+	} {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(op), &decoded); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if hidden := strings.Count(string(raw), bareHidden); hidden != 5 {
-		t.Errorf("the bare call hides %d strings, want 5 (the query text, the body, the list, the deep body, the undeclared member): %s", hidden, raw)
-	}
-	values := catalogue.Values(comment, call, map[string]string{"key": "FERRY-1"})
-	for _, value := range values {
-		shown := catalogue.BareValue(comment, value, bareHidden)
-		secret := strings.Contains(string(value.Value), "SECRET")
-		switch {
-		case strings.Contains(string(shown.Value), "SECRET"):
-			t.Errorf("the value %s %s still shows %s", value.In, value.Name, shown.Value)
-		case !secret && string(shown.Value) != string(value.Value):
-			t.Errorf("the value %s %s became %s, want %s kept", value.In, value.Name, shown.Value, value.Value)
-		case shown.Name != value.Name || shown.In != value.In || shown.Type != value.Type || shown.Editable != value.Editable:
-			t.Errorf("the value %+v changed its shape to %+v", value, shown)
+		values := catalogue.Values(edit, Call{Method: http.MethodPost, Path: "/api/v2/artifacts/a-spec/edits",
+			Body: map[string]any{"ops": []any{decoded}}}, map[string]string{"id": "a-spec"})
+		if len(values) != 2 || values[0].Label != "document" || values[1].Label != "change" || values[1].Shown != want {
+			t.Errorf("the edit %s shows %+v; want the document, and the change as %q", op, values, want)
 		}
-	}
-	if after := catalogue.BareObject(comment, json.RawMessage(`{"body":{"body":"SECRET"},"kind":"note","version":4}`), bareHidden); strings.Contains(string(after), "SECRET") ||
-		!strings.Contains(string(after), `"kind":"note"`) || !strings.Contains(string(after), `"version":4`) {
-		t.Errorf("the members after the change show %s, want the kind and the version and no words", after)
-	}
-}
-
-func TestACallTheCatalogueDoesNotHoldKeepsNoStringOfItsBody(t *testing.T) {
-	t.Parallel()
-	catalogue, _ := bareCatalogue(t)
-	call := Call{Method: http.MethodPost, Path: "/api/v2/nowhere", Query: map[string]string{"limit": "20"},
-		Body: map[string]any{"kind": "note", "body": "SECRET"}}
-	raw, err := catalogue.Bare(call, bareHidden).Raw()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "SECRET") || strings.Contains(string(raw), "note") || strings.Contains(string(raw), `"20"`) ||
-		!strings.Contains(string(raw), "/api/v2/nowhere") {
-		t.Errorf("an unknown call becomes %s, want its path and no string of its query or body", raw)
-	}
-}
-
-func TestANewIssueKeepsTheProjectItsRowShowsAndHidesItsTitle(t *testing.T) {
-	t.Parallel()
-	made := Operation{Name: "POST /api/v2/issues", Method: http.MethodPost, Pattern: "/api/v2/issues", Kept: KeptMade,
-		Body: json.RawMessage(`{"type":"object","properties":{"project":{"type":"string"},"title":{"type":"string"}}}`)}
-	catalogue, err := New([]Operation{made}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := catalogue.Bare(Call{Method: http.MethodPost, Path: "/api/v2/issues", Body: map[string]any{"project": "FERRY", "title": "SECRET"}}, bareHidden).Raw()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "SECRET") || !strings.Contains(string(raw), `"project":"FERRY"`) {
-		t.Errorf("the bare new issue reads %s, want its project and no words of its title", raw)
-	}
-	made.Kept = ""
-	if kept := catalogue.BareObject(made, json.RawMessage(`{"project":"FERRY"}`), bareHidden); strings.Contains(string(kept), "FERRY") {
-		t.Errorf("a route that makes no kept issue keeps the member named project: %s", kept)
 	}
 }

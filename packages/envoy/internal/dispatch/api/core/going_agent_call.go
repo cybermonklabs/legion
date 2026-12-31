@@ -31,6 +31,9 @@ import (
 // stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	try := a.tryOf(ctx, request)
+	if request.Untried {
+		return a.keepUntried(ctx, request, try)
+	}
 	calling := ctx
 	if request.WithinMS > 0 {
 		var cancel context.CancelFunc
@@ -111,6 +114,8 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		answer, refusal = a.webSearch(ctx, request)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
+	case agentwire.KindLine:
+		answer, refusal = a.lineCall(ctx, request)
 	case agentwire.KindPlan:
 		if refusal := a.keepPlanSources(ctx, request); refusal != nil {
 			return answer, refusal
@@ -248,6 +253,20 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
 		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
+}
+
+func (a *AgentListener) lineCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if request.Line != agentwire.LineAsk && request.Line != agentwire.LineDo {
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a run settles its line as ask or do")
+	}
+	settled, err := goingrun.SettleLine(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, request.Line)
+	switch {
+	case err != nil:
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+	case !settled:
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "the run's line is set and does not become %s", request.Line)
+	}
+	return agentwire.CallAnswer{Status: http.StatusOK}, nil
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

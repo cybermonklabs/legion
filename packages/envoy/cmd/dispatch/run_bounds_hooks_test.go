@@ -227,7 +227,7 @@ func liveAfterCollection() uint64 {
 // connection. An idle agent holds a claim and a renewal in flight while the server waits for a
 // change of its runs, so they are no leak; the leak line counts them apart, and c21 bounds them
 // (soakAgentCalls).
-const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api.(*AgentListener).serve"
+const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/core.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
 	signals := make(chan os.Signal, 1)

@@ -157,7 +157,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 	row.After = json.RawMessage(`{"title":"` + partSecret + `rows.after","version":7}`)
 	row.Values = []goingapi.Value{
 		{In: "path", Name: "key", Value: json.RawMessage(`"FERRY-1"`), Type: "string"},
-		{In: "body", Name: "title", Value: json.RawMessage(`"` + partSecret + `rows.values.value"`), Type: "string", Allowed: []any{partSecret + "rows.values.allowed"}, Editable: true},
+		{In: "body", Name: "title", Value: json.RawMessage(`"` + partSecret + `rows.values.value"`), Shown: partSecret + "rows.values.shown", Label: "title", Type: "string", Allowed: []any{partSecret + "rows.values.allowed"}, Editable: true},
 	}
 	held, bare := planJSON(t, &plan), planJSON(t, core.PlanWithoutWords(catalogue, &plan))
 	kept := map[string]string{"rows.arguments": `"/api/v2/issues/FERRY-1"`, "rows.before": `"version":7`, "rows.after": `"version":7`, "rows.values.value": `"FERRY-1"`}
@@ -199,6 +199,20 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 	}
 	if says := core.PlanWithoutWords(catalogue, &plan).Rows[0].Says; !strings.Contains(says, "FERRY-1") || !strings.Contains(says, core.GoingWordsHiddenForTest) {
 		t.Errorf("the row says %q to a reader who lost a source, want what it changes said again without its words", says)
+	}
+}
+
+func TestWhatARowCallsItsRecordIsAmongTheWordsJudgedForItsReader(t *testing.T) {
+	t.Parallel()
+	row := goingplan.Row{Observation: goingplan.Observation{Values: []goingapi.Value{
+		{In: "path", Name: "id", Value: json.RawMessage(`"5f0d"`), Shown: "the spec of LANTERN-7"},
+	}}}
+	words, err := core.GoingRowWords([]goingplan.Row{row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(words, func(said core.GoingSaid) bool { return strings.Contains(said.Words, "LANTERN-7") }) {
+		t.Errorf("the words judged for a reader of the row are %+v, want the issue that the row's document is called by", words)
 	}
 }
 

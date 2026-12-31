@@ -149,10 +149,10 @@ var goingRowParts = map[string]string{
 	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape,
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
-	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.type": goingPartShape,
+	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
 	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.source.field": goingPartShape,
 	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced,
-	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
+	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.values.shown": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
 }
 
 // PlanWithoutWords is the plan as a reader who lost a source of its run reads it: the summary is

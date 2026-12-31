@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -297,6 +298,8 @@ function NewIssueFields({
   const fields = view.newIssue;
   if (fields === undefined) return null;
   const [parent] = fields.parent;
+  const assignee = view.chips.find((change) => change.field === "assignee");
+  const chips = view.chips.filter((change) => change !== assignee);
   return (
     <div
       className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-2 md:gap-y-1"
@@ -331,9 +334,21 @@ function NewIssueFields({
             </ReadField>
           </div>
         )}
-        {view.chips.length === 0 ? null : (
+        {assignee === undefined ? null : (
+          <div className="min-w-0 max-w-full">
+            <ReadField label={assignee.label}>
+              <span className="min-w-0 truncate">
+                <Parts parts={assignee.after} />
+              </span>
+              {fields.assigneeDefault ? (
+                <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>(default)</span>
+              ) : null}
+            </ReadField>
+          </div>
+        )}
+        {chips.length === 0 ? null : (
           <span className="inline-flex h-9 flex-wrap items-center gap-1 md:h-7">
-            {view.chips.map((change) => (
+            {chips.map((change) => (
               <Chip change={change} key={change.field} />
             ))}
           </span>
@@ -1380,6 +1395,37 @@ export function RunHead({
   );
 }
 
+function markScrollSides(pre: HTMLElement): void {
+  const left = pre.scrollLeft > 1;
+  const right = pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
+  const more = [left ? "left" : "", right ? "right" : ""].filter(Boolean).join(" ");
+  if (more === "") pre.removeAttribute("data-more");
+  else if (pre.dataset.more !== more) pre.dataset.more = more;
+}
+
+function useScrollSides(words: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const root = words.current;
+    if (root === null) return;
+    const markAll = () => {
+      for (const pre of root.querySelectorAll<HTMLElement>("pre")) markScrollSides(pre);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof HTMLElement && event.target.tagName === "PRE") {
+        markScrollSides(event.target);
+      }
+    };
+    markAll();
+    root.addEventListener("scroll", onScroll, true);
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(markAll);
+    sizes?.observe(root);
+    return () => {
+      root.removeEventListener("scroll", onScroll, true);
+      sizes?.disconnect();
+    };
+  });
+}
+
 function RunWords({
   model,
   words,
@@ -1387,6 +1433,8 @@ function RunWords({
   readonly model: RunModel;
   readonly words: string;
 }): ReactNode {
+  const shown = useRef<HTMLDivElement>(null);
+  useScrollSides(shown);
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
       <span className="inline-flex h-5 shrink-0 items-center">
@@ -1395,6 +1443,7 @@ function RunWords({
       <div
         className={`min-w-0 flex-1 break-words text-sm leading-prose [&_:is(th,td)>p]:min-w-[max(1em,min(var(--proof-cell-line,0px),6em))]! ${textPrimaryOnSurface}`}
         data-plan-words=""
+        ref={shown}
       >
         <MarkdownBody
           chips
