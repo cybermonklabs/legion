@@ -22,7 +22,7 @@ import (
 // RecordRequest's caller ends the wait at 10 s (identityReadTimeout), and the role's default must
 // not end it first. The role's default is storetest.LockWaitRoleDefault, on a store of one
 // connection opened after it, and each row calls its writer once with no lock held before the timed
-// call, so no statement is prepared cold under that default
+// call, so none of the writer's statements is prepared cold under that default
 // (storetest.RequireLockWaitsPastTheRolesDefault says why). A holder on a pool of its own takes the
 // row for share; the writer, called on the store's API, queues behind it, the holder keeps it
 // storetest.LockWaitPastTheDefault longer and commits, and the writer answers nil with its write
@@ -182,7 +182,8 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 // called on the store's API, queues behind it, the holder keeps it storetest.LockWaitPastTheDefault
 // longer and commits, and the write answers nil with its work stored: a sign-in's refresh token, or
 // Record's request, the restricted kind kept. Each row first makes its writes for other addresses
-// with no lock held, so no statement is prepared cold under that default.
+// with no lock held, so the statements each write sends through its lock wait are not prepared cold
+// under that default.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestTheWritesThatCreateAPersonWaitPastTheRolesDefaultBehindAFirstPasskeySignIn(t *testing.T) {
@@ -293,8 +294,8 @@ func TestTheWritesThatCreateAPersonWaitPastTheRolesDefaultBehindAFirstPasskeySig
 // that change does; createPerson, called as Record calls it once its read found no row, queues
 // behind it, the holder keeps it storetest.LockWaitPastTheDefault longer and commits, and
 // createPerson answers nil with the request recorded and the changed kind kept. It first creates a
-// new address's row and then records that row two hours later, with no lock held, so no statement
-// is prepared cold under that default.
+// new address's row and then records that row two hours later, with no lock held, so none of
+// createPerson's statements is prepared cold under that default.
 //
 //nolint:paralleltest // every statement runs under the 200 ms role default it gives its database (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestACreateOfAPersonWaitsPastTheRolesDefaultForTheRowAMembershipChangeHolds(t *testing.T) {

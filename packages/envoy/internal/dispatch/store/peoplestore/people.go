@@ -87,8 +87,8 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 // membership, and the request is written where the row owes one. Only where it found no row does it
 // insert one, under the role's default bound, since the insert does work of its own. The server's
 // writes that create a person take the address's lock first, so no row of theirs is uncommitted
-// then; a row another writer inserted first, such as a seed tool's, is locked and written as a
-// stored row is.
+// then. A seed tool's insert takes no such lock: a row it committed first is locked and written as
+// a stored row is, and the insert waits under the role's default for one it has not committed.
 func (s *PgPeopleStore) createPerson(ctx context.Context, email string) error {
 	ctx = store.WithoutBeforeCommit(ctx)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
