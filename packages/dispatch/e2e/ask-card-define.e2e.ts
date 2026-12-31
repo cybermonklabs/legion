@@ -742,6 +742,70 @@ test("the bar over words selected by mouse stays on one row above them when the 
   }
 });
 
+for (const close of ["Escape", "open"] as const) {
+  for (const offset of [-1, 1]) {
+    // SLOW(>=2s): a seed, a page and a definition.
+    test(`scratch drag after Define, ${close}, ${offset} px @webkit @firefox`, async ({ browser }) => {
+      await seedProject();
+      const seeded = await seedSurface("reading pane");
+      const { link } = await definingBlockLink(seeded);
+      await setModelRules([defineRule(WORDS, MEANING, [link])]);
+      const alice = await asUser(browser, "alice");
+      const told: Record<string, unknown> = {};
+      try {
+        const page = await alice.newPage();
+        const hand = await openSurface(page, "reading pane", seeded);
+        await expect(hand.question).toContainText(WORDS);
+        const note = async (when: string) => {
+          await page.waitForTimeout(400);
+          told[when] = [
+            await page.locator("[data-selection-bar]").count(),
+            await popover(page).count(),
+            await page.evaluate(() => document.getSelection()?.toString()),
+          ];
+        };
+        const drag = async (name: string, by: number) => {
+          const ends = await hand.question.evaluate((root, wanted) => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              const at = node.textContent?.indexOf(wanted) ?? -1;
+              if (at < 0) continue;
+              const range = document.createRange();
+              range.setStart(node, at);
+              range.setEnd(node, at + wanted.length);
+              const [line] = range.getClientRects();
+              if (line !== undefined) return { left: line.left, right: line.right, y: line.top + line.height / 2 };
+            }
+            throw new Error("no words");
+          }, WORDS);
+          await page.mouse.move(ends.left + by, ends.y);
+          await page.mouse.down();
+          await note(`${name} pressed`);
+          await page.mouse.move(ends.right, ends.y, { steps: 8 });
+          await note(`${name} moved`);
+          await page.mouse.up();
+          await note(`${name} let go`);
+        };
+        await drag("first", -1);
+        await barActions(page).filter({ hasText: "Define" }).click();
+        await expect(popover(page)).toContainText(MEANING);
+        await note("defined");
+        if (close === "Escape") {
+          await page.keyboard.press("Escape");
+          await expect(popover(page)).toHaveCount(0);
+          await note("closed");
+        }
+        await drag("again", offset);
+      } catch (error) {
+        told["stopped"] = String(error).slice(0, 300);
+      } finally {
+        await alice.close();
+      }
+      throw new Error(`TOLD ${close} ${offset} ${JSON.stringify(told)}`);
+    });
+  }
+}
+
 const REFERENCED_TITLE = "Mirror cutover";
 
 // SLOW(>=2s): a seed, a page and a definition.
