@@ -686,6 +686,18 @@ func (r *personHandoverRig) resumedByThePerson(key string) func() string {
 	return sessionGrants(t, r.d, session, secret, key)
 }
 
+func (r *personHandoverRig) dispatchHandledSince(since time.Time) {
+	r.t.Helper()
+	settled(r.t, r.d, "handle every Dispatch notification it holds, one of them after "+since.Format(time.RFC3339Nano), func(s api.State) bool {
+		for _, lag := range s.Consumers {
+			if strings.HasSuffix(lag.Name, "-dispatch") {
+				return lag.Waiting == 0 && lag.LastHandledAt != nil && !lag.LastHandledAt.Before(since)
+			}
+		}
+		return false
+	})
+}
+
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -924,7 +936,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	}
 	written := time.Now()
 	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
-	r.quiet(parent.Key)
+	r.dispatchHandledSince(written)
 	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
 		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
 			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
