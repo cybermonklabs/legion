@@ -20,5 +20,13 @@ export function refuseFaults(
     : [];
 }
 
+/** @internal The refusals that hold the place once this message is refused: one answer is enough for a message with several numbers. */
+export const refusingAfter = (
+  { refusing }: Pick<Facts, "refusing">,
+  key: string,
+  target: string
+): Facts["refusing"] =>
+  new Map([...refusing].filter(([other, { id }]) => other !== key && id !== target));
+
 const last = (shown: Facts["copies"]): bigint =>
   shown.reduce((highest, { copy: { seq } }) => (seq > highest ? seq : highest), 0n);
