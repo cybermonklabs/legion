@@ -123,7 +123,10 @@ const FOOT = 60;
 const ROW_GAP = 10;
 const PLAN_TOP = 50;
 
-function placePlan(heights: readonly number[], view = VIEW): { restore: () => void } {
+function placePlan(
+  heights: readonly number[],
+  viewOf: number | (() => number) = VIEW
+): { restore: () => void } {
   const tops: number[] = [];
   let next = PLAN_TOP;
   for (const height of heights) {
@@ -133,6 +136,7 @@ function placePlan(heights: readonly number[], view = VIEW): { restore: () => vo
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
+    const view = typeof viewOf === "number" ? viewOf : viewOf();
     const scrolled = this.closest<HTMLElement>("[data-testid='plan-run']")?.scrollTop ?? 0;
     if (this.getAttribute("data-testid") === "plan-run") return rect(0, view);
     if (this.hasAttribute("data-plan-turn")) return rect(-scrolled, 40);
@@ -184,6 +188,31 @@ test("on a plan of five rows with two in view, Enter brings the first row not ye
     expect(enterHint()).toBe("Enter to approve");
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("a row seen whole before the view shrank, and now cut by the foot, is brought in by Enter before any row under it", async () => {
+  const bar = openBar();
+  let view = 470;
+  const place = placePlan([140, 140, 140, 140, 140], () => view);
+  try {
+    await planSeen(bar, rowsOf(5));
+    expect(runView().scrollTop).toBe(0);
+    view = 350;
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    await flush();
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop, "the second row's top, a line under the view's top").toBe(180);
+    await tick(600, 100);
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop, "the third row's top, a line under the view's top").toBe(330);
   } finally {
     place.restore();
     bar.restore();
