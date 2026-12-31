@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -329,13 +330,18 @@ func TestAWorkerWithTheGateOffRecordsHistoricalMail(t *testing.T) {
 	t.Cleanup(stop)
 	require.Nil(t, startup.outboxRelease)
 
-	_, err = client.ControllerDeliveryState(ctx, historicalTestSession)
-	require.ErrorIs(t, err, nats.ErrNoResponders, "a worker with the gate off answers no delivery operation")
-	answer, err := bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailAnswer](ctx, client, bus.ControllerHistoricalMailOperation,
-		bus.ControllerHistoricalMailRequest{SessionID: historicalTestSession, StreamID: streamID, Sequence: ack.Sequence, Quarantined: true})
+	var answer bus.ControllerHistoricalMailAnswer
+	err = testwait.Until(t, "the gate-off worker's custody service to answer record-historical-mail", func() (error, bool) {
+		recorded, requestErr := bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailAnswer](ctx, client, bus.ControllerHistoricalMailOperation,
+			bus.ControllerHistoricalMailRequest{SessionID: historicalTestSession, StreamID: streamID, Sequence: ack.Sequence, Quarantined: true})
+		answer = recorded
+		return requestErr, !errors.Is(requestErr, nats.ErrNoResponders)
+	})
 	require.NoError(t, err)
 	require.True(t, answer.Recorded)
 	require.True(t, answer.Created)
+	_, err = client.ControllerDeliveryState(ctx, historicalTestSession)
+	require.ErrorIs(t, err, nats.ErrNoResponders, "a worker with the gate off answers no delivery operation")
 	var event, subject string
 	require.NoError(t, database.Pool.QueryRow(ctx, `select event_id, subject from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
 		streamID, ack.Sequence).Scan(&event, &subject))
