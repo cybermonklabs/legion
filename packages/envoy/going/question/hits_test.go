@@ -191,3 +191,16 @@ func TestADocumentQuestionAboutAFileOfItsIssueListsNoDocumentsOfTheProject(t *te
 		}
 	}
 }
+
+func TestAnIssueThatSearchFindsSaysWhoItIsWith(t *testing.T) {
+	const words = "state of the backups work"
+	run := ferryRun("[FERRY-15](2) is in backlog.")
+	run.picks = map[string]string{pickScope: "FERRY"}
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-15","title":"Backups: restore drill for November","status":"backlog"},"id":"FERRY-15","snippet":"<mark>Backups</mark>: restore drill for November"}],"total":1}`
+	run.reads["/api/v2/issues?key=FERRY-15&limit=1"] = `{"items":[{"key":"FERRY-15","title":"Backups: restore drill for November","status":"backlog","priority":2,"assignee":"femi@example.com","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY"})
+	if !strings.Contains(run.inputs[0], "FERRY-15 · backlog, with femi@example.com · ") {
+		t.Errorf("the issue that search found does not say who it is with:\n%.1500s", run.inputs[0])
+	}
+}
