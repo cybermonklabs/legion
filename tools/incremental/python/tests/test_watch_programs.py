@@ -122,6 +122,34 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
     return str(where / "made")
 
 
+@pytest.mark.parametrize("left", ["half", "nothing", "zeros"])
+def test_a_library_that_is_not_there_whole_is_replaced(
+    left: str, library: str, tmp_path: pathlib.Path
+) -> None:
+    whole = pathlib.Path(library).read_bytes()
+    path = pathlib.Path(watch.write_library(whole, str(tmp_path)))
+    first = path.stat().st_ino
+    assert watch.write_library(whole, str(tmp_path)) == str(path) and path.stat().st_ino == first
+    damaged = {"half": whole[: len(whole) // 2], "nothing": b""}.get(left, bytes(len(whole)))
+    path.write_bytes(damaged)
+    with path.open("rb") as loaded:  # as a program has it that goes on
+        assert watch.write_library(whole, str(tmp_path)) == str(path)
+        assert loaded.read() == damaged
+    assert path.read_bytes() == whole and os.listdir(tmp_path) == [path.name]
+    subprocess.run(["true"], env={**os.environ, "LD_PRELOAD": str(path)}, check=True)
+
+
+def test_a_library_that_cannot_be_written_is_named(library: str, tmp_path: pathlib.Path) -> None:
+    whole = pathlib.Path(library).read_bytes()
+    path = pathlib.Path(watch.write_library(whole, str(tmp_path)))
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(OSError, match="is not there whole, and cannot be written") as raised:
+        watch.write_library(whole, str(tmp_path))
+    assert raised.value.filename == str(path)
+    assert os.listdir(tmp_path) == [path.name]
+
+
 def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
     assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]
