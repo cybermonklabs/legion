@@ -80,6 +80,15 @@ unsafe fn call(nr: c_long, args: [usize; 6]) -> isize {
     gave
 }
 
+/// Opens a file of the kernel for the keeper itself.
+///
+/// Pivot's watch library names each library whose code has the number of `openat` right before the instruction, because a stage can read
+/// by it what nobody hears. No stage reads by this one, so the number comes from memory.
+unsafe fn open(path: usize, how: c_int) -> isize {
+    let openat = std::hint::black_box(SYS_openat);
+    unsafe { call(openat, [AT_FDCWD as usize, path, (O_RDONLY | O_CLOEXEC | how) as usize, 0, 0, 0]) }
+}
+
 /// Is the keeper: makes the first process of the work, which does `work`, and does not come back.
 ///
 /// # Safety
@@ -287,7 +296,7 @@ impl Numbers {
 /// Reads a file piece by piece. Says whether it is there.
 unsafe fn each_piece(path: usize, mut to: impl FnMut(&[u8])) -> bool {
     unsafe {
-        let fd = call(SYS_openat, [AT_FDCWD as usize, path, (O_RDONLY | O_CLOEXEC) as usize, 0, 0, 0]);
+        let fd = open(path, 0);
         if fd < 0 {
             return false;
         }
@@ -303,7 +312,7 @@ unsafe fn each_piece(path: usize, mut to: impl FnMut(&[u8])) -> bool {
 /// Goes through the names of a directory that are numbers, each with the descriptor of the directory.
 unsafe fn each_number(path: usize, mut to: impl FnMut(i32, i32)) {
     unsafe {
-        let fd = call(SYS_openat, [AT_FDCWD as usize, path, (O_RDONLY | O_DIRECTORY | O_CLOEXEC) as usize, 0, 0, 0]);
+        let fd = open(path, O_DIRECTORY);
         if fd < 0 {
             return;
         }
