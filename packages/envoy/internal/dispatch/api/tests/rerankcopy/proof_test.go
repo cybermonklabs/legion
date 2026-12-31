@@ -56,6 +56,39 @@ type proofRun struct {
 	env     map[string]string
 	outputs []string
 	logs    []string
+	gated   int
+}
+
+func (p *proofRun) job(condition string, holds bool) {
+	p.t.Helper()
+	dir := os.Getenv("RERANK_COPY_JOB")
+	if dir == "" {
+		return
+	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		p.t.Fatalf("RERANK_COPY_JOB is set and bun is not on PATH: %v", err)
+	}
+	if p.gated == 0 {
+		probe := filepath.Join(p.dir, "gate-control.jsonl")
+		if err := os.WriteFile(probe, []byte(`{"search":"s-marker","title":"shore nests"}`+"\n"), 0o600); err != nil {
+			p.t.Fatal(err)
+		}
+		if logs, err := exec.Command(bun, filepath.Join(dir, "gate_rerank.mjs"), probe, probe+".gated").CombinedOutput(); err == nil {
+			p.t.Fatalf("CONTROL: the Job's gate let a line with a text key through: %s", logs)
+		}
+	}
+	out := p.outputs[len(p.outputs)-1]
+	gated := out + ".gated"
+	if logs, err := exec.Command(bun, filepath.Join(dir, "gate_rerank.mjs"), out, gated).CombinedOutput(); err != nil {
+		p.t.Errorf("the Job's gate keeps %s: %v: %s", filepath.Base(out), err, logs)
+		return
+	}
+	logs, err := exec.Command(bun, filepath.Join(dir, "check.mjs"), gated, condition).CombinedOutput()
+	if (err == nil) != holds {
+		p.t.Errorf("the Job's check %s on %s: %s; want it to hold: %v", condition, filepath.Base(out), strings.TrimSpace(string(logs)), holds)
+	}
+	p.gated++
 }
 
 func (p *proofRun) run(mode string, extra map[string]string) []map[string]any {
@@ -345,11 +378,22 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	withoutReader := tableCounts(t, database)
 	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB")
 	before := tableCounts(t, database)
+	controlCount, forbiddenCounted := p.run("count", nil), 0.0
+	for _, line := range controlCount {
+		if n, ok := line["forbidden_rows"].(float64); ok {
+			forbiddenCounted += n
+		}
+	}
+	if why := stopped(controlCount); why != "" || forbiddenCounted == 0 {
+		t.Fatalf("CONTROL: the count as %s must end and count forbidden rows: stopped %q, counted %v", readerControl, why, forbiddenCounted)
+	}
+	p.job("control", true)
 	p.env["COMPARE_PERSON"] = readerEmail
 	counts := p.run("count", map[string]string{"COMPARE_WRITE_CANDIDATES": "1", "COMPARE_GONE_SQL": filepath.Join(readerSQLDir(t), "gone.sql")})
 	if why := stopped(counts); why != "" {
 		t.Fatalf("the reader's count stopped: %s\n%s", why, p.logs[len(p.logs)-1])
 	}
+	p.job("check", true)
 	raw, err := os.ReadFile(filepath.Join(stay, "candidates.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -386,6 +430,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 			t.Fatal(err)
 		}
 		why := stopped(p.run("record", map[string]string{"COMPARE_GONE": path}))
+		p.job("record", false)
 		t.Logf("CONTROL: a gone list %s stops the record: %q", name, why)
 		if !strings.HasPrefix(why, "UNKNOWN") {
 			t.Errorf("CONTROL: a gone list %s gave %q, want a stop that starts with UNKNOWN", name, why)
@@ -395,6 +440,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 
 	p.env["COMPARE_PERSON"] = readerControl
 	control := p.run("record", nil)
+	p.job("record", false)
 	why := stopped(control)
 	seen, counted, blocked := map[string]bool{}, 0.0, 0.0
 	for _, line := range control {
@@ -418,6 +464,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 
 	p.env["COMPARE_PERSON"] = readerEmail
 	recorded := p.run("record", nil)
+	p.job("record", true)
 	for _, line := range recorded {
 		if n, _ := line["forbidden_rows"].(float64); n > 0 {
 			t.Errorf("the reader's search %v answered %v forbidden rows", line["search"], n)
@@ -472,6 +519,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 
 	sealedRun := p.run("seal", nil)
+	p.job("seal", true)
 	if why := stopped(sealedRun); why != "" {
 		t.Fatalf("seal stopped: %s\n%s", why, p.logs[len(p.logs)-1])
 	}
@@ -498,6 +546,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	answers := filepath.Join(dir, "answers.jsonl.gz")
 	writeAnswers(t, answers, sealed, func(i, _ int) (float64, bool) { return float64(i), true })
 	reversed := p.run("replay", map[string]string{"COMPARE_ANSWERS": answers, "COMPARE_READINGS": "1"})
+	p.job("replay", true)
 	if why := stopped(reversed); why != "" {
 		t.Fatalf("replay stopped: %s\n%s", why, p.logs[len(p.logs)-1])
 	}
@@ -525,6 +574,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 
 	writeAnswers(t, answers, sealed, func(i, n int) (float64, bool) { return float64(i), i != n-1 })
 	dropped := p.run("replay", map[string]string{"COMPARE_ANSWERS": answers, "COMPARE_READINGS": "1"})
+	p.job("replay", true)
 	fallbacks, missing := 0, 0.0
 	for _, line := range dropped {
 		if line["rerank_fallback"] == "failed" {
@@ -578,6 +628,11 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		if bytes.Contains(text, []byte(proofMarker)) || bytes.Contains(text, []byte(proofWord)) || bytes.Contains(text, []byte("roost")) {
 			t.Errorf("%s holds the marker", name)
 		}
+	}
+	if os.Getenv("RERANK_COPY_JOB") == "" {
+		t.Log("UNKNOWN: RERANK_COPY_JOB is not set, so the Job's gate and checks did not read these outputs")
+	} else {
+		t.Logf("the Job's gate passed and its checks gave the wanted answer on %d outputs", p.gated)
 	}
 	readerPsql(t, database, filepath.Join(readerSQLDir(t), "remove_reader.sql"))
 	for name, n := range tableCounts(t, database) {

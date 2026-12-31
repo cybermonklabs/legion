@@ -152,6 +152,11 @@ func TestRerankCopy(t *testing.T) {
 		t.Skip("COMPARE_MODE is unset")
 	}
 	stay := os.Getenv("COMPARE_STAY")
+	for _, kept := range keptFiles {
+		if stay != "" && filepath.Clean(os.Getenv("COMPARE_OUT")) == filepath.Join(stay, kept) {
+			t.Fatalf("COMPARE_OUT names %s, a file the program keeps in COMPARE_STAY", kept)
+		}
+	}
 	file, err := os.OpenFile(os.Getenv("COMPARE_OUT"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal("no output file")
@@ -494,6 +499,8 @@ func TestRerankCopy(t *testing.T) {
 	say(ended)
 }
 
+var keptFiles = []string{"record.jsonl", "index.jsonl", "flagged.json", "gone.json", "candidates.txt", "gone_query.sql", "requests.dxrr"}
+
 var candidateShape = regexp.MustCompile(`^(issue|document|comment|ask|message)/[A-Za-z0-9-]{1,80}$`)
 
 const goneSentinel = "comment/00000000-0000-4000-8000-000000000000"
@@ -705,6 +712,24 @@ func TestRerankCopyRefusesAnotherLimit(t *testing.T) {
 		_ = json.Unmarshal(bytes.TrimSpace(text), &line)
 		if !strings.HasPrefix(line.Stopped, form.want) {
 			t.Errorf("with COMPARE_LIMIT=%q the program stopped with %q, want a stop that starts with %q", form.limit, line.Stopped, form.want)
+		}
+	}
+}
+
+func TestRerankCopyKeepsItsOwnFiles(t *testing.T) {
+	for _, kept := range keptFiles {
+		dir := t.TempDir()
+		path := filepath.Join(dir, kept)
+		if err := os.WriteFile(path, []byte("kept\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(os.Args[0], "-test.run", "^TestRerankCopy$", "-test.count=1")
+		command.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "COMPARE_MODE=record", "COMPARE_OUT=" + filepath.Join(dir, ".", kept), "COMPARE_STAY=" + dir,
+			"COMPARE_LIMIT=50", "COMPARE_DSN=postgres://nobody@127.0.0.1:1/none?connect_timeout=2"}
+		err := command.Run()
+		text, _ := os.ReadFile(path)
+		if err == nil || string(text) != "kept\n" {
+			t.Errorf("with COMPARE_OUT on %s the program exited with %v and left %q, want a failure that leaves the file as it was", kept, err, text)
 		}
 	}
 }
