@@ -72,6 +72,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
   Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
+  The saved start names the process that runs the command: the plugin's server, which gets the result (`src/command-starters.ts`).
+  While that process lives, the other terminal gives each copy back to Envoy and tells nobody anything, so the person hears only the result.
+  Once it has ended, the other terminal reads the records once more, since the result can have come just before the end, and answers a start that still has none as not known.
+  A start is answered as not known at once where it names no process, the reader's own process, or one that cannot be read or that this machine does not have.
+  Where the first terminal lives on and never saves a result, the person hears nothing from the other one until the first one ends.
   Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
   A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.

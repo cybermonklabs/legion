@@ -156,11 +156,18 @@ export type InitializationPayload = {
   readonly firstUpgradedAt: number;
   readonly checkpoint: TakeoverCheckpoint;
 };
+export interface CommandProcess {
+  readonly pid: number;
+  readonly started: string;
+}
 export type CommandPayload = {
   readonly identity: HandledIdentity;
   readonly command: string;
 } & (
-  | { readonly state: "queued" | "started" | "result-not-known" }
+  | {
+      readonly state: "queued" | "started" | "result-not-known";
+      readonly process?: CommandProcess | undefined;
+    }
   | { readonly state: "answered"; readonly answer: DispatchAnswer }
 );
 export type FollowTimes = Readonly<Record<string, number>>;
@@ -576,6 +583,10 @@ export const CommandPayloadSchema = z.discriminatedUnion("state", [
       identity: HandledIdentitySchema,
       command: text,
       state: z.enum(["queued", "started", "result-not-known"]),
+      process: z
+        .object({ pid: z.number().int().positive(), started: text })
+        .passthrough()
+        .optional(),
     })
     .passthrough(),
   z

@@ -3,14 +3,22 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import type { HandledIdentity, PersonIdentity } from "./identity";
 import {
   type BeginCommand,
+  type CommandStarters,
   createDeliveryCoordinator,
   type DeliveryRequest,
   StartRefusedError,
 } from "./record-delivery";
-import type { CommandPayload, ConfirmedHostRecords, ConfirmedOutcome, HostRecord } from "./records";
+import type {
+  CommandPayload,
+  CommandProcess,
+  ConfirmedHostRecords,
+  ConfirmedOutcome,
+  HostRecord,
+} from "./records";
 import {
   ANSWER,
   BINDING,
+  completion,
   deterministicStore,
   found,
   HOUR,
@@ -816,5 +824,126 @@ describe("a command is decided where it starts", () => {
     expect(coordinator.takeBack(work)).toBe(false);
     await end(answer);
     expect(coordinator.takeBack(work)).toBe(false);
+  });
+});
+
+describe("a command that another process started", () => {
+  const OWN = { pid: 11, started: "own" };
+  const OTHER = { pid: 12, started: "other" };
+  const NOT_KNOWN: ConfirmedOutcome = { kind: "failed", shown: false, reason: "not known" };
+  const atWork = async (): Promise<void> => {
+    throw new Error("the other process works on it");
+  };
+  const isOver = async (): Promise<void> => undefined;
+
+  async function startedBy(process: CommandProcess | undefined) {
+    const store = deterministicStore(false);
+    const records = store.open();
+    await records.append(BINDING, [initialization]);
+    const before = await records.read(BINDING);
+    const start: HostRecord<"command-state"> = {
+      format: 1,
+      required: true,
+      ...BINDING,
+      id: "started-elsewhere",
+      recordedAt: T0,
+      kind: "command-state",
+      payload: { identity: PERSON, command: "!once", state: "started", process },
+    };
+    await records.append(BINDING, [start]);
+    const asked: CommandProcess[] = [];
+    const seen = { asked, launches: 0, told: 0 };
+    const copy = (refuseAtWork: CommandStarters["refuseAtWork"], readsBefore = false) => {
+      let reads = readsBefore ? 1 : 0;
+      return createDeliveryCoordinator({
+        records: {
+          ...records,
+          read: async (binding) => (reads-- > 0 ? before : await records.read(binding)),
+        },
+        now: () => T0,
+        starters: {
+          own: async () => OWN,
+          async refuseAtWork(starter) {
+            asked.push(starter);
+            await refuseAtWork(starter);
+          },
+        },
+      }).deliver({
+        binding: BINDING,
+        identity: PERSON,
+        command: { text: "!once", authoritativeCreatedAt: T0 },
+        effect: () => {
+          seen.launches += 1;
+          return immediate(answer);
+        },
+        recoverCommand: () => {
+          seen.told += 1;
+          return immediate(NOT_KNOWN);
+        },
+      }).effect;
+    };
+    return { copy, records, saved: () => store.raw.length, seen };
+  }
+
+  test.each([
+    ["reads the start", false],
+    ["read the records before the start", true],
+  ] as const)(
+    "a copy that %s ends without an answer while that process works, and is answered once it is gone",
+    async (_, readsBefore) => {
+      const { copy, saved, seen } = await startedBy(OTHER);
+      const before = saved();
+      for (let sent = 0; sent < 4; sent += 1) {
+        await expect(copy(atWork, readsBefore)).rejects.toThrow("the other process works on it");
+      }
+      expect({ ...seen, saved: saved() }).toEqual({
+        asked: [OTHER, OTHER, OTHER, OTHER],
+        launches: 0,
+        told: 0,
+        saved: before,
+      });
+      expect(await copy(isOver, readsBefore)).toEqual(NOT_KNOWN);
+      expect(await copy(isOver)).toEqual(NOT_KNOWN);
+      expect({ launches: seen.launches, told: seen.told }).toEqual({ launches: 0, told: 1 });
+    }
+  );
+
+  test("a result that is saved just before that process ends is the end of the copy", async () => {
+    const { copy, records, seen } = await startedBy(OTHER);
+    const endsWithResult = async (): Promise<void> => {
+      await records.append(BINDING, [completion(PERSON, answer)]);
+    };
+    expect(await copy(endsWithResult)).toEqual(answer);
+    expect(seen).toEqual({ asked: [OTHER], launches: 0, told: 0 });
+  });
+
+  test("a start that names no process is answered at once", async () => {
+    const { copy, seen } = await startedBy(undefined);
+    expect(await copy(atWork)).toEqual(NOT_KNOWN);
+    expect(seen).toEqual({ asked: [], launches: 0, told: 1 });
+  });
+
+  test.each([
+    ["names its process", OWN],
+    ["names none where its process cannot be read", undefined],
+  ] as const)("a saved start %s", async (_, own) => {
+    const store = deterministicStore(false);
+    await store.open().append(BINDING, [initialization]);
+    await createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0,
+      starters: { own: async () => own, refuseAtWork: isOver },
+    }).deliver({
+      binding: BINDING,
+      identity: PERSON,
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => immediate(answer),
+    }).effect;
+    const started = found(await store.open().read(BINDING)).records.flatMap(({ record }) =>
+      record?.kind === "command-state" && record.payload.state === "started"
+        ? [record.payload.process]
+        : []
+    );
+    expect(started).toEqual([own]);
   });
 });

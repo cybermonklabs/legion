@@ -1,9 +1,10 @@
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
-import { decideCommand, hasStarted, wasTakenBack } from "./legacy-takeover";
+import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
   CommandPayload,
+  CommandProcess,
   CompletionPayload,
   ConfirmedHostRecords,
   ConfirmedOutcome,
@@ -37,11 +38,18 @@ export type BeginCommand = (text: string) => Promise<void>;
 export class StartRefusedError extends Error {
   override readonly name = "StartRefusedError";
   readonly isTakenBack: boolean;
+  readonly starter: CommandProcess | undefined;
 
-  constructor(isTakenBack: boolean) {
+  constructor(isTakenBack: boolean, starter?: CommandProcess) {
     super(isTakenBack ? "a Stop took this command back" : "a copy of this command has started");
     this.isTakenBack = isTakenBack;
+    this.starter = starter;
   }
+}
+
+export interface CommandStarters {
+  own(): Promise<CommandProcess | undefined>;
+  refuseAtWork(starter: CommandProcess): Promise<void>;
 }
 
 export type DeliveryRequest<Outcome> = {
@@ -88,6 +96,7 @@ export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly recordId?: () => string;
   readonly awaitRetry?: (reason: string) => Promise<void>;
   readonly hold?: StoreHold;
+  readonly starters?: CommandStarters | undefined;
 };
 
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
@@ -233,7 +242,7 @@ export function createDeliveryCoordinator(
   | DeliveryCoordinator<ConfirmedOutcome | UnconfirmedOutcome> {
   type Outcome = ConfirmedOutcome | UnconfirmedOutcome;
   type Result = Outcome | ImportedOutcome;
-  const { records } = options;
+  const { records, starters } = options;
   const now = options.now ?? Date.now;
   const recordId = options.recordId ?? (() => crypto.randomUUID());
   const awaitRetry =
@@ -384,20 +393,28 @@ export function createDeliveryCoordinator(
       const begin: BeginCommand = (text) => {
         if (beginning !== undefined) return beginning;
         beginning = starting.then(async () => {
+          const own = starters === undefined ? undefined : await starters.own();
           const start = hostRecord(
             binding,
             "command-state",
-            { identity, command: text, state: "started" },
+            {
+              identity,
+              command: text,
+              state: "started",
+              ...(own === undefined ? {} : { process: own }),
+            },
             now(),
             recordId()
           );
           let isTakenBack = false;
+          let starter: CommandProcess | undefined;
           const saved = await appendIf(start, (view) => {
             if (view.records.some(({ record }) => record?.id === start.id)) return true;
             isTakenBack = wasTakenBack(view, takenBack.values(), identity);
+            starter = starterOf(view, identity);
             return !isTakenBack && !hasStarted(view, identity);
           });
-          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack);
+          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack, starter);
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);
@@ -418,6 +435,7 @@ export function createDeliveryCoordinator(
             admit();
             await until(earlier.work.effect.catch(() => undefined));
           }
+          let isStarterGone = false;
           for (;;) {
             const answer = await ask(() => records.read(binding));
             const view = answer.kind === "absent" ? empty.value : answer.value;
@@ -515,6 +533,7 @@ export function createDeliveryCoordinator(
               return;
             }
             let command = decision.kind === "handled" ? decision.command : undefined;
+            let starter = starterOf(view, identity);
             if (request.command !== undefined && command === undefined) {
               const launch = decideCommand(view, identity, request.command.authoritativeCreatedAt);
               if (launch.kind !== "launch")
@@ -553,6 +572,7 @@ export function createDeliveryCoordinator(
                     return;
                   }
                   command = { identity, command: text, state: "result-not-known" };
+                  starter = error.starter;
                 }
                 if (guarded !== undefined) {
                   await run(guarded);
@@ -562,6 +582,11 @@ export function createDeliveryCoordinator(
             }
             if (command !== undefined) {
               open.delete(work);
+              if (starters !== undefined && starter !== undefined && !isStarterGone) {
+                await until(starters.refuseAtWork(starter));
+                isStarterGone = true;
+                continue;
+              }
               if (command.state === "answered") {
                 admit();
                 completion.resolve(
