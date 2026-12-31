@@ -872,3 +872,259 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_report_old_1",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_2",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_3",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_4",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_5",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_6",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_7",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_old_8",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-old-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-old-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_1",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_2",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_3",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_4",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_5",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_6",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_7",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_report_new_8",
+    size = "medium",
+    srcs = ["tests/envoy-channel-follows-new-many.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "-t",
+        "reported.once",
+        "tests/envoy-channel-follows-new-many.test.ts",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = None,
+)
