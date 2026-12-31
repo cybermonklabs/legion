@@ -53,6 +53,7 @@ interface Sent {
 }
 
 interface Store {
+  client?: QueryClient;
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
@@ -113,7 +114,6 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
-    readonly client: QueryClient;
     readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
@@ -122,6 +122,7 @@ async function withTree(
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  store.client = client;
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
@@ -243,7 +244,7 @@ async function withTree(
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
     const readAt = () => client.getQueryState(conversationTreeKey(KEY))?.dataUpdatedAt;
-    await body({ client, readAt, row, user });
+    await body({ readAt, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -535,7 +536,8 @@ test("of two edits of a post the second goes out only after the first is answere
   });
 });
 
-function pressAtAnswer(client: QueryClient, row: () => HTMLElement): void {
+function pressAtAnswer({ client }: Store, row: () => HTMLElement): void {
+  if (client === undefined) throw new Error("no tree is drawn");
   const stop = client.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.action.type !== "invalidate") return;
     stop();
@@ -547,7 +549,7 @@ test("a field opened the moment its save is answered, before the page draws that
   const id = `comment/${IDS.post}`;
   const answer = Promise.withResolvers<void>();
   const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
-  await withTree(store, async ({ client, row, user }) => {
+  await withTree(store, async ({ row, user }) => {
     const field = () =>
       within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
     act(() => row(id).focus());
@@ -557,7 +559,7 @@ test("a field opened the moment its save is answered, before the page draws that
     const first = field().value;
     await user.keyboard("{Escape}");
     await waitFor(() => expect(store.rewordTries).toBe(1));
-    pressAtAnswer(client, () => row(id));
+    pressAtAnswer(store, () => row(id));
     act(() => answer.resolve());
     await waitFor(() => expect(field().value).toBe(first));
     await user.type(field(), " Second.");
