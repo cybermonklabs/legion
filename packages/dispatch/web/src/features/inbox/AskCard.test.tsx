@@ -2522,6 +2522,56 @@ test("the approval's foot holds Approve while a picture pasted into the note upl
   }
 });
 
+test("the approval's foot holds Send request for changes while a picture pasted into the reason uploads, then sends the reason with it", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-holds-changes" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  const reason = "Step 4 needs the staging number.";
+  try {
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = (await scope.findByRole("textbox", {
+      name: "Reason (required)",
+    })) as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste(reason);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    const send = scope.getByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    act(() => send.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${reason} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    expect(send).not.toHaveAttribute("aria-disabled");
+    await user.click(send);
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: withPicture,
+    });
+  } finally {
+    drawn.view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("Cancel of Request changes hands the focus back to Request changes and keeps the reason", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-cancel-changes" };
