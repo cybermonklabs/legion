@@ -1211,6 +1211,66 @@ func TestTheHiddenTextOfAStatusLineChangesNoCountOfAReaderWhoDoesNotSeeIt(t *tes
 	}
 }
 
+// TestAMessageForEveryProjectCountsAsNoneForAReaderWhoDoesNotSeeEveryProject: an issue of HOME holds a
+// notice that an older build wrote for the readers of every project, of an event it did not deliver,
+// and a reply that quotes the notice and so is for those readers too. The reader restricted to HOME
+// reads neither, so counts the word of each as none and each as none of the project's items; once PRIV
+// is private the open reader who does not see PRIV counts the same, on the kept counts and on the live
+// count of a listed project alike. The reader of every project counts what the server counts. The
+// control is a word of an issue of HOME, which every reader counts once. Each reader counts the same as
+// dispatch_app, with the word counts and the items closed, as on the owner's pool.
+func TestAMessageForEveryProjectCountsAsNoneForAReaderWhoDoesNotSeeEveryProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	for _, title := range []string{"Lantern wick rota", "Beacon keeper logbook", "Cindermoss survey"} {
+		rig.Issue(t, home, title, nil)
+	}
+	rig.Issue(t, apitest.PrivateTestProject, "Ledger kept apart", nil)
+	notice := rig.Issue(t, home, "Harbour notices", nil)
+	const noticeID, replyID = "43000000-0000-4000-8000-000000000001", "43000000-0000-4000-8000-000000000002"
+	apitest.SeedExec(t, rig.Database, "a notice of an event an older build did not deliver",
+		`insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"system","id":"dispatch-outbox"}', 'Dispatch did not deliver 1 event: ashfernel.')`,
+		noticeID, notice)
+	apitest.SeedExec(t, rig.Database, "a reply that quotes the notice",
+		`insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
+		 values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'Seen, wrenmalt.', $4::uuid, 'Dispatch did not deliver')`,
+		replyID, notice, termsOwnerAuthor, noticeID)
+	lexemes := []string{"ashfernel", "wrenmalt", "cindermoss", "lantern"}
+	requests := storetest.Request(t, rig.Database)
+	termsOwnerSettle(t, rig, false)
+	var forEvery int
+	if err := rig.Database.Pool.QueryRow(ctx, `select count(*) from search_items where kind = 'message' and id = any($1::text[]) and $2 = any(target_project_keys)`,
+		[]string{noticeID, replyID}, store.EveryProjectTarget).Scan(&forEvery); err != nil || forEvery != 2 {
+		t.Fatalf("%d of the 2 messages are indexed for the readers of every project (%v), want both", forEvery, err)
+	}
+	termsOwnerCloseTables(t, rig)
+	check := func(when string, hidden map[string]bool) {
+		t.Helper()
+		serverItems, serverDF := termsOwnerCountsAsBoth(t, rig, requests, apitest.EveryProjectViewer, lexemes)
+		if serverDF["ashfernel"] != 1 || serverDF["wrenmalt"] != 1 || serverDF["cindermoss"] != 1 || serverDF["lantern"] != 1 {
+			t.Fatalf("%s: the server counts %v, want each word once: the fixture does not hold the notice, the reply and the control", when, serverDF)
+		}
+		for _, login := range []string{termsOwnerAuthor, termsOwnerOutsider, termsOwnerLimited} {
+			items, df := termsOwnerCountsAsBoth(t, rig, requests, termsOwnerViewer(t, rig, login), lexemes)
+			wantItems, want := serverItems, map[string]int{"ashfernel": 1, "wrenmalt": 1, "cindermoss": 1, "lantern": 1}
+			if hidden[login] {
+				wantItems, want["ashfernel"], want["wrenmalt"] = serverItems-2, 0, 0
+			}
+			if items != wantItems || !maps.Equal(df, want) {
+				t.Errorf("%s: %s counts %d items and %v, want %d items and %v", when, login, items, df, wantItems, want)
+			}
+		}
+	}
+	check("while nothing is private", map[string]bool{termsOwnerLimited: true})
+	rig.MakePrivate(t)
+	for _, listed := range []bool{false, true} {
+		termsOwnerSettle(t, rig, listed)
+		check(fmt.Sprintf("with PRIV private and HOME listed %t", listed), map[string]bool{termsOwnerOutsider: true, termsOwnerLimited: true})
+	}
+}
+
 const termsOwnerStopWordKey = "THE"
 
 func termsOwnerCreateProject(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
@@ -1589,6 +1649,32 @@ func termsOwnerCountsOnRequests(ctx context.Context, requests *store.Store, view
 		_, _, err := core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
 		return err
 	})
+}
+
+func termsOwnerRequestCounts(t *testing.T, requests *store.Store, viewer model.Viewer, lexemes []string) (int, map[string]int) {
+	t.Helper()
+	ctx := store.WithOwnerRules(t.Context(), "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), store.OwnerWeighsRelatedTerms))
+	var items int
+	var df map[string]int
+	err := termsOwnerAsRequest(ctx, requests, viewer, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		items, df, err = core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("count %v as dispatch_app: %v", lexemes, err)
+	}
+	return items, df
+}
+
+func termsOwnerCountsAsBoth(t *testing.T, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, lexemes []string) (int, map[string]int) {
+	t.Helper()
+	items, df := termsOwnerCounts(t, rig, viewer, lexemes)
+	requestItems, requestDF := termsOwnerRequestCounts(t, requests, viewer, lexemes)
+	if requestItems != items || !maps.Equal(requestDF, df) {
+		t.Errorf("as dispatch_app the counts are %d items and %v, want the owner's %d items and %v", requestItems, requestDF, items, df)
+	}
+	return items, df
 }
 
 func termsOwnerSeedComments(t *testing.T, rig *testserver.PrivateProjectRig, parent, body string, words []string, count int) {

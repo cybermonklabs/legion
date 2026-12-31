@@ -302,22 +302,23 @@ var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
 
 const relatedTermRowWorded = `length(s.search) > 0`
 
-var relatedTermCountsSQL = relatedTermCountsOf("", "")
+var relatedTermCountsSQL = relatedTermCountsOf("", "", "")
 
 var relatedTermShownCountsSQL = relatedTermCountsOf(relatedHiddenKeysOf("$6")+`,
 `, `
+       and not `+relatedUnseenMessageSQL("$6"), `
        and (not (s.kind = 'comment' and `+refs.StatusCommentAuthorSQL("s.author")+` and `+refs.ViewerHidesProjectsSQL("$6")+`
                  and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))
             or exists (select 1 from comments c where c.id = `+store.CastableUUID("s.id")+`
                          and `+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("c.body", "$6"))+` @@ quote_literal(l.lexeme)::tsquery))`)
 
-func relatedTermCountsOf(hidden, status string) string {
+func relatedTermCountsOf(hidden, unseen, status string) string {
 	return `
 with ` + hidden + `total as materialized (
   select count(*)::int as items
     from search_items s
    where s.project_key = $2 and ` + relatedTermRowWorded + `
-     and ` + relatedTermRowReadable + `
+     and ` + relatedTermRowReadable + unseen + `
 )
 select null::text, t.items from total t
 union all
@@ -325,11 +326,29 @@ select l.lexeme, (
   select count(*)::int from (
     select 1 from search_items s
      where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
-       and ` + relatedTermRowReadable + `
+       and ` + relatedTermRowReadable + unseen + `
        and not ` + relatedTermRowOwn + status + `
      limit (select least(greatest(` + strconv.Itoa(relatedCommonFloor) + `, t.items / 10), ` +
 		strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
   from unnest($1::text[]) l(lexeme)`
+}
+
+func relatedUnseenMessageSQL(viewer string) string {
+	sees := `array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees'))`
+	return `(s.kind = 'message' and ` + refs.ViewerHidesProjectsSQL(viewer) + ` and not coalesce(
+            (s.target_project_keys <@ ` + sees + ` and array_position(s.target_project_keys, null) is null)
+         or ('` + store.EveryProjectTarget + `' = any(s.target_project_keys) and ` + access.OpenClause(viewer) + ` and ` + access.EveryProjectClause(viewer) + `)
+         or (s.target_project_keys is null and ` + access.OpenClause(viewer) + `), false))`
+}
+
+func relatedUnseenMessagesOf(viewer string) string {
+	return `unseen_messages as materialized (
+  select tsvector_to_array(s.search) as stored,
+         exists (select 1 from held h where h.kind = s.kind and h.id = s.id) as held
+    from search_items s
+   where s.project_key = $2 and s.kind = 'message' and ` + relatedTermRowWorded + `
+     and ` + relatedUnseenMessageSQL(viewer) + `
+)`
 }
 
 func relatedHiddenKeysOf(viewer string) string {
@@ -372,19 +391,23 @@ func relatedTermPickedOf(lexemes string) string {
 	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
 }
 
-var relatedTermSetSQL = relatedTermSetOf("", "")
+var relatedTermSetSQL = relatedTermSetOf("", "", "")
 
 var relatedTermShownSetSQL = relatedTermSetOf(`,
 `+relatedHiddenKeysOf("$6")+`,
-`+relatedUnreadRowsOf("$6", "$5"), `
+`+relatedUnreadRowsOf("$6", "$5")+`,
+`+relatedUnseenMessagesOf("$6"), `
   union all
   select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
   union all
   select u.lexeme, 1 from unread r
    cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("r.body", "$6"))+")")+`) u (lexeme)
-   where r.body is not null`)
+   where r.body is not null
+  union all
+  select u.lexeme, -1 from unseen_messages m cross join lateral unnest(`+relatedTermPickedOf("m.stored")+`) u (lexeme)
+   where not m.held`, ` - (select count(*)::int from unseen_messages)`)
 
-func relatedTermSetOf(unread, changes string) string {
+func relatedTermSetOf(unread, changes, unseen string) string {
 	return `
 with kept as materialized (
   select not coalesce(p.listed, false) as answers,
@@ -419,7 +442,7 @@ changed (lexeme, delta) as (
   union all
   select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)` + changes + `
 )
-select null::text, case when k.answers then k.items end from kept k
+select null::text, case when k.answers then k.items` + unseen + ` end from kept k
 union all
 select c.lexeme, sum(c.delta)::int
   from changed c
