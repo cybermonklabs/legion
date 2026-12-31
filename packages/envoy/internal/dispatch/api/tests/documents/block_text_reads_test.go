@@ -244,7 +244,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Read: sent(func(row map[string]any) string {
 				passage, _, _ := strings.Cut(fmt.Sprint(row["substr"]), "\n")
 				return passage
-			}, api.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer)),
+			}, api.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer), []string{}),
 			Want:  document.Item(1, latest),
 			Takes: []string{refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest))},
 		},
