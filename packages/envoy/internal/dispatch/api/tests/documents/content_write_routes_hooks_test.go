@@ -68,12 +68,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	spec := issue.PrimaryArtifactID
 	owner := "/api/v1/issues/" + issue.Key
 	notes := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
-	projectNotes := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
+	projectNotes := apitest.UploadDocument(t, handler, "/api/v2/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
 	rebuiltV1, rebuiltV2 := tour.UnloadableDocument(t), tour.UnloadableDocument(t)
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
-	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
-	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
-	premortem := apitest.UploadDocument(t, handler, owner, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
+	reviewed := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "reviewed.md", "Reviewed.\n").Artifact
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nThe plan.\n").Artifact
+	premortem := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
 	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	})
@@ -87,14 +87,18 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}
 		return markdown
 	}
-	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
+	questions := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
-	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
+	rewrites := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "rewrites.md",
 		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
-	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
+	threads := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
-	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
-	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
+	question := func(block string) string {
+		return askOfBlock(t, handler, "/api/v2/issues/"+issue.Key+"/asks", questions.ID, block)
+	}
+	rewritten := func(block string) string {
+		return askOfBlock(t, handler, "/api/v2/issues/"+issue.Key+"/asks", rewrites.ID, block)
+	}
 	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
 
 	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {

@@ -43,10 +43,10 @@ func (r *StoreWriterRig) ApprovalRequest() apitest.StoreWriter {
 		Steps: append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(r.Issue))},
 			r.ObjectNodeSteps("the approval request", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
-			document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Issue, r.fresh("approval")+".md",
+			document := apitest.UploadDocument(t, r.Handler, "/api/v2/issues/"+r.Issue, r.fresh("approval")+".md",
 				"# Approval\n\nWhat the request asks about.\n").Artifact.ID
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.BearerRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests",
+				return apitest.StatusOrError(apitest.BearerRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests",
 					map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}), http.StatusCreated)
 			}}
 		},
@@ -62,7 +62,7 @@ func (r *StoreWriterRig) AskBlockSettle(t *testing.T) apitest.StoreWriter {
 			r.ObjectNodeSteps("the ask", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			block := r.fresh("lock-block")
-			document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Issue, block+".md",
+			document := apitest.UploadDocument(t, r.Handler, "/api/v2/issues/"+r.Issue, block+".md",
 				"# Decision\n\n"+apitest.AskBlockMarkdown(block, "Does the settled ask take the lock order?")).Artifact.ID
 			return apitest.StoreWriterRun{Write: func() error {
 				settler.SettleNow(document)
@@ -148,7 +148,7 @@ func (r *StoreWriterRig) DocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps removal")+".md")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},
@@ -184,7 +184,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps lensed removal")+".md")
 			invoked := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.Created(t, "invoke a lens with a finding on "+document.RefKey,
-				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/lenses", map[string]any{
+				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues/"+r.Issue+"/lenses", map[string]any{
 					"on": "dispatch://" + r.Issue + "/artifact/" + document.Slug, "kind": "trade-off",
 					"findings": []string{"A finding the removal takes gone with its lens."},
 				}, "alice")))
@@ -193,7 +193,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 			}
 			refKey, lens, finding = document.RefKey, invoked.ID, invoked.Findings[0].ID
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},

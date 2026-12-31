@@ -38,18 +38,20 @@ func downloadRoutes(t *testing.T) (http.Handler, []apitest.DownloadRoute) {
 	readByID := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	bySlug := func(owner string) func(model.Artifact, int) string {
-		return func(artifact model.Artifact, number int) string {
-			return fmt.Sprintf("%s/artifacts/%s/versions/%d", owner, artifact.Slug, number)
-		}
-	}
+	address := func(id string, number int) string { return fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", id, number) }
 	return handler, []apitest.DownloadRoute{
-		{Name: "by id", Owner: "/api/v1/issues/" + readByID, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
-			return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifact.ID, number)
+		{Name: "by id", Owner: "/api/v2/issues/" + readByID, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
+			return address(artifact.ID, number)
 		}},
-		{Name: "by issue and slug", Owner: "/api/v1/issues/" + readBySlug, ReadsIssue: true, Version: bySlug("/api/v1/issues/" + readBySlug)},
-		{Name: "by project and slug", Owner: "/api/v1/projects/FILES", Version: bySlug("/api/v1/projects/FILES")},
-		{Name: "by conversation and slug", Owner: "/api/v1/agents/" + apitest.AgentSession, Version: bySlug("/api/v1/agents/" + apitest.AgentSession)},
+		{Name: "by issue and slug", Owner: "/api/v2/issues/" + readBySlug, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.IssueDocumentID(t, handler, readBySlug, artifact.Slug), number)
+		}},
+		{Name: "by project and slug", Owner: "/api/v2/projects/FILES", Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.ProjectDocumentID(t, handler, "FILES", artifact.Slug), number)
+		}},
+		{Name: "by conversation and slug", Owner: "/api/v2/agents/" + apitest.AgentSession, Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.ConversationFileID(t, handler, apitest.AgentSession, artifact.Slug), number)
+		}},
 	}
 }
 

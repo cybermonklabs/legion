@@ -41,8 +41,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("the title is the new one and the address is the first title's", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "A corrected title")
-		owner := "/api/v1/issues/" + issue.Key
-		document := apitest.UploadDocument(t, handler, owner, "Lauch notes", "# Notes\n\nA passage.\n").Artifact
+		document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "Lauch notes", "# Notes\n\nA passage.\n").Artifact
 		if document.Slug != "lauch-notes" {
 			t.Fatalf("the document made under the first title = %#v, want the slug lauch-notes", document)
 		}
@@ -67,11 +66,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if node := apitest.ReadNode(t, handler, reference); node.Kind != "artifact" || node.ID != document.ID {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
 		}
-		bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/"+document.Slug, nil, "alice")
-		if bySlug.Code != http.StatusOK {
-			t.Fatalf("read %s by its first title's slug: status=%d body=%s", document.ID, bySlug.Code, bySlug.Body.String())
-		}
-		if read := apitest.DecodeBody[core.ArtifactRead](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
+		if read := apitest.ReadDocument(t, handler, apitest.IssueDocumentID(t, handler, issue.Key, document.Slug)); read.ID != document.ID || read.Name != "Launch notes" {
 			t.Fatalf("the read by slug = %#v, want the corrected document %s", read, document.ID)
 		}
 
@@ -79,7 +74,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if anchored.Anchor == nil || anchored.Anchor.ArtifactID != document.ID || anchored.Anchor.Orphaned {
 			t.Fatalf("the anchored comment after the correction = %#v, want its anchor in %s", anchored.Anchor, document.ID)
 		}
-		comments := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/comments", nil, "alice")
+		comments := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
 		if comments.Code != http.StatusOK || !slices.ContainsFunc(apitest.DecodeBody[[]displaymodel.ShapedComment](t, comments),
 			func(listed displaymodel.ShapedComment) bool { return listed.ID == comment.ID }) {
 			t.Fatalf("the issue's comments after the correction: status=%d body=%s", comments.Code, comments.Body.String())
@@ -111,7 +106,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("the role does not move, and the role's own name is this document's to take", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "A plan with a corrected title")
-		plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n").Artifact
+		plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n").Artifact
 		if plan.Slug != "plan-md" || plan.Role != model.ArtifactRolePlan {
 			t.Fatalf("the plan document = %#v, want the slug plan-md playing the plan role", plan)
 		}
@@ -132,7 +127,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("a title Dispatch holds to no name rule is the person's to give", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "A freely titled document")
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
+		document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 
 		for _, name := range []string{"rows.jsonl", "Release 1.2"} {
 			corrected := apitest.CorrectedTitle(t, handler, document.ID, name)
@@ -149,7 +144,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("each refusal leaves the document as it was", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Refused corrections")
-		owner := "/api/v1/issues/" + issue.Key
+		owner := "/api/v2/issues/" + issue.Key
 		notes := apitest.UploadDocument(t, handler, owner, "Launch notes", "# Notes\n").Artifact
 		design := apitest.UploadDocument(t, handler, owner, "Design notes", "# Design\n").Artifact
 		picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
@@ -226,7 +221,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("a closed issue refuses the correction before the name is read", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "A closed issue")
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
+		document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 		apitest.CloseIssue(t, handler, issue.Key)
 
 		apitest.AssertRefusedOnClosedIssue(t, "a title correction", apitest.CorrectTitle(t, handler, document.ID, "Lauch notes"))
@@ -237,7 +232,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("every credential that may write the document corrects its title, and the event records its writer", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Who corrects a title")
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
+		document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 		session := apitest.SessionActor()["id"].(string)
 
 		unnamed := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
@@ -287,7 +282,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("two corrections at once under one title", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Two corrections at once")
-		owner := "/api/v1/issues/" + issue.Key
+		owner := "/api/v2/issues/" + issue.Key
 		first := apitest.UploadDocument(t, handler, owner, "First notes", "# First\n").Artifact
 		second := apitest.UploadDocument(t, handler, owner, "Second notes", "# Second\n").Artifact
 
@@ -331,7 +326,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("the next upload goes by the new title", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Uploads after a correction")
-		owner := "/api/v1/issues/" + issue.Key
+		owner := "/api/v2/issues/" + issue.Key
 		document := apitest.UploadDocument(t, handler, owner, "Lauch notes", "# Notes\n").Artifact
 		apitest.CorrectedTitle(t, handler, document.ID, "Launch notes")
 
