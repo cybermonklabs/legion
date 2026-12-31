@@ -495,7 +495,10 @@ test.each(LISTS)(
         `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
       );
       expect(sent).toEqual([]);
-      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+      const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+      expect(confirm).toHaveClass("bg-primary");
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).not.toHaveClass("bg-primary");
+      await user.click(confirm);
 
       expect(await drawnPlace.findByRole("button", { name: "Requesting…" })).toHaveAttribute(
         "aria-disabled",

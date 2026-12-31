@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,10 +9,12 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -20,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 func TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial(t *testing.T) {
@@ -54,4 +58,39 @@ func TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial(t *testing.T) {
 		redialled = append(redialled, server.URL.String())
 	}
 	require.ElementsMatch(t, []string{hub, "ws://second.example.invalid:80", "wss://third.example.invalid:443"}, redialled)
+}
+
+func TestAServersRefusalIsNotHiddenByTheServersThatItAnnounces(t *testing.T) {
+	t.Parallel()
+	announced := testport.Refused(t)
+	refusing := func() string {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				client, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = fmt.Fprintf(client, "INFO {\"server_id\":\"EXAMPLE\",\"version\":\"2.10.0\",\"proto\":1,\"headers\":true,\"max_payload\":1048576,\"connect_urls\":[%q]}\r\n", announced)
+				for in := bufio.NewScanner(client); in.Scan(); {
+					if strings.HasPrefix(in.Text(), "PING") {
+						_, _ = client.Write([]byte("-ERR 'Authorization Violation'\r\n"))
+						break
+					}
+				}
+				_ = client.Close()
+			}
+		}()
+		return "nats://" + listener.Addr().String()
+	}
+	var refusals []error
+	_, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "announced"), "announced",
+		[]string{refusing(), refusing()}, nil, nil, connectCallbacks{notConnected: func(err error) { refusals = append(refusals, err) }}, nil)
+	require.Error(t, err)
+	require.Len(t, refusals, 2)
+	for _, refusal := range refusals {
+		require.ErrorIs(t, refusal, nats.ErrAuthorization)
+	}
 }

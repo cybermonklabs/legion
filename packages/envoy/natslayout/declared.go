@@ -466,6 +466,9 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
+	if stream == kvStream+bus.WaitingItemsBucket {
+		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
+	}
 	return calls
 }
 
@@ -474,7 +477,7 @@ func clientsFamilies() []string {
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -489,7 +492,7 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }
@@ -511,7 +514,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {

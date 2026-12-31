@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -31,7 +32,7 @@ type releasePassEnv struct {
 	Build                string
 	HoldDecisionsStep    bool
 	DecisionStep         *docs.DecisionStep
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
@@ -44,6 +45,7 @@ const (
 	versionCountsReleasePass
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
+	workflowTaskAttemptKeysReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -94,6 +96,12 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowStepOrder(ctx)
+		},
+	},
+	workflowTaskAttemptKeysReleasePass: {
+		Name: readiness.PassWorkflowTaskAttemptKeysFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
 	decisionsReleasePass: {

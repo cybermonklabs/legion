@@ -42,7 +42,6 @@ import {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
-import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -53,7 +52,6 @@ import {
   heatmapCtx,
   heatmapPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
   marksPlugins,
@@ -106,13 +104,13 @@ import {
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
-import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import type { NativeLinkPath } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -152,8 +150,9 @@ import {
   configureDispatchLinks,
   dispatchMarkPlugins,
   frontmatterSchema,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
   milkdownRemarkPlugins,
-  nativeDispatchLinkSchema,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
 } from "./milkdown-plugins";
@@ -237,7 +236,6 @@ export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type { OpenLink } from "./dispatch-link-open";
 export type {
   MarkAction,
-  PopoverActionKind,
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
@@ -329,7 +327,7 @@ export interface CreateProofEditorOptions {
   drawLinkPreview?: LinkPreviewDrawer;
   openLink?: OpenLink;
   caretShortcutInHost?: boolean;
-  nativeLinkPath?: (reference: string) => string | undefined;
+  nativeLinkPath?: NativeLinkPath;
   webLinkReference?: (href: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
@@ -551,7 +549,7 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
-    .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
+    .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(
@@ -579,6 +577,7 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)
     .use(heatmapCtx)
@@ -590,13 +589,10 @@ async function theConstruction(
 
   if (opts.openLink !== undefined)
     builder.use(dispatchLinkOpenPlugin(opts.openLink, opts.caretShortcutInHost === true));
-  const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
-  if (marginMode) {
+  if (opts.onMarkClick || opts.onMarkHover) {
     builder.use(
       dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
     );
-  } else if (proofMarks) {
-    builder.use(markPopoverPlugin).use(arrowCommentPlugin);
   }
   if (proofMarks)
     builder.use(
@@ -689,8 +685,6 @@ async function theConstruction(
   };
   applyAccess(currentAccess);
 
-  opts.beforeBuild?.(view);
-
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
@@ -698,8 +692,6 @@ async function theConstruction(
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
-  const unregisterPopoverHook =
-    marginMode || !proofMarks ? () => {} : registerPopoverHookInstance(view, opts.onMarkAction);
 
   const typedBlockCommands = createTypedBlockCommands({
     blockSchema: opts.blockSchema,
@@ -911,7 +903,6 @@ async function theConstruction(
         show(root);
         delete root.dataset.writePath;
       }
-      unregisterPopoverHook();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
@@ -922,6 +913,13 @@ async function theConstruction(
       return torndown;
     },
   };
+
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    void handle.destroy();
+    throw error;
+  }
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");

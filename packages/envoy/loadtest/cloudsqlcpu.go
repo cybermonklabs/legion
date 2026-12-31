@@ -255,7 +255,7 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 }
 
 func runCloudSQLCPU(args []string) error {
-	fs := flag.NewFlagSet("cloudsql-cpu", flag.ExitOnError)
+	fs := newCommandFlagSet("cloudsql-cpu", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory whose meta.json gives the window (required)")
 	project := fs.String("project", "", "the Google project the instance lives in (required)")
 	instance := fs.String("instance", "", "the Cloud SQL instance's name, which resource.labels.database_id carries as <project>:<instance> (required)")
@@ -263,14 +263,9 @@ func runCloudSQLCPU(args []string) error {
 	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-16-61440 has 16)")
 	api := fs.String("api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	tokenURL := fs.String("token-url", cloudsqlTokenURL, "where the access token is read, for a test server")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus 16]")
-		fmt.Fprintln(fs.Output(), "Reads "+cloudsqlCPUMetric+" and "+cloudsqlMemoryMetric+" over the step's")
-		fmt.Fprintln(fs.Output(), "window, aligned to 60 s, with the metadata server's access token, and writes their means")
-		fmt.Fprintln(fs.Output(), "and every sample as cloudsql-cpu.json.")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

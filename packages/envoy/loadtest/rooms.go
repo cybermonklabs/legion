@@ -19,7 +19,7 @@ with held as (
   select a.pid from pg_stat_activity a
   where a.datname = current_database() and a.state is distinct from 'idle' and a.query ilike '%doc\_updates%')
 select count(*)::int,
-       (count(*) filter (where regexp_replace(coalesce(a.application_name, ''), '^.*/', '') not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-compaction')))::int
+       (count(*) filter (where regexp_replace(coalesce(a.application_name, ''), '^.*/', '') not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-document-checks', 'dispatch-compaction')))::int
 from held h left join pg_stat_activity a on a.pid = h.pid
 where coalesce(a.application_name, '') not like 'loadgen-%'`
 

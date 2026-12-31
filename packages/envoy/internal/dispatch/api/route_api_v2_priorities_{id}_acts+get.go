@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/priorities/{id}/history"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/priorities/{id}/history"),
 		Description: "One priority's own acts. " +
 			"field is what was stated - title, description, owner and rank, state (live when " +
 			"it was made, gone when it was deleted) and visibility; advances is the relation an issue states on it. " +
@@ -19,11 +20,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"advances and true on the others. sort=-at, the default, lists the newest first, and sort=at the oldest. A " +
 			"deleted priority still answers its acts, the delete its newest. limit 1 to 200 (default 50) and offset. " +
 			"404 PRIORITY_NOT_FOUND for an id no priority carries.",
-		Handler:  s.listPriorityActsV2,
-		Resource: "acts", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listPriorityActsV2,
+		Resource: "acts", Kind: core.KindCollectionForAPI,
 		Query:    priorityActsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.PriorityAct]{}},
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: listRefusals(priorityMissingRefusal),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
+		IDs:      &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals: core.ListRefusals(priorityMissingRefusal),
 	}
 })

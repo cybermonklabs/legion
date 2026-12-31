@@ -134,7 +134,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
 	}
-	if _, err := exchange.ResolveSession(subject.Session, name, principal); err != nil {
+	if _, err := subject.Session.Resolve(name, principal); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
 	}
 	session := oauthstore.NewExchangeSession()
@@ -144,7 +144,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.Subject, session.Username = name, principal
 	session.Principal, session.Registrar = principal, account
 	session.VerifiedIssuer = evidence.Issuer
-	session.DelegatingSession = entry.Session
+	session.DelegatingSession = string(entry.Session)
 	session.AccessLifetime = delegationLifetime
 	service := ""
 	if subject.Person == "" {
@@ -223,11 +223,11 @@ func delegationDaemon(registry *identity.Registry, token delegationActorToken) (
 		return exchange.Listing{}, "", false
 	}
 	entry, listed := registry.Policy().Listed(principal)
-	if !listed || entry.Project == "" || entry.Session != oauthwire.LegionDaemonSessionPrefix+entry.Project || entry.Job.Listed() {
+	if !listed || entry.Project == "" || string(entry.Session) != oauthwire.LegionDaemonSessionPrefix+entry.Project || entry.Job.Listed() {
 		return exchange.Listing{}, "", false
 	}
 	claims := token.claims
-	if token.clientID != oauthwire.ExchangeClientID || claims.Session != entry.Session || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
+	if token.clientID != oauthwire.ExchangeClientID || claims.Session != string(entry.Session) || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
 		!slices.Equal(claims.Projects, []string{entry.Project}) || claims.Person != entry.Person {
 		return exchange.Listing{}, "", false
 	}
@@ -316,17 +316,24 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
+	if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
+		_, _, err := p.claimDelegatedSession(tx, session, p.exchange.lifetimeClock().Now().Add(p.accessLifetime))
+		return err
+	}); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
+	useNumber, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt())
+	if err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = p.store.Rollback(txCtx)
-		}
-	}()
+	defer func() { _ = p.store.Rollback(txCtx) }()
 	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
@@ -352,21 +359,25 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimSession(txCtx, session, session.Decided.Session, "", "", "", false)
+	take, fixed, err := p.claimDelegatedSession(txCtx, session, session.GetExpiresAt(oauth2.AccessToken))
 	if err != nil {
-		if errors.Is(err, oauthstore.ErrSessionHeld) {
-			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
-		}
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.store.Commit(txCtx); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+	if err := p.commitSessionUse(ctx, txCtx, session.Decided.Session, useNumber); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	committed = true
 	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, take, fixed)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
+}
+
+func (p *Provider) claimDelegatedSession(ctx context.Context, session *oauthstore.ExchangeSession, expires time.Time) (oauthstore.SessionTake, bool, error) {
+	take, fixed, err := p.claimSession(ctx, session, session.Decided.Session, "", "", "", false, expires)
+	if errors.Is(err, oauthstore.ErrSessionHeld) {
+		err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
+	}
+	return take, fixed, err
 }
 
 // delegationActorName is the name a delegation refusal's line gives its actor once the request's
@@ -381,7 +392,7 @@ func (p *Provider) delegationActorName(actor oauth2.AccessRequester) string {
 	if exchange.DaemonNamed(name) {
 		principal := token.subject
 		entry, listed := p.exchange.Registry.Policy().Listed(principal)
-		if !listed || entry.Project == "" || entry.Session != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
+		if !listed || entry.Project == "" || string(entry.Session) != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
 			return "unverified"
 		}
 	}
