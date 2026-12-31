@@ -555,7 +555,9 @@ func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
 	t.Parallel()
 	const key = "acme/widgets/objects/pack/pack-0123456789abcdef0123456789abcdef01234567"
 	const objectPath = "/example-legion-packs/" + key
-	const signed = "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=example%2F20261231%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261231T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const signature = "aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6a"
+	const signingFields = "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=example%2F20261231%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261231T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
+	const signed = signingFields + "&X-Amz-Signature=" + signature
 	for _, tc := range []struct {
 		name   string
 		cache  string
@@ -570,6 +572,8 @@ func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
 		{"GCS address in an S3 manifest", "http://cache.legion.svc", "https://storage.googleapis.com" + objectPath, signed, false},
 		{"unencrypted S3", "http://cache.legion.svc", "http://s3.us-west-2.amazonaws.com" + objectPath, signed, false},
 		{"unsigned S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, "", false},
+		{"signing fields without a signature", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, signingFields, false},
+		{"unsupported signing algorithm", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, strings.Replace(signed, "AWS4-HMAC-SHA256", "UNSUPPORTED", 1), false},
 		{"loopback from a cluster cache", "http://cache.legion.svc", "http://127.0.0.1:8419" + objectPath, signed, false},
 		{"loopback from a local cache", "http://127.0.0.1:8418", "http://127.0.0.1:8419" + objectPath, signed, true},
 	} {
@@ -587,7 +591,7 @@ func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
 			if (err == nil) != tc.accept {
 				t.Errorf("S3 manifest check returned %v, want accepted=%t", err, tc.accept)
 			}
-			if err != nil && strings.Contains(err.Error(), "X-Amz-") {
+			if err != nil && (strings.Contains(err.Error(), "X-Amz-") || strings.Contains(err.Error(), signature)) {
 				t.Error("S3 manifest refusal exposed the signed query")
 			}
 		})

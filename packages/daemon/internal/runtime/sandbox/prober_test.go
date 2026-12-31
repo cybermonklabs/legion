@@ -55,7 +55,13 @@ func TestTheAgentSandboxRuntimeRefusesRDSSessions(t *testing.T) {
 	if _, err := configureProber(opts); err != nil {
 		t.Fatalf("the supported session store must work before exercising the RDS refusal: %v", err)
 	}
-	opts.SessionStore = ompsessions.Store{Kind: ompsessions.StoreRDSIAM}
+	opts.SessionStore = ompsessions.Store{
+		Kind: ompsessions.StoreRDSIAM,
+		Database: ompsessions.Database{
+			Host: "sessions.abc123.us-west-2.rds.amazonaws.com", Port: 5432, Region: "us-west-2",
+			Name: "legion_sessions", User: "legion_writer", CAFile: "/run/rds/ca-bundle.pem",
+		},
+	}
 	if configured, err := configureProber(opts); err == nil || configured != nil {
 		t.Fatal("the Agent Sandbox runtime configured a pod with the RDS session store")
 	}

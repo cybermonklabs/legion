@@ -274,6 +274,39 @@ func TestDaemonKeyFilesIncludesSNSCredentials(t *testing.T) {
 	customCredentials, customConfig := write("alert-credentials.ini"), write("alert-config.ini")
 	webToken, containerToken := write("workload-token"), write("container-token")
 	const topic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	const role = "arn:aws:iam::111122223333:role/test-alerts"
+	profileConfig := write("named-profiles.ini")
+	ssoToken := write(".aws", "sso", "cache", "d12208e38164f558a1d06c99432ab77dbb346c45.json")
+	legacySSOToken := write(".aws", "sso", "cache", "488d68ea5a9c7c4d10abd8f2af5202acf67f6883.json")
+	loginToken := write("login-cache", "c00abbe95f62e4f1bbf0bdfb7013cfae8348e597df701fb9bf60fc464fa207d5.json")
+	if err := os.WriteFile(profileConfig, fmt.Appendf(nil, `[profile alerts]
+role_arn = %[1]s
+source_profile = identity
+
+[profile identity]
+role_arn = %[1]s
+web_identity_token_file = %[2]s
+
+[profile workforce]
+sso_session = test-sso
+sso_account_id = 111122223333
+sso_role_name = Alerts
+
+[sso-session test-sso]
+sso_start_url = https://test.awsapps.example/start
+sso_region = us-west-2
+
+[profile legacy]
+sso_start_url = https://test.awsapps.example/start
+sso_region = us-west-2
+sso_account_id = 111122223333
+sso_role_name = Alerts
+
+[profile interactive]
+login_session = test-login
+`, role, webToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -283,13 +316,45 @@ func TestDaemonKeyFilesIncludesSNSCredentials(t *testing.T) {
 		{name: "disabled alerts leave AWS files unused"},
 		{name: "default profile files", env: map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": topic},
 			want: []string{config, credentials}},
-		{name: "explicit file settings", env: map[string]string{
+		{name: "an explicit web identity leaves the container token unused", env: map[string]string{
 			"LEGION_ALERT_SNS_TOPIC_ARN":             topic,
 			"AWS_SHARED_CREDENTIALS_FILE":            customCredentials,
 			"AWS_CONFIG_FILE":                        customConfig,
+			"AWS_ROLE_ARN":                           role,
 			"AWS_WEB_IDENTITY_TOKEN_FILE":            webToken,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
 			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
-		}, want: []string{customConfig, customCredentials, webToken, containerToken}},
+		}, want: []string{customConfig, customCredentials, webToken}},
+		{name: "static keys leave the readable stale token files unused", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN":             topic,
+			"AWS_ACCESS_KEY_ID":                      "fixture-access-key",
+			"AWS_SECRET_ACCESS_KEY":                  "fixture-secret-key",
+			"AWS_WEB_IDENTITY_TOKEN_FILE":            webToken,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, want: []string{config, credentials}},
+		{name: "a container endpoint selects its token file", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN":             topic,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, want: []string{config, credentials, containerToken}},
+		{name: "without a container endpoint its token is unused", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN":             topic,
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, want: []string{config, credentials}},
+		{name: "a private role profile links to the readable web identity token", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN": topic, "AWS_CONFIG_FILE": profileConfig, "AWS_DEFAULT_PROFILE": "alerts",
+		}, want: []string{profileConfig, credentials, webToken}},
+		{name: "a single sign-on profile selects its named session cache", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN": topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "workforce",
+		}, want: []string{profileConfig, credentials, ssoToken}},
+		{name: "the legacy single sign-on cache follows the start URL", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN": topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "legacy",
+		}, want: []string{profileConfig, credentials, legacySSOToken}},
+		{name: "an AWS login profile uses its configured cache directory", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN": topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "interactive",
+			"AWS_LOGIN_CACHE_DIRECTORY": filepath.Dir(loginToken),
+		}, want: []string{profileConfig, credentials, loginToken}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keys := DaemonKeyFiles(Config{DispatchURL: "https://dispatch.example.test"}, func(name string) (string, bool) {
