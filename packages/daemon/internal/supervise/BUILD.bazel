@@ -255,6 +255,7 @@ go_test(
         "turnoutcome_test.go",
         "unanswered_prompt_turn_test.go",
         "unawaited_refusal_test.go",
+        "unconnected_launch_states_test.go",
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",
