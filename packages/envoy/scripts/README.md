@@ -3250,13 +3250,17 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 
 The file is production data: it is written with mode 600 and never committed.
 
-Both exports, this one and `near-copy-replay.sh`, read each spec version through
-`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
-attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
-stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
-fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run it as
-`dispatch_export_test`, and `cd packages/envoy && bash scripts/dispatch-export.test.sh` runs it locally.
+Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
+`lib/dispatch-export.sh`. An export stops, naming the read, and writes no file when an answer breaks
+off, is no whole JSON or is an attachment (`Content-Disposition: attachment`, a stored file's
+bytes), and when a version has no `markdown` string. A version whose markdown is `""` is exported as
+`""`.
+
+`list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the page
+before it. The export also stops when the list changed between two pages: the two are not the same
+row, the `total` differs, or a row comes twice. The issue list is sorted by status and rank, so a new
+issue, a changed status or a changed rank can stop the export at its start: run it again. An issue's
+events are read up to the `last_seq` that the issue's own read gave.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
