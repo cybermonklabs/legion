@@ -178,12 +178,12 @@
       "tool": "dispatch_api",
       "call": "valid",
       "args": {
-        "path": "/api/v1/issues/DSP-1/events?limit=200"
+        "path": "/api/v2/issues/DSP-1/events?limit=200"
       },
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/events?limit=200",
+          "path": "/api/v2/issues/DSP-1/events?limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1107,7 +1107,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/legion/daemon",
+          "path": "/api/v2/projects/CORE/legion/daemon",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

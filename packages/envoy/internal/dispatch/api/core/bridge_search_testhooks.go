@@ -133,11 +133,15 @@ var ProjectKeyProblemForTest = ProjectKeyProblem
 
 var ReadSearchQueryForTest = ReadSearchQuery
 
-var ReadyEmbeddingForTest = readyEmbedding
+func ReadyEmbeddingForTest(vector []float32) *queryEmbedding {
+	return &queryEmbedding{vector: vector, recorded: true}
+}
 
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
 
 const RelatedCommonFloorForTest = relatedCommonFloor
+
+const SearchWordsParamForTest = searchWordsParam
 
 type RelatedExclusionFieldsForTest struct {
 	ArtifactID string
@@ -334,8 +338,6 @@ var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
 
-const SearchComparedDistanceForTest = searchComparedDistance
-
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
 const SearchConditionWordsFunctionForTest = searchConditionWordsFunction
@@ -409,6 +411,8 @@ const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
 const SearchOutcomeFailedForTest = SearchOutcomeFailed
 
 const SearchOutcomeOKForTest = SearchOutcomeOK
+
+var SearchOutcomeOfForTest = searchOutcome
 
 const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
 
@@ -663,8 +667,6 @@ const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
 
-var WindowItemUUIDOfForTest = windowItemUUIDOf
-
 var WithSearchTraceForTest = WithSearchTrace
 
 const (
@@ -710,6 +712,8 @@ var (
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
+	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
+	SearchAsOfWordsQueryForTest              = searchAsOfWordsQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls

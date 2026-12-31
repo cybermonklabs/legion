@@ -89,7 +89,7 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return k.mayNameSession(ctx, person, session)
+	return PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
