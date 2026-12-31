@@ -110,7 +110,8 @@ A search index whose definition changes is recorded under the name its replaceme
 Where a finished `<name>_next` of another definition stands, the pass drops it and writes the row right after, before the new build, so the time before that drop is not counted.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
 A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
-A worker clears settled search rows at start even when it needs no build pass.
+A worker clears settled search rows at start even when it needs no build pass, and again once its build task finds every search index built.
+A pass can write the row of `<name>_next` just after another worker swapped the names, and no index of that name would ever settle that row.
 While the fill of `meaning_vectors` is paused or not done, no graph is built, so the pass and the overdue check delete the row of each graph and of their queue, and write none.
 
 **One row stands for the queue of the meaning graphs.**
@@ -118,15 +119,18 @@ Graphs can wait while none of them has a row, since no worker process runs or si
 The hourly check of every process then writes a row with the index `meaning_vectors_*_hnsw` and the table `meaning_vectors`, which name no graph.
 The transaction that writes a graph's row deletes it, and so does the check once no graph waits; a pass that ends before a turn leaves it, with its time.
 So an overdue line that names `public.meaning_vectors_*_hnsw` says that for six hours graphs have waited and none has had a turn: look for a running worker process, and for the INFO or ERROR line with which each of its passes ends.
-A release that does not know this row never deletes it, and writes the overdue line for it each hour.
-So where that line goes on after a rollback, delete the row by hand:
+
+**After a rollback to a release that writes no first tries, delete them by hand.**
+Such a release deletes no row of version zero.
+A graph's row names its partition, and so the project's key: where the project turns private on that release, the row stays and `dispatch_reader` can still read the key.
+That release also writes the overdue line each hour for each such row whose index it does not find valid, such as the queue's row, the `<name>_next` of a changed definition or a graph whose partition it dropped.
+So once no process of the newer release runs, delete every row of version zero, not only the queue's:
 
 ```sql
-delete from public.index_build_declarations where version = 0 and schema = 'public' and index_name = 'meaning_vectors_*_hnsw';
+delete from public.index_build_declarations where version = 0;
 ```
 
-Such a release writes that line for every other row of version zero too whose index it does not find valid, such as the `<name>_next` of a changed definition or a graph whose partition it dropped.
-Where the line names one after a rollback, delete that row by the same statement, with its `index_name`.
+A release that knows the rows writes those that it needs again, with a new time.
 
 **The other tasks give way, except each BM25 scan.**
 Search, meaning-vector and retirement sessions carry `dispatch-index-build`, keep their own advisory keys and close rather than return those named connections to a pool.

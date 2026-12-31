@@ -87,7 +87,7 @@ func searchBuildNames(ctx context.Context, q Queryer, indexes []SearchIndex) ([]
 // (searchIndexNext) that no definition change needs any longer, and of bm25 indexes when this process
 // ranks with the built-in read and the database does not hold pg_textsearch, so a
 // newer process that ranks with BM25 keeps its rows. A worker calls it at start even when it needs
-// no build pass.
+// no build pass, and as its build task ends.
 func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {

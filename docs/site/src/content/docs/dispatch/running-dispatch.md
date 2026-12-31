@@ -2257,9 +2257,9 @@ With the step off, it comes once the server's migrations have run.
 The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
 An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
-A release that does not know the row behind that line never deletes it.
-So where the line goes on after a rollback, delete the row with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`.
-Those rows go once their index is valid, while migration declarations stay until retirement.
+A first-try row goes once its index is valid, while a migration's declaration stays until retirement.
+A release that writes no first tries deletes none of them.
+After a rollback to one, delete them all with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`: a graph's row holds its project's key, which `dispatch_reader` could otherwise still read after the project turns private there, and the overdue line can go on for others.
 A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
 A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.
 Start the release again after the named builds finish, or immediately if the running build can finish within the next run's approximately three minutes of tries.

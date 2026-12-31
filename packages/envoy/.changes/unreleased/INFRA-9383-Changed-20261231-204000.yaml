@@ -13,6 +13,12 @@ body: |-
   PostgreSQL refused.
   Once a migration has cancelled one meaning graph of a pass, no graph whose session is still being
   set up starts its build. A project deleted while a pass runs gets no graph from it.
+  Where two workers change a search index's definition at once, no first try of its `<name>_next`
+  stays once both are done, so the overdue line no longer names an index that nobody builds.
+  After a rollback to a release that writes no first tries, delete every row of version zero from
+  `index_build_declarations`, not only the one of the queue of meaning graphs
+  (`background-index-builds.md`): a graph's row holds its project's key, which `dispatch_reader`
+  could still read after the project turns private on that release.
 time: 2026-12-31T20:40:00Z
 custom:
   Issue: INFRA-9383

@@ -94,7 +94,7 @@ func (startup *startupState) startSearchIndexBuild() {
 		return
 	}
 	if !startup.searchIndexesInBackground {
-		go startup.clearSearchIndexFirstTries()
+		go search.ClearSearchIndexFirstTries(startup.ctx, slog.Default(), startup.database)
 		return
 	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
@@ -111,19 +111,13 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		case err != nil:
 			slog.Error(searchIndexesReadFailedLine, "error", err)
 		case ready:
-			startup.clearSearchIndexFirstTries()
+			search.ClearSearchIndexFirstTries(startup.ctx, slog.Default(), startup.database)
 			return
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
 		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
-}
-
-func (startup *startupState) clearSearchIndexFirstTries() {
-	if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil && startup.ctx.Err() == nil {
-		slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
-	}
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {
