@@ -200,7 +200,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
-	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
+	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil || len(r.openers) == 0 {
 		return fused
 	}
 	written := r.b.Bytes()
