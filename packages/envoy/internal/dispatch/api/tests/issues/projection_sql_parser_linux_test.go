@@ -14,6 +14,7 @@ import (
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
 	native "github.com/pganalyze/pg_query_go/v6/parser"
+	wasmquery "github.com/wasilibs/go-pgquery"
 	wasm "github.com/wasilibs/go-pgquery/parser"
 	"google.golang.org/protobuf/proto"
 
@@ -33,9 +34,13 @@ var projectionParser = eventidtest.Parser{
 	},
 }
 
-const projectionTraceBackend = "native"
+const projectionTraceBackend = "wasm"
 
-var tracedProjectionParser = traceProjectionParser(projectionParser)
+var tracedProjectionParser = traceProjectionParser(eventidtest.Parser{
+	ParseSQL: wasm.ParseToJSON,
+	ParsePLpgSQL: wasm.ParsePlPgSqlToJSON,
+	Scan: wasmquery.Scan,
+})
 
 func walkProjectionSQL(sql string, visitor eventidtest.Visitor) error {
 	return tracedProjectionParser.Walk(sql, visitor)

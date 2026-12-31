@@ -404,6 +404,7 @@ go_test(
         "@io_bazel_rules_go//go/platform:linux": [
             "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
             "@com_github_pganalyze_pg_query_go_v6//parser",
+            "@com_github_wasilibs_go_pgquery//:go-pgquery",
             "@com_github_wasilibs_go_pgquery//parser",
             "@org_golang_google_protobuf//proto",
         ],
