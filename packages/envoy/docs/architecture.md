@@ -2250,7 +2250,7 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
 Under a lease, the term holds the receive term's context and reads from the lease how long the lease term has before it is lost and before it is handed over (`leaseRelayTerm`); without a lease, it holds only the context.
 `setOwned` ignores a term whose context has already ended.
-The relays' calls to NATS are bounded by the term they follow: a call ends when the term's context ends or, under a lease, when the time before the loss runs out (`sessionRelays.termContext`, `sessionRelays.fencedTerm`).
+The relays' calls to NATS are bounded by the term they follow: a call ends when the term's context ends or, under a lease, when the time before the loss runs out (`sessionRelays.termContext`, `sessionRelays.fencedTerm`), and a relay acks or naks a message it took and judged, as it withholds or gives it back, only while the term its pull was held to lasts, leaving it unanswered for the next relay after that (`termAcker`).
 Ending the receive term clears ownership (`sessionRelays.clearOwned`).
 A pod that finds another pod holding the lease passes how long its hand-over wait has left; a pod whose term ends another way passes nothing.
 Tests give the relays a term that never ends (`setOwned(endlessTerm())`).

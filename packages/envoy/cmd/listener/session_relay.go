@@ -2736,6 +2736,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
+		raw := msg
+		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 		checked, rules := m.sourceVerdict(msg, checked, refusal)
 		mail := m.takeExpiry(run, streamID, msg, checked, rules.reason, again)
@@ -2743,7 +2745,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
 			return readyFrame{}, false
 		}
-		if m.answersRepeat(run, streamID, msg) {
+		if m.answersRepeat(run, streamID, raw) {
 			return readyFrame{}, false
 		}
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
@@ -2756,7 +2758,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			if taken.left {
 				m.framesMu.Lock()
-				run.left = append(run.left, msg.SessionAcker)
+				run.left = append(run.left, raw.SessionAcker)
 				m.framesMu.Unlock()
 			}
 			return readyFrame{}, false
@@ -2808,6 +2810,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			return readyFrame{}, false
 		}
+		msg.SessionAcker = raw.SessionAcker
 		return readyFrame{msg: msg, role: checked.Role(), verdict: verdict, mail: mail}, true
 	}
 	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {

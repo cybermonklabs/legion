@@ -202,6 +202,26 @@ func (m *sessionRelays) frameBound(fence context.Context) bus.ConsumerBound {
 	}
 }
 
+type termAcker struct {
+	bus.SessionAcker
+	bound bus.ConsumerBound
+}
+
+func (a termAcker) Ack() error { return a.within(a.SessionAcker.Ack) }
+
+func (a termAcker) InProgress() error { return a.within(a.SessionAcker.InProgress) }
+
+func (a termAcker) NakWithDelay(delay time.Duration) error {
+	return a.within(func() error { return a.SessionAcker.NakWithDelay(delay) })
+}
+
+func (a termAcker) within(answer func() error) error {
+	if a.bound != nil && a.bound() <= 0 {
+		return bus.ErrSessionConsumerBound
+	}
+	return answer()
+}
+
 func (m *sessionRelays) handOverLeft() time.Duration {
 	m.eventsMu.Lock()
 	term := m.term
