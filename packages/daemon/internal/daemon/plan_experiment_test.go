@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,6 +31,31 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		// PROBE, never merge: the CPU this test's process and its children spend.
+		f, err := os.Create(filepath.Join(dir, "experiment-cpu.prof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			t.Fatal(err)
+		}
+		var self0, kids0 syscall.Rusage
+		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self0)
+		_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &kids0)
+		began := time.Now()
+		t.Cleanup(func() {
+			pprof.StopCPUProfile()
+			f.Close()
+			var self1, kids1 syscall.Rusage
+			_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self1)
+			_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &kids1)
+			cpu := func(a, b syscall.Rusage) time.Duration {
+				return time.Duration(b.Utime.Nano()-a.Utime.Nano()) + time.Duration(b.Stime.Nano()-a.Stime.Nano())
+			}
+			t.Logf("PROBE cpu wall %s self %s children %s", time.Since(began), cpu(self0, self1), cpu(kids0, kids1))
+		})
+	}
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
 		issues := issuesUnder(t, unseededTitles, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})

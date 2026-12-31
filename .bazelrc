@@ -71,6 +71,6 @@ build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
 
-# Control only, never merge: each test target runs 20 times, one at a time.
-test:ci --runs_per_test=20
+# Control only, never merge: each test target runs 3 times, one at a time.
+test:ci --runs_per_test=3
 test:ci --local_test_jobs=1
