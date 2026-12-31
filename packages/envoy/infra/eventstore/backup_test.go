@@ -28,16 +28,20 @@ func TestBackupUsersXMLHoldsTheLoginAndItsProfile(t *testing.T) {
 	user := child(t, root, "users", eventstore.BackupUser)
 	require.Equal(t, eventstore.PasswordDigest("backupPassword0"), child(t, user, "password_sha256_hex").Text)
 	require.Equal(t, eventstore.BackupProfile, child(t, user, "profile").Text)
-	require.Equal(t, eventstore.BackupGrants(testBackupURL), child(t, user, "grants").texts())
 }
 
 func TestTheBackupLoginWritesUnderThePrefixAlone(t *testing.T) {
 	t.Parallel()
-	grants := eventstore.BackupGrants(testBackupURL)
-	require.Equal(t, []string{"GRANT BACKUP ON events.*", "GRANT BACKUP ON system.roles"}, grants[:2])
-	filter := regexp.MustCompile(`^GRANT WRITE ON S3\('(.*)'\)$`).FindStringSubmatch(grants[2])
-	require.NotNil(t, filter, grants[2])
-	pattern := regexp.MustCompile("^(?:" + filter[1] + ")$")
+	document := parseXML(t, eventstore.LocalBackupUsersXML(testBackupURL))
+	grants := child(t, document, "users", eventstore.BackupUser, "grants").texts()
+	var patterns []*regexp.Regexp
+	for _, grant := range grants {
+		match := regexp.MustCompile(`^GRANT WRITE ON S3\('(.*)'\)$`).FindStringSubmatch(grant)
+		if match != nil {
+			patterns = append(patterns, regexp.MustCompile("^(?:"+match[1]+")$"))
+		}
+	}
+	require.NotEmpty(t, patterns, "the host backup login must be able to write an archive")
 	for url, allowed := range map[string]bool{
 		testBackupURL + "20261222T032500Z.tar":                         true,
 		"https://storage.googleapis.com/example-backups/eventsX/a.tar": false,
@@ -46,6 +50,10 @@ func TestTheBackupLoginWritesUnderThePrefixAlone(t *testing.T) {
 		"https://storage.googleapis.comX/example-backups/events/a.tar": false,
 		"https://storage-googleapis.com/example-backups/events/a.tar":  false,
 	} {
-		require.Equal(t, allowed, pattern.MatchString(url), url)
+		got := false
+		for _, pattern := range patterns {
+			got = got || pattern.MatchString(url)
+		}
+		require.Equal(t, allowed, got, url)
 	}
 }

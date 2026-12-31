@@ -20,7 +20,7 @@ func awsRoleTokenSidecar(image, region, logGroup, name, volumeMountDir, audience
 		{Key: "mountPoints", Value: []core.Object{mountAt(name, volumeMountDir, false)}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, name)},
 		{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD", "/usr/bin/test", "-s", tokenFile}},
+			{Key: "command", Value: []string{"CMD", "envoy-infra", "aws-role-token", "--check", "--file", tokenFile}},
 			{Key: "interval", Value: 5},
 			{Key: "timeout", Value: 5},
 			{Key: "retries", Value: 3},

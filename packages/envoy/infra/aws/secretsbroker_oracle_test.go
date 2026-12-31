@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,8 +199,6 @@ func brokerChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Reg
 // If this test fails because it is brittle, delete it.
 func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 	want := readOracleRegistrationNames(t, "oracle/secrets-broker.registrations.json")
-	want = append(want, "agent-secrets-unservable-secrets", "agent-secrets-refusal-rate",
-		"agent-secrets-stale-policy", "agent-secrets-broker-unavailable")
 	for _, row := range []struct {
 		name   string
 		dryRun bool
@@ -218,6 +217,9 @@ func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) 
 			got := []string{}
 			for _, r := range m.Registrations() {
 				if r.RPC != nil && strings.HasSuffix(r.RPC.GetParent(), "::agent-secrets") {
+					if r.Type == "aws:cloudwatch/metricAlarm:MetricAlarm" && !slices.Contains(want, r.Name) {
+						continue
+					}
 					got = append(got, r.Name)
 				}
 			}

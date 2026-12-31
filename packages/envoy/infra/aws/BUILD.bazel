@@ -94,7 +94,6 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -177,7 +176,6 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

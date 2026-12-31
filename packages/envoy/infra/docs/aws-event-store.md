@@ -10,7 +10,185 @@ Provide `vpcId`, `subnetId`, and `natsSecurityGroupId` to admit a store to a hub
 Use `clients` or `ingressCidrBlocks` to admit ClickHouse clients to TCP ports 8123 and 9000.
 The reader connects to the primary on port 9000 through Docker's host gateway and sends the NKey seed and ClickHouse password from files fetched by the EC2 host.
 Redpanda Connect answers `/ping` on the host's loopback port 4195.
-Set `ssmSessions: true` if operators use AWS Systems Manager Session Manager to reach the ClickHouse hosts.
+Every host registers with AWS Systems Manager (SSM).
+The component grants the instance role `AmazonSSMManagedInstanceCore` and applies a versioned command document to the exact instance ID after its data volume is attached.
+Session Manager and Run Command access for operators are controlled by their own IAM permissions.
+Existing programs may keep the `ssmSessions` input.
+
+Allow outbound HTTPS to the regional `ssm` and `ssmmessages` endpoints and to `ec2messages` where an older SSM Agent uses it.
+Private subnets can use NAT or Systems Manager interface endpoints with private DNS.
+The hosts also need access to their image registries, system package repositories, Secrets Manager, CloudWatch Logs and Amazon S3. [Systems Manager endpoints](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
+
+The default Amazon Linux 2023 (AL2023) AMI ships the agent and the component's launch configuration enables it.
+A custom `amiId` needs a compatible Linux host with systemd, Docker and the mount tools, or `dnf` to install packages.
+Provide the AWS CLI and a current SSM Agent that starts automatically on the custom AMI.
+On an existing custom AMI, use the host's administrative access to verify and, if needed, install and start the agent before upgrading.
+An AL2023 host uses these checks. [SSM Agent installation and service names](https://docs.aws.amazon.com/systems-manager/latest/userguide/ami-preinstalled-agent.html)
+
+```sh
+sudo systemctl is-enabled amazon-ssm-agent.service
+sudo systemctl is-active amazon-ssm-agent.service
+```
+
+Once the instance profile grants SSM access, check registration from the operator's shell.
+The command returns `Online` for the EC2 instance ID.
+If the old release lacks that grant and you want to check registration before switching component versions, apply `ssmSessions: true` with the old release first.
+
+```sh
+aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$instance" \
+  --query 'InstanceInformationList[0].PingStatus' --output text
+```
+
+## Verify an upgrade on a populated stack
+
+Use a disposable AWS stack with a private subnet that can reach a running NATS hub and with the event reader's seed in Secrets Manager.
+Set `allowedAccountIds` to your trial account ID and supply its own `iamPath` and `permissionsBoundaryArn` when required.
+Install the published baseline plugin first, then change the `envoy-infra` package version to the candidate version in the same project and stack.
+For an unpublished candidate, install its built plugin and schema at that version in the Pulumi home used by the trial.
+Keep the component name, configuration and explicit provider registrations.
+This example uses Pulumi YAML with the published comparison version.
+The example enables SSM in the baseline release so you can reach its private instance to seed and read the trial record.
+To exercise an existing AL2023 host whose role lacked SSM permissions, omit `ssmSessions` and use an existing administrative path for the baseline reads.
+
+```yaml
+name: event-store-upgrade
+runtime: yaml
+packages:
+  envoy-infra:
+    source: envoy-infra
+    version: 19.43.0
+    pluginDownloadURL: https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}
+config:
+  region: {type: string}
+  accountId: {type: string}
+  vpcId: {type: string}
+  subnetId: {type: string}
+  natsSecurityGroupId: {type: string}
+  natsUrl: {type: string}
+  natsSeedSecretArn: {type: string}
+  clickhouseImage: {type: string}
+  readerImage: {type: string}
+  iamPath: {type: string}
+  permissionsBoundaryArn: {type: string}
+resources:
+  trial-aws:
+    type: pulumi:providers:aws
+    properties:
+      region: ${region}
+      allowedAccountIds: ["${accountId}"]
+    options:
+      version: 7.50.0
+  trial-random:
+    type: pulumi:providers:random
+    options:
+      version: 4.21.2
+  event-store:
+    type: envoy-infra:aws:EventStore
+    properties:
+      image: ${clickhouseImage}
+      readerImage: ${readerImage}
+      natsUrls: ["${natsUrl}"]
+      natsSeedSecretArn: ${natsSeedSecretArn}
+      natsSecurityGroupId: ${natsSecurityGroupId}
+      vpcId: ${vpcId}
+      subnetId: ${subnetId}
+      iamPath: ${iamPath}
+      permissionsBoundaryArn: ${permissionsBoundaryArn}
+      diskSizeGb: 10
+      ssmSessions: true
+    options:
+      providers:
+        - ${trial-aws}
+        - ${trial-random}
+outputs:
+  instanceId: ${event-store.instanceId}
+  volumeId: ${event-store.volumeId}
+```
+
+After the baseline apply, insert a unique event through the hub and read its exact body from `events.bus`.
+Run the same query with an unused marker first and require zero rows, then require the exact inserted body.
+For a store-only trial without Dispatch migrations, create a small replicated table in `events` using the local administrator, insert a unique value and record its exact query result.
+Write a separate marker under `/etc/event-store/` on the instance's root filesystem.
+For Session Manager access, run `aws ssm start-session --target "$(pulumi stack output instanceId)"` from the operator's shell.
+From the same shell and AWS region as the trial, capture the current EC2, network and volume IDs.
+The following check requires one matching instance, one root volume, one primary interface and an attached data volume with the ID reported by Pulumi.
+
+```sh
+store_ids() {
+  local instance data
+  instance=$(pulumi stack output instanceId) || return
+  data=$(pulumi stack output volumeId) || return
+  aws ec2 describe-instances --instance-ids "$instance" --output json |
+    jq -ce --arg instance "$instance" --arg data "$data" '
+      [.Reservations[].Instances[] | select(.InstanceId == $instance)]
+      | if length == 1 then .[0] else error("expected one EC2 instance") end
+      | . as $host
+      | [.BlockDeviceMappings[] | select(.DeviceName == $host.RootDeviceName) | .Ebs.VolumeId] as $root
+      | [.NetworkInterfaces[] | select(.Attachment.DeviceIndex == 0) | .NetworkInterfaceId] as $eni
+      | [.BlockDeviceMappings[].Ebs.VolumeId | select(. == $data)] as $attached
+      | if ($root | length) == 1 and ($eni | length) == 1 and ($attached | length) == 1
+        then {instance: .InstanceId, root: $root[0], data: $data, eni: $eni[0]}
+        else error("expected the root disk, data disk and primary interface") end'
+}
+store_ids > before.json
+```
+
+As a control, change only `readerImage` while the published baseline is selected and run `pulumi preview --diff`.
+The baseline preview must flag replacement of the instance for changed user data.
+Restore the baseline image input before the candidate preview and leave the baseline stack running.
+
+Keep `replicaSubnetIds` unset for the first upgrade.
+Run `pulumi preview --diff --show-sames` after changing the package version.
+The preview must preserve the instance, `<name>-data`, `<name>-data-attachment` and `<name>-eni`.
+Review the plan before applying it.
+The apply restarts the containers on the original instance.
+It adds the backup and liveness units while the Elastic Block Store (EBS) root and data volumes stay attached.
+
+```sh
+set -e
+store_ids > after.json
+diff -u before.json after.json
+instance=$(jq -er .instance after.json)
+association=$(pulumi stack export | jq -er '
+  .deployment.resources[] | select(.urn | endswith("::event-store-config-apply")) | .id')
+execution=$(aws ssm describe-association-executions --association-id "$association" \
+  --query 'sort_by(AssociationExecutions,&CreatedTime)[-1].ExecutionId' --output text)
+aws ssm describe-association-execution-targets --association-id "$association" \
+  --execution-id "$execution" --output json |
+  jq -e --arg instance "$instance" '
+    [.AssociationExecutionTargets[] | select(.ResourceId == $instance)]
+    | length == 1 and .[0].Status == "Success"'
+document=$(aws ssm describe-association --association-id "$association" \
+  --query AssociationDescription.Name --output text)
+version=$(aws ssm describe-association --association-id "$association" \
+  --query AssociationDescription.DocumentVersion --output text)
+aws ssm get-document --name "$document" --document-version "$version" --query Content --output text |
+  jq -er '.mainSteps[0].inputs.runCommand[0] | capture("(?m)^revision=(?<hash>[a-f0-9]{64})$").hash'
+```
+
+On that same host, require the root marker and exact query result from before the upgrade.
+Compare `applied-config` to the command document's revision and compare both running image digests to the program inputs.
+The bootstrap configuration is fixed at instance creation.
+Later updates change the command document and its association, and the host writes `applied-config` after it applies a new revision.
+On subsequent updates, the preview can list replacement of the SSM association so Pulumi waits for the new execution.
+On the candidate, add `backupBucket: ${event-store.backupBucket}` under `outputs` for the backup exercise.
+If the execution fails, inspect the target's SSM output and the unit journal on the instance.
+After correcting the cause, rerun the association with `aws ssm start-associations-once --association-ids "$association"` if the association exists.
+
+```sh
+sudo cat /etc/event-store/applied-config
+sudo docker inspect --format '{{.Config.Image}}' clickhouse event-store-reader
+for unit in event-store-backup.timer event-store-liveness-clickhouse.timer \
+  event-store-liveness-event-store-reader.timer; do
+  sudo systemctl is-active "$unit" || exit
+done
+```
+
+For a later application update, change a digest to a known working image and repeat the same checks.
+Require the corresponding running container to report the new digest.
+For a custom AMI trial, set the same `amiId` in both runs and repeat the registration, association and read-back checks.
+Changing `amiId` itself is an EC2 replacement operation.
+Use the following backup and replication procedures to complete the trial.
 
 ## Backup and read-back
 
@@ -49,6 +227,10 @@ A private archive returns HTTP 403.
 ```sh
 curl --silent --output /dev/null --write-out '%{http_code}\n' "$backup_url"
 ```
+
+For an authenticated scope control, use the deployment role to place a harmless object under `access-control/` in the trial bucket and confirm that role can read it.
+On the EC2 host, use the same instance role as the positive archive read and require `aws s3api head-object --bucket "$bucket" --key access-control/probe` to return 403 for that object.
+The positive archive read and the refused read must both use the same bucket and region.
 
 To rehearse restore on a trial host, download the object under a scratch mount with space for the archive and restored data.
 The scratch container uses the deployed ClickHouse image and a fresh Keeper on its own network.
@@ -116,7 +298,10 @@ Read a fresh bus record after the reader recovers to check delivery through the 
 Give `replicaSubnetIds` as two private subnet IDs in the primary's VPC.
 The primary `subnetId` and the two additional subnets must be in three distinct Availability Zones.
 One Keeper member runs in each zone on its own retained volume and stable network interface.
-The ClickHouse copy uses the first additional subnet and its own retained volume.
+The two additional subnets are ordered by Availability Zone name for placement.
+The copy and Keeper member 2 use the first of those zones, and Keeper member 3 uses the other.
+Keeper member 1 stays in the primary subnet.
+Reordering the input list keeps the same placements, volumes and Keeper IDs.
 All five nodes use the component's ClickHouse image and instance type.
 Allow the nodes to pull that image and install their host packages from their subnets.
 The store security group admits interserver replication traffic only from other ClickHouse hosts, and only those hosts may reach Keeper's client port.
@@ -145,21 +330,23 @@ sudo docker exec clickhouse clickhouse client --query \
 
 ## Enable replication on an existing store
 
-Apply once with `replicaSubnetIds` unset to get the backup service on the single-server store.
-The primary keeps its Pulumi logical names `<name>-instance`, `<name>-eni` and `<name>-data`.
-A cloud-init change replaces the EC2 instance and reattaches the same network interface and EBS volume, so plan a maintenance window.
-Use `pulumi preview --diff` to confirm the instance replacement and the retained volume and network interface.
-Record their cloud IDs and read a previously inserted marker again after each apply.
+Begin with a successful single-server upgrade and read-back as described above.
+Leave the original instance, EBS disks and network interface in place when enabling replication.
+Record the same cloud IDs and repeat the marker query after each step.
 
-Before enabling the external Keeper, pause the bus reader and other event-store writers.
-Take a fresh backup, read it back, and record the event database engine and its data-table engines.
-Take an EBS snapshot while ClickHouse is stopped to preserve the previous embedded Keeper and ClickHouse metadata together.
-The component does not copy the embedded Keeper's state into the new ensemble.
+Before enabling the external Keeper, pause the bus reader and other event-store writers, take a fresh backup and read it back.
+Record the event database engine and its data-table engines on the original server.
 
 ```sql
 SELECT name, engine FROM system.databases WHERE name = 'events';
 SELECT name, engine FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree%' ORDER BY name;
 ```
+
+Stop `event-store-backup.timer`, the bus reader and ClickHouse on the primary.
+Take an EBS snapshot of the data volume in `before.json` while ClickHouse is stopped and wait for it to complete.
+The snapshot keeps the embedded Keeper and ClickHouse metadata together.
+Keep ClickHouse stopped until the next apply starts the server against the external Keeper.
+The component creates a new ensemble with its own Keeper state.
 
 For a `Replicated` database whose data tables already use the `Replicated` family of MergeTree engines, set the two `replicaSubnetIds` with `replicaCount: 1`.
 Keep writers paused while the primary starts against the empty Keeper ensemble.
@@ -193,6 +380,12 @@ sudo systemctl start event-store-backup.service
 
 Resume other writers and apply again with `replicaCount: 2` after the recovered database and roles are visible on the primary.
 The copy then joins the recovered ensemble and fetches its data from the primary.
+
+After both stores answer, record each Keeper's instance, root and data volume IDs, interface, subnet and Raft ID, and the same inventory for the copy apart from the Raft ID.
+Reverse the two additional subnet IDs and run `pulumi preview --diff --show-sames`.
+Require the same machines, disks, attachments and interfaces before applying, then compare the cloud inventories and read the same marker from the copy.
+The published single-server release has no additional placement to migrate.
+For an experimental stack that already put the copy in the later-sorting zone, do not apply a preview that moves a disk.
 
 Older databases and tables need a schema migration before this procedure.
 `ATTACH TABLE ... AS REPLICATED` applies to a detached MergeTree in an `Atomic` or `Ordinary` database, followed by `SYSTEM RESTORE REPLICA` to register its parts.

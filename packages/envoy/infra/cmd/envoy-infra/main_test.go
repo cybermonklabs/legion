@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,7 +109,6 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
@@ -128,7 +128,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
-		"usage: envoy-infra aws-role-token ",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -136,6 +135,32 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "the command is seed") {
 		t.Errorf("--help reports a usage error: %q", stderr.String())
+	}
+}
+
+func TestHelpFindsAWSRoleToken(t *testing.T) {
+	const command = "aws-role-token"
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
+		t.Fatalf("root help exited %d, want 0", code)
+	}
+	if !slices.Contains(strings.Fields(stderr.String()), command) {
+		t.Errorf("root help omits %s", command)
+	}
+	stderr.Reset()
+	if code := run(context.Background(), []string{command, "--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
+		t.Fatalf("%s help exited %d, want 0", command, code)
+	}
+	var mint, check bool
+	for line := range strings.Lines(stderr.String()) {
+		words := strings.Fields(line)
+		if slices.Contains(words, command) && slices.Contains(words, "--file") {
+			mint = mint || slices.Contains(words, "--audience")
+			check = check || slices.Contains(words, "--check")
+		}
+	}
+	if !mint || !check {
+		t.Errorf("%s help needs invocation forms to write and to check a token file", command)
 	}
 }
 

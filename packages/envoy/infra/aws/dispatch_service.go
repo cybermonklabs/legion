@@ -129,6 +129,25 @@ func (b *dispatchBuild) newService() error {
 	}
 	waits := []pulumi.Resource{attachment, read}
 	if a := args.Airlock; a != nil {
+		if a.CaCertificateKmsKeyArn != nil {
+			doc := pulumi.All(a.CaCertificateKmsKeyArn, airlockCertificate).ApplyT(func(v []any) (string, error) {
+				const field = "airlock.caCertificateKmsKeyArn"
+				key, secret := v[0].(string), v[1].(string)
+				if !dispatchAirlockKeyArn.MatchString(key) {
+					return "", core.InputErrorf(field, "%s must name the full ARN of the certificate secret's KMS key", field)
+				}
+				keyParts, secretParts := strings.SplitN(key, ":", 6), strings.SplitN(secret, ":", 7)
+				if keyParts[1] != secretParts[1] || keyParts[3] != secretParts[3] {
+					return "", core.InputErrorf(field, "%s must use the same AWS partition and region as airlock.caCertificateSecretArn", field)
+				}
+				return policyDocument(secretsManagerDecrypt(secretParts[3], key, secret)), nil
+			}).(pulumi.StringOutput)
+			decrypt, err := b.inlinePolicy("execution-airlock-decrypt", b.roles.execution, doc)
+			if err != nil {
+				return err
+			}
+			waits = append(waits, decrypt)
+		}
 		mint, err := b.inlinePolicy("task-airlock-mint-token", b.roles.task, pulumi.String(awsRoleTokenPolicy(strings.TrimSpace(a.Audience))))
 		if err != nil {
 			return err

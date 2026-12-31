@@ -29,11 +29,12 @@ func (b *brokerBuild) metricsContainer(logGroup, region string) core.Object {
 
 func (b *brokerBuild) newMetricsAlarms() error {
 	s := b.s
-	for _, alarm := range []struct {
+	type metricAlarm struct {
 		part, metric, statistic, operator, missing, description string
 		threshold                                               float64
 		periods                                                 int
-	}{
+	}
+	alarms := []metricAlarm{
 		{"unservable-secrets", "UnservableSecrets", "Maximum", "GreaterThanOrEqualToThreshold", "notBreaching",
 			"A broker replica reports an unservable secret or profile. See the policy-refused records for the name and reason.", 1, 1},
 		{"refusal-rate", "RefusedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
@@ -42,7 +43,14 @@ func (b *brokerBuild) newMetricsAlarms() error {
 			"No broker replica has reported a policy less than 600 seconds old for three minutes. Check Secrets Manager, the policy refresh and the metrics collector.", 1, 3},
 		{"broker-unavailable", "BrokerReady", "Maximum", "LessThanThreshold", "breaching",
 			"No broker replica reports a successful readiness check for three minutes. Check the ECS service and database reachability.", 1, 3},
-	} {
+	}
+	if b.args.Tailnet != nil {
+		alarms = append(alarms, metricAlarm{
+			"broker-5xx", "FailedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
+			"A private broker request failed. Check the broker logs for the error and the dependency that caused it.", 1, 1,
+		})
+	}
+	for _, alarm := range alarms {
 		if err := b.alarmOn(s.logical(alarm.part), "", &cloudwatch.MetricAlarmArgs{
 			AlarmDescription: pulumi.String(alarm.description),
 			Namespace:        pulumi.String(s.metricNamespace), MetricName: pulumi.String(alarm.metric),

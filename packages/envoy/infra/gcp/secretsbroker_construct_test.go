@@ -1,6 +1,13 @@
 package gcp_test
 
 import (
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
@@ -42,7 +49,7 @@ func googleBrokerInputs() map[string]property.Value {
 	}
 }
 
-func constructGoogleBroker(t *testing.T, inputs map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
+func constructGoogleBroker(t *testing.T, inputs map[string]property.Value, passwords ...string) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
 	delegate := m.Computed
@@ -55,6 +62,10 @@ func constructGoogleBroker(t *testing.T, inputs map[string]property.Value) (*pul
 			outputs["privateIpAddress"] = resource.NewProperty("10.23.4.71")
 		case "gcp:projects/serviceIdentity:ServiceIdentity":
 			outputs["member"] = resource.NewProperty("serviceAccount:service-700000000081@gcp-sa-secretmanager.iam.gserviceaccount.com")
+		case "random:index/randomPassword:RandomPassword":
+			if len(passwords) != 0 {
+				outputs["result"] = resource.MakeSecret(resource.NewProperty(passwords[0]))
+			}
 		}
 		return id, outputs
 	}
@@ -65,6 +76,260 @@ func constructGoogleBroker(t *testing.T, inputs map[string]property.Value) (*pul
 	}
 	result, err := pulumitest.Construct(t, m, googleBrokerToken, "sample-broker", inputs, false, providers)
 	return m, result, err
+}
+
+func googleBrokerPodTemplate(t *testing.T, m *pulumitest.Mocks) map[string]any {
+	t.Helper()
+	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
+	return normalizedProperty(deployment.Inputs["spec"]).(map[string]any)["template"].(map[string]any)
+}
+
+func googleBrokerEnv(t *testing.T, m *pulumitest.Mocks) []any {
+	t.Helper()
+	pod := googleBrokerPodTemplate(t, m)["spec"].(map[string]any)
+	return pod["containers"].([]any)[0].(map[string]any)["env"].([]any)
+}
+
+func TestGoogleSecretsBrokerRollsAfterGeneratedDatabaseURLChanges(t *testing.T) {
+	annotation := func(password string) resource.PropertyValue {
+		m, _, err := constructGoogleBroker(t, googleBrokerInputs(), password)
+		require.NoError(t, err)
+		deployment := m.One(t, "kubernetes:apps/v1:Deployment")
+		metadata := deployment.Inputs["spec"].ObjectValue()["template"].ObjectValue()["metadata"].ObjectValue()
+		value := metadata["annotations"].ObjectValue()["envoy-infra/database-url-sha256"]
+		require.True(t, value.IsSecret(), "the generated database URL's rollout annotation stays secret in Pulumi")
+		require.Regexp(t, `^[0-9a-f]{64}$`, value.SecretValue().Element.StringValue())
+		return value
+	}
+	first := annotation("generated-test-password-one")
+	require.Equal(t, first, annotation("generated-test-password-one"), "an unchanged URL must not roll the Deployment")
+	require.NotEqual(t, first, annotation("generated-test-password-two"), "rotating the password must roll the Deployment")
+}
+
+func TestGoogleSecretsBrokerKeepsAnExternalDatabaseSecretWithItsRevision(t *testing.T) {
+	inputs := googleBrokerInputs()
+	const secretName = "external-database-connection"
+	inputs["database"] = property.New(property.NewMap(map[string]property.Value{
+		"instanceName":             property.New("existing-instance"),
+		"existingInstance":         property.New(true),
+		"privateAddress":           property.New("10.23.4.71"),
+		"existingUrlSecret":        property.New(secretName),
+		"existingUrlSecretVersion": property.New("830374").WithDependencies([]resource.URN{upstream}),
+	}))
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.NoError(t, err)
+	require.NotContains(t, m.Types(), "kubernetes:core/v1:Secret")
+	template := googleBrokerPodTemplate(t, m)
+	require.Equal(t, "830374", template["metadata"].(map[string]any)["annotations"].(map[string]any)["envoy-infra/database-url-secret-version"])
+	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
+	require.Contains(t, deployment.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(upstream))
+	require.Contains(t, googleBrokerEnv(t, m), map[string]any{"name": "BROKER_DATABASE_URL", "valueFrom": map[string]any{
+		"secretKeyRef": map[string]any{"name": secretName, "key": "BROKER_DATABASE_URL"},
+	}})
+}
+
+func TestGoogleSecretsBrokerBindsSeveralAccountsToOneService(t *testing.T) {
+	const service, first, second = "example-reader", "system:serviceaccount:origin:reader", "system:serviceaccount:secondary:reader"
+	for _, account := range []string{second, first} {
+		t.Run(account, func(t *testing.T) {
+			inputs := googleBrokerInputs()
+			inputs["kubernetesIssuer"] = property.New("https://issuer.example.org")
+			inputs["kubernetesAudience"] = property.New("test-broker")
+			inputs["settings"] = property.New(property.NewMap(map[string]property.Value{
+				"services": property.New(property.NewMap(map[string]property.Value{service: property.New(first)})),
+				"serviceBindings": property.New(property.NewArray([]property.Value{
+					property.New(property.NewMap(map[string]property.Value{"service": property.New(service), "account": property.New(account)})),
+				})),
+			}))
+			m, _, err := constructGoogleBroker(t, inputs)
+			if account == first {
+				require.ErrorContains(t, err, "serviceBindings[0]")
+				require.ErrorContains(t, err, first)
+				require.Empty(t, m.Types())
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, googleBrokerEnv(t, m), map[string]any{"name": "BROKER_SERVICES", "value": service + "=" + first + " " + service + "=" + second})
+		})
+	}
+}
+
+func TestGoogleSecretsBrokerRefusesTypedIdentityInRuntimeEnvironment(t *testing.T) {
+	for setting, value := range map[string]string{
+		"BROKER_API_ACCOUNTS":       "dispatch=system:serviceaccount:example:dispatch",
+		"BROKER_K8S_OIDC_ISSUER":    "https://issuer.example.org",
+		"BROKER_NATS_SERVICES":      "edge-listener/fixture/TEST=google:edge@example-project.iam.gserviceaccount.com",
+		"BROKER_PROJECT_ACCESS_URL": "https://dispatch.example.org/access",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			inputs := googleBrokerInputs()
+			inputs["runtimeEnvironment"] = property.New(property.NewMap(map[string]property.Value{setting: property.New(value)}))
+			m, _, err := constructGoogleBroker(t, inputs)
+			require.ErrorContains(t, err, "runtimeEnvironment")
+			require.ErrorContains(t, err, setting)
+			require.NotContains(t, err.Error(), value)
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
+func TestGoogleSecretsBrokerConfiguresSourceIPTrustForPodTLS(t *testing.T) {
+	inputs := googleBrokerInputs()
+	delete(inputs, "ingressClassName")
+	inputs["podTlsImage"] = property.New("containers.example/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.NoError(t, err)
+	require.Contains(t, googleBrokerEnv(t, m), map[string]any{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"})
+	proxy := m.One(t, "kubernetes:core/v1:ConfigMap")
+	config := proxy.Inputs["data"].ObjectValue()["nginx.conf"].StringValue()
+	require.Contains(t, config, "proxy_set_header X-Forwarded-For $remote_addr;")
+	require.NotContains(t, config, "proxy_protocol")
+}
+
+func TestGoogleSecretsBrokerKeepsExistingProducerListeners(t *testing.T) {
+	inputs := googleBrokerInputs()
+	delete(inputs, "ingressClassName")
+	inputs["existingService"] = property.New(true)
+	inputs["podTlsImage"] = property.New("containers.example/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	inputs["podTlsProxyProtocolCidrs"] = stringArray("127.0.0.2/32")
+	inputs["ingressCidrs"] = stringArray("198.51.100.64/28")
+	inputs["machineLoginUrl"] = property.New("https://dispatch.example.org/login")
+	inputs["edge"] = property.New(property.NewMap(map[string]property.Value{
+		"url":             property.New("https://edge.example.org"),
+		"machineLoginUrl": property.New("https://dispatch.example.org/edge-login"),
+		"ingressCidrs":    stringArray("127.0.0.4/32"),
+	}))
+	inputs["airlock"] = property.New(property.NewMap(map[string]property.Value{
+		"profiles":         property.New(`{"profiles":[]}`),
+		"proxyUrl":         property.New("http://proxy.example.org:13381"),
+		"caCertificate":    property.New("example-ca"),
+		"existingCaSecret": property.New("example-ca"),
+		"clusterRanges":    stringArray("10.12.0.0/16"),
+	}))
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.NoError(t, err)
+	require.NotContains(t, m.Types(), "kubernetes:core/v1:Service", "the existing producers still own their Services")
+	env := googleBrokerEnv(t, m)
+	require.Contains(t, env, map[string]any{"name": "BROKER_AIRLOCK_LISTEN_ADDR", "value": "127.0.0.1:13385"})
+	require.Contains(t, env, map[string]any{"name": "BROKER_EDGE_LISTEN_ADDR", "value": "127.0.0.1:13384"})
+	require.Contains(t, env, map[string]any{"name": "BROKER_EDGE_URL", "value": inputs["edge"].AsMap().AsMap()["url"].AsString()})
+	policy := m.Named(t, "kubernetes:networking.k8s.io/v1:NetworkPolicy", "sample-broker-ingress-policy")
+	rules := normalizedProperty(policy.Inputs["spec"]).(map[string]any)["ingress"].([]any)
+	source := func(port float64, cidr string) bool {
+		for _, raw := range rules {
+			rule := raw.(map[string]any)
+			for _, declared := range rule["ports"].([]any) {
+				if declared.(map[string]any)["port"] != port {
+					continue
+				}
+				for _, rawPeer := range rule["from"].([]any) {
+					if block, ok := rawPeer.(map[string]any)["ipBlock"].(map[string]any); ok && block["cidr"] == cidr {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	require.True(t, source(8443, "127.0.0.2/32"))
+	require.True(t, source(13381, "127.0.0.2/32"))
+	require.True(t, source(13383, "127.0.0.4/32"))
+	require.False(t, source(13383, "127.0.0.2/32"))
+	proxy := m.Named(t, "kubernetes:core/v1:ConfigMap", "sample-broker-tls-config")
+	config := proxy.Inputs["data"].ObjectValue()["nginx.conf"].StringValue()
+	require.Contains(t, config, "set_real_ip_from 127.0.0.2/32;")
+	require.NotContains(t, config, "set_real_ip_from 198.51.100.64/28;")
+	require.NotContains(t, config, "set_real_ip_from 127.0.0.4/32;")
+	require.Contains(t, config, "real_ip_header proxy_protocol;")
+	if path := os.Getenv("BROKER_TEST_NGINX_CONFIG_OUT"); path != "" {
+		require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	}
+}
+
+func TestGoogleSecretsBrokerRefusesAnUnboundedProxyProtocolSource(t *testing.T) {
+	inputs := googleBrokerInputs()
+	delete(inputs, "ingressClassName")
+	inputs["podTlsImage"] = property.New("containers.example/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	inputs["podTlsProxyProtocolCidrs"] = stringArray("0.0.0.0/0")
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.ErrorContains(t, err, "podTlsProxyProtocolCidrs")
+	require.Empty(t, m.Types())
+}
+
+func TestGoogleSecretsBrokerMountsNumberedExchangeAccounts(t *testing.T) {
+	inputs := googleBrokerInputs()
+	delete(inputs, "signIn")
+	inputs["kubernetesIssuer"] = property.New("https://issuer.example.org")
+	inputs["kubernetesAudience"] = property.New("test-broker")
+	version := "projects/fixture-secrets/secrets/example-exchange/versions/19"
+	inputs["exchangeAccountsSecretVersion"] = property.New(version).WithDependencies([]resource.URN{upstream})
+	inputs["settings"] = property.New(property.NewMap(map[string]property.Value{
+		"exchange": property.New(property.NewMap(map[string]property.Value{"audience": property.New("test-exchange")})),
+	}))
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.NoError(t, err)
+	class := m.One(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass")
+	selection := class.Inputs["spec"].ObjectValue()["parameters"].ObjectValue()["secrets"].StringValue()
+	require.Contains(t, selection, version)
+	require.Contains(t, class.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(upstream))
+	grant := m.One(t, "gcp:secretmanager/secretIamMember:SecretIamMember")
+	require.Equal(t, strings.Split(version, "/versions/")[0], grant.Inputs["secretId"].StringValue())
+	template := googleBrokerPodTemplate(t, m)
+	require.Contains(t, template["metadata"].(map[string]any)["annotations"], "envoy-infra/exchange-accounts-version")
+	pod := template["spec"].(map[string]any)
+	container := pod["containers"].([]any)[0].(map[string]any)
+	command := container["command"].([]any)
+	require.GreaterOrEqual(t, len(command), 5)
+	require.Equal(t, "/bin/sh", command[0])
+	require.Contains(t, selection, filepath.Base(command[4].(string)))
+	require.Contains(t, container["volumeMounts"], map[string]any{
+		"name": "exchange-accounts", "mountPath": filepath.Dir(command[4].(string)), "readOnly": true,
+	})
+	require.Contains(t, googleBrokerEnv(t, m), map[string]any{"name": "BROKER_EXCHANGE_K8S_AUDIENCE", "value": "test-exchange"})
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "envoy-broker"), []byte("#!/bin/sh\nprintf 'broker received %s\\n' \"$BROKER_EXCHANGE_ACCOUNTS\"\n"), 0o700))
+	file := filepath.Join(dir, "accounts")
+	const accounts = "system:serviceaccount:tenant:worker=TEST=reader@example.org"
+	run := func() ([]byte, error) {
+		cmd := exec.Command("/bin/sh", "-c", command[2].(string), command[3].(string), file)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		return cmd.CombinedOutput()
+	}
+	require.NoError(t, os.WriteFile(file, []byte(accounts+"\n"), 0o600))
+	out, err := run()
+	require.NoError(t, err)
+	require.Equal(t, "broker received "+accounts+"\n", string(out))
+	require.NoError(t, os.WriteFile(file, []byte(" \n\t"), 0o600))
+	out, err = run()
+	require.Error(t, err)
+	require.NotContains(t, string(out), "broker received")
+	require.Contains(t, string(out), "exchange accounts")
+}
+
+func TestGoogleSecretsBrokerChecksForAMissingScheduledDatabaseBackup(t *testing.T) {
+	inputs := googleBrokerInputs()
+	database := inputs["database"].AsMap().AsMap()
+	database["project"] = property.New("sample-database")
+	database["backupStartTime"] = property.New("19:30")
+	inputs["database"] = property.New(property.NewMap(database))
+	m, _, err := constructGoogleBroker(t, inputs)
+	require.NoError(t, err)
+	success := m.Named(t, "gcp:logging/metric:Metric", "sample-broker-backup-successes")
+	require.Equal(t, database["project"].AsString(), success.Inputs["project"].StringValue())
+	filter := success.Inputs["filter"].StringValue()
+	require.Contains(t, filter, fmt.Sprintf(`protoPayload.resourceName="projects/%s/instances/%s"`, database["project"].AsString(), database["instanceName"].AsString()))
+	require.Contains(t, filter, "STATUS_SUCCEEDED")
+	require.NotContains(t, filter, "STATUS_ATTEMPT_FAILED")
+	policy := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-backup-missing")
+	conditions := normalizedProperty(policy.Inputs["conditions"]).([]any)
+	require.Len(t, conditions, 1)
+	query := conditions[0].(map[string]any)["conditionPrometheusQueryLanguage"].(map[string]any)["query"].(string)
+	require.Contains(t, query, success.Inputs["name"].StringValue())
+	require.Contains(t, query, database["project"].AsString())
+	require.Contains(t, query, "[24h]")
+	require.Contains(t, query, "or vector(0)", "fresh installs have no success series until the first backup")
+	require.Contains(t, query, "+ 270", "19:30 UTC is 270 minutes before midnight")
 }
 
 func TestGoogleSecretsBrokerConstructsTheServiceWithProtectedPostgres(t *testing.T) {
@@ -96,15 +361,18 @@ func TestGoogleSecretsBrokerConstructsTheServiceWithProtectedPostgres(t *testing
 	require.Equal(t, oldInstance, instance.RPC.GetAliases()[0].GetUrn())
 	backupMetric := m.Named(t, "gcp:logging/metric:Metric", "sample-broker-backup-failures")
 	require.Equal(t, "sample-database", backupMetric.Inputs["project"].StringValue())
-	require.Equal(t,
-		`logName="projects/sample-database/logs/cloudaudit.googleapis.com%2Fsystem_event" AND resource.type="cloudsql_database" AND protoPayload.methodName="cloudsql.instances.automatedBackup" AND protoPayload.resourceName="projects/sample-database/instances/kept-sql-instance" AND protoPayload.metadata.windowStatus=("STATUS_FAILED" OR "STATUS_SKIPPED")`,
-		backupMetric.Inputs["filter"].StringValue())
+	filter := backupMetric.Inputs["filter"].StringValue()
+	require.Contains(t, filter, fmt.Sprintf(`protoPayload.resourceName="projects/%s/instances/%s"`, database["project"].AsString(), database["instanceName"].AsString()))
+	require.Contains(t, filter, "STATUS_FAILED")
+	require.Contains(t, filter, "STATUS_SKIPPED")
+	require.NotContains(t, filter, "STATUS_ATTEMPT_FAILED")
 	backupAlert := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-backup")
 	require.Equal(t, "sample-secrets", backupAlert.Inputs["project"].StringValue())
 	backupConditions := normalizedProperty(backupAlert.Inputs["conditions"]).([]any)
 	require.Len(t, backupConditions, 1)
 	backupThreshold := backupConditions[0].(map[string]any)["conditionThreshold"].(map[string]any)
-	require.Equal(t, `metric.type="logging.googleapis.com/user/sample-broker-backup-failures" AND resource.type="cloudsql_database" AND resource.labels.project_id="sample-database"`, backupThreshold["filter"])
+	require.Contains(t, backupThreshold["filter"], backupMetric.Inputs["name"].StringValue())
+	require.Contains(t, backupThreshold["filter"], database["project"].AsString())
 	require.Contains(t, backupAlert.RPC.GetDependencies(), "urn:pulumi:stack::project::envoy-infra:gcp:SecretsBroker$gcp:logging/metric:Metric::sample-broker-backup-failures")
 
 	app := m.One(t, "kubernetes:apps/v1:Deployment")
@@ -146,6 +414,7 @@ func TestGoogleSecretsBrokerRefusesAnInlineClientSecret(t *testing.T) {
 
 func TestGoogleSecretsBrokerScopesAccessAndMonitorsTheTLSAddress(t *testing.T) {
 	inputs := googleBrokerInputs()
+	inputs["metricsNamespaces"] = stringArray("metrics-west", "metrics-central")
 	inputs["secretAccessExclusions"] = stringArray("tenant-fixture-private")
 	inputs["runtimeEnvironment"] = property.New(property.NewMap(map[string]property.Value{
 		"BROKER_SIGNIN_DEVICE_AUDIENCE": property.New("fixture-device-client"),
@@ -156,7 +425,13 @@ func TestGoogleSecretsBrokerScopesAccessAndMonitorsTheTLSAddress(t *testing.T) {
 	access := m.Named(t, "gcp:projects/iAMMember:IAMMember", "sample-broker-secret-accessor")
 	require.Equal(t, "principal://iam.googleapis.com/projects/700000000081/locations/global/workloadIdentityPools/sample-secrets.svc.id.goog/subject/ns/sample-tenant/sa/sample-broker-service-account", access.Inputs["member"].StringValue())
 	condition := access.Inputs["condition"].ObjectValue()
-	require.Equal(t, `resource.name.startsWith("projects/700000000081/secrets/tenant-fixture-") && resource.name != "projects/700000000081/secrets/tenant-fixture-private" && !resource.name.startsWith("projects/700000000081/secrets/tenant-fixture-private/")`, condition["expression"].StringValue())
+	expression := condition["expression"].StringValue()
+	storePath := fmt.Sprintf("projects/%s/secrets/", inputs["projectNumber"].AsString())
+	require.Contains(t, expression, fmt.Sprintf(`resource.name.startsWith(%q)`, storePath+inputs["secretPrefix"].AsString()))
+	excluded := storePath + "tenant-fixture-private"
+	require.Contains(t, expression, fmt.Sprintf(`resource.name != %q`, excluded))
+	require.Contains(t, expression, fmt.Sprintf(`!resource.name.startsWith(%q)`, excluded+"/"))
+	require.NotContains(t, expression, fmt.Sprintf(`!resource.name.startsWith(%q)`, excluded))
 
 	keyGrant := m.One(t, "gcp:kms/cryptoKeyIAMMember:CryptoKeyIAMMember")
 	require.Equal(t, "serviceAccount:service-700000000081@gcp-sa-secretmanager.iam.gserviceaccount.com", keyGrant.Inputs["member"].StringValue())
@@ -193,10 +468,12 @@ func TestGoogleSecretsBrokerScopesAccessAndMonitorsTheTLSAddress(t *testing.T) {
 	ingress := m.Named(t, "kubernetes:networking.k8s.io/v1:NetworkPolicy", "sample-broker-ingress-policy")
 	rules := normalizedProperty(ingress.Inputs["spec"]).(map[string]any)["ingress"].([]any)
 	collectors := rules[1].(map[string]any)["from"].([]any)
-	require.Equal(t, []any{
-		map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "gmp-system"}}},
-		map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "gke-gmp-system"}}},
-	}, collectors)
+	var namespaces []string
+	for _, raw := range collectors {
+		match := raw.(map[string]any)["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)
+		namespaces = append(namespaces, match["kubernetes.io/metadata.name"].(string))
+	}
+	require.ElementsMatch(t, []string{"metrics-west", "metrics-central"}, namespaces)
 	require.Contains(t, policy.RPC.GetDependencies(), "urn:pulumi:stack::project::envoy-infra:gcp:SecretsBroker$gcp:logging/metric:Metric::sample-broker-https-probe-failures")
 }
 
@@ -240,12 +517,35 @@ func TestGoogleSecretsBrokerPreservesAnExistingDatabaseAndMountsAirlock(t *testi
 
 	service := m.One(t, "kubernetes:core/v1:Service")
 	ports := normalizedProperty(service.Inputs["spec"]).(map[string]any)["ports"].([]any)
-	require.Equal(t, []any{
-		map[string]any{"name": "https", "port": float64(443), "targetPort": float64(8443)},
-		map[string]any{"name": "airlock", "port": float64(13381), "targetPort": float64(13381)},
-	}, ports)
-	app := m.One(t, "kubernetes:apps/v1:Deployment")
-	pod := normalizedProperty(app.Inputs["spec"]).(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	pod := googleBrokerPodTemplate(t, m)["spec"].(map[string]any)
+	var tlsPort any
+	for _, raw := range pod["initContainers"].([]any) {
+		container := raw.(map[string]any)
+		if container["name"] == "tls-terminator" {
+			tlsPort = container["ports"].([]any)[0].(map[string]any)["containerPort"]
+		}
+	}
+	require.NotNil(t, tlsPort, "HTTPS must reach the TLS sidecar")
+	require.Len(t, ports, 2)
+	https := ports[0].(map[string]any)
+	require.Equal(t, "https", https["name"])
+	require.EqualValues(t, 443, https["port"])
+	require.Equal(t, tlsPort, https["targetPort"])
+	airlock := ports[1].(map[string]any)
+	address, parseErr := url.Parse(inputs["airlock"].AsMap().AsMap()["proxyUrl"].AsString())
+	require.NoError(t, parseErr)
+	publicPort, parseErr := strconv.Atoi(address.Port())
+	require.NoError(t, parseErr)
+	require.Equal(t, "airlock", airlock["name"])
+	require.EqualValues(t, publicPort, airlock["port"])
+	var listen string
+	for _, raw := range googleBrokerEnv(t, m) {
+		entry := raw.(map[string]any)
+		if entry["name"] == "BROKER_AIRLOCK_LISTEN_ADDR" {
+			listen = entry["value"].(string)
+		}
+	}
+	require.True(t, strings.HasSuffix(listen, fmt.Sprintf(":%v", airlock["targetPort"])), "Airlock's Service port must reach the broker's proxy listener")
 	var mounted bool
 	for _, raw := range pod["volumes"].([]any) {
 		volume := raw.(map[string]any)

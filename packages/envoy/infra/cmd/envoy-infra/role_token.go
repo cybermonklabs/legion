@@ -27,8 +27,10 @@ const (
 
 func awsRoleTokenUsage(stderr io.Writer) {
 	stderrf(stderr, "usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]\n")
+	stderrf(stderr, "       envoy-infra aws-role-token --check --file <absolute path>\n")
 	stderrf(stderr, "Uses the AWS SDK region and credentials. The output directory must already exist.\n")
 	stderrf(stderr, "Refreshes before expiration and keeps the last token on errors, even after it expires.\n")
+	stderrf(stderr, "--check exits 0 while the token is current and 1 otherwise. The file's modification time records its STS expiration.\n")
 }
 
 func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
@@ -38,6 +40,7 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 	audience := flags.String("audience", "", "intended recipient of the AWS role token")
 	file := flags.String("file", "", "absolute path for the token file")
 	owner := flags.String("owner", "", "local user that owns the token file")
+	check := flags.Bool("check", false, "check whether the published token has expired")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -48,13 +51,24 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 		stderrf(stderr, "envoy-infra aws-role-token: unexpected positional arguments\n")
 		return 2
 	}
-	if strings.TrimSpace(*audience) == "" || utf8.RuneCountInString(*audience) > 1000 {
-		stderrf(stderr, "envoy-infra aws-role-token: --audience requires a nonempty value of at most 1000 characters\n")
+	if *check && (*audience != "" || *owner != "") {
+		stderrf(stderr, "envoy-infra aws-role-token: --check takes --file only\n")
 		return 2
 	}
 	path := filepath.Clean(*file)
 	if !filepath.IsAbs(path) || filepath.Dir(path) == path {
 		stderrf(stderr, "envoy-infra aws-role-token: --file requires an absolute file path\n")
+		return 2
+	}
+	if *check {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !info.ModTime().After(time.Now()) {
+			return 1
+		}
+		return 0
+	}
+	if strings.TrimSpace(*audience) == "" || utf8.RuneCountInString(*audience) > 1000 {
+		stderrf(stderr, "envoy-infra aws-role-token: --audience requires a nonempty value of at most 1000 characters\n")
 		return 2
 	}
 	uid := -1
@@ -132,13 +146,13 @@ func refreshAWSRoleToken(ctx context.Context, client *sts.Client, request *sts.G
 	if token == "" || out.Expiration == nil || !out.Expiration.After(time.Now()) {
 		return time.Time{}, errors.New("STS GetWebIdentityToken returned no usable token and expiration")
 	}
-	if err := writeAWSRoleToken(path, token, uid); err != nil {
+	if err := writeAWSRoleToken(path, token, uid, *out.Expiration); err != nil {
 		return time.Time{}, fmt.Errorf("publish the token file: %w", err)
 	}
 	return *out.Expiration, nil
 }
 
-func writeAWSRoleToken(path, token string, uid int) error {
+func writeAWSRoleToken(path, token string, uid int, expiresAt time.Time) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".aws-role-token-*")
 	if err != nil {
 		return err
@@ -155,6 +169,9 @@ func writeAWSRoleToken(path, token string, uid int) error {
 		if err := file.Chown(uid, -1); err != nil {
 			return err
 		}
+	}
+	if err := os.Chtimes(file.Name(), time.Time{}, expiresAt); err != nil {
+		return err
 	}
 	if err := file.Sync(); err != nil {
 		return err

@@ -22,6 +22,38 @@ import (
 
 var brokerVersionResourcePattern = regexp.MustCompile(`^projects/([a-z0-9-]+)/secrets/([A-Za-z0-9_-]{1,255})/versions/([1-9][0-9]*)$`)
 
+type googleBrokerSecretManagerMount struct {
+	field, class, grant, volume, dir, filename string
+	version                                    pulumi.StringInput
+}
+
+func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerMount {
+	var mounts []googleBrokerSecretManagerMount
+	if s.SignIn != nil {
+		mounts = append(mounts, googleBrokerSecretManagerMount{
+			field: "signIn.secretVersion", class: "signInClass", grant: "signInGrant", volume: "signin",
+			dir: googleBrokerSignInPath, filename: "client-secret", version: s.SignIn.SecretVersion,
+		})
+	}
+	if s.ExchangeAccountsSecretVersion != nil {
+		mounts = append(mounts, googleBrokerSecretManagerMount{
+			field: "exchangeAccountsSecretVersion", class: "exchangeAccountsClass", grant: "exchangeAccountsGrant",
+			volume: "exchange-accounts", dir: googleBrokerExchangeDir, filename: googleBrokerExchangeFile, version: s.ExchangeAccountsSecretVersion,
+		})
+	}
+	return mounts
+}
+
+func (m googleBrokerSecretManagerMount) secretResource() pulumi.StringOutput {
+	return m.version.ToStringOutput().ApplyT(func(version string) (string, error) {
+		if !brokerVersionResourcePattern.MatchString(version) {
+			return "", core.InputErrorf(m.field, "must identify a numbered Secret Manager version")
+		}
+		secret, _, _ := strings.Cut(version, "/versions/")
+		return secret, nil
+	}).(pulumi.StringOutput)
+}
+
 func (s googleBrokerSettings) principal(sa *corev1.ServiceAccount) pulumi.StringOutput {
 	pool := fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s.svc.id.goog", s.ProjectNumber, s.Project)
 	if s.WorkloadPrincipalByUID {
@@ -95,28 +127,22 @@ func registerGoogleBrokerGrants(ctx *pulumi.Context, comp *SecretsBroker, s goog
 		}
 		grants = append(grants, grant)
 	}
-	if s.SignIn == nil {
-		return grants, nil
-	}
-	secret := s.SignIn.SecretVersion.ToStringOutput().ApplyT(func(version string) (string, error) {
-		if !brokerVersionResourcePattern.MatchString(version) {
-			return "", core.InputErrorf("signIn.secretVersion", "must identify a numbered Secret Manager version")
+	for _, mount := range s.secretManagerMounts() {
+		grant, err := secretmanager.NewSecretIamMember(ctx, s.logical(mount.grant), &secretmanager.SecretIamMemberArgs{
+			SecretId: mount.secretResource(), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal,
+		}, s.options(comp, mount.grant)...)
+		if err != nil {
+			return nil, err
 		}
-		parent, _, _ := strings.Cut(version, "/versions/")
-		return parent, nil
-	}).(pulumi.StringOutput)
-	grant, err := secretmanager.NewSecretIamMember(ctx, s.logical("signInGrant"), &secretmanager.SecretIamMemberArgs{
-		SecretId: secret, Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal,
-	}, s.options(comp, "signInGrant")...)
-	if err != nil {
-		return nil, err
+		grants = append(grants, grant)
 	}
-	return append(grants, grant), nil
+	return grants, nil
 }
 
 type googleBrokerDatabase struct {
 	instance, connection, privateCIDR pulumi.StringOutput
 	urlSecret                         string
+	urlDigest                         pulumi.StringInput
 	waits                             []pulumi.Resource
 }
 
@@ -182,6 +208,7 @@ func registerGoogleBrokerDatabase(ctx *pulumi.Context, comp *SecretsBroker, s go
 	if err != nil {
 		return result, err
 	}
+	result.urlDigest = googleBrokerDigest(databaseURL)
 	result.waits = []pulumi.Resource{secret}
 	return result, nil
 }
@@ -195,6 +222,7 @@ func registerGoogleBrokerInstance(ctx *pulumi.Context, comp *SecretsBroker, s go
 	if d.RetainedBackups != nil {
 		backups = *d.RetainedBackups
 	}
+	deletionProtection := d.DeletionProtection == nil || *d.DeletionProtection
 	network := &sql.DatabaseInstanceSettingsIpConfigurationArgs{
 		Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: d.Network.ToStringOutput(), SslMode: pulumi.String("ENCRYPTED_ONLY"),
 	}
@@ -203,15 +231,15 @@ func registerGoogleBrokerInstance(ctx *pulumi.Context, comp *SecretsBroker, s go
 	}
 	instance := &sql.DatabaseInstanceArgs{
 		Project: pulumi.String(d.Project), Name: pulumi.String(d.InstanceName), Region: pulumi.String(d.Region),
-		DatabaseVersion: pulumi.String(cmp.Or(d.Version, "POSTGRES_18")), DeletionProtection: pulumi.Bool(true),
+		DatabaseVersion: pulumi.String(cmp.Or(d.Version, "POSTGRES_18")), DeletionProtection: pulumi.Bool(deletionProtection),
 		Settings: &sql.DatabaseInstanceSettingsArgs{
 			Edition: pulumi.String(cmp.Or(d.Edition, "ENTERPRISE")), Tier: pulumi.String(cmp.Or(d.Tier, "db-custom-2-7680")),
 			AvailabilityType: pulumi.String(cmp.Or(d.AvailabilityType, "REGIONAL")),
 			DiskType:         pulumi.String("PD_SSD"), DiskSize: pulumi.Int(disk), DiskAutoresize: pulumi.Bool(true),
-			DeletionProtectionEnabled: pulumi.Bool(true),
+			DeletionProtectionEnabled: pulumi.Bool(deletionProtection),
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{
 				Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), TransactionLogRetentionDays: pulumi.Int(7),
-				StartTime: pulumi.String(cmp.Or(d.BackupStartTime, "03:00")),
+				StartTime: pulumi.String(d.BackupStartTime),
 				BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{
 					RetainedBackups: pulumi.Int(backups), RetentionUnit: pulumi.String("COUNT"),
 				},

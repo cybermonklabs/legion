@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -35,14 +35,9 @@ func newListenerAWSIdentity(getenv func(string) string) (*listenerAWSIdentity, e
 	if issuer == "" || strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("set %s, %s and %s together", listenerAWSIssuer, listenerAWSAudience, listenerAWSRoles)
 	}
-	roles, err := splitAccountList(listenerAWSRoles, raw)
+	roles, err := listenerRoleList(raw)
 	if err != nil {
 		return nil, err
-	}
-	for i, role := range roles {
-		if !awsoidc.ValidRoleARN(role) {
-			return nil, fmt.Errorf("%s entry %d must be an exact IAM role ARN", listenerAWSRoles, i+1)
-		}
 	}
 	verifier, err := awsoidc.NewVerifier(issuer, audience, listenerDiscoveryOptions...)
 	if err != nil {
@@ -51,13 +46,34 @@ func newListenerAWSIdentity(getenv func(string) string) (*listenerAWSIdentity, e
 	return &listenerAWSIdentity{issuer: issuer, roles: roles, verifier: verifier}, nil
 }
 
+func listenerRoleList(raw string) ([]string, error) {
+	var roles []string
+	if value := strings.TrimSpace(raw); strings.HasPrefix(value, "[") {
+		if err := json.Unmarshal([]byte(value), &roles); err != nil || len(roles) == 0 {
+			return nil, fmt.Errorf("%s must be a nonempty JSON array of exact IAM role ARNs", listenerAWSRoles)
+		}
+	} else {
+		var err error
+		roles, err = splitAccountList(listenerAWSRoles, raw)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, role := range roles {
+		if !awsoidc.ValidRoleARN(role) {
+			return nil, fmt.Errorf("%s entry %d must be an exact IAM role ARN; use a JSON array for ARNs containing a comma", listenerAWSRoles, i+1)
+		}
+	}
+	return roles, nil
+}
+
 func (a *listenerAWSIdentity) issues(raw string) bool {
 	issuer, err := oidc.UnverifiedIssuer(raw)
 	return err == nil && issuer == a.issuer
 }
 
 func (a listenerAPIAuth) admitsAWSRole(r *http.Request, raw string) (string, error) {
-	ctx, cancel := context.WithTimeout(r.Context(), identityBudget)
+	ctx, cancel := a.serviceIdentityContext(r.Context())
 	defer cancel()
 	role, err := a.aws.verifier.VerifyRole(ctx, raw, a.aws.roles)
 	return role.ARN, err
@@ -87,7 +103,7 @@ func newNamedListenerIdentities(getenv func(string) string, issuers []oidc.Named
 }
 
 func (a listenerAPIAuth) admitsNamedIdentity(r *http.Request, raw string) (string, error) {
-	ctx, cancel := context.WithTimeout(r.Context(), identityBudget)
+	ctx, cancel := a.serviceIdentityContext(r.Context())
 	defer cancel()
 	issuer, claims, err := a.named.verifier.Verify(ctx, raw)
 	if err != nil {

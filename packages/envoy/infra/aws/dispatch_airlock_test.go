@@ -67,6 +67,182 @@ func TestDispatchConstructTakesTheAirlockFromBrokerOutputs(t *testing.T) {
 	require.Contains(t, read.RPC.GetPropertyDependencies()["policy"].GetUrns(), airlockBrokerSource)
 }
 
+func TestDispatchAirlockConnectsSharedVPC(t *testing.T) {
+	brokerMocks, brokerResponse, err := constructBroker(t, map[string]property.Value{
+		"vpcId":             fromUpstream("vpc-example"),
+		"subnetIds":         brokerStrings("subnet-a", "subnet-b"),
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+		"airlock":           brokerObject(brokerAirlockTestSettings()),
+	}, false)
+	require.NoError(t, err)
+	brokerChildren := brokerConstructChildren(t, brokerMocks)
+	balancer := brokerChildren["agent-secrets-airlock-nlb"]
+	require.NotNil(t, balancer.RPC)
+	dependency := resource.URN(balancer.RPC.GetParent())
+	group := brokerResponse.State.Get("airlockSecurityGroupId")
+	if !group.IsString() {
+		t.Error("broker Construct must export Airlock group to the caller")
+		group = property.New(balancer.Inputs["securityGroups"].ArrayValue()[0].StringValue())
+	}
+	proxyGroup := group.AsString()
+	require.NotEmpty(t, proxyGroup)
+	in := dispatchAirlockInputs(t, map[string]property.Value{
+		"brokerUrl":              brokerResponse.State.Get("brokerUrl").WithDependencies([]resource.URN{dependency}),
+		"proxyUrl":               brokerResponse.State.Get("airlockProxyUrl").WithDependencies([]resource.URN{dependency}),
+		"caCertificateSecretArn": brokerResponse.State.Get("airlockCaCertificateSecretArn").WithDependencies([]resource.URN{dependency}),
+		"proxySecurityGroupId":   group.WithDependencies([]resource.URN{dependency}),
+	})
+	m, response, err := constructDispatchFrom(t, "dispatch", in)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	taskGroup := response.State.Get("taskSecurityGroupId").AsString()
+	require.NotEmpty(t, taskGroup)
+	var routes []pulumitest.Registration
+	for _, child := range children {
+		if child.Type != "aws:ec2/securityGroupRule:SecurityGroupRule" {
+			continue
+		}
+		group, source := child.Inputs["securityGroupId"], child.Inputs["sourceSecurityGroupId"]
+		if (group.IsString() && group.StringValue() == proxyGroup) || (source.IsString() && source.StringValue() == proxyGroup) {
+			routes = append(routes, child)
+		}
+	}
+	require.Len(t, routes, 2, "only the Dispatch task group and the Airlock group exchange traffic on the proxy port")
+	directions := make(map[string][]string)
+	for _, route := range routes {
+		p := route.Inputs
+		require.Equal(t, "tcp", p["protocol"].StringValue())
+		require.Equal(t, 13381.0, p["fromPort"].NumberValue())
+		require.Equal(t, 13381.0, p["toPort"].NumberValue())
+		require.NotContains(t, p, resource.PropertyKey("cidrBlocks"))
+		require.NotContains(t, p, resource.PropertyKey("ipv6CidrBlocks"))
+		directions[p["type"].StringValue()] = []string{p["securityGroupId"].StringValue(), p["sourceSecurityGroupId"].StringValue()}
+		requireWaitsFor(t, children, "dispatch-service", route.Name)
+		require.Contains(t, route.RPC.GetDependencies(), string(dependency))
+	}
+	require.Equal(t, []string{taskGroup, proxyGroup}, directions["egress"])
+	require.Equal(t, []string{proxyGroup, taskGroup}, directions["ingress"])
+	role := response.State.Get("taskRoleArn")
+	require.True(t, role.IsString(), "Dispatch must export the role ECS assumes")
+	taskRole := role.AsString()
+	require.NotEmpty(t, taskRole)
+	require.Equal(t, children["dispatch-task"].Inputs["taskRoleArn"].StringValue(), taskRole)
+}
+
+func TestDispatchAirlockDecryptsOnlyItsBundle(t *testing.T) {
+	const bundleKey = "arn:aws:kms:us-west-2:123456789012:key/181d1341-67f2-4af1-86e2-2028877939f0"
+	for _, tc := range []struct {
+		name, key string
+		reject    bool
+	}{
+		{name: "AWS-managed key"},
+		{name: "customer-managed key", key: bundleKey},
+		{name: "an alias is not an exact key ARN", key: "arn:aws:kms:us-west-2:123456789012:alias/example", reject: true},
+		{name: "a key in another region cannot decrypt this secret", key: strings.Replace(bundleKey, "us-west-2", "us-east-1", 1), reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]property.Value{}
+			if tc.key != "" {
+				fields["caCertificateKmsKeyArn"] = property.New(tc.key).WithDependencies([]resource.URN{airlockBrokerSource})
+			}
+			m, _, err := constructDispatchFrom(t, "dispatch", dispatchAirlockInputs(t, fields))
+			if tc.reject {
+				require.ErrorContains(t, err, "airlock.caCertificateKmsKeyArn")
+				return
+			}
+			require.NoError(t, err)
+			children := childrenOf(t, m)
+			var decryptPolicies []string
+			for name, child := range children {
+				p, ok := child.Inputs["policy"]
+				if child.Type != "aws:iam/rolePolicy:RolePolicy" || !ok || !p.IsString() {
+					continue
+				}
+				if !slices.ContainsFunc(child.RPC.GetPropertyDependencies()["role"].GetUrns(), func(urn string) bool {
+					return strings.HasSuffix(urn, "::dispatch-execution-role") || strings.HasSuffix(urn, "::dispatch-task-role")
+				}) {
+					continue
+				}
+				var document struct {
+					Statement []struct {
+						Action    any
+						Effect    string
+						Resource  any
+						Condition map[string]map[string]any
+					}
+				}
+				require.NoError(t, json.Unmarshal([]byte(p.StringValue()), &document))
+				for _, rule := range document.Statement {
+					switch action := rule.Action.(type) {
+					case string:
+						if action != "kms:Decrypt" && action != "kms:*" && action != "*" {
+							continue
+						}
+					case []any:
+						if !slices.Contains(action, any("kms:Decrypt")) && !slices.Contains(action, any("kms:*")) && !slices.Contains(action, any("*")) {
+							continue
+						}
+					default:
+						continue
+					}
+					decryptPolicies = append(decryptPolicies, name)
+					require.NotEmpty(t, tc.key, "Dispatch must not need decrypt rights for an AWS-managed certificate secret")
+					require.Equal(t, "Allow", rule.Effect)
+					require.Equal(t, "kms:Decrypt", rule.Action, "the permission cannot grant any other key action")
+					require.Equal(t, tc.key, rule.Resource, "a different key must be denied")
+					require.Equal(t, "secretsmanager.us-west-2.amazonaws.com", rule.Condition["StringEquals"]["kms:ViaService"], "a direct KMS call must be denied")
+					require.Equal(t, airlockCA, rule.Condition["StringEquals"]["kms:EncryptionContext:SecretARN"], "a different secret under the same key must be denied")
+					requireWaitsFor(t, children, name, "dispatch-execution-role")
+					requireWaitsFor(t, children, "dispatch-task", name)
+				}
+			}
+			if tc.key != "" {
+				require.Len(t, decryptPolicies, 1, "only the ECS execution role loads the Airlock public certificate")
+			}
+		})
+	}
+}
+
+func brokerAirlockTestSettings() map[string]property.Value {
+	return map[string]property.Value{
+		"caCertificateSecretArn": fromUpstream(airlockCA),
+		"caKeySecretArn":         fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/ca-key-AbCdEf"),
+		"certificateArn":         fromUpstream("arn:aws:acm:us-west-2:123456789012:certificate/example-proxy"),
+		"hostname":               property.New("airlock.internal.example"),
+		"privateZoneId":          fromUpstream("ZEXAMPLE"),
+		"clientSecurityGroupIds": brokerStrings("sg-other-authorized-client"),
+	}
+}
+
+func TestSecretsBrokerAirlockChecksTheProxySocket(t *testing.T) {
+	settings := brokerAirlockTestSettings()
+	m, response, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+		"airlock":           brokerObject(settings),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	check := children["agent-secrets-airlock-target-group"].Inputs["healthCheck"].ObjectValue()
+	require.Equal(t, "TCP", check["protocol"].StringValue(), "a live API without an Airlock socket must fail the Airlock health check")
+	require.Equal(t, "traffic-port", check["port"].StringValue())
+	application := children["agent-secrets-broker-target-group"].Inputs["healthCheck"].ObjectValue()
+	require.Equal(t, "/healthz", application["path"].StringValue(), "the API must still test database readiness")
+	group := response.State.Get("airlockSecurityGroupId").AsString()
+	require.NotEmpty(t, group)
+	balancer := children["agent-secrets-airlock-nlb"].Inputs
+	require.True(t, balancer["internal"].BoolValue())
+	require.Len(t, balancer["securityGroups"].ArrayValue(), 1)
+	require.Equal(t, group, balancer["securityGroups"].ArrayValue()[0].StringValue())
+
+	delete(settings, "clientSecurityGroupIds")
+	m, _, err = constructBroker(t, map[string]property.Value{
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+		"airlock":           brokerObject(settings),
+	}, false)
+	require.NoError(t, err, "Dispatch can own admission on the NLB group when it consumes the broker's outputs")
+	require.NotContains(t, brokerConstructChildren(t, m), "agent-secrets-airlock-ingress-0")
+}
+
 func TestDispatchAirlockRejectsInvalidDependencies(t *testing.T) {
 	for _, tc := range []struct{ field, value string }{
 		{"proxyUrl", "http://airlock.internal.example:13381"},

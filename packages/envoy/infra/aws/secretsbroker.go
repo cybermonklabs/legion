@@ -71,6 +71,7 @@ type SecretsBrokerArgs struct {
 
 	ApiAccounts             map[string]string                `pulumi:"apiAccounts,optional"`
 	Services                map[string]string                `pulumi:"services,optional"`
+	ServiceBindings         []core.BrokerServiceBindingArgs  `pulumi:"serviceBindings,optional"`
 	ServiceLogins           map[string]string                `pulumi:"serviceLogins,optional"`
 	EksOidcIssuerUrl        pulumi.StringInput               `pulumi:"eksOidcIssuerUrl,optional"`
 	PodTokenAudience        string                           `pulumi:"podTokenAudience,optional"`
@@ -164,6 +165,7 @@ type SecretsBroker struct {
 	BrokerUrl                     pulumi.StringOutput `pulumi:"brokerUrl"`
 	AirlockProxyUrl               pulumi.StringOutput `pulumi:"airlockProxyUrl"`
 	AirlockCaCertificateSecretArn pulumi.StringOutput `pulumi:"airlockCaCertificateSecretArn"`
+	AirlockSecurityGroupId        pulumi.StringOutput `pulumi:"airlockSecurityGroupId"`
 	SecretsPrefix                 pulumi.StringOutput `pulumi:"secretsPrefix"`
 	KmsKeyArn                     pulumi.StringOutput `pulumi:"kmsKeyArn"`
 	ExecutionRoleArn              pulumi.StringOutput `pulumi:"executionRoleArn"`
@@ -453,9 +455,11 @@ func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs,
 	empty := pulumi.String("").ToStringOutput()
 	comp.BrokerUrl = pulumi.String(s.publicURL).ToStringOutput()
 	comp.AirlockProxyUrl, comp.AirlockCaCertificateSecretArn = empty, empty
+	comp.AirlockSecurityGroupId = empty
 	if a := args.Airlock; a != nil {
 		comp.AirlockProxyUrl = b.airlockURL
 		comp.AirlockCaCertificateSecretArn = a.CaCertificateSecretArn.ToStringOutput()
+		comp.AirlockSecurityGroupId = b.airlockGroup
 	}
 	comp.SecretsPrefix = pulumi.String(s.secretsPrefix).ToStringOutput()
 	comp.KmsKeyArn = b.key.Arn

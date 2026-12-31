@@ -167,7 +167,9 @@ func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "
 type DispatchAirlockArgs struct {
 	BrokerUrl              pulumi.StringInput `pulumi:"brokerUrl"`
 	ProxyUrl               pulumi.StringInput `pulumi:"proxyUrl"`
+	ProxySecurityGroupId   pulumi.StringInput `pulumi:"proxySecurityGroupId,optional"`
 	CaCertificateSecretArn pulumi.StringInput `pulumi:"caCertificateSecretArn"`
+	CaCertificateKmsKeyArn pulumi.StringInput `pulumi:"caCertificateKmsKeyArn,optional"`
 	Audience               string             `pulumi:"audience"`
 }
 
@@ -196,6 +198,7 @@ type Dispatch struct {
 	TaskSecurityGroupId          pulumi.StringOutput      `pulumi:"taskSecurityGroupId"`
 	Region                       pulumi.StringOutput      `pulumi:"region"`
 	ExecutionRoleArn             pulumi.StringOutput      `pulumi:"executionRoleArn"`
+	TaskRoleArn                  pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	DatabaseName                 pulumi.StringOutput      `pulumi:"databaseName"`
 	DatabaseCredentialsSecretArn pulumi.StringOutput      `pulumi:"databaseCredentialsSecretArn"`
 	AlarmTopicArn                pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -242,11 +245,12 @@ func (s dispatchSettings) physical(part string) string {
 func (s dispatchSettings) logical(part string) string { return s.name + "-" + part }
 
 var (
-	dispatchImageShape  = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
-	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
-	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
-	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
+	dispatchImageShape    = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	githubAppClientIdRe   = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
+	identifierRe          = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	peerKeyRe             = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	leadingMajorRe        = regexp.MustCompile(`^[0-9]+`)
+	dispatchAirlockKeyArn = regexp.MustCompile(`^arn:aws(-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$`)
 )
 
 func officialPostgresBelow17(image string) bool {
@@ -416,6 +420,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if strings.TrimSpace(a.Audience) == "" {
 			return dispatchSettings{}, core.InputErrorf("airlock.audience", "airlock.audience must name the broker's machine token audience")
 		}
+		if a.ProxySecurityGroupId != nil && args.VpcId == nil {
+			return dispatchSettings{}, core.InputErrorf("airlock.proxySecurityGroupId", "airlock.proxySecurityGroupId requires vpcId and subnetIds in the Airlock's VPC")
+		}
 	}
 	if es := args.EventStore; es != nil {
 		for _, in := range []struct {
@@ -584,9 +591,11 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
 	held := pulumi.String("").ToStringOutput()
 	comp.ServiceName = held
+	comp.TaskRoleArn = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
+		comp.TaskRoleArn = b.roles.task.Arn
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

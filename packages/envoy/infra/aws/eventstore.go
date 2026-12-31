@@ -162,7 +162,11 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
 		return eventStoreSettings{}, err
 	}
-	if err := checkRoleNames(name, []string{"-instance-role"}, args.NamePrefix); err != nil {
+	suffixes := []string{"-instance-role"}
+	if len(args.ReplicaSubnetIds) != 0 {
+		suffixes = append(suffixes, "-keeper-instance-role")
+	}
+	if err := checkRoleNames(name, suffixes, args.NamePrefix); err != nil {
 		return eventStoreSettings{}, err
 	}
 	if err := refuseServiceTag(args.BaseTags); err != nil {
@@ -265,8 +269,8 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		waits = append(waits, ensemble.waits...)
 	}
 
-	start := func(machine eventStoreMachine, standby bool) (*ec2.Instance, error) {
-		userData := pulumi.All(machine.volume.ID(), args.NatsUrls, args.NatsSeedSecretArn, logins.busWriter.secretArn, logGroup.Name, region,
+	start := func(machine eventStoreMachine, standby bool, waitFor ...pulumi.Resource) (*ec2.Instance, *ssm.Association, error) {
+		config := pulumi.All(machine.volume.ID(), args.NatsUrls, args.NatsSeedSecretArn, logins.busWriter.secretArn, logGroup.Name, region,
 			logins.usersXML(), machine.eni.PrivateIp, keeperHosts, backupURL).ApplyT(func(v []any) (string, error) {
 			readerEnv, err := eventstore.ReaderEnv(v[1].([]string), eventStoreSeedMount, eventStoreServer+":"+strconv.Itoa(eventstore.NativePort))
 			if err != nil {
@@ -288,11 +292,17 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 				keeperHosts:    v[8].([]string),
 				backupURL:      v[9].(string),
 				standby:        standby,
-			}.userData()
+			}.commandDocument()
 		}).(pulumi.StringOutput)
-		return machine.start(ctx, s.instanceType, ami, profile.Name, userData, args.AmiId == nil, tags, child, waits)
+		instance, attachment, err := machine.start(ctx, s.instanceType, ami, profile.Name, args.AmiId == nil, tags, child, waits)
+		if err != nil {
+			return nil, nil, err
+		}
+		dependencies := append(append(slices.Clone(waits), attachment), waitFor...)
+		association, err := newEventStoreAssociation(ctx, machine.name, instance, config, tags, child, dependencies)
+		return instance, association, err
 	}
-	instance, err := start(primary, false)
+	instance, primaryConfig, err := start(primary, false)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +315,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		if err != nil {
 			return nil, err
 		}
-		instance, err := start(replica, true)
+		instance, _, err := start(replica, true, primaryConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -396,19 +406,7 @@ func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, i
 func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput,
 	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (*iam.Role, *iam.InstanceProfile, []pulumi.Resource, error) {
-	path := cmp.Or(args.IamPath, "/")
-	roleArgs := &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(trustPolicy("ec2.amazonaws.com")),
-		Path:             pulumi.String(path),
-		Tags:             tags,
-	}
-	if args.PermissionsBoundaryArn != nil {
-		roleArgs.PermissionsBoundary = args.PermissionsBoundaryArn
-	}
-	if args.NamePrefix != "" {
-		roleArgs.NamePrefix = pulumi.String(args.NamePrefix)
-	}
-	role, err := iam.NewRole(ctx, name+"-instance-role", roleArgs, child...)
+	role, profile, waits, err := newEventStoreManagedHost(ctx, name, args, tags, child)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -425,15 +423,31 @@ func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, p
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	waits := []pulumi.Resource{role, read, logs}
-	if args.SsmSessions {
-		attachment, err := iam.NewRolePolicyAttachment(ctx, name+"-instance-role-policy-0", &iam.RolePolicyAttachmentArgs{
-			Role: role.Name, PolicyArn: pulumi.String(string(iam.ManagedPolicyAmazonSSMManagedInstanceCore)),
-		}, child...)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		waits = append(waits, attachment)
+	return role, profile, append(waits, read, logs), nil
+}
+
+func newEventStoreManagedHost(ctx *pulumi.Context, name string, args *EventStoreArgs, tags pulumi.StringMap,
+	child []pulumi.ResourceOption,
+) (*iam.Role, *iam.InstanceProfile, []pulumi.Resource, error) {
+	path := cmp.Or(args.IamPath, "/")
+	roleArgs := &iam.RoleArgs{
+		AssumeRolePolicy:    pulumi.String(trustPolicy("ec2.amazonaws.com")),
+		Path:                pulumi.String(path),
+		Tags:                tags,
+		PermissionsBoundary: args.PermissionsBoundaryArn,
+	}
+	if args.NamePrefix != "" {
+		roleArgs.NamePrefix = pulumi.String(args.NamePrefix)
+	}
+	role, err := iam.NewRole(ctx, name+"-instance-role", roleArgs, child...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	managed, err := iam.NewRolePolicyAttachment(ctx, name+"-instance-role-policy-0", &iam.RolePolicyAttachmentArgs{
+		Role: role.Name, PolicyArn: pulumi.String(string(iam.ManagedPolicyAmazonSSMManagedInstanceCore)),
+	}, child...)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role.Name, Path: pulumi.String(path), Tags: tags,
@@ -441,5 +455,5 @@ func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, p
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return role, profile, append(waits, profile), nil
+	return role, profile, []pulumi.Resource{role, managed, profile}, nil
 }

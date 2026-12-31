@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags cipher_no_aws
+
 go_library(
     name = "boot",
     srcs = [
@@ -27,6 +29,8 @@ go_test(
     name = "boot_test",
     size = "small",
     srcs = [
+        "aws_disabled_test.go",
+        "aws_enabled_test.go",
         "config_kinds_test.go",
         "config_variables_test.go",
         "fatal_reads_test.go",
@@ -51,7 +55,6 @@ go_test(
         "//packages/envoy/internal/cipher/enroll/enrolltest",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/identity/aws",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",

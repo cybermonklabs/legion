@@ -96,7 +96,7 @@ type brokerBuild struct {
 	roles                                                  struct{ execution, task *iam.Role }
 	logs                                                   *cloudwatch.LogGroup
 	lb                                                     *brokerLoadBalancer
-	airlockURL                                             pulumi.StringOutput
+	airlockURL, airlockGroup                               pulumi.StringOutput
 	service                                                *ecs.Service
 	cloudmap                                               *servicediscovery.Service
 }
@@ -340,7 +340,6 @@ func (b *brokerBuild) newService() error {
 	waits = append(append(waits, connect), runtimePolicies...)
 
 	serviceWaits := append([]pulumi.Resource{}, b.network.egress()...)
-	serviceWaits = append(serviceWaits, b.groupRules...)
 	var loadBalancers ecs.ServiceLoadBalancerArray
 	if l := b.lb; l != nil {
 		if l.targetGroup, err = lb.NewTargetGroup(b.ctx, s.logical("broker-target-group"), &lb.TargetGroupArgs{
@@ -376,8 +375,9 @@ func (b *brokerBuild) newService() error {
 			return err
 		}
 		loadBalancers = append(loadBalancers, attachment)
-		serviceWaits = append(append(serviceWaits, listener), b.groupRules...)
+		serviceWaits = append(serviceWaits, listener)
 	}
+	serviceWaits = append(serviceWaits, b.groupRules...)
 	volumes := b.runtimeVolumes()
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {

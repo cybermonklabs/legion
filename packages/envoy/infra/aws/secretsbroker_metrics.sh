@@ -6,7 +6,7 @@ current="$scratch/current"
 : > "$previous"
 prior=0
 ready_metric='{"Name":"BrokerReady","Unit":"Count"}'
-policy_metrics='{"Name":"PolicyFresh","Unit":"Count"},{"Name":"UnservableSecrets","Unit":"Count"},{"Name":"RefusedRequests","Unit":"Count"}'
+policy_metrics='{"Name":"PolicyFresh","Unit":"Count"},{"Name":"UnservableSecrets","Unit":"Count"},{"Name":"RefusedRequests","Unit":"Count"},{"Name":"FailedRequests","Unit":"Count"}'
 
 while :; do
     ready=0
@@ -22,27 +22,26 @@ while :; do
                 fresh = ($NF ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ && $NF + 0 < 600)
             }
             /^broker_unservable_secrets\{/ && FILENAME == ARGV[2] && $NF + 0 >= 1 { broken++ }
-            /^broker_answers_total\{/ && /[,{]outcome="refused"[,}]/ && !/[,{]port="edge"[,}]/ {
+            /^broker_answers_total\{/ && /[,{]outcome="(refused|failed)"[,}]/ && !/[,{]port="edge"[,}]/ {
                 series = $0
                 sub(/[[:space:]]+[^[:space:]]+[[:space:]]*$/, "", series)
                 count = $NF + 0
                 if (FILENAME == ARGV[1]) {
                     last[series] = count
                 } else if (prior) {
-                    refused += (count >= last[series] ? count - last[series] : count)
+                    outcome = (series ~ /[,{]outcome="refused"[,}]/ ? "refused" : "failed")
+                    delta[outcome] += (count >= last[series] ? count - last[series] : count)
                 }
             }
             END {
                 if (!policy) exit 1
-                printf ",\"PolicyFresh\":%d,\"UnservableSecrets\":%d,\"RefusedRequests\":%.0f", fresh, broken, refused
+                printf ",\"PolicyFresh\":%d,\"UnservableSecrets\":%d,\"RefusedRequests\":%.0f,\"FailedRequests\":%.0f", fresh, broken, delta["refused"], delta["failed"]
             }
         ' "$previous" "$current"); then
         metrics="$metrics,$policy_metrics"
         values="$values$policy"
         mv -f "$current" "$previous"
         prior=1
-    else
-        prior=0
     fi
     printf '{"_aws":{"Timestamp":%s000,"CloudWatchMetrics":[{"Namespace":%s,"Dimensions":[["Environment"]],"Metrics":[%s]}]},"Environment":%s,%s}\n' \
         "$(date -u +%s)" "$BROKER_METRIC_NAMESPACE_JSON" "$metrics" "$BROKER_METRIC_ENVIRONMENT_JSON" "$values"

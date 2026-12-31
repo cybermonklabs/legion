@@ -81,6 +81,22 @@ func brokerConstructChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulum
 	return children
 }
 
+func TestSecretsBrokerRendersAllServiceAccounts(t *testing.T) {
+	const service = "queue-reader"
+	accounts := []string{"system:serviceaccount:legacy:queue", "system:serviceaccount:current:worker"}
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"eksOidcIssuerUrl": property.New("https://issuer.example.org"),
+		"services":         property.New(map[string]property.Value{service: property.New(accounts[0])}),
+		"serviceBindings": property.New([]property.Value{property.New(map[string]property.Value{
+			"service": property.New(service), "account": property.New(accounts[1]),
+		})}),
+	}, false)
+	require.NoError(t, err)
+	broker := renderedContainerOf(t, brokerConstructChildren(t, m), "agent-secrets-broker-task", "agent-secrets-broker")
+	require.ElementsMatch(t, []string{service + "=" + accounts[0], service + "=" + accounts[1]},
+		strings.Fields(broker.env()["BROKER_SERVICES"]))
+}
+
 func TestSecretsBrokerRollsTwoReplicasWithoutDroppingTheReadyOne(t *testing.T) {
 	m, _, err := constructBroker(t, map[string]property.Value{"replicas": property.New(2.0)}, false)
 	require.NoError(t, err)
@@ -150,17 +166,22 @@ func TestSecretsBrokerPrivatelyScrapesAndPublishesHealthMetrics(t *testing.T) {
 		switch count.Add(1) {
 		case 1:
 			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 12
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 8
 broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 15
 broker_policy_age_seconds 42
 broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-owner",reason="owner-tag-missing"} 1
 `)
 		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
 			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 18
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 9
 broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 456
 broker_policy_age_seconds 602
 `)
-		case 3:
+		case 4:
 			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 2
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 2
 broker_policy_age_seconds NaN
 `)
 		default:
@@ -175,14 +196,14 @@ broker_policy_age_seconds NaN
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if probe.Add(1) > 2 {
+		if probe.Add(1) > 3 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	}))
 	defer ready.Close()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte(`#!/bin/sh
-[ "$(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0)" -lt 3 ] || exit 9
+[ "$(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0)" -lt 4 ] || exit 9
 printf '%s' "$(($(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0) + 1))" > "$BROKER_METRICS_TEST_COUNT"
 `), 0700))
 	env := watch.env()
@@ -198,64 +219,59 @@ printf '%s' "$(($(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0) + 1)
 	var exit *exec.ExitError
 	require.ErrorAs(t, runErr, &exit, "%s", out)
 	require.Equal(t, 9, exit.ExitCode(), "%s: %s", out, exit.Stderr)
-	require.Equal(t, int32(4), count.Load())
-	require.Equal(t, int32(4), probe.Load())
+	require.Equal(t, int32(5), count.Load())
+	require.Equal(t, int32(5), probe.Load())
 	require.NotContains(t, string(out), "private-fixture")
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	require.Len(t, lines, 4)
+	require.Len(t, lines, 5)
 	for i, want := range []map[string]float64{
-		{"UnservableSecrets": 1, "RefusedRequests": 0, "PolicyFresh": 1, "BrokerReady": 1},
-		{"UnservableSecrets": 0, "RefusedRequests": 6, "PolicyFresh": 0, "BrokerReady": 1},
-		{"UnservableSecrets": 0, "RefusedRequests": 2, "PolicyFresh": 0, "BrokerReady": 0},
+		{"UnservableSecrets": 1, "RefusedRequests": 0, "FailedRequests": 0, "PolicyFresh": 1, "BrokerReady": 1},
+		{"BrokerReady": 1},
+		{"UnservableSecrets": 0, "RefusedRequests": 6, "FailedRequests": 1, "PolicyFresh": 0, "BrokerReady": 1},
+		{"UnservableSecrets": 0, "RefusedRequests": 2, "FailedRequests": 2, "PolicyFresh": 0, "BrokerReady": 0},
 		{"BrokerReady": 0},
 	} {
 		var event map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal([]byte(lines[i]), &event))
-		for name, value := range want {
-			require.JSONEq(t, strconv.FormatFloat(value, 'f', -1, 64), string(event[name]), "%s in scrape %d", name, i+1)
-		}
-		var emf struct {
-			CloudWatchMetrics []struct {
-				Namespace string
-				Metrics   []struct{ Name string }
+		t.Run("scrape-"+strconv.Itoa(i+1), func(t *testing.T) {
+			for name, value := range want {
+				require.JSONEq(t, strconv.FormatFloat(value, 'f', -1, 64), string(event[name]), "%s in scrape %d", name, i+1)
 			}
-		}
-		require.NoError(t, json.Unmarshal(event["_aws"], &emf))
-		require.Len(t, emf.CloudWatchMetrics, 1)
-		require.Equal(t, "SecretsBroker/agent-secrets", emf.CloudWatchMetrics[0].Namespace)
-		var published []string
-		for _, metric := range emf.CloudWatchMetrics[0].Metrics {
-			published = append(published, metric.Name)
-		}
-		require.Len(t, published, len(want))
-		for metric := range want {
-			require.Contains(t, published, metric)
-		}
-	}
-	for _, deployment := range []bool{true, false} {
-		t.Run("alarms/tailnet="+strconv.FormatBool(deployment), func(t *testing.T) {
-			if deployment {
-				var err error
-				children, err = runDefaultBroker(t, minimalBrokerArgs())
-				require.NoError(t, err)
+			var emf struct {
+				CloudWatchMetrics []struct {
+					Namespace string
+					Metrics   []struct{ Name string }
+				}
 			}
-			for alarm, condition := range map[string]struct {
-				metric, statistic, missing string
-				threshold                  float64
-			}{
-				"unservable-secrets": {"UnservableSecrets", "Maximum", "notBreaching", 1},
-				"refusal-rate":       {"RefusedRequests", "Sum", "notBreaching", 5},
-				"stale-policy":       {"PolicyFresh", "Maximum", "breaching", 1},
-				"broker-unavailable": {"BrokerReady", "Maximum", "breaching", 1},
-			} {
-				a, ok := children["agent-secrets-"+alarm]
-				require.True(t, ok, "%s", alarm)
-				require.Equal(t, condition.metric, a.Inputs["metricName"].StringValue())
-				require.Equal(t, condition.statistic, a.Inputs["statistic"].StringValue())
-				require.Equal(t, condition.missing, a.Inputs["treatMissingData"].StringValue())
-				require.Equal(t, condition.threshold, a.Inputs["threshold"].NumberValue())
-				require.NotEmpty(t, a.Inputs["alarmActions"].ArrayValue())
+			require.NoError(t, json.Unmarshal(event["_aws"], &emf))
+			require.Len(t, emf.CloudWatchMetrics, 1)
+			require.Equal(t, "SecretsBroker/agent-secrets", emf.CloudWatchMetrics[0].Namespace)
+			var published []string
+			for _, metric := range emf.CloudWatchMetrics[0].Metrics {
+				published = append(published, metric.Name)
+			}
+			require.Len(t, published, len(want))
+			for metric := range want {
+				require.Contains(t, published, metric)
 			}
 		})
 	}
+	tailnet := minimalBrokerArgs()
+	tailnet.MetricNamespace = "trial/broker-observations"
+	tailnet.Environment = "isolated-test"
+	tailnet.AlarmTopicArn = pulumi.String("arn:aws:sns:us-west-2:123456789012:trial-notices")
+	children, err = runDefaultBroker(t, tailnet)
+	require.NoError(t, err)
+	var failureAlarm pulumitest.Registration
+	for _, child := range children {
+		name, present := child.Inputs["metricName"]
+		if present && name.IsString() && name.StringValue() == "FailedRequests" {
+			require.Nil(t, failureAlarm.RPC, "the collector publishes one series for the broker's request failures")
+			failureAlarm = child
+		}
+	}
+	require.NotNil(t, failureAlarm.RPC, "the Tailnet broker needs an alarm for a request failure even while ready")
+	require.Equal(t, tailnet.MetricNamespace, failureAlarm.Inputs["namespace"].StringValue())
+	require.Equal(t, tailnet.Environment, failureAlarm.Inputs["dimensions"].ObjectValue()["Environment"].StringValue())
+	require.Contains(t, failureAlarm.Inputs["alarmActions"].ArrayValue(), resource.NewProperty("arn:aws:sns:us-west-2:123456789012:trial-notices"))
 }

@@ -524,10 +524,12 @@ Which kind it is decides the token that mints the account's identity token with 
   federation's principal needs `iam.serviceAccounts.getOpenIdToken` on the account, which
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
-Set `AGENT_SECRETS_MACHINE_IDENTITY=aws` on an Amazon EC2 machine whose instance role is
-listed in the broker's `BROKER_AWS_MACHINE_ROLES`. Set `AGENT_SECRETS_MACHINE_AUDIENCE` to the
-broker's AWS exchange audience. The command uses the instance credentials and regional Security
-Token Service to obtain a signed role token. See [AWS role identity](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/infra#aws-role-identity).
+For an Amazon EC2 machine, the Go `agent-secrets` CLI can use the instance role in
+`BROKER_AWS_MACHINE_ROLES`. Set `AGENT_SECRETS_MACHINE_IDENTITY=aws` and
+`AGENT_SECRETS_MACHINE_AUDIENCE` to the broker's AWS exchange audience. The CLI uses the instance
+credentials to request a signed role token from the regional AWS Security Token Service. The
+TypeScript client's cloud identity sources are Google credentials and Google metadata.
+[AWS role identity](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/infra#aws-role-identity)
 
 An explicit `AGENT_SECRETS_MACHINE_IDENTITY` selects `aws`, `metadata` or `pool` with its
 corresponding settings and skips identity detection. `kubernetes` and `github-actions` are

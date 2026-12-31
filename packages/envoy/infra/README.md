@@ -55,6 +55,10 @@ Use distinct audiences for the broker's HTTPS and NATS interfaces, the listener 
 | Listener | The `oidcIssuer` input (`ENVOY_OIDC_ISSUER`) accepts a comma-separated list of `name=https://issuer` entries. Set `awsOidcIssuer`, `awsOidcAudience` and `awsOidcRoles` for AWS. |
 | Dispatch | `DISPATCH_OIDC_ISSUER` accepts a comma-separated list of `name=https://issuer` entries. Set the AWS issuer and audience in `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE`. List the AWS role ARN in the route's service account setting, such as `DISPATCH_ACCESS_ACCOUNTS` for project access. |
 
+For role ARNs containing commas, set `ENVOY_OIDC_AWS_ROLES`, `DISPATCH_ACCESS_ACCOUNTS` or `DISPATCH_PRIVACY_STORES` to a JSON array of complete entries.
+In `DISPATCH_PRIVACY_STORES`, keep `<store>/` before the full ARN in each entry.
+The listener component takes `awsOidcRoles` as a list and handles the serialization.
+
 [AWS outbound identity federation setup](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_getting_started.html)
 
 ### The AWS provider for `aws:NatsService`

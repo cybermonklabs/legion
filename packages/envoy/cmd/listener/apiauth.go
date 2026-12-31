@@ -152,6 +152,8 @@ var (
 
 var identityGiveUpBuild string
 
+var listenerIdentityArm = listenerIdentityWaitArm(identityGiveUpBuild)
+
 func listenerIdentityWaitArm(value string) oidc.WaitArm {
 	if value == "" {
 		return nil
@@ -170,8 +172,8 @@ var listenerDiscoveryOptions = func() []oidc.LazyOption {
 		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
 		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
 	}
-	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
-		options = append(options, oidc.WithWaitArm(arm))
+	if listenerIdentityArm != nil {
+		options = append(options, oidc.WithWaitArm(listenerIdentityArm))
 	}
 	return options
 }()
@@ -185,6 +187,15 @@ func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier
 		}
 	}
 	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
+}
+
+func (a listenerAPIAuth) serviceIdentityContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	wait := listenerIdentityArm
+	if wait == nil {
+		wait = a.clk().WithTimeout
+	}
+	budget, release := wait(ctx, identityBudget)
+	return oidc.WithKeysDeadline(ctx, budget), release
 }
 
 func identityRefusal(err error, reason string) error {

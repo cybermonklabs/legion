@@ -102,6 +102,15 @@ func (b *brokerBuild) inlinePolicy(logical string, role *iam.Role, document pulu
 	return newInlinePolicy(b.ctx, b.s.logical(logical), role.ID(), document, b.child)
 }
 
+func secretsManagerDecrypt(region string, keys, secrets any) core.Object {
+	return append(allow("kms:Decrypt", keys), core.Field{Key: "Condition", Value: core.Object{
+		{Key: "StringEquals", Value: core.Object{
+			{Key: "kms:ViaService", Value: "secretsmanager." + region + ".amazonaws.com"},
+			{Key: "kms:EncryptionContext:SecretARN", Value: secrets},
+		}},
+	}})
+}
+
 func (b *brokerBuild) runtimePolicies() ([]pulumi.Resource, error) {
 	var policies []pulumi.Resource
 	if files := b.args.runtimeFiles(); len(files) != 0 {
@@ -123,13 +132,7 @@ func (b *brokerBuild) runtimePolicies() ([]pulumi.Resource, error) {
 						return "", core.InputErrorf("fileKmsKeyArns", "fileKmsKeyArns needs an exact KMS key ARN for each key")
 					}
 				}
-				statements = append(statements, core.Object{
-					{Key: "Effect", Value: "Allow"}, {Key: "Action", Value: "kms:Decrypt"}, {Key: "Resource", Value: keys},
-					{Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: core.Object{
-						{Key: "kms:ViaService", Value: "secretsmanager." + region + ".amazonaws.com"},
-						{Key: "kms:EncryptionContext:SecretARN", Value: secrets},
-					}}}},
-				})
+				statements = append(statements, secretsManagerDecrypt(region, keys, secrets))
 			}
 			return policyDocument(statements...), nil
 		}).(pulumi.StringOutput)

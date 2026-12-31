@@ -16,6 +16,22 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// BROKER_AWS_OIDC_ISSUER: the exact HTTPS issuer URL in the account's AWS STS role tokens.
+// Set it with BROKER_AWS_OIDC_AUDIENCE. Audience and role bindings select which of the account's
+// tokens each broker service accepts.
+
+// BROKER_AWS_OIDC_AUDIENCE: the audience that Regional AWS STS must put in tokens for
+// broker HTTP requests and machine token exchanges. Set it with BROKER_AWS_OIDC_ISSUER
+// and list an IAM role in BROKER_API_ACCOUNTS, BROKER_AWS_MACHINE_ROLES or BROKER_NATS_SERVICES.
+
+// BROKER_NATS_AWS_AUDIENCE: the audience that Regional AWS STS must put in tokens for
+// NATS login. Set it with BROKER_AWS_OIDC_ISSUER and BROKER_AWS_OIDC_AUDIENCE when
+// BROKER_NATS_SERVICES lists an IAM role.
+
+// BROKER_AWS_MACHINE_ROLES: whitespace-separated <service>=<IAM role ARN> entries
+// that admit those roles to machine token exchange. Give each role once, with its full path
+// and original casing. Set it with BROKER_AWS_OIDC_ISSUER and BROKER_AWS_OIDC_AUDIENCE.
+
 const (
 	Kind identity.Kind = "aws"
 

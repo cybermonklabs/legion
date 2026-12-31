@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -40,7 +41,7 @@ func googleBrokerTLSConfig(ctx *pulumi.Context, comp *SecretsBroker, s googleBro
 	configName := s.physical("tlsConfig")
 	config, err := corev1.NewConfigMap(ctx, s.logical("tlsConfig"), &corev1.ConfigMapArgs{
 		Metadata: objectMeta(configName, s.Namespace),
-		Data:     pulumi.StringMap{"nginx.conf": pulumi.String(fmt.Sprintf(googleBrokerNginx, googleBrokerTLS, googleBrokerAPI))},
+		Data:     pulumi.StringMap{"nginx.conf": pulumi.String(googleBrokerNginxConfig(s))},
 	}, s.options(comp, "tlsConfig", pulumi.DependsOn(ns))...)
 	if err != nil {
 		return result, err
@@ -50,10 +51,17 @@ func googleBrokerTLSConfig(ctx *pulumi.Context, comp *SecretsBroker, s googleBro
 		googleBrokerSecretVolume("tls", s.TLSSecretName),
 		&corev1.VolumeArgs{Name: pulumi.String("tls-config"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(configName)}},
 	}
+	ports := corev1.ContainerPortArray{&corev1.ContainerPortArgs{Name: pulumi.String("https"), ContainerPort: pulumi.Int(googleBrokerTLS)}}
+	if s.Airlock != nil && len(s.PodTLSProxyProtocolCIDRs) != 0 {
+		ports = append(ports, &corev1.ContainerPortArgs{Name: pulumi.String("airlock"), ContainerPort: pulumi.Int(googleBrokerProxy)})
+	}
+	if s.Edge != nil {
+		ports = append(ports, &corev1.ContainerPortArgs{Name: pulumi.String("edge"), ContainerPort: pulumi.Int(googleBrokerEdgeTLS)})
+	}
 	result.container = &corev1.ContainerArgs{
 		Name: pulumi.String("tls-terminator"), Image: pulumi.String(s.PodTLSImage), RestartPolicy: pulumi.String("Always"),
 		Command: pulumi.ToStringArray([]string{"/bin/sh", "-c", googleBrokerTLSRun}),
-		Ports:   corev1.ContainerPortArray{&corev1.ContainerPortArgs{Name: pulumi.String("https"), ContainerPort: pulumi.Int(googleBrokerTLS)}},
+		Ports:   ports,
 		StartupProbe: &corev1.ProbeArgs{
 			TcpSocket: &corev1.TCPSocketActionArgs{Port: pulumi.Int(googleBrokerTLS)}, PeriodSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(60),
 		},
@@ -77,32 +85,71 @@ http {
     fastcgi_temp_path /tmp/broker-fastcgi;
     uwsgi_temp_path /tmp/broker-uwsgi;
     scgi_temp_path /tmp/broker-scgi;
-    server {
-        listen %d ssl;
+`
+
+const googleBrokerNginxHTTPS = `    server {
+        listen %d ssl%s;
         ssl_certificate /certs/tls.crt;
         ssl_certificate_key /certs/tls.key;
         ssl_protocols TLSv1.2 TLSv1.3;
-        location / {
+%s        location / {
             proxy_pass http://127.0.0.1:%d;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For $remote_addr;
-        }
+%s        }
+    }
+`
+
+func googleBrokerNginxConfig(s googleBrokerSettings) string {
+	var config, trusted, edgeAccess strings.Builder
+	protocol := ""
+	if len(s.PodTLSProxyProtocolCIDRs) != 0 {
+		protocol = " proxy_protocol"
+		for _, cidr := range s.PodTLSProxyProtocolCIDRs {
+			fmt.Fprintf(&trusted, "        set_real_ip_from %s;\n", cidr)
+		}
+		trusted.WriteString("        real_ip_header proxy_protocol;\n")
+	}
+	config.WriteString(googleBrokerNginx)
+	fmt.Fprintf(&config, googleBrokerNginxHTTPS, googleBrokerTLS, protocol, trusted.String(), googleBrokerAPI,
+		"            proxy_set_header X-Forwarded-For $remote_addr;\n")
+	if s.Edge != nil {
+		for _, cidr := range s.Edge.IngressCIDRs {
+			fmt.Fprintf(&edgeAccess, "        allow %s;\n", cidr)
+		}
+		edgeAccess.WriteString("        deny all;\n")
+		fmt.Fprintf(&config, googleBrokerNginxHTTPS, googleBrokerEdgeTLS, "", edgeAccess.String(), googleBrokerEdge, "")
+	}
+	config.WriteString("}\n")
+	if s.Airlock != nil && protocol != "" {
+		fmt.Fprintf(&config, `stream {
+    server {
+        listen %d proxy_protocol;
+`, googleBrokerProxy)
+		for _, cidr := range s.PodTLSProxyProtocolCIDRs {
+			fmt.Fprintf(&config, "        allow %s;\n", cidr)
+		}
+		fmt.Fprintf(&config, `        deny all;
+        proxy_pass 127.0.0.1:%d;
+        proxy_timeout 3600s;
     }
 }
-`
+`, googleBrokerProxyLocal)
+	}
+	return config.String()
+}
 
 const googleBrokerTLSRun = `set -eu
 cfg=/etc/broker-tls/nginx.conf
-last=$(cksum /certs/tls.crt /certs/tls.key)
+last=$(cksum "$cfg" /certs/tls.crt /certs/tls.key)
 nginx -c "$cfg" -g 'daemon off;' &
 server=$!
 trap 'kill -QUIT "$server" 2>/dev/null || :; wait "$server"; exit' TERM INT
 while kill -0 "$server" 2>/dev/null; do
     sleep 10 &
     wait "$!"
-    current=$(cksum /certs/tls.crt /certs/tls.key) || continue
+    current=$(cksum "$cfg" /certs/tls.crt /certs/tls.key) || continue
     if [ "$current" != "$last" ] && nginx -t -c "$cfg" && nginx -s reload -c "$cfg"; then
         last=$current
     fi
@@ -111,6 +158,9 @@ wait "$server"
 `
 
 func googleBrokerEntrance(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, labels map[string]string, app pulumi.Resource, tls []pulumi.Resource) (pulumi.Resource, error) {
+	if s.ExistingService {
+		return app, nil
+	}
 	port, target, portName := 80, googleBrokerAPI, "http"
 	if s.PodTLSImage != "" {
 		port, target, portName = 443, googleBrokerTLS, "https"
@@ -120,6 +170,9 @@ func googleBrokerEntrance(ctx *pulumi.Context, comp *SecretsBroker, s googleBrok
 	}}
 	if s.Airlock != nil {
 		ports = append(ports, &corev1.ServicePortArgs{Name: pulumi.String("airlock"), Port: pulumi.Int(googleBrokerProxy), TargetPort: pulumi.Int(googleBrokerProxy)})
+	}
+	if s.Edge != nil {
+		ports = append(ports, &corev1.ServicePortArgs{Name: pulumi.String("edge"), Port: pulumi.Int(googleBrokerEdgeTLS), TargetPort: pulumi.Int(googleBrokerEdgeTLS)})
 	}
 	serviceName := s.physical("service")
 	service, err := corev1.NewService(ctx, s.logical("service"), &corev1.ServiceArgs{

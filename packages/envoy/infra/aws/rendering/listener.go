@@ -179,9 +179,9 @@ func (e ListenerEnv) identityVariables() ([]string, error) {
 		}
 	}
 	for i, role := range e.AwsOidcRoles {
-		if strings.Contains(role, ",") || !awsoidc.ValidRoleARN(role) {
+		if !awsoidc.ValidRoleARN(role) {
 			field := fmt.Sprintf("awsOidcRoles[%d]", i)
-			return nil, core.InputErrorf(field, "%s must be an exact IAM role ARN without a comma", field)
+			return nil, core.InputErrorf(field, "%s must be an exact IAM role ARN", field)
 		}
 	}
 
@@ -193,8 +193,12 @@ func (e ListenerEnv) identityVariables() ([]string, error) {
 		}
 	}
 	if awsIssuer != "" {
+		roles := strings.Join(e.AwsOidcRoles, ",")
+		if slices.ContainsFunc(e.AwsOidcRoles, func(role string) bool { return strings.Contains(role, ",") }) {
+			roles = core.PyJSON(e.AwsOidcRoles, core.PyJSONOptions{})
+		}
 		env = append(env, "ENVOY_OIDC_AWS_ISSUER="+awsIssuer, "ENVOY_OIDC_AWS_AUDIENCE="+awsAudience,
-			"ENVOY_OIDC_AWS_ROLES="+strings.Join(e.AwsOidcRoles, ","))
+			"ENVOY_OIDC_AWS_ROLES="+roles)
 	}
 	if principal := strings.TrimSpace(e.DispatchPrincipal); principal != "" {
 		switch {
