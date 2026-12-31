@@ -26,20 +26,19 @@ func preparedArtifactUpload(r *http.Request) *ArtifactUploadPreparation {
 }
 
 type ArtifactUploadMedia struct {
-	RequestType string            `json:"-" dispatch:"private"`
-	Parameters  map[string]string `json:"-" dispatch:"private"`
-	Refusal     *apicode.Refused  `json:"-" dispatch:"private"`
+	RequestType string           `json:"-" dispatch:"private"`
+	Refusal     *apicode.Refused `json:"-" dispatch:"private"`
 }
 
 func ArtifactUploadMediaType(r *http.Request) ArtifactUploadMedia {
-	requestType, parameters, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
 		return ArtifactUploadMedia{Refusal: Errorf(apicode.ArtifactInput, "invalid artifact input type")}
 	}
 	if requestType != "application/json" && requestType != "multipart/form-data" {
 		return ArtifactUploadMedia{Refusal: Errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")}
 	}
-	return ArtifactUploadMedia{RequestType: requestType, Parameters: parameters}
+	return ArtifactUploadMedia{RequestType: requestType}
 }
 
 func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {

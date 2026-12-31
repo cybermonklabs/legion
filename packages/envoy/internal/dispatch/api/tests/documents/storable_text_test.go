@@ -6,10 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -299,41 +297,14 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 	}
 }
 
-// A refusal names the field it refuses without sending the caller's U+0000 back: a multipart field
-// whose own name spells one (RFC 2231's name* form, x%00y) is named with the six characters
-// \u0000, as a JSON member name or a query parameter name holding one is.
+// A refusal names the field it refuses without sending the caller's U+0000 back: a query parameter
+// whose own name holds one is named with the six characters \u0000, as a JSON member name holding
+// one is.
 func TestARefusalSendsBackNoNul(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Field name NUL", "before\n")
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("name", "r.md"); err != nil {
-		t.Fatal(err)
-	}
-	field, err := writer.CreatePart(textproto.MIMEHeader{"Content-Disposition": {"form-data; name*=UTF-8''x%00y"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := field.Write([]byte("v\x00")); err != nil {
-		t.Fatal(err)
-	}
-	file, err := writer.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="file"; filename="r.md"`}, "Content-Type": {"text/markdown"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.Write([]byte("# ok\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", &body)
-	request.Header.Set("Content-Type", writer.FormDataContentType())
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	apitest.AssertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?x%00y=v", nil, "alice")
+	apitest.AssertRefusal(t, "read with a query parameter named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `query parameter x\u0000y`)
 }
 
 // A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it

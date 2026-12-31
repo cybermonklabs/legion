@@ -16,7 +16,7 @@ func repeatedUploadActor(r *http.Request, media core.ArtifactUploadMedia) (*mode
 		return body.Actor, err
 	}
 	queryErr := r.ParseForm()
-	unstorable, err := readMultipartActor(r, media.Parameters)
+	unstorable, err := readMultipartActor(r)
 	if err != nil {
 		return nil, core.MultipartArtifactUploadError(err)
 	}

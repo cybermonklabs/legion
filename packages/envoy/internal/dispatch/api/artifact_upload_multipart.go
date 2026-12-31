@@ -3,8 +3,10 @@ package api
 import (
 	"bufio"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -12,10 +14,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode.Refused, error) {
-	boundary, present := parameters["boundary"]
-	if !present {
-		return nil, http.ErrMissingBoundary
+var mediaTypeParameter = regexp.MustCompile(`(?s);([^;=]*)=[^;"]*(?:"(?:[^"\\]|\\.)*")?`)
+
+// multipartBoundary reads the boundary from a media type that mime.ParseMediaType takes. As net/http
+// does for the first upload, and as mime.ParseMediaType does not, it passes over boundary*=.
+func multipartBoundary(mediaType string) (string, error) {
+	for _, parameter := range mediaTypeParameter.FindAllStringSubmatch(mediaType, -1) {
+		if strings.EqualFold(strings.TrimSpace(parameter[1]), "boundary") {
+			_, values, err := mime.ParseMediaType("multipart/form-data" + parameter[0])
+			return values["boundary"], err
+		}
+	}
+	return "", http.ErrMissingBoundary
+}
+
+func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
+	boundary, err := multipartBoundary(r.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, err
 	}
 	var actor *string
 	var unstorable *apicode.Refused
@@ -33,7 +49,7 @@ func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode
 		if err != nil {
 			return nil, err
 		}
-		name := part.formName()
+		name := part.names.FormName()
 		if name == "" {
 			continue
 		}
@@ -41,7 +57,7 @@ func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode
 		if memory < 0 {
 			return nil, multipart.ErrMessageTooLarge
 		}
-		if part.fileName() != "" {
+		if part.names.FileName() != "" {
 			memory -= part.headerSize + 200 + 100
 			if memory < 0 {
 				return nil, multipart.ErrMessageTooLarge
