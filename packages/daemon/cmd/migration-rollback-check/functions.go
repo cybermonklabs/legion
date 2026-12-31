@@ -43,6 +43,8 @@ type schemaFunction struct {
 	queries []*pgquery.Node
 	// unread says why the check cannot read the body, or is "".
 	unread string
+	// labels holds the labels of a PL/pgSQL body's blocks, which can qualify its variables.
+	labels map[string]bool
 }
 
 func (f *schemaFunction) key() string {
@@ -293,7 +295,7 @@ func (c *catalog) read(tree *pgquery.ParseResult, sql string) {
 }
 
 func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFunction {
-	f := &schemaFunction{resolved: true, variables: map[string]bool{}}
+	f := &schemaFunction{resolved: true, variables: map[string]bool{}, labels: map[string]bool{}}
 	f.schema, f.routine = qualifiedName(create.GetFuncname())
 	parameters := map[string]bool{}
 	for _, node := range create.GetParameters() {
@@ -395,6 +397,12 @@ func (f *schemaFunction) readPlpgsql(text string) {
 		case map[string]any:
 			for key, item := range value {
 				switch key {
+				case "PLpgSQL_stmt_block":
+					if block, ok := item.(map[string]any); ok {
+						if label, ok := block["label"].(string); ok {
+							f.labels[label] = true
+						}
+					}
 				case "PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row":
 					if datum, ok := item.(map[string]any); ok {
 						if name, ok := datum["refname"].(string); ok {
@@ -510,8 +518,12 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
 	}
 	result := bindingStable
+	// The function's name, a block's label or a variable can qualify a parameter or a variable.
+	qualifiers := map[string]bool{f.routine: true}
+	maps.Copy(qualifiers, f.variables)
+	maps.Copy(qualifiers, f.labels)
 	for _, query := range f.queries {
-		use := &nameUse{table: c.relation, name: c.name, variable: f.variables[c.name], columnFirst: f.columnFirst}
+		use := &nameUse{table: c.relation, name: c.name, variable: f.variables[c.name], columnFirst: f.columnFirst, qualifiers: qualifiers}
 		use.statement(query, nil, nil)
 		if result = max(result, use.result); result == bindingChanged {
 			break
@@ -547,11 +559,13 @@ const (
 
 // frame is a query level as a name written in one place of it sees the level. reads says that a FROM
 // item it sees there holds each column of the table, a new one too, and items that it sees a FROM item
-// there. outer is the level around it.
+// there. names maps the name of each FROM item it sees there to whether that item holds each column of
+// the table. outer is the level around it.
 type frame struct {
 	outer *frame
 	reads bool
 	items bool
+	names map[string]bool
 }
 
 // withScope holds the names of the WITH queries that a query can read, each with whether its result
@@ -585,13 +599,32 @@ type nameUse struct {
 	// columnFirst says that a column of a level between comes before a parameter of the name, as in an
 	// SQL function.
 	columnFirst bool
-	result      binding
+	// qualifiers holds the names that can qualify a parameter or variable of the function: its name,
+	// a PL/pgSQL block's label, or a variable of a row type.
+	qualifiers map[string]bool
+	result     binding
 }
 
-// ref reads a column reference that frame f sees.
+// ref reads a column reference that frame f sees. A name qualified by a name of qualifiers reads the
+// new column of a FROM item of that name, which PostgreSQL looks for first in the nearest level that
+// has one; the function then reads the column, or fails on an ambiguous name.
 func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
 	fields := ref.GetFields()
-	if f == nil || len(fields) != 1 || fields[0].GetString_().GetSval() != use.name {
+	if f == nil {
+		return
+	}
+	if len(fields) == 2 && fields[1].GetString_().GetSval() == use.name && use.qualifiers[fields[0].GetString_().GetSval()] {
+		for level := f; level != nil; level = level.outer {
+			if reads, found := level.names[fields[0].GetString_().GetSval()]; found {
+				if reads {
+					use.result = bindingChanged
+				}
+				return
+			}
+		}
+		return
+	}
+	if len(fields) != 1 || fields[0].GetString_().GetSval() != use.name {
 		return
 	}
 	if f.reads {
@@ -730,7 +763,7 @@ func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *wi
 	}
 	names := map[string]bool{}
 	reads := use.fromList(stmt.GetFromClause(), outer, &frame{outer: outer}, scope, names)
-	level := &frame{outer: outer, reads: reads, items: len(stmt.GetFromClause()) > 0}
+	level := &frame{outer: outer, reads: reads, items: len(stmt.GetFromClause()) > 0, names: names}
 	for _, list := range [][]*pgquery.Node{stmt.GetTargetList(), stmt.GetDistinctClause(), stmt.GetGroupClause(), stmt.GetWindowClause(), stmt.GetSortClause(), stmt.GetValuesLists(), stmt.GetLockingClause(),
 		{stmt.GetWhereClause(), stmt.GetHavingClause(), stmt.GetLimitOffset(), stmt.GetLimitCount()}} {
 		use.exprs(list, level, scope)
@@ -747,7 +780,7 @@ func (use *nameUse) fromList(items []*pgquery.Node, outer, base *frame, scope *w
 	left := base
 	for _, item := range items {
 		reads = use.item(item, outer, base, left, scope, names) || reads
-		left = &frame{outer: outer, reads: base.reads || reads, items: true}
+		left = &frame{outer: outer, reads: base.reads || reads, items: true, names: names}
 	}
 	return reads
 }
@@ -780,9 +813,9 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		join := node.GetJoinExpr()
 		inner := map[string]bool{}
 		l := use.item(join.GetLarg(), outer, base, left, scope, inner)
-		r := use.item(join.GetRarg(), outer, base, &frame{outer: outer, reads: left.reads || l, items: true}, scope, inner)
+		r := use.item(join.GetRarg(), outer, base, &frame{outer: outer, reads: left.reads || l, items: true, names: inner}, scope, inner)
 		// ON sees the two sides of its join alone.
-		use.expr(join.GetQuals().ProtoReflect(), &frame{outer: outer, reads: l || r, items: true}, scope)
+		use.expr(join.GetQuals().ProtoReflect(), &frame{outer: outer, reads: l || r, items: true, names: inner}, scope)
 		if alias := join.GetAlias().GetAliasname(); alias != "" {
 			names[alias] = l || r
 		} else {
@@ -828,9 +861,10 @@ func (use *nameUse) deleteStmt(stmt *pgquery.DeleteStmt, outer *frame, scope *wi
 // whether its RETURNING list holds each column of the table.
 func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer *frame, scope *withScope, clauses, returning []*pgquery.Node) bool {
 	reads := namesTable(target, use.table)
-	names := map[string]bool{cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname()): reads}
-	reads = use.fromList(from, outer, &frame{outer: outer, reads: reads, items: true}, scope, names) || reads
-	level := &frame{outer: outer, reads: reads, items: true}
+	name := cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname())
+	names := map[string]bool{name: reads}
+	reads = use.fromList(from, outer, &frame{outer: outer, reads: reads, items: true, names: map[string]bool{name: reads}}, scope, names) || reads
+	level := &frame{outer: outer, reads: reads, items: true, names: names}
 	use.exprs(clauses, level, scope)
 	use.exprs(returning, level, scope)
 	return exports(returning, reads, names)
@@ -841,11 +875,12 @@ func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer
 func (use *nameUse) insertStmt(stmt *pgquery.InsertStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	target := namesTable(stmt.GetRelation(), use.table)
+	names := map[string]bool{cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname()): target}
 	use.statement(stmt.GetSelectStmt(), &frame{outer: outer}, scope)
-	level := &frame{outer: outer, reads: target, items: true}
+	level := &frame{outer: outer, reads: target, items: true, names: names}
 	use.expr(stmt.GetOnConflictClause().ProtoReflect(), level, scope)
 	use.exprs(stmt.GetReturningList(), level, scope)
-	return exports(stmt.GetReturningList(), target, map[string]bool{cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname()): target})
+	return exports(stmt.GetReturningList(), target, names)
 }
 
 // mergeStmt visits a MERGE. Its source cannot see the target, its join condition, WHEN MATCHED arms and
@@ -857,17 +892,19 @@ func (use *nameUse) mergeStmt(stmt *pgquery.MergeStmt, outer *frame, scope *with
 	names := map[string]bool{}
 	base := &frame{outer: outer}
 	source := use.item(stmt.GetSourceRelation(), outer, base, base, scope, names)
-	names[cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname())] = target
-	both := &frame{outer: outer, reads: target || source, items: true}
+	sourceNames := maps.Clone(names)
+	name := cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname())
+	names[name] = target
+	both := &frame{outer: outer, reads: target || source, items: true, names: names}
 	use.expr(stmt.GetJoinCondition().ProtoReflect(), both, scope)
 	for _, node := range stmt.GetMergeWhenClauses() {
 		when := node.GetMergeWhenClause()
 		arm := both
 		switch when.GetMatchKind() {
 		case pgquery.MergeMatchKind_MERGE_WHEN_NOT_MATCHED_BY_TARGET:
-			arm = &frame{outer: outer, reads: source, items: true}
+			arm = &frame{outer: outer, reads: source, items: true, names: sourceNames}
 		case pgquery.MergeMatchKind_MERGE_WHEN_NOT_MATCHED_BY_SOURCE:
-			arm = &frame{outer: outer, reads: target, items: true}
+			arm = &frame{outer: outer, reads: target, items: true, names: map[string]bool{name: target}}
 		}
 		use.expr(when.ProtoReflect(), arm, scope)
 	}
