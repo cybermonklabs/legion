@@ -1,0 +1,212 @@
+package notice
+
+import (
+	"container/heap"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	firstLook  = 60 * time.Second
+	lookAgain  = 60 * time.Second
+	retryAfter = 5 * time.Second
+)
+
+type kind string
+
+const (
+	look  kind = "look"
+	wake  kind = "wake"
+	ready kind = "ready"
+)
+
+const notQueued = -1
+
+type task struct {
+	kind      kind
+	session   string
+	at        time.Time
+	index     int
+	cause     Copy
+	list      native.FanoutListID
+	messageID string
+	hasEnded  bool
+}
+
+type unread struct {
+	look    *task
+	wake    *task
+	isWoken bool
+}
+
+type schedule struct {
+	border          time.Time
+	unread          map[string]*unread
+	owed            map[string]*task
+	held            map[string]*task
+	queue           queue
+	place           uint64
+	hasPassedBorder bool
+}
+
+func newSchedule(border time.Time) *schedule {
+	return &schedule{border: border, unread: map[string]*unread{}, owed: map[string]*task{}, held: map[string]*task{}}
+}
+
+func (s *schedule) next() (time.Time, bool) {
+	if len(s.queue) == 0 {
+		return time.Time{}, false
+	}
+	return s.queue[0].at, true
+}
+
+func (s *schedule) due(now time.Time) []*task {
+	var due []*task
+	for len(s.queue) > 0 && !s.queue[0].at.After(now) {
+		due = append(due, heap.Pop(&s.queue).(*task))
+	}
+	return due
+}
+
+func (s *schedule) plan(t *task, at time.Time) {
+	t.at = at
+	if t.index == notQueued {
+		heap.Push(&s.queue, t)
+		return
+	}
+	heap.Fix(&s.queue, t.index)
+}
+
+func (s *schedule) drop(t *task) {
+	if t.index != notQueued {
+		heap.Remove(&s.queue, t.index)
+	}
+}
+
+func (s *schedule) waits(now time.Time, c Copy) {
+	if c.Replaced {
+		return
+	}
+	of := s.unread[c.Session]
+	if of == nil {
+		of = &unread{look: &task{kind: look, session: c.Session, index: notQueued}}
+		s.unread[c.Session] = of
+		s.plan(of.look, now.Add(firstLook))
+	}
+	of.look.cause = c
+}
+
+func (s *schedule) nothingWaits(now time.Time, session string) {
+	of := s.unread[session]
+	if of == nil {
+		return
+	}
+	delete(s.unread, session)
+	s.drop(of.look)
+	if of.wake != nil {
+		of.wake.hasEnded = true
+		if of.wake.index != notQueued {
+			s.plan(of.wake, now)
+		}
+	}
+}
+
+func (s *schedule) looked(now time.Time, t *task, isAbsent bool) *task {
+	of := s.unread[t.session]
+	if of == nil || of.look != t {
+		return nil
+	}
+	s.plan(t, now.Add(lookAgain))
+	owesWake := isAbsent && !of.isWoken && of.wake == nil
+	of.isWoken = isAbsent
+	if !owesWake {
+		return nil
+	}
+	of.wake = &task{kind: wake, session: t.session, index: notQueued, cause: t.cause,
+		messageID: "legion.wake.fanout." + t.session + "." + id.New()}
+	return of.wake
+}
+
+func (s *schedule) oweReady(now time.Time, session string, list native.FanoutListID) *native.FanoutListID {
+	if before := s.owed[session]; before != nil {
+		s.drop(before)
+	}
+	t := &task{kind: ready, session: session, index: notQueued, list: list,
+		messageID: "legion.ready.fanout." + session + "." + list.WriteID}
+	s.owed[session], s.held[session] = t, t
+	s.release(now)
+	return &list
+}
+
+func (s *schedule) passed(now time.Time, logSeq uint64, storedAt int64) {
+	s.place = logSeq
+	s.hasPassedBorder = s.hasPassedBorder || !s.border.IsZero() && storedAt >= s.border.UnixNano()
+	s.release(now)
+}
+
+func (s *schedule) release(now time.Time) {
+	if !s.hasPassedBorder {
+		return
+	}
+	for session, t := range s.held {
+		if t.list.LogSeq <= s.place {
+			delete(s.held, session)
+			s.plan(t, now)
+		}
+	}
+}
+
+func (s *schedule) forget(now time.Time, session string) {
+	s.nothingWaits(now, session)
+	if t := s.owed[session]; t != nil {
+		delete(s.owed, session)
+		delete(s.held, session)
+		s.drop(t)
+	}
+}
+
+func (s *schedule) isOwed(t *task) bool {
+	if t.kind == wake {
+		return !t.hasEnded
+	}
+	return s.owed[t.session] == t
+}
+
+func (s *schedule) sent(now time.Time, t *task, isAccepted bool) {
+	switch {
+	case !s.isOwed(t):
+	case !isAccepted:
+		s.plan(t, now.Add(retryAfter))
+	case t.kind == wake:
+		s.unread[t.session].wake = nil
+	default:
+		delete(s.owed, t.session)
+	}
+}
+
+type queue []*task
+
+func (q queue) Len() int           { return len(q) }
+func (q queue) Less(i, j int) bool { return q[i].at.Before(q[j].at) }
+
+func (q queue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].index, q[j].index = i, j
+}
+
+func (q *queue) Push(added any) {
+	t := added.(*task)
+	t.index = len(*q)
+	*q = append(*q, t)
+}
+
+func (q *queue) Pop() any {
+	last := len(*q) - 1
+	t := (*q)[last]
+	(*q)[last] = nil
+	*q = (*q)[:last]
+	t.index = notQueued
+	return t
+}

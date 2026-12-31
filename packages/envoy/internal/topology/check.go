@@ -188,6 +188,7 @@ const (
 	changedStorage         = "nats-server changes no stream's storage in place"
 	deleteAllowed          = "nats-server turns no stream's deny delete off in place"
 	purgeAllowed           = "nats-server turns no stream's deny purge off in place"
+	ttlsKept               = "nats-server makes no such change in place: \"message TTL status can not be disabled\""
 	notDurable             = "nats-server makes no consumer of another name or durability in place"
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
@@ -232,6 +233,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	}
 	if declared.DiscardNewPerSubject != deployed.DiscardNewPerSubject {
 		f.add("discard_new_per_subject", declared.DiscardNewPerSubject, deployed.DiscardNewPerSubject, "", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = declared.DiscardNewPerSubject })
+	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, ttlsKept), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
 	}
 	if declared.AllowDirect != deployed.AllowDirect {
 		f.add("allow_direct", declared.AllowDirect, deployed.AllowDirect, "", func(c *nats.StreamConfig) { c.AllowDirect = declared.AllowDirect })
@@ -479,7 +483,7 @@ var streamRules = map[string]Rule{
 	"deny_purge":                declaredKey,
 	"allow_rollup_hdrs":         declaredKey,
 	"consumer_limits":           serverDefault(`{}`),
-	"allow_msg_ttl":             serverDefault(`false`).refusedOff("message TTL status can not be disabled"),
+	"allow_msg_ttl":             declaredKey,
 	"subject_delete_marker_ttl": serverDefault(""),
 	"allow_msg_counter":         serverDefault("").refusedAlways("stream configuration update can not change message counter setting"),
 	"allow_atomic":              serverDefault(""),

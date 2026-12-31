@@ -26,7 +26,7 @@ var full = []string{"maximum bytes exceeded", "maximum messages exceeded", "maxi
 var missing = []error{
 	ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
 	bus.ErrNotFromLeader, bus.ErrOtherAnswer,
-	jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
+	jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty, jetstream.ErrConsumerResetResponseEmpty,
 }
 
 // Is reports whether err is a missing answer, an answer that only the stream's leader could have given and

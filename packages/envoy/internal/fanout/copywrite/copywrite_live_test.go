@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
+func clusterWriter(t testing.TB, edits ...func(*jetstream.StreamConfig)) (jetstream.JetStream, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
@@ -29,8 +29,11 @@ func clusterWriter(t testing.TB) (jetstream.JetStream, nats.JetStreamContext) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.CreateStream(context.Background(), jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true})
-	if err != nil {
+	cfg := jetstream.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: jetstream.FileStorage, Replicas: 3, AllowDirect: true}
+	for _, edit := range edits {
+		edit(&cfg)
+	}
+	if _, err = js.CreateStream(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := conn.JetStream(nats.MaxWait(3 * time.Second))
@@ -339,7 +342,7 @@ func TestInvalidSubjectDoesNotPublish(t *testing.T) {
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
 	c, m := copyFor("bad.session", strings.Repeat("a", 64), 1)
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 		t.Fatalf("invalid subject accepted: %+v", got)
 	}
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
