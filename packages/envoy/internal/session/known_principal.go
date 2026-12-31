@@ -19,6 +19,18 @@ import (
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
 
+// ErrMalformedKnownSession marks a known-session record that the bus holds but this build cannot
+// decode. The error that Read returns for it keeps its own words.
+var ErrMalformedKnownSession = errors.New("session: a known-session record does not decode")
+
+type malformedKnownSession struct{ err error }
+
+func (e malformedKnownSession) Error() string { return e.err.Error() }
+
+func (e malformedKnownSession) Unwrap() error { return e.err }
+
+func (e malformedKnownSession) Is(target error) bool { return target == ErrMalformedKnownSession }
+
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -37,7 +49,7 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	var record KnownSession
 	if err := json.Unmarshal(entry.Value, &record); err != nil {
-		return KnownSession{}, false, fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, false, malformedKnownSession{err: fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)}
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil

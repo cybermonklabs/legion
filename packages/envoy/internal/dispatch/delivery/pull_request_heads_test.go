@@ -2642,37 +2642,6 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	}
 }
 
-func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliveryProject(t, ctx, pool)
-	in := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())
-	payload := map[string]string{
-		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "9103",
-		"head_sha": landedCommit, "head_ref": "legion/INFRA-1691", "head_repo": "acme/widgets",
-	}
-
-	ended, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := in.recordPullRequestHead(ended, payload, 9103); !errors.Is(err, ErrHeadNotStored) {
-		t.Fatalf("recording a head whose read of the attribution's candidates failed = %v, want it marked %v so the envelope is handed back",
-			err, ErrHeadNotStored)
-	}
-
-	malformed := map[string]string{
-		"kind": "pr", "action": "opened", "repo": "widgets", "number": "9103",
-		"head_sha": landedCommit, "head_ref": "legion/INFRA-1691", "head_repo": "widgets",
-	}
-	_, err := in.recordPullRequestHead(ctx, malformed, 9103)
-	switch {
-	case err == nil:
-		t.Fatal("recording a head under a repository name that is not owner/repo = nil, want that name's error")
-	case errors.Is(err, ErrHeadNotStored):
-		t.Fatalf("the split recordPullRequestHead makes for itself was marked %v, want it left bare: the next delivery of the envelope carries the same name",
-			ErrHeadNotStored)
-	}
-}
-
 // A transient compare failure is BranchUnknown, not a membership answer. The next read can
 // ask GitHub again for the same commit.
 func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {

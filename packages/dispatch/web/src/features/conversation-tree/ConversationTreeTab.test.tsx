@@ -920,6 +920,47 @@ test("words selected in a row are quoted into a new row under it, which q opens"
   });
 });
 
+const FIRST_RULE = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+
+test.each([
+  [
+    "the words its writer gave it",
+    `[the *first* rule](${R1_ADDRESS})`,
+    `[the *first* rule](${R1_ADDRESS})`,
+  ],
+  ["the words of the row it names", R1_ADDRESS, `[${FIRST_RULE}](${R1_ADDRESS})`],
+])("a quoted link to a requirement keeps %s", async (_, written, quoted) => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? { ...node, text: `It follows ${written} above.`, text_tree: undefined }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const link = await linkIn(row(R3), CITED);
+    const words = link.closest("p");
+    if (words === null) throw new Error("the link stands in no paragraph");
+    window.getSelection()?.selectAllChildren(words);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await screen.findByRole("toolbar", { name: "Selected words" });
+    await user.keyboard("q");
+    const field = await waitFor(() => {
+      const line = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (line === null) throw new Error("the quote opened no row");
+      return within(line).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+    });
+    await waitFor(() => expect(field.value.trimEnd()).toBe(`> It follows ${quoted} above.`));
+  });
+});
+
 const HELD_ASK = "a-ask-3";
 const HELD_RULE = "5f0c9b61-3a2d-41e7-9c84-0b7a6d2e51f3";
 
