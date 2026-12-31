@@ -15,6 +15,7 @@ export interface DailyRunReport {
   act_keys: string[];
   correction_entry_ids: string[];
   feedback_event_ids?: number[];
+  feedback_retry_from?: Record<string, string>;
   body: string;
   owner: string;
   session?: string;
@@ -110,6 +111,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
     if (row?.type !== "daily_report" || row.stream !== stream) continue;
     const correctionEntryIds = row.correction_entry_ids ?? [];
     const feedbackEventIds = row.feedback_event_ids ?? [];
+    const retryFrom = asObject(row.feedback_retry_from);
     if (
       typeof row.day !== "string" ||
       typeof row.at !== "string" ||
@@ -121,7 +123,14 @@ async function readDailyReports(file: FileHandle, stream: string) {
       !Array.isArray(correctionEntryIds) ||
       !correctionEntryIds.every((id) => typeof id === "string") ||
       !Array.isArray(feedbackEventIds) ||
-      !feedbackEventIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+      !feedbackEventIds.every(
+        (id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0
+      ) ||
+      (row.feedback_retry_from !== undefined &&
+        (!retryFrom ||
+          !Object.values(retryFrom).every(
+            (at) => typeof at === "string" && Number.isFinite(Date.parse(at))
+          )))
     )
       throw new Error(`Invalid daily report in ${runReportPath()}`);
     reports.push({
@@ -136,6 +145,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
       act_keys: row.act_keys,
       correction_entry_ids: correctionEntryIds,
       feedback_event_ids: feedbackEventIds,
+      ...(retryFrom && { feedback_retry_from: retryFrom as Record<string, string> }),
       destination: typeof row.destination === "string" ? row.destination : undefined,
       key: typeof row.key === "string" ? row.key : undefined,
     });
@@ -261,26 +271,28 @@ export function withDailyReviewDelivery<T>(deliver: () => Promise<T>): Promise<T
   return withRunReport(false, deliver, `${runReportPath()}.review-delivery.lock`);
 }
 
-export function readDailyAskAttempts(identityPrefix: string, completedDays: ReadonlySet<unknown>) {
+export function readDailyAskAttempts(origin: string, owner: string) {
   return withRunReport(
     true,
     async (file) => {
-      const attempts = new Map<string, Set<string>>();
+      const destinations = new Map<string, Map<string, Set<string>>>();
       const contents = await file.readFile();
       const complete = contents.subarray(0, contents.lastIndexOf(10) + 1).toString("utf8");
       for (const line of complete.split("\n").filter(Boolean)) {
         const row = asObject(JSON.parse(line));
+        if (typeof row?.identity !== "string" || typeof row.sender !== "string") continue;
+        const identity: unknown = JSON.parse(row.identity);
         if (
-          typeof row?.identity !== "string" ||
-          !row.identity.startsWith(identityPrefix) ||
-          typeof row.sender !== "string"
+          !Array.isArray(identity) ||
+          identity.length !== 4 ||
+          identity[0] !== origin ||
+          identity[2] !== owner
         )
           continue;
-        const day = /^,"daily-review-(\d{4}-\d\d-\d\d)"\]$/.exec(
-          row.identity.slice(identityPrefix.length)
-        )?.[1];
-        if (!day || completedDays.has(day)) continue;
-        const senders = attempts.get(day) ?? new Set<string>();
+        const [, destination, , key] = identity;
+        if (typeof destination !== "string" || typeof key !== "string") continue;
+        const attempts = destinations.get(destination) ?? new Map<string, Set<string>>();
+        const senders = attempts.get(key) ?? new Set<string>();
         if (row.type === "daily_ask_attempt") senders.add(row.sender);
         else if (
           row.type === "daily_publication_unsent" ||
@@ -288,9 +300,10 @@ export function readDailyAskAttempts(identityPrefix: string, completedDays: Read
         )
           senders.delete(row.sender);
         else continue;
-        attempts.set(day, senders);
+        attempts.set(key, senders);
+        destinations.set(destination, attempts);
       }
-      return attempts;
+      return destinations;
     },
     `${runReportPath()}.ask-delivery.jsonl`,
     null
@@ -300,9 +313,14 @@ export function readDailyAskAttempts(identityPrefix: string, completedDays: Read
 export interface DailyPublicationJournal {
   senders: ReadonlySet<string>;
   committed: boolean;
+  readonly firstAttemptAt: number | null | undefined;
+  readonly unknown: boolean;
   recordAttempt(sender: string): Promise<(() => Promise<void>) | undefined>;
   recordRefusal(code: string, sender?: string): Promise<void>;
   recordCommitted(): Promise<void>;
+  recordUnknown(): Promise<void>;
+  readonly generation: number;
+  renewAfterAbsence(): Promise<void>;
 }
 
 export function withDailyPublicationDelivery<T>(
@@ -313,13 +331,25 @@ export function withDailyPublicationDelivery<T>(
     true,
     async (file) => {
       const senders = new Set<string>();
+      const attemptTimes = new Map<string, number | null>();
       let committed = false;
+      let unknown = false;
+      let generation = 0;
+      const renew = () => {
+        generation++;
+        senders.clear();
+        attemptTimes.clear();
+        committed = false;
+        unknown = false;
+      };
       for (const row of await readReportRows(file)) {
         if (row?.identity !== identity) continue;
         if (row.type === "daily_publication_refused" && typeof row.code === "string") {
           throw new DispatchCreateRefused(row.code);
         }
         if (row.type === "daily_publication_committed") committed = true;
+        if (row.type === "daily_publication_unknown") unknown = true;
+        if (row.type === "daily_publication_renewed") renew();
         if (
           (row.type !== "daily_ask_attempt" && row.type !== "daily_publication_unsent") ||
           row.sender === null
@@ -330,8 +360,11 @@ export function withDailyPublicationDelivery<T>(
         }
         if (row.type === "daily_publication_unsent") {
           senders.delete(row.sender);
+          attemptTimes.delete(row.sender);
         } else {
           senders.add(row.sender);
+          const at = typeof row.at === "string" ? Date.parse(row.at) : NaN;
+          attemptTimes.set(row.sender, Number.isFinite(at) ? at : null);
         }
       }
       const append = async (row: Record<string, unknown>) => {
@@ -343,13 +376,34 @@ export function withDailyPublicationDelivery<T>(
         get committed() {
           return committed;
         },
+        get firstAttemptAt() {
+          let earliest: number | undefined;
+          for (const at of attemptTimes.values()) {
+            if (at === null) return null;
+            earliest = Math.min(earliest ?? at, at);
+          }
+          return earliest;
+        },
+        get unknown() {
+          return unknown;
+        },
+        get generation() {
+          return generation;
+        },
+        async renewAfterAbsence() {
+          await append({ type: "daily_publication_renewed" });
+          renew();
+        },
         async recordAttempt(sender) {
           if (senders.has(sender)) return;
-          await append({ type: "daily_ask_attempt", sender });
+          const at = new Date().toISOString();
+          await append({ type: "daily_ask_attempt", sender, at });
+          attemptTimes.set(sender, Date.parse(at));
           senders.add(sender);
           return async () => {
             await append({ type: "daily_publication_unsent", sender });
             senders.delete(sender);
+            attemptTimes.delete(sender);
           };
         },
         async recordRefusal(code, sender) {
@@ -359,6 +413,11 @@ export function withDailyPublicationDelivery<T>(
           if (committed) return;
           await append({ type: "daily_publication_committed" });
           committed = true;
+        },
+        async recordUnknown() {
+          if (unknown) return;
+          await append({ type: "daily_publication_unknown" });
+          unknown = true;
         },
       });
     },

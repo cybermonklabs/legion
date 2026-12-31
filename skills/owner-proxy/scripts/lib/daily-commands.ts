@@ -1,9 +1,11 @@
 import { registerCommand } from "./cli.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
+import { queueDailyFailure } from "./daily-failure-queue.ts";
 import { type FeedbackInput, recordDailyFeedback } from "./daily-feedback.ts";
 import { type DailyFeedbackCounts, dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
 import { costByKind, renderDailyReport } from "./daily-report.ts";
+import { deliverDailyReport } from "./daily-report-delivery.ts";
 import { dailyReportKey, dailyReviewDispatch } from "./daily-review-dispatch.ts";
 import { dailyReviewRepairDelivery } from "./daily-review-repair.ts";
 import { renderDailyReview, selectDailyReview } from "./daily-review-selection.ts";
@@ -14,10 +16,9 @@ import {
   type DailyWindow,
   dailyWindow,
   dueDailyReportWindows,
+  dueDailyReviewWindows,
   unfinishedDailyReviews,
-  windowForDay,
 } from "./daily-schedule.ts";
-import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -27,7 +28,6 @@ import { assertReportDestination, isolatedReportOrigin } from "./report-destinat
 import {
   appendRunReport,
   appendRunReportOnce,
-  type DailyRunReport,
   type DailyRunReview,
   dailyReportStream,
   readDailyRunReports,
@@ -88,7 +88,12 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
       `Daily review feedback could not be read: ${String(error)}`
     );
   }
-  await reconcileModeHolds({ ...input, delivery, localOnly });
+  await reconcileModeHolds({
+    ...input,
+    delivery,
+    localOnly,
+    reportFailure: (failure) => queueDailyFailure(input.ledger, input.session, input.now, failure),
+  });
 }
 
 interface DailyCommandContext {
@@ -149,17 +154,14 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
         }
       : undefined;
   const pending = await unfinishedDailyReviews(config, records, now);
-  const days = new Map<string, DailyRunReview | undefined>(
-    pending.map((saved) => [saved.day, saved])
-  );
-  if (window && !existing && !days.has(window.day)) days.set(window.day, undefined);
-  if (!days.size) return todayResult ?? { due: false };
+  const savedByDay = new Map(pending.map((saved) => [saved.day, saved]));
+  const days = dueDailyReviewWindows(config, records, now, pending);
+  if (!days.length) return todayResult ?? { due: false };
   if (!session) throw new Error("The owner proxy has no parent session ID");
 
   const stream = dailyReportStream(config);
   const entryIds = new Set(records.map(({ id }) => id));
-  const deliver = async (day: string, saved: DailyRunReview | undefined) => {
-    const { from, to } = windowForDay(day, config.review_at);
+  const deliver = async ({ day, from, to }: DailyWindow, saved: DailyRunReview | undefined) => {
     const common = { type: "daily_review", kind: "proxy", day, session, actor: `agent:${session}` };
     if (!saved) {
       const selection = selectDailyReview(records, from, to, config.owner.email);
@@ -191,51 +193,80 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
       await ledger.append(newEntry({ ...common, state: "local", document }), { ifRunning: true });
       return { day, state: "local", document };
     }
-    if (destination !== config.report_to) {
-      throw new Error(
-        `The saved review for ${day} requires its original destination ${destination}`
-      );
-    }
     assertReportDestination({ report_to: destination });
     const expiresAt = new Date(Date.parse(saved.to) + 86_400_000).toISOString();
-    const delivery = dailyReviewDispatch(config, session);
+    const delivery = dailyReviewDispatch({ ...config, report_to: destination }, session);
     const published = await delivery.publishReview(day, saved.body);
     if (stopIsCurrent(await ledger.readDays()))
       return { stopped: true, day, document: published.document };
+    const publication = {
+      ...common,
+      ...published,
+      entry_ids: [...new Set(Object.values(published.sections))],
+      expires_at: expiresAt,
+    };
+    const documentReceipt =
+      records.findLast(
+        (row) =>
+          row.type === "daily_review" &&
+          row.day === day &&
+          row.state === "document_sent" &&
+          row.document === published.document
+      ) ??
+      (await ledger.append(newEntry({ ...publication, state: "document_sent" }), {
+        ifRunning: true,
+      }));
     const ask = await delivery.openReviewAsk({
       key: `daily-review-${day}`,
       question: `Read the [daily review](${published.document}). Comment on the sections that need a correction, then close this ask.`,
       async onCommittedUnattributed(requestKey) {
-        const failureKey = `owner-proxy:dispatch-committed-unattributed:daily-review-ask:${requestKey}`;
-        const previous = (await ledger.readDays()).find(
-          (row) => row.type === "report" && row.failure_key === failureKey
-        );
-        const report =
-          previous ??
+        const key = `owner-proxy:dispatch-committed-unattributed:daily-review-ask:${requestKey}`;
+        const checkpoint =
+          (await ledger.readDays()).find(
+            (row) => row.type === "report" && row.failure_key === key
+          ) ??
           (await ledger.append(
             newEntry({
               ...common,
               type: "report",
               state: "committed_unattributed",
+              failure_key: key,
               failure_type: "dispatch_committed_unattributed",
-              failure_key: failureKey,
               failure_item: published.document,
               write_operation: "daily_review_ask",
-            })
+            }),
+            { ifRunning: true }
           ));
-        await appendRunReportOnce({ ...report, failure_key: failureKey });
+        await appendRunReportOnce({ ...checkpoint, failure_key: key });
+        await queueDailyFailure(ledger, session, now, {
+          key,
+          type: "dispatch_committed_unattributed",
+          day,
+          item: published.document,
+          operation: "daily_review_ask",
+          message: "Dispatch accepted the review ask, but its receipt could not be confirmed.",
+        });
+      },
+      onUnknown(requestKey) {
+        return queueDailyFailure(ledger, session, now, {
+          key: `owner-proxy:dispatch-unknown:daily-review-ask:${requestKey}`,
+          type: "dispatch_publication_unknown",
+          state: "unknown",
+          day,
+          item: published.document,
+          operation: "daily_review_ask",
+          message: `Delivery of the review ask for ${day} is unknown.`,
+        });
       },
     });
     if (!ask) return { day, state: "pending", document: published.document };
     await ledger.append(
       newEntry({
-        ...common,
-        ...published,
+        ...publication,
         state: "sent",
         ask_id: ask.id,
         ask_link: ask.link,
-        entry_ids: [...new Set(Object.values(published.sections))],
-        expires_at: expiresAt,
+        document_receipt_id: documentReceipt.id,
       })
     );
     return { day, state: "sent", document: published.document, ask: ask.link };
@@ -243,14 +274,15 @@ async function reviewDailyWindows({ config, now, window, ledger, session }: Dail
 
   let lastDelivered: Awaited<ReturnType<typeof deliver>> | undefined;
   const failures: unknown[] = [];
-  for (const [day, saved] of days) {
+  for (const due of days) {
     if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
     try {
-      const result = await deliver(day, saved);
+      const result = await deliver(due, savedByDay.get(due.day));
       if (result.stopped) return result;
       lastDelivered = result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const day = due.day;
       const previous = records.findLast((row) => row.type === "daily_review" && row.day === day);
       if (previous?.state !== "failed" || previous.reason !== reason) {
         await ledger.append(
@@ -329,21 +361,24 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
             ? { state: "failed" as const, reason: review.reason }
             : { state: "pending" as const, reason: "The scheduled review has not finished." };
     const destination = await dailyDestination(config.report_to);
+    const retryFrom = fileReports
+      .filter((saved) => saved.day < day && saved.feedback_retry_from !== undefined)
+      .sort((a, b) => b.day.localeCompare(a.day))[0]?.feedback_retry_from;
     let feedbackCounts: DailyFeedbackCounts | undefined;
     try {
-      const feedback = await dailyFeedbackCounts(
+      feedbackCounts = await dailyFeedbackCounts(
         config,
         records,
         from,
         to,
         undefined,
-        fileReports.flatMap((saved) => saved.feedback_event_ids ?? [])
+        fileReports.flatMap((saved) => saved.feedback_event_ids ?? []),
+        retryFrom
       );
-      if (feedback.readableAskCount !== 0) feedbackCounts = feedback;
     } catch {
       feedbackCounts = undefined;
     }
-    if (!feedbackCounts) {
+    if (!feedbackCounts || feedbackCounts.readableAskCount === 0) {
       const history = await ledger.readDays();
       if (stopIsCurrent(history)) return;
       const key = `daily-inbox-read:${day}`;
@@ -381,6 +416,9 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
       body,
       correction_entry_ids: correctionEntryIds,
       feedback_event_ids: feedbackCounts?.feedbackEventIds ?? [],
+      feedback_retry_from: feedbackCounts
+        ? (feedbackCounts.feedbackRetryFrom ?? {})
+        : (retryFrom ?? {}),
       owner: config.owner.github,
       session,
       destination,
@@ -389,100 +427,19 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
     fileReports.push(saved);
     return saved;
   };
-  const deliver = async (saved: DailyRunReport) => {
-    const destination = await dailyDestination(
-      saved.destination === config.report_to ? saved.destination : undefined
-    );
-    const common = {
-      type: "daily_report",
-      kind: "proxy",
-      day: saved.day,
-      session,
-      actor: `agent:${session}`,
-    };
-    let posted: { link: string } | undefined;
-    if (destination) {
-      const attempts = new Map<string, number>();
-      const markerKey = `daily-report-${saved.day}`;
-      const key = saved.key ?? dailyReportKey(destination, config.owner.email, markerKey);
-      let committed = false;
-      for (const row of records) {
-        if (
-          row.type !== "daily_report" ||
-          row.day !== saved.day ||
-          row.destination !== destination ||
-          (row.key !== undefined && row.key !== key)
-        )
-          continue;
-        if (row.state === "dispatch_refused" && typeof row.refusal_code === "string") {
-          throw new DispatchCreateRefused(row.refusal_code);
-        }
-        if (row.state === "posting") attempts.set(row.session, Date.parse(row.at));
-        else if (row.state === "post_refused") attempts.delete(row.session);
-        else if (row.state === "post_committed") committed = true;
-      }
-      const senders = new Set(attempts.keys());
-      const firstAttempt = Math.min(...attempts.values());
-      const alreadyAttempted = attempts.has(session);
-      const recordPostingState = (
-        state: "posting" | "post_refused" | "post_committed" | "dispatch_refused",
-        refusalCode?: string
-      ) =>
-        ledger.append(
-          newEntry({
-            ...common,
-            state,
-            destination,
-            key,
-            ...(refusalCode && { refusal_code: refusalCode }),
-            feedback_event_ids: saved.feedback_event_ids ?? [],
-          }),
-          { ifRunning: state === "posting" }
-        );
-      const transport = dailyReviewDispatch({ ...config, report_to: destination }, session);
-      posted = await transport.postDailyReport(markerKey, key, saved.body, {
-        senders,
-        readBackOnly: committed || now.getTime() - firstAttempt >= 86_400_000,
-        async beforePost() {
-          if (!alreadyAttempted) await recordPostingState("posting");
-          senders.add(session);
-        },
-        async recordRefusal() {
-          if (!alreadyAttempted) await recordPostingState("post_refused");
-        },
-        async recordNativeRefusal(code) {
-          await recordPostingState("dispatch_refused", code);
-        },
-        async recordCommitted() {
-          await recordPostingState("post_committed");
-        },
-      });
-    }
-    const state = posted ? "sent" : "local";
-    const link = posted?.link ?? runReportPath();
-    await ledger.append(
-      newEntry({
-        ...common,
-        state,
-        link,
-        acts: saved.acts,
-        act_keys: saved.act_keys,
-        correction_entry_ids: saved.correction_entry_ids,
-        feedback_event_ids: saved.feedback_event_ids ?? [],
-      })
-    );
-    return { day: saved.day, state, link, acts: saved.acts };
-  };
   let todayResult = result;
   const failures: unknown[] = [];
   for (const reportWindow of due) {
     if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
     try {
-      const saved =
-        fileReports.find((entry) => entry.day === reportWindow.day) ??
-        (await prepare(reportWindow));
+      const existing = fileReports.find((entry) => entry.day === reportWindow.day);
+      const saved = existing ?? (await prepare(reportWindow));
       if (!saved || stopIsCurrent(await ledger.readDays())) return { stopped: true };
-      const delivered = await deliver(saved);
+      const delivered = await deliverDailyReport(
+        { config, ledger, now, session },
+        saved,
+        !existing
+      );
       if (saved.day === day) todayResult = delivered;
     } catch (error) {
       failures.push(

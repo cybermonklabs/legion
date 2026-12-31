@@ -20,9 +20,9 @@ const reportRef =
 const correctionReply = /^Correct act ([0-7][0-9A-HJKMNP-TV-Z]{25}):/;
 
 export function dailyCommentSource(row: ProxyEntry): DailyCommentSource | undefined {
-  if (row.state !== "sent") return;
   if (
     row.type === "daily_review" &&
+    (row.state === "sent" || row.state === "document_sent") &&
     typeof row.document === "string" &&
     Array.isArray(row.entry_ids)
   ) {
@@ -38,6 +38,7 @@ export function dailyCommentSource(row: ProxyEntry): DailyCommentSource | undefi
   }
   if (
     row.type === "daily_report" &&
+    row.state === "sent" &&
     typeof row.link === "string" &&
     reportRef.test(row.link) &&
     Array.isArray(row.correction_entry_ids) &&

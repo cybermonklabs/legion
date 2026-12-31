@@ -2,14 +2,24 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { reconcileModeHolds } from "../../../skills/owner-proxy/scripts/lib/daily-mode-holds.ts";
+import {
+  effectiveMode,
+  loadConfig,
+  type ProxyConfig,
+} from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import {
+  type ModeHoldAnswer,
+  type ModeHoldInput,
+  reconcileModeHolds,
+} from "../../../skills/owner-proxy/scripts/lib/daily-mode-holds.ts";
 import "../../../skills/owner-proxy/scripts/lib/daily-schedule.ts";
+import { DispatchCreateRefused } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const owner = "owner@example.test";
 const now = new Date("2026-11-09T03:05:00Z");
+const tomorrow = new Date("2026-11-10T03:05:00Z");
 
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "proxy-mode-hold-"));
@@ -168,11 +178,199 @@ credentials: {dispatch: {read: TEST_READ, write: TEST_WRITE}}
     notices,
     confirmed,
     correction,
+    async qualifyHold(scope: "owner" | "project", project: string, index: number) {
+      await correction(
+        await confirmed(index, project, scope),
+        "2026-11-05T03:00:00Z",
+        `comment-${index}`
+      );
+      await correction(
+        await confirmed(index + 1, project, scope),
+        "2026-11-06T03:00:00Z",
+        `comment-${index + 1}`
+      );
+    },
     answer(value: typeof answer) {
       answer = value;
     },
   };
 }
+
+function holdWake(
+  config: ProxyConfig,
+  delivery: ModeHoldInput["delivery"],
+  beforeReport?: () => void
+) {
+  const failures: Parameters<NonNullable<ModeHoldInput["reportFailure"]>>[0][] = [];
+  return {
+    failures,
+    wake: (at = now, currentConfig = config) => {
+      const ledger = openLedger(config.ledger);
+      return reconcileModeHolds({
+        config: currentConfig,
+        ledger,
+        session: "example-proxy",
+        now: at,
+        delivery,
+        async reportFailure(failure) {
+          beforeReport?.();
+          failures.push(failure);
+          await ledger.append(
+            newEntry({
+              type: "report",
+              kind: "proxy",
+              at: at.toISOString(),
+              session: "example-proxy",
+              actor: "agent:example-proxy",
+              state: failure.state ?? "reported",
+              failure_key: failure.key,
+              failure_type: failure.type,
+              write_operation: failure.operation,
+              delivery_pending: ["owner"],
+            })
+          );
+        },
+      });
+    },
+  };
+}
+
+test("a refused owner hold ask keeps both holds and the project notice", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  await f.qualifyHold("project", "OTHER", 3);
+  let ownerAttempts = 0;
+  const { wake, failures } = holdWake(f.config, {
+    ...f.delivery,
+    async openAsk(input) {
+      if (input.question.includes("across your projects")) {
+        ownerAttempts++;
+        throw new DispatchCreateRefused("FORBIDDEN");
+      }
+      return f.delivery.openAsk(input);
+    },
+  });
+
+  await wake();
+  await wake(tomorrow);
+
+  const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "mode_hold")).toMatchObject([
+    { scope: "owner" },
+    { scope: "project", project: "OTHER" },
+  ]);
+  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("shadow");
+  expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
+  expect(f.notices).toHaveLength(1);
+  expect(ownerAttempts).toBe(1);
+  expect(failures).toMatchObject([
+    { operation: "mode_hold_ask", message: expect.stringContaining("FORBIDDEN") },
+  ]);
+});
+
+test("a refused hold report leaves the saved ask available to clear that hold", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  await f.qualifyHold("project", "OTHER", 3);
+  const ownerAsk = { id: "owner-hold", link: "dispatch://TEST-7/ask/owner-hold" };
+  let ownerReports = 0;
+  let ownerAnswer: ModeHoldAnswer | undefined;
+  const { wake, failures } = holdWake(f.config, {
+    ...f.delivery,
+    openAsk: (input) =>
+      input.question.includes("across your projects")
+        ? Promise.resolve(ownerAsk)
+        : f.delivery.openAsk(input),
+    async postReport(key, body) {
+      if (body.includes(ownerAsk.link)) {
+        ownerReports++;
+        throw new DispatchCreateRefused("FORBIDDEN");
+      }
+      return f.delivery.postReport(key, body);
+    },
+    async readAsk(id) {
+      return id === ownerAsk.id ? ownerAnswer : undefined;
+    },
+  });
+
+  await wake();
+  ownerAnswer = {
+    id: "owner-resume",
+    by: owner,
+    answeredAt: tomorrow.toISOString(),
+    selected: ["Resume decide"],
+    link: ownerAsk.link,
+  };
+  await wake(tomorrow);
+  await wake(tomorrow);
+
+  const history = await f.ledger.readDays();
+  const hold = history.find((row) => row.type === "mode_hold" && row.scope === "owner");
+  expect(history.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
+    { hold_id: hold?.id, ask_id: ownerAsk.id, answer_id: ownerAnswer.id },
+  ]);
+  expect(effectiveMode(f.config, history, "questions", "TEST")).toBe("decide");
+  expect(effectiveMode(f.config, history, "questions", "OTHER")).toBe("shadow");
+  expect(ownerReports).toBe(1);
+  expect(f.notices).toHaveLength(1);
+  expect(failures).toMatchObject([{ operation: "mode_hold_notice" }]);
+});
+
+test("a refused hold keeps its diagnostic pending while failure intake is unavailable", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  await f.qualifyHold("project", "OTHER", 3);
+  let ownerAttempts = 0;
+  let intakeAvailable = false;
+  const { wake, failures } = holdWake(
+    f.config,
+    {
+      ...f.delivery,
+      async openAsk(input) {
+        if (input.question.includes("across your projects")) {
+          ownerAttempts++;
+          throw new DispatchCreateRefused("FORBIDDEN");
+        }
+        return f.delivery.openAsk(input);
+      },
+    },
+    () => {
+      if (!intakeAvailable) throw new Error("Failure intake is temporarily unavailable");
+    }
+  );
+
+  await wake();
+  expect(f.notices).toHaveLength(1);
+  expect(failures).toHaveLength(0);
+  intakeAvailable = true;
+  await wake(tomorrow);
+  await wake(tomorrow);
+  expect(ownerAttempts).toBe(1);
+  expect(failures).toMatchObject([{ operation: "mode_hold_ask" }]);
+});
+
+test("a transient hold ask error lets the project notice through and the owner ask recover", async () => {
+  const f = await fixture();
+  await f.qualifyHold("owner", "TEST", 1);
+  await f.qualifyHold("project", "OTHER", 3);
+  let ownerReachable = false;
+  const { wake } = holdWake(f.config, {
+    ...f.delivery,
+    async openAsk(input) {
+      if (!ownerReachable && input.question.includes("across your projects"))
+        throw new Error("Dispatch is temporarily unavailable");
+      return f.delivery.openAsk(input);
+    },
+  });
+
+  await wake();
+  expect(f.notices).toHaveLength(1);
+  ownerReachable = true;
+  await wake(tomorrow);
+  await wake(tomorrow);
+  expect(f.notices).toHaveLength(2);
+  expect(f.notices[0]).not.toBe(f.notices[1]);
+});
 
 test("two distinct confirmed acts overturned by the owner cap all decide projects at shadow until the exact ask is answered", async () => {
   const f = await fixture();
@@ -253,50 +451,57 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
   expect(f.notices).toHaveLength(1);
 });
 
-test("a directly answered mode hold can resume after the ask receipt is recovered", async () => {
-  const f = await fixture();
-  await f.correction(await f.confirmed(1, "TEST"), "2026-11-05T03:00:00Z", "comment-first");
-  await f.correction(await f.confirmed(2, "OTHER"), "2026-11-08T03:00:00Z", "event-second");
-  const reconcileAt = (at: Date, delivery = f.delivery) =>
-    reconcileModeHolds({
-      config: f.config,
-      ledger: f.ledger,
-      session: "example-proxy",
-      now: at,
-      delivery,
-    });
-  await expect(
-    reconcileAt(now, {
+test.each([{ state: "committed_unattributed" }, { state: "unknown" }] as const)(
+  "a directly answered mode hold can resume after the ask receipt is recovered ($state)",
+  async ({ state }) => {
+    const f = await fixture();
+    await f.qualifyHold("owner", "TEST", 1);
+    let receiptAvailable = false;
+    const { wake, failures } = holdWake(f.config, {
       ...f.delivery,
-      async openAsk() {
-        throw new Error("The committed ask's receipt is unavailable");
+      async openAsk(input) {
+        if (receiptAvailable) return f.delivery.openAsk(input);
+        const onMissingReceipt =
+          state === "unknown" ? input.onUnknown : input.onCommittedUnattributed;
+        if (!onMissingReceipt) throw new Error("The hold ask receipt is unavailable");
+        await onMissingReceipt("fixture-request");
       },
-    })
-  ).rejects.toThrow("receipt is unavailable");
-  const first = await f.ledger.readDays();
-  const hold = first.find((row) => row.type === "mode_hold");
-  expect(hold?.at).toBe(now.toISOString());
-  expect(first.some((row) => row.type === "mode_hold_ask")).toBe(false);
+    });
 
-  const tomorrow = new Date("2026-11-10T03:05:00Z");
-  const reply = {
-    id: "recovered-answer",
-    by: owner,
-    answeredAt: "2026-11-09T03:06:00Z",
-    selected: ["Resume decide"],
-    link: "dispatch://TEST-7/ask/notice-ask",
-  };
-  f.answer({ ...reply, answeredAt: "2026-11-09T03:04:00Z" });
-  await reconcileAt(tomorrow);
-  expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("shadow");
-  f.answer(reply);
-  await reconcileAt(tomorrow);
-  const recovered = await f.ledger.readDays();
-  expect(effectiveMode(f.config, recovered, "questions", "TEST")).toBe("decide");
-  expect(recovered.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
-    { hold_id: hold?.id, ask_id: "notice-ask", answer_id: reply.id },
-  ]);
-});
+    await wake();
+    await wake(tomorrow);
+    const first = await f.ledger.readDays();
+    const hold = first.find((row) => row.type === "mode_hold");
+    expect(hold?.at).toBe(now.toISOString());
+    expect(effectiveMode(f.config, first, "questions", "TEST")).toBe("shadow");
+    expect(f.notices).toHaveLength(0);
+    expect(first.filter((row) => row.type === "report")).toMatchObject([
+      { state, write_operation: "mode_hold_ask", delivery_pending: ["owner"] },
+    ]);
+
+    const reply = {
+      id: "recovered-answer",
+      by: owner,
+      answeredAt: "2026-11-09T03:06:00Z",
+      selected: ["Resume decide"],
+      link: "dispatch://TEST-7/ask/notice-ask",
+    };
+    receiptAvailable = true;
+    await wake(tomorrow, { ...f.config, report_to: "dispatch://TEST-8" });
+    expect(f.notices).toHaveLength(0);
+    f.answer({ ...reply, answeredAt: "2026-11-09T03:04:00Z" });
+    await wake(tomorrow);
+    expect(effectiveMode(f.config, await f.ledger.readDays(), "questions", "TEST")).toBe("shadow");
+    f.answer(reply);
+    await wake(tomorrow);
+    const recovered = await f.ledger.readDays();
+    expect(effectiveMode(f.config, recovered, "questions", "TEST")).toBe("decide");
+    expect(recovered.filter((row) => row.type === "mode_hold_cleared")).toMatchObject([
+      { hold_id: hold?.id, ask_id: "notice-ask", answer_id: reply.id },
+    ]);
+    expect(failures).toHaveLength(1);
+  }
+);
 
 test("an overturned shadow verdict and a confirmed act cannot make a mode hold", async () => {
   const f = await fixture();

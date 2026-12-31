@@ -89,7 +89,7 @@ function inbox({
     current,
   });
   const original = row(eventId, answer, !replaced);
-  const items = replaced ? [row(changedEventId, newer, true)] : [original];
+  const items = replaced ? [row(changedEventId, newer, true), original] : [original];
   const rows = [
     { ask_id: askId, answer_event_id: eventId, answer_at: repairedAt, agreed_at: agreedAt },
   ];

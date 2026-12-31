@@ -19,6 +19,8 @@ export interface FeedbackCounts {
   disagreements: number;
   unattributed?: number;
   unreadableAskIds?: readonly string[];
+  readableAskCount?: number;
+  lateFeedback?: readonly { kind: "agreement" | "disagreement"; at: string }[];
 }
 
 export function inDailyWindow(value: string, from: Date, to: Date) {
@@ -201,8 +203,9 @@ export async function renderDailyReport({
       "No daily review was written. No recorded act or shadow verdict qualified for review.",
       ""
     );
+  const unreadableAskIds = feedbackCounts?.unreadableAskIds ?? [];
   lines.push(
-    feedbackCounts
+    feedbackCounts && feedbackCounts.readableAskCount !== 0
       ? `Inbox feedback: ${feedbackCounts.agreements} agreements, ${feedbackCounts.disagreements} disagreements.`
       : "Inbox feedback counts were unavailable.",
     ...(feedbackCounts?.unattributed
@@ -210,11 +213,14 @@ export async function renderDailyReport({
           `${feedbackCounts.unattributed} unattributed Inbox ${feedbackCounts.unattributed === 1 ? "answer" : "answers"}.`,
         ]
       : []),
-    ...(feedbackCounts?.unreadableAskIds?.length
+    ...(unreadableAskIds.length
       ? [
-          `Inbox feedback could not be read for ${feedbackCounts.unreadableAskIds.length} ${feedbackCounts.unreadableAskIds.length === 1 ? "ask" : "asks"}.`,
+          `Inbox feedback could not be read for ${unreadableAskIds.length} ${unreadableAskIds.length === 1 ? "ask" : "asks"} (${unreadableAskIds.map(inlineMarkdown).join(", ")}).`,
         ]
       : []),
+    ...(feedbackCounts?.lateFeedback?.map(
+      ({ kind, at }) => `Late Inbox ${kind} at ${inlineMarkdown(at)}.`
+    ) ?? []),
     ""
   );
   const coverActs = new Set(

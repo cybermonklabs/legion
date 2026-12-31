@@ -9,6 +9,17 @@ export class DispatchCreateRefused extends Error {
   }
 }
 
+export class DispatchPublicationUnconfirmed extends Error {
+  override name = "DispatchPublicationUnconfirmed";
+
+  constructor(
+    readonly state: "committed_unattributed" | "unknown",
+    readonly requestKey: string
+  ) {
+    super("Dispatch could not confirm a publication receipt");
+  }
+}
+
 export type DispatchCreateOutcome =
   | { status: "created" | "replayed"; receipt: unknown }
   | { status: "committed_no_receipt" | "in_flight" }

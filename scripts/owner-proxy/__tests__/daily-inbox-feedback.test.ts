@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { dailyFeedbackCounts } from "../../../skills/owner-proxy/scripts/lib/daily-inbox-feedback.ts";
+import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 
 const answeredAt = "2026-11-05T10:15:00Z";
 const agreedAt = "2026-11-05T11:15:00Z";
 const from = new Date("2026-11-05T03:00:00Z");
 const to = new Date("2026-11-06T03:00:00Z");
+const nextCutoff = new Date("2026-11-07T03:00:00Z");
 const live = "01930000-0000-7000-8000-000000000021";
 const offProject = "01930000-0000-7000-8000-000000000022";
 const offKind = "01930000-0000-7000-8000-000000000023";
@@ -167,6 +169,7 @@ test("a deployed server without filtered history does not trigger an unfiltered 
     disagreements: 0,
     unreadableAskIds: [live],
     readableAskCount: 0,
+    feedbackRetryFrom: { [live]: from.toISOString() },
   });
   expect(paths).toEqual([expected]);
 });
@@ -218,6 +221,138 @@ function readAgreement(askId: string, eventId: number, judge: string, time: stri
   throw new Error(`Unexpected feedback read: ${path}`);
 }
 
+test("an unreadable Inbox agreement is recovered after the next cutoff", async () => {
+  const scoped = records.slice(0, 1);
+  const failed = await dailyFeedbackCounts(config, scoped, from, to, async (_config, path) => {
+    if (
+      path === "/api/v2/me/answers?session=judge-live&token_id=token-judge-live&limit=200&offset=0"
+    ) {
+      throw new Error("404 filtered answer history unavailable");
+    }
+    return readAgreement(live, 743, "judge-live", agreedAt, path);
+  });
+  expect(failed.feedbackRetryFrom).toEqual({ [live]: "2026-11-05T03:00:00.000Z" });
+
+  const firstReport = await renderDailyReport({
+    records: [],
+    config,
+    from,
+    to,
+    feedbackCounts: failed,
+    reviewWritten: false,
+  });
+  expect(firstReport.body).toContain("Inbox feedback counts were unavailable.");
+  expect(firstReport.body).toContain(`Inbox feedback could not be read for 1 ask (${live}).`);
+  expect(firstReport.body).not.toContain("0 agreements");
+
+  const sibling = "01930000-0000-7000-8000-000000000026";
+  const withSibling = [...scoped, act(sibling, "LIVE", "questions", "judge-sibling", 883)];
+  const read = async (_config: typeof config, path: string) =>
+    path.includes("session=judge-sibling") || path.includes(sibling)
+      ? readAgreement(sibling, 883, "judge-sibling", agreedAt, path)
+      : readAgreement(live, 743, "judge-live", agreedAt, path);
+  const sameDay = await dailyFeedbackCounts(config, withSibling, from, to, read);
+  expect(sameDay).toEqual({ agreements: 2, disagreements: 0, feedbackEventIds: [743, 883] });
+
+  const recovered = await dailyFeedbackCounts(
+    config,
+    withSibling,
+    to,
+    nextCutoff,
+    read,
+    [],
+    failed.feedbackRetryFrom
+  );
+  expect(recovered).toEqual({
+    agreements: 1,
+    disagreements: 0,
+    feedbackEventIds: [743],
+    lateFeedback: [{ kind: "agreement", at: agreedAt }],
+  });
+  const nextReport = await renderDailyReport({
+    records: [],
+    config,
+    from: to,
+    to: nextCutoff,
+    feedbackCounts: recovered,
+    reviewWritten: false,
+  });
+  expect(nextReport.body).toContain("Inbox feedback: 1 agreements, 0 disagreements.");
+  expect(nextReport.body).toContain(`Late Inbox agreement at ${agreedAt}.`);
+
+  expect(failed.feedbackRetryFrom).toEqual({ [live]: "2026-11-05T03:00:00.000Z" });
+  const alreadyReported = await dailyFeedbackCounts(
+    config,
+    withSibling,
+    to,
+    nextCutoff,
+    read,
+    recovered.feedbackEventIds,
+    failed.feedbackRetryFrom
+  );
+  expect(alreadyReported).toEqual({ agreements: 0, disagreements: 0 });
+});
+
+test("an unresolved retry keeps the earliest unreadable window", async () => {
+  const retryFrom = { [live]: from.toISOString(), [offProject]: from.toISOString() };
+  const result = await dailyFeedbackCounts(
+    config,
+    records,
+    to,
+    nextCutoff,
+    async (_config, path) => {
+      if (path.includes("session=judge-live")) throw new Error("Filtered history unavailable");
+      throw new Error(`Unexpected feedback read: ${path}`);
+    },
+    [],
+    retryFrom
+  );
+  expect(result.unreadableAskIds).toEqual([live]);
+  expect(result.feedbackRetryFrom).toEqual({
+    [live]: "2026-11-05T03:00:00.000Z",
+    [offProject]: "2026-11-05T03:00:00.000Z",
+  });
+});
+
+test.each([
+  ["before the retry start", "2026-11-05T02:59:59Z", false],
+  ["at the retry start", "2026-11-05T03:00:00Z", true],
+  ["at the report cutoff", "2026-11-07T03:00:00Z", false],
+] as const)("retry bounds apply to Inbox feedback %s", async (_label, at, included) => {
+  const result = await dailyFeedbackCounts(
+    config,
+    records.slice(0, 1),
+    to,
+    nextCutoff,
+    async (_config, path) => readAgreement(live, 743, "judge-live", at, path),
+    [],
+    { [live]: from.toISOString() }
+  );
+  expect(result.feedbackEventIds).toEqual(included ? [743] : undefined);
+  expect(result.lateFeedback).toEqual(included ? [{ kind: "agreement", at }] : undefined);
+  expect(result.feedbackRetryFrom).toBeUndefined();
+});
+
+test("a partial Inbox read displays counts, unreadable asks and a late disagreement", async () => {
+  const { body } = await renderDailyReport({
+    records: [],
+    config,
+    from: to,
+    to: nextCutoff,
+    feedbackCounts: {
+      agreements: 0,
+      disagreements: 1,
+      readableAskCount: 1,
+      unreadableAskIds: [live, offProject],
+      lateFeedback: [{ kind: "disagreement", at: agreedAt }],
+    },
+    reviewWritten: false,
+  });
+  expect(body).toContain("Inbox feedback: 0 agreements, 1 disagreements.");
+  expect(body).toContain(`Inbox feedback could not be read for 2 asks (${live}, ${offProject}).`);
+  expect(body).toContain(`Late Inbox disagreement at ${agreedAt}.`);
+});
+
 test("a later plus one does not recount the answer event saved by an earlier daily report", async () => {
   const first = await dailyFeedbackCounts(config, records, from, to, async (_config, path) =>
     readAgreement(live, 743, "judge-live", agreedAt, path)
@@ -265,6 +400,7 @@ test("a failed scoped ask read is reported without dropping feedback on another 
     feedbackEventIds: [881],
     unreadableAskIds: [live],
     readableAskCount: 1,
+    feedbackRetryFrom: { [live]: from.toISOString() },
   });
 });
 
@@ -292,5 +428,38 @@ test("a failed global page for one ask leaves a sibling with the same sender rea
     feedbackEventIds: [882],
     unreadableAskIds: [live],
     readableAskCount: 1,
+    feedbackRetryFrom: { [live]: from.toISOString() },
   });
 });
+
+test.each(["an empty page before the advertised total", "a page at the wrong offset"] as const)(
+  "marks filtered history unreadable after %s",
+  async (fault) => {
+    const paths: string[] = [];
+    const first = "/api/v2/me/answers?session=judge-live&token_id=token-judge-live&limit=200";
+    const result = await dailyFeedbackCounts(
+      config,
+      records.slice(0, 1),
+      from,
+      to,
+      async (_, path) => {
+        paths.push(path);
+        const firstPage = readAgreement(live, 743, "judge-live", agreedAt, `${first}&offset=0`);
+        if (path === `${first}&offset=0`) return { ...firstPage, total: 2 };
+        if (path === `${first}&offset=1`)
+          return fault === "a page at the wrong offset"
+            ? { ...firstPage, total: 2 }
+            : { offset: 1, total: 2, limit: 200, items: [] };
+        throw new Error(`Read outside filtered history: ${path}`);
+      }
+    );
+    expect(paths).toEqual([`${first}&offset=0`, `${first}&offset=1`]);
+    expect(result).toEqual({
+      agreements: 0,
+      disagreements: 0,
+      unreadableAskIds: [live],
+      readableAskCount: 0,
+      feedbackRetryFrom: { [live]: from.toISOString() },
+    });
+  }
+);

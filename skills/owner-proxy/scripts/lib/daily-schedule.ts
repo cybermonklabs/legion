@@ -30,11 +30,21 @@ export function dailyWindow(now: Date, reviewAt: string): DailyWindow | undefine
 
 export function completedDailyReports(records: readonly ProxyEntry[]) {
   const completed = new Map<string, ProxyEntry>();
+  const deliveredNotices = new Set(
+    records
+      .filter((row) => row.type === "report" && row.owner_delivered === true)
+      .map((row) => row.attempted_key ?? row.failure_key)
+  );
   for (const entry of records) {
     if (
       entry.type === "daily_report" &&
       typeof entry.day === "string" &&
-      (entry.state === "sent" || entry.state === "local")
+      (entry.state === "sent" ||
+        entry.state === "local" ||
+        entry.state === "unknown" ||
+        (entry.state === "destination_notice_pending" &&
+          typeof entry.failure_key === "string" &&
+          deliveredNotices.has(entry.failure_key)))
     ) {
       completed.set(entry.day, entry);
     }
@@ -47,6 +57,26 @@ export function dueDailyReportWindows(
   records: readonly ProxyEntry[],
   now: Date,
   reports: readonly DailyRunReport[],
+  reviews: readonly DailyRunReview[]
+): DailyWindow[] {
+  return dueDailyWindows(config, records, now, completedDailyReports(records), reports, reviews);
+}
+
+export function dueDailyReviewWindows(
+  config: Pick<ProxyConfig, "review_at">,
+  records: readonly ProxyEntry[],
+  now: Date,
+  reviews: readonly DailyRunReview[]
+): DailyWindow[] {
+  return dueDailyWindows(config, records, now, completedDailyReviews(records), reviews, reviews);
+}
+
+function dueDailyWindows(
+  config: Pick<ProxyConfig, "review_at">,
+  records: readonly ProxyEntry[],
+  now: Date,
+  completed: ReadonlyMap<string, ProxyEntry>,
+  saved: readonly { day: string }[],
   reviews: readonly DailyRunReview[]
 ): DailyWindow[] {
   const today = now.toISOString().slice(0, 10);
@@ -62,12 +92,11 @@ export function dueDailyReportWindows(
     if (day && day < first && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)))
       first = day;
   }
-  for (const { day } of [...reports, ...reviews]) {
+  for (const { day } of [...saved, ...reviews]) {
     if (day < first && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)))
       first = day;
   }
-  const completed = completedDailyReports(records);
-  const savedDays = new Set(reports.map(({ day }) => day));
+  const savedDays = new Set(saved.map(({ day }) => day));
   const reviewBoundaries = new Map(reviews.map(({ day, to }) => [day, to]));
   const due: DailyWindow[] = [];
   for (let date = Date.parse(first); date <= Date.parse(today); date += DAY_MS) {
@@ -125,7 +154,7 @@ export function scheduledDailyWork({
   records: readonly ProxyEntry[];
   now: Date;
   retryEarlier?: boolean;
-  pendingReview?: DailyRunReview;
+  pendingReview?: DailyWindow;
   pendingReport?: DailyWindow;
 }): WorkItem[] {
   const settled = new Set(
@@ -153,10 +182,7 @@ export function scheduledDailyWork({
       !completedDailyReviews(records).has(today.day))
       ? today
       : undefined;
-  if (!window && pendingReview?.to) {
-    const to = new Date(pendingReview.to);
-    window = { day: pendingReview.day, from: new Date(to.getTime() - DAY_MS), to };
-  }
+  window ??= pendingReview;
   window ??= pendingReport;
   if (!window && retryEarlier) {
     const yesterday = new Date(now.getTime() - DAY_MS).toISOString().slice(0, 10);
@@ -187,11 +213,11 @@ export async function scheduledDailyWakeWork(input: {
 }) {
   const { config, records, now } = input;
   let retryEarlier = false;
-  let pendingReview: DailyRunReview | undefined;
+  let pendingReview: DailyWindow | undefined;
   let pendingReport: DailyWindow | undefined;
   try {
     const reviews = await unfinishedDailyReviews(config, records, now);
-    [pendingReview] = reviews;
+    [pendingReview] = dueDailyReviewWindows(config, records, now, reviews);
     const saved = await readDailyRunReports(dailyReportStream(config));
     [pendingReport] = dueDailyReportWindows(config, records, now, saved, reviews);
   } catch (error) {

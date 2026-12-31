@@ -15,7 +15,7 @@ import { field } from "./json.ts";
 
 export interface DailyFeedbackCounts extends FeedbackCounts {
   feedbackEventIds?: number[];
-  readableAskCount?: number;
+  feedbackRetryFrom?: Record<string, string>;
 }
 
 export async function dailyFeedbackCounts(
@@ -24,7 +24,8 @@ export async function dailyFeedbackCounts(
   from: Date,
   to: Date,
   read: DispatchRead = readAsDispatchOwner,
-  savedFeedbackEventIds: readonly number[] = []
+  savedFeedbackEventIds: readonly number[] = [],
+  retryFrom: Readonly<Record<string, string>> = {}
 ): Promise<DailyFeedbackCounts> {
   const byId = new Map(records.map((row) => [row.id, row]));
   let unattributed = 0;
@@ -74,8 +75,15 @@ export async function dailyFeedbackCounts(
   const histories = new Map<string, JsonObject[]>();
   const counts = { agreements: 0, disagreements: 0 };
   const feedbackEventIds: number[] = [];
+  const lateFeedback: NonNullable<FeedbackCounts["lateFeedback"]>[number][] = [];
+  const feedbackRetryFrom = { ...retryFrom };
   const unreadableAskIds: string[] = [];
+  const fromTime = from.getTime();
   for (const [id, proxySenders] of asks) {
+    const retryStart = retryFrom[id];
+    const earlierRetry =
+      retryStart !== undefined && Date.parse(retryStart) <= fromTime ? retryStart : undefined;
+    const windowStart = earlierRetry === undefined ? from : new Date(earlierRetry);
     let entries: (DispatchAgreement | DispatchDisagreement)[];
     try {
       const verifiedSenders: typeof proxySenders = [];
@@ -118,14 +126,16 @@ export async function dailyFeedbackCounts(
       );
     } catch {
       unreadableAskIds.push(id);
+      feedbackRetryFrom[id] = earlierRetry ?? from.toISOString();
       continue;
     }
+    delete feedbackRetryFrom[id];
     for (const row of entries) {
       const event = row.kind === "agreement" ? row.originalAnswerEventId : row.changedAnswerEventId;
       if (
         row.actor !== "owner" ||
         row.original.actor !== "proxy" ||
-        !inDailyWindow(row.at, from, to) ||
+        !inDailyWindow(row.at, windowStart, to) ||
         counted.has(event)
       ) {
         continue;
@@ -134,11 +144,14 @@ export async function dailyFeedbackCounts(
       feedbackEventIds.push(event);
       if (row.kind === "agreement") counts.agreements++;
       else counts.disagreements++;
+      if (Date.parse(row.at) < fromTime) lateFeedback.push({ kind: row.kind, at: row.at });
     }
   }
   return {
     ...counts,
     ...(feedbackEventIds.length > 0 && { feedbackEventIds }),
+    ...(Object.keys(feedbackRetryFrom).length > 0 && { feedbackRetryFrom }),
+    ...(lateFeedback.length > 0 && { lateFeedback }),
     ...(unreadableAskIds.length > 0 && {
       unreadableAskIds,
       readableAskCount: asks.size - unreadableAskIds.length,

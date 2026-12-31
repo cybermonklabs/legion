@@ -145,14 +145,20 @@ export async function recordDailyFeedback({
       .filter((row) => row.type === "review_comment" || row.type === "owner_answer")
       .map((row) => row.answer_event_id)
   );
+  const completedDocumentReceipts = new Set(
+    records
+      .filter((row) => row.type === "daily_review" && row.state === "sent")
+      .map((row) => row.document_receipt_id)
+  );
   let sourceError: unknown;
   for (const row of [...records]) {
+    if (row.state === "document_sent" && completedDocumentReceipts.has(row.id)) continue;
     const source = dailyCommentSource(row);
     if (!source) continue;
     const askId = typeof row.ask_id === "string" ? row.ask_id : undefined;
     const expires =
       typeof row.expires_at === "string" && Date.parse(row.expires_at) <= now.getTime();
-    if (source.kind === "review" && !askId) continue;
+    const reviewId = typeof row.document_receipt_id === "string" ? row.document_receipt_id : row.id;
     let comments: ReviewComment[];
     try {
       comments = await delivery.readComments(source.link);
@@ -182,7 +188,7 @@ export async function recordDailyFeedback({
         mode: target.mode,
         state: "final",
         entry_id: target.id,
-        ...(source.kind === "review" ? { review_id: row.id } : { report_id: row.id }),
+        ...(source.kind === "review" ? { review_id: reviewId } : { report_id: row.id }),
         answer_event_id: comment.id,
         answered_at: comment.at,
         link: comment.link,
@@ -191,22 +197,22 @@ export async function recordDailyFeedback({
       });
       handledComments.add(comment.id);
     }
-    if (source.kind !== "review" || !askId) continue;
+    if (source.kind !== "review" || (!askId && !expires)) continue;
     const unreviewed = source.entryIds.filter(
       (id) =>
         typeof id === "string" &&
         !reviewed.has(id) &&
-        !records.some((entry) => entry.review_id === row.id && entry.entry_id === id)
+        !records.some((entry) => entry.review_id === reviewId && entry.entry_id === id)
     );
     if (!unreviewed.length) continue;
-    const answer = expires ? undefined : await delivery.readAsk(askId);
+    const answer = askId && !expires ? await delivery.readAsk(askId) : undefined;
     if (!expires && (!answer || answer.token !== undefined || answer.by.toLowerCase() !== owner))
       continue;
     for (const id of unreviewed)
       await append({
         type: "review_unreviewed",
         kind: "proxy",
-        review_id: row.id,
+        review_id: reviewId,
         entry_id: id,
       });
   }
