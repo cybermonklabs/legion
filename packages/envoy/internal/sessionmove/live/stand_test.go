@@ -113,13 +113,17 @@ func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url
 
 func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 	t.Helper()
-	testwait.Until(t, "the listener to serve", func() (string, bool) {
+	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(listener.URL + "/healthz")
 		if err != nil {
 			return err.Error(), false
 		}
 		defer answer.Body.Close()
-		return answer.Status, answer.StatusCode == http.StatusOK
+		var health listenerwire.Health
+		if err := json.NewDecoder(answer.Body).Decode(&health); err != nil {
+			return err.Error(), false
+		}
+		return answer.Status + ", " + health.Role, answer.StatusCode == http.StatusOK && health.Role == listenerwire.RoleActive
 	})
 }
 
