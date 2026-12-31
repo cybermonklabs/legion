@@ -94,7 +94,8 @@
       "notifications.envoy.hold.barrier",
       "notifications.envoy.mailbox.hold.barrier",
       "notifications.legion.*.wake",
-      "private.*.notifications.legion.*.wake"
+      "private.*.notifications.legion.*.wake",
+      "private.*.notifications.legion.wake"
     ]
   },
   "subscribe": {

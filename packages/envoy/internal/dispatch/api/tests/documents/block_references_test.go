@@ -1126,7 +1126,7 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	name := apitest.RandomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
 	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": name, "content": boundCallout("x"),
+		"name": name, "content": apitest.BoundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the cited document: status=%d body=%.400s", uploaded.Code, uploaded.Body.String())
