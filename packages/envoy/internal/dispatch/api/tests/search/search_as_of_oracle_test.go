@@ -11,7 +11,10 @@
 // main's. Rule 6 holds the blocks each arm reads under the head's statement at a cut to the blocks
 // the same arm reads under main's statement of the same search at the same cut, both measured in
 // the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
-// side's statement those tests compare.
+// side's statement those tests compare. cutMainMeaningBody holds a hit by meaning to its own
+// visibility and not to the projects its reader may read, which main's program and the head's hold
+// it to as well: TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow and
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead hold a search to those.
 package search_test
 
 import (
@@ -1937,8 +1940,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()
