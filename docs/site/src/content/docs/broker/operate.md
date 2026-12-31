@@ -395,7 +395,7 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 for static ids with interior spaces or characters a service entry cannot carry.
 List every distinct uppercase project key on the hub in the first and every configured listener
 machine id in the second, including static listener users and every listener, webhook-listener,
-dispatch and edge-listener service entry.
+dispatch, dispatch-listener and edge-listener service entry.
 Each proof-frontier entry's project must occur in the project list.
 The broker refuses missing, empty, malformed or repeated entries, two ids that spell one durable,
 an id that spells the reserved `listener-ci-repairs` durable, and a service machine id absent from the list.

@@ -1,0 +1,28 @@
+# nats-role-listener-any-context: a listener's grant ends in * in place of the context id of its entry, so an edge listener of one project states every project to the role service.
+# package: ./natsgrant/
+# must fail: TestARoleListenerIsBoundToItsMachineIDAndItsScope/every_project
+# must fail: TestARoleListenerIsBoundToItsMachineIDAndItsScope/two_projects
+# must fail: TestOnlyACallersOwnGrantPublishesItsCalls
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/listener/send/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/listener/claim/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/listener/release/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/listener/read/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/listener/holders/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener/send/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener/claim/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener/release/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener/read/stating-another-scope
+# must fail: TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone/as-answered/edge-listener/holders/stating-another-scope
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -127,6 +127,9 @@
+ 		if err != nil {
+ 			return Permissions{}, err
+ 		}
++		if kind == native.RoleCallerListener {
++			call = native.RoleServicePrefix + verb + "." + kind + "." + identity + ".*"
++		}
+ 		calls = append(calls, call)
+ 	}
+ 	reply, err := native.RoleServiceReplyPrefix(kind, identity, contextID)
