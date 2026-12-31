@@ -193,9 +193,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
-        ...(input.follows.asked === undefined
-          ? {}
-          : { asked: [...new Set(input.follows.asked)] }),
+        ...(input.follows.asked === undefined ? {} : { asked: [...new Set(input.follows.asked)] }),
         ...(input.follows.unfollowed === undefined
           ? {}
           : { unfollowed: [...new Set(input.follows.unfollowed)] }),
