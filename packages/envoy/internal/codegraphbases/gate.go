@@ -143,8 +143,13 @@ func (i ImageIdentity) engineWithSettings(ctx context.Context, settings []string
 		}
 	}()
 	var content strings.Builder
+	content.WriteString("# registered engine settings\n")
 	for _, line := range slices.Concat(settings, i.environment) {
-		content.WriteString(line + "\n")
+		content.WriteString(line)
+		if strings.HasSuffix(line, "\r") {
+			content.WriteString("\r")
+		}
+		content.WriteString("\n")
 	}
 	envFile := filepath.Join(dir, "registered.env")
 	if err := os.WriteFile(envFile, []byte(content.String()), 0o600); err != nil {

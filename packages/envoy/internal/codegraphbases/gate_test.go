@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"cloud.google.com/go/storage"
 	"github.com/google/go-github/v93/github"
@@ -297,10 +299,12 @@ type gateFakeEngine struct {
 }
 
 type gateEngineRun struct {
-	Image   string      `json:"image"`
-	EnvFile string      `json:"envFile"`
-	Mode    fs.FileMode `json:"mode"`
-	DirMode fs.FileMode `json:"dirMode"`
+	Image       string      `json:"image"`
+	EnvFile     string      `json:"envFile"`
+	Mode        fs.FileMode `json:"mode"`
+	DirMode     fs.FileMode `json:"dirMode"`
+	Environment []string    `json:"environment"`
+	Error       string      `json:"error,omitempty"`
 }
 
 func init() {
@@ -344,7 +348,13 @@ func gateRunFakeEngine(config string, args []string) error {
 	if err != nil {
 		return err
 	}
-	record, err := json.Marshal(gateEngineRun{Image: args[6], EnvFile: envFile, Mode: info.Mode().Perm(), DirMode: dir.Mode().Perm()})
+	entries, parseErr := gateDockerEnvFile(file)
+	run := gateEngineRun{Image: args[6], EnvFile: envFile, Mode: info.Mode().Perm(), DirMode: dir.Mode().Perm(), Environment: entries}
+	if parseErr != nil {
+		parseErr = fmt.Errorf("invalid env file (%s): %w", envFile, parseErr)
+		run.Error = parseErr.Error()
+	}
+	record, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
@@ -356,34 +366,13 @@ func gateRunFakeEngine(config string, args []string) error {
 	if err := errors.Join(err, runs.Close()); err != nil {
 		return err
 	}
+	if parseErr != nil {
+		return parseErr
+	}
 	environment := make(map[string]string)
-	for _, variable := range image.Env {
+	for _, variable := range slices.Concat(image.Env, entries) {
 		name, value, _ := strings.Cut(variable, "=")
 		environment[name] = value
-	}
-	scanner := bufio.NewScanner(file)
-	for number := 1; scanner.Scan(); number++ {
-		line := scanner.Text()
-		if number == 1 {
-			line = strings.TrimPrefix(line, "\uFEFF")
-		}
-		line = strings.TrimLeftFunc(line, unicode.IsSpace)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		name, value, hasValue := strings.Cut(line, "=")
-		if name == "" || strings.ContainsAny(name, " \t") {
-			return fmt.Errorf("poorly formatted environment file line %d", number)
-		}
-		if !hasValue {
-			if value, hasValue = os.LookupEnv(name); !hasValue {
-				return fmt.Errorf("this fake does not model the unset variable %s", name)
-			}
-		}
-		environment[name] = value
-	}
-	if err := scanner.Err(); err != nil {
-		return err
 	}
 	for _, name := range image.Needs {
 		if _, set := environment[name]; !set {
@@ -405,6 +394,38 @@ func gateRunFakeEngine(config string, args []string) error {
 	}
 	_, err = fmt.Printf("{\"engine\":%s,\"hash\":\"%x\"}\n", image.Engine, digest.Sum(nil))
 	return err
+}
+
+func gateDockerEnvFile(file io.Reader) ([]string, error) {
+	var entries []string
+	scanner := bufio.NewScanner(file)
+	for number := 1; scanner.Scan(); number++ {
+		raw := scanner.Bytes()
+		if !utf8.Valid(raw) {
+			return nil, fmt.Errorf("invalid utf8 bytes at line %d: %v", number, raw)
+		}
+		if number == 1 {
+			raw = bytes.TrimPrefix(raw, []byte("\uFEFF"))
+		}
+		line := strings.TrimLeftFunc(string(raw), unicode.IsSpace)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		name, _, hasValue := strings.Cut(line, "=")
+		switch {
+		case name == "":
+			return nil, fmt.Errorf("no variable name on line '%s'", line)
+		case strings.ContainsAny(name, " \t"):
+			return nil, fmt.Errorf("variable '%s' contains whitespaces", name)
+		case hasValue:
+			entries = append(entries, line)
+		default:
+			if value, found := os.LookupEnv(line); found {
+				entries = append(entries, name+"="+value)
+			}
+		}
+	}
+	return entries, scanner.Err()
 }
 
 func gateInstallEngine(t *testing.T, images map[string]gateFakeImage) string {
@@ -907,6 +928,19 @@ func TestReadyComparesRegisteredSettingsInImage(t *testing.T) {
 			consumer: []string{"CODEGRAPH_VALUE_REFS=1"}, failure: settingsRefusal},
 		{name: "engine release under the registered settings differs", imageEngine: `{"cli":"1.0.1"}`, cliVariable: "CODEGRAPH_EXAMPLE_CLI",
 			consumer: []string{"CODEGRAPH_EXAMPLE_CLI=1.0.0"}, failure: "under the registered settings does not match registration release"},
+		{name: "row without settings beside a marked copy of a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS=0"},
+			rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row without settings beside a marked bare setting name", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS"},
+			gateVariable: "CODEGRAPH_VALUE_REFS=0", rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row without settings beside two marks on line 1", consumer: []string{"\uFEFF\uFEFFCODEGRAPH_VALUE_REFS=0", "CODEGRAPH_VALUE_REFS=0"},
+			rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row without settings beside a space before the mark on line 1", consumer: []string{" \uFEFFCODEGRAPH_VALUE_REFS=0", "CODEGRAPH_VALUE_REFS=0"},
+			rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row with a setting beside a marked copy of a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS=0"},
+			row: []string{"CODEGRAPH_EXAMPLE_LIMIT=5"}, rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "marked name outside CODEGRAPH_ after a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=1", "\uFEFFEXAMPLE_CACHE=/cache/example"}},
+		{name: "mark on line 1 before a consumer setting", consumer: []string{"\uFEFFCODEGRAPH_VALUE_REFS=0"}, row: []string{"CODEGRAPH_VALUE_REFS=0"}},
+		{name: "mark on line 1 before a variable the image needs", needs: []string{"EXAMPLE_HOME"}, consumer: []string{"\uFEFFEXAMPLE_HOME=/home/example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if name, value, found := strings.Cut(tc.gateVariable, "="); found {
@@ -966,6 +1000,64 @@ func TestReadyRunsRegisteredSettingsFromPrivateFile(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Dir(second.EnvFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Ready left the directory of the registered environment file: %v", err)
+	}
+}
+
+func TestReadySecondRunReadsConsumerLinesAsFirstRun(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		consumer, row []string
+		gateVariable  string
+	}{
+		{name: "marked setting name after a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS=0"}},
+		{name: "marked bare setting name after a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS"},
+			gateVariable: "CODEGRAPH_VALUE_REFS=0"},
+		{name: "marked name outside CODEGRAPH_ after a consumer setting", consumer: []string{"CODEGRAPH_VALUE_REFS=1", "\uFEFFEXAMPLE_CACHE=/cache/example"}},
+		{name: "two marks on line 1", consumer: []string{"\uFEFF\uFEFFEXAMPLE_CACHE=/cache/example"}},
+		{name: "space before the mark on line 1", consumer: []string{" \uFEFFEXAMPLE_CACHE=/cache/example"}},
+		{name: "carriage return kept at the end of a value", consumer: []string{"EXAMPLE_HOME=/home/example\r\r"}},
+		{name: "carriage return kept at the end of a bare name", consumer: []string{"EXAMPLE_CACHE\r\r"}, gateVariable: "EXAMPLE_CACHE=/cache/example"},
+		{name: "mark on line 1", consumer: []string{"\uFEFFEXAMPLE_HOME=/home/example", "CODEGRAPH_VALUE_REFS=0"}, row: []string{"CODEGRAPH_VALUE_REFS=0"}},
+		{name: "marked line after a registered setting", consumer: []string{"CODEGRAPH_VALUE_REFS=0", "\uFEFFCODEGRAPH_VALUE_REFS=0"},
+			row: []string{"CODEGRAPH_EXAMPLE_LIMIT=5"}},
+		{name: "carriage return ending a line", consumer: []string{"EXAMPLE_HOME=/home/example\r"}},
+		{name: "bare names set and unset in the gate environment", consumer: []string{"EXAMPLE_CACHE", "EXAMPLE_UNSET"},
+			gateVariable: "EXAMPLE_CACHE=/cache/example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EXAMPLE_UNSET", "")
+			if err := os.Unsetenv("EXAMPLE_UNSET"); err != nil {
+				t.Fatal(err)
+			}
+			if name, value, found := strings.Cut(tc.gateVariable, "="); found {
+				t.Setenv(name, value)
+			}
+			runs := gateInstallEngine(t, map[string]gateFakeImage{gateImage: {Engine: json.RawMessage(gateDescriptor)}})
+			image, err := ImageEngine(t.Context(), gateImage, gateEnvFile(t, tc.consumer...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, lagClient := gateReadyStore(t, image.Hash, gateRelease, tc.row...)
+			gateServeRegistration(t, gateRegistrationRow(image.Hash, gateRelease, tc.row...))
+			readyErr := Ready(t.Context(), store, gateBuckets, image, lagClient, new(bytes.Buffer))
+			recorded := gateEngineRuns(t, runs)
+			if len(recorded) != 2 {
+				t.Fatalf("the image ran %d times, want the consumer's run and the run with the registered settings (Ready = %v)", len(recorded), readyErr)
+			}
+			if recorded[1].Error != "" {
+				t.Fatalf("docker refused the file of the run with the registered settings: %s (Ready = %v)", recorded[1].Error, readyErr)
+			}
+			want := make(map[string]string)
+			for name, value := range gateSettingsMap(recorded[0].Environment) {
+				if !strings.HasPrefix(name, "CODEGRAPH_") {
+					want[name] = value
+				}
+			}
+			maps.Copy(want, gateSettingsMap(tc.row))
+			if got := gateSettingsMap(recorded[1].Environment); !maps.Equal(got, want) {
+				t.Errorf("the run with the registered settings read %q from its file, want the first run's variables outside CODEGRAPH_ and the row's settings %q (Ready = %v)", got, want, readyErr)
+			}
+		})
 	}
 }
 
