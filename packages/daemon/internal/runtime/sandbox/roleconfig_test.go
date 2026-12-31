@@ -99,10 +99,11 @@ func TestALaunchWithNoOverlayTellsOhMyPiThatThereIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, set := startEnv(launcherCommand(launchOf(t, r, workerSpec(t)), r))["PI_CONFIG_FILES"]; !set || got != ":" {
+	l := launchOf(t, r, workerSpec(t))
+	if got, set := startEnv(launcherCommand(l, r))["PI_CONFIG_FILES"]; !set || got != ":" {
 		t.Errorf("the tester starts with PI_CONFIG_FILES = %q (set %t), want a list that names no file: the checkout's .env fills an empty one", got, set)
 	}
-	if got, set := envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"]; set {
+	if got, set := envOf(containerNamed(t, r.podTemplate(l).Spec, l.kind.container()))["PI_CONFIG_FILES"]; set {
 		t.Errorf("the pod's manifest names PI_CONFIG_FILES = %q, want it in the launch alone", got)
 	}
 }

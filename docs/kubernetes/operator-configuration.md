@@ -348,7 +348,7 @@ each issue's pod (every role of it alike) and the image probe's.
   It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
   The current configuration may name files under mounts that the pod was created too early to have.
   Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
-  When no configured entry survives filtering, the list is empty.
+  When no configured entry survives filtering, the list is `:`, which names no file.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.

@@ -87,7 +87,8 @@
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",
     "OMP_SESSION_STORAGE=sql",
     "OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN",
-    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN"
+    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
+    "PI_CONFIG_FILES=:"
   ],
   "files": {
     "ENVOY_TOKEN": "envoy-bearer",
