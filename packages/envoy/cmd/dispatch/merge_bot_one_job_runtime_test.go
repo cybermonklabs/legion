@@ -91,35 +91,38 @@ const (
 	runtimeGroupCheckProof = "v-merge-group-check"
 )
 
+// TestMergeGroupCIAndDispatchResultsAreIndependent runs one whole Dispatch process for a red merge
+// group beside an agent's pass, with a ci-ok job, and one for a green merge group without an agent's
+// result, with one ci job. mergebot's TestJudgeRunReadsTheStagingGates reads each CI shape as green
+// and red, and the results read takes nothing from a merge group's CI for a check without ci_check.
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 	t.Parallel()
 	requireGroupProofDatabase(t)
-	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
-		for _, row := range []struct {
-			red  bool
-			name string
-		}{
-			{true, job + "-red-with-agent-pass"},
-			{false, job + "-green-without-agent-result"},
-		} {
-			if !runtimeSelect(t, "group-ci-and-results", row.name) {
+	for _, row := range []struct {
+		red  bool
+		job  string
+		name string
+	}{
+		{true, mergebot.CIOKCheck, mergebot.CIOKCheck + "-red-with-agent-pass"},
+		{false, mergebot.CICheck, mergebot.CICheck + "-green-without-agent-result"},
+	} {
+		if !runtimeSelect(t, "group-ci-and-results", row.name) {
+			continue
+		}
+		switch *mergeBotRuntimeControl {
+		case "agent-pass-for-red-group":
+			if !row.red {
 				continue
 			}
-			switch *mergeBotRuntimeControl {
-			case "agent-pass-for-red-group":
-				if !row.red {
-					continue
-				}
-			case "green-group-for-agent-result":
-				if row.red {
-					continue
-				}
+		case "green-group-for-agent-result":
+			if row.red {
+				continue
 			}
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				proveGroupCIAndDispatch(t, row.name, job, row.red)
-			})
 		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			proveGroupCIAndDispatch(t, row.name, row.job, row.red)
+		})
 	}
 }
 
