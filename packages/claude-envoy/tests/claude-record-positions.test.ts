@@ -217,7 +217,8 @@ test.each([
     const claiming = await terminal()
     await first.follow(ISSUE_TOPICS, [], namesSince)
     expect(await claiming.claim([ISSUE_WIDE])).toEqual({ ...REMOVAL, topics })
-    expect(await first.followed()).toEqual(ISSUE_TOPICS.filter((each) => !topics.includes(each)))
+    const removed = new Set<string>(topics)
+    expect(await first.followed()).toEqual(ISSUE_TOPICS.filter((each) => !removed.has(each)))
   } finally {
     await close()
   }

@@ -3806,7 +3806,6 @@ function installRecordRestore(
 ) {
   const {
     identity,
-    userTopics,
     sessionStderr,
     showNotice,
     showStatus,
