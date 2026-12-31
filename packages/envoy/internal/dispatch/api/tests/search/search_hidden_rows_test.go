@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -356,12 +358,13 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	database := storetest.OpenFilled(t, filled)
 	var sql *hiddenRowsSQLProfile
 	if t.Name() == "TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers" {
-		sql = &hiddenRowsSQLProfile{statements: make(map[string]hiddenRowsSQLStat)}
+		sql = &hiddenRowsSQLProfile{statements: make(map[string]hiddenRowsSQLStat), captures: map[string]hiddenRowsSQLCapture{}, texts: map[string]map[string]bool{}}
 		database.Pool = storetest.Traced(t, database.Pool, hiddenRowsSQLTracer{}, map[string]string{"pg_stat_statements.track_planning": "on"})
 		enableHiddenRowsSQLPlanning(t, database)
 		t.Cleanup(func() {
 			sql.report(t, side)
 			reportHiddenRowsSQLPlanning(t, database, side)
+			replayHiddenRowsSQLPlans(t, database, side, sql)
 		})
 		t.Logf("HIDDEN SQL %s open-filled wall=%s", side, time.Since(started))
 	}
@@ -738,11 +741,12 @@ func reportHiddenRowsSQLPlanning(t *testing.T, database *store.Store, side strin
 			when ltrim(query) like 'with bm25_probe as materialized (%' then 'keyword-bm25'
 			when ltrim(query) like 'with author_issue as materialized (%' then 'keyword-author'
 			when query like 'select /* hidden rows planning control */ %' then 'control'
-		end as name, calls, plans, total_plan_time, total_exec_time, rows
+		end as name, calls, plans, total_plan_time, total_exec_time, rows, min_plan_time, max_plan_time
 		from pg_stat_statements
 		where dbid = (select oid from pg_database where datname = current_database()) and toplevel
 	)
-	select name, sum(calls)::bigint, sum(plans)::bigint, sum(total_plan_time), sum(total_exec_time), sum(rows)::bigint
+	select name, sum(calls)::bigint, sum(plans)::bigint, sum(total_plan_time), sum(total_exec_time), sum(rows)::bigint,
+		count(*)::bigint, coalesce(min(min_plan_time) filter (where plans > 0), 0), coalesce(max(max_plan_time) filter (where plans > 0), 0)
 	from groups where name is not null group by name order by name`
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -756,9 +760,9 @@ func reportHiddenRowsSQLPlanning(t *testing.T, database *store.Store, side strin
 	seen := 0
 	for rows.Next() {
 		var name string
-		var calls, plans, count int64
-		var planMS, runMS float64
-		if err := rows.Scan(&name, &calls, &plans, &planMS, &runMS, &count); err != nil {
+		var calls, plans, count, entries int64
+		var planMS, runMS, minMS, maxMS float64
+		if err := rows.Scan(&name, &calls, &plans, &planMS, &runMS, &count, &entries, &minMS, &maxMS); err != nil {
 			t.Errorf("%s: scan statement planning statistics: %v", side, err)
 			return
 		}
@@ -767,22 +771,222 @@ func reportHiddenRowsSQLPlanning(t *testing.T, database *store.Store, side strin
 		} else {
 			seen++
 		}
-		t.Logf("HIDDEN SQL PLAN %s %s calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f rows=%d", side, name, calls, plans, planMS, runMS, count)
+		t.Logf("HIDDEN SQL PLAN %s %s calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f rows=%d entries=%d min_plan_ms=%.3f max_plan_ms=%.3f", side, name, calls, plans, planMS, runMS, count, entries, minMS, maxMS)
 	}
 	if err := rows.Err(); err != nil || !control || seen != 3 {
 		t.Errorf("%s: incomplete statement planning statistics (control=%t, groups=%d): %v", side, control, seen, err)
 	}
 }
 
+type hiddenRowsSQLStatement struct {
+	sql  string
+	args []any
+}
+
+type hiddenRowsSQLCapture struct {
+	family   string
+	target   string
+	settings []hiddenRowsSQLStatement
+	query    hiddenRowsSQLStatement
+}
+
+func hiddenRowsSQLFamily(query string) string {
+	switch {
+	case strings.HasPrefix(query, "with q as not materialized (") && strings.Contains(query, "p.passage_score is null"):
+		return "present-result-page"
+	case strings.HasPrefix(query, "with bm25_probe as materialized ("):
+		return "keyword-bm25"
+	case strings.HasPrefix(query, "with author_issue as materialized ("):
+		return "keyword-author"
+	}
+	return ""
+}
+
+func hiddenRowsSQLSetting(query string) bool {
+	lower := strings.ToLower(query)
+	return strings.HasPrefix(lower, "set ") || strings.HasPrefix(lower, "select set_config(")
+}
+
+// noteHiddenRowsSQL keeps a traced request's local settings in order and the first statement of each
+// planning-heavy family, with its arguments and the settings the request had sent before it.
+func noteHiddenRowsSQL(ctx context.Context, query string, args []any) {
+	request, ok := ctx.Value(hiddenRowsSQLKey{}).(*hiddenRowsSQLRequest)
+	if !ok {
+		return
+	}
+	profile := request.profile
+	profile.mu.Lock()
+	defer profile.mu.Unlock()
+	trimmed := strings.TrimSpace(query)
+	if hiddenRowsSQLSetting(trimmed) {
+		request.settings = append(request.settings, hiddenRowsSQLStatement{sql: query, args: slices.Clone(args)})
+		return
+	}
+	family := hiddenRowsSQLFamily(trimmed)
+	if family == "" {
+		return
+	}
+	if profile.texts[family] == nil {
+		profile.texts[family] = map[string]bool{}
+	}
+	profile.texts[family][query] = true
+	if _, seen := profile.captures[family]; seen {
+		return
+	}
+	profile.captures[family] = hiddenRowsSQLCapture{
+		family: family, target: request.target, settings: slices.Clone(request.settings),
+		query: hiddenRowsSQLStatement{sql: query, args: slices.Clone(args)},
+	}
+}
+
+func replayHiddenRowsSQLPlans(t *testing.T, database *store.Store, side string, profile *hiddenRowsSQLProfile) {
+	t.Helper()
+	profile.mu.Lock()
+	captures := slices.Collect(maps.Values(profile.captures))
+	texts := map[string]int{}
+	for family, seen := range profile.texts {
+		texts[family] = len(seen)
+	}
+	profile.mu.Unlock()
+	slices.SortFunc(captures, func(a, b hiddenRowsSQLCapture) int { return strings.Compare(a.family, b.family) })
+	if len(captures) != 3 {
+		t.Errorf("HIDDEN SQL REPLAY %s: captured %d of 3 statement families", side, len(captures))
+	}
+	stat := database.Pool.Stat()
+	t.Logf("HIDDEN SQL REPLAY %s pool new_conns=%d total_conns=%d acquires=%d stats=%+v", side, stat.NewConnsCount(), stat.TotalConns(), stat.AcquireCount(), database.Pool.Stats())
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	for _, capture := range captures {
+		replayHiddenRowsSQLPlan(ctx, t, database, side, capture, texts[capture.family])
+	}
+}
+
+type hiddenRowsSQLExplained struct {
+	Plan     json.RawMessage `json:"Plan"`
+	Planning struct {
+		SharedHit  int64 `json:"Shared Hit Blocks"`
+		SharedRead int64 `json:"Shared Read Blocks"`
+	} `json:"Planning"`
+	PlanningTime float64 `json:"Planning Time"`
+}
+
+func replayHiddenRowsSQLPlan(ctx context.Context, t *testing.T, database *store.Store, side string, capture hiddenRowsSQLCapture, texts int) {
+	t.Helper()
+	what := "HIDDEN SQL REPLAY " + side + " " + capture.family
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Errorf("%s: open a fresh connection: %v", what, err)
+		return
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Errorf("%s: begin: %v", what, err)
+		return
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	for _, setting := range capture.settings {
+		if _, err := tx.Exec(ctx, setting.sql, setting.args...); err != nil {
+			t.Errorf("%s: apply the request's setting %q %v: %v", what, setting.sql, setting.args, err)
+			return
+		}
+	}
+	var settings string
+	if err := tx.QueryRow(ctx, `select concat_ws(' ', 'enable_seqscan=' || current_setting('enable_seqscan'),
+		'enable_bitmapscan=' || current_setting('enable_bitmapscan'), 'enable_sort=' || current_setting('enable_sort'),
+		'work_mem=' || current_setting('work_mem'), 'plan_cache_mode=' || current_setting('plan_cache_mode'),
+		'jit=' || current_setting('jit'), 'join_collapse_limit=' || current_setting('join_collapse_limit'),
+		'from_collapse_limit=' || current_setting('from_collapse_limit'), 'geqo_threshold=' || current_setting('geqo_threshold'),
+		'search_config=' || current_setting('default_text_search_config'))`).Scan(&settings); err != nil {
+		t.Errorf("%s: read the settings: %v", what, err)
+		return
+	}
+	t.Logf("%s target=%q settings_applied=%d distinct_texts=%d bytes=%d args=%d %s", what, capture.target, len(capture.settings), texts, len(capture.query.sql), len(capture.query.args), settings)
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	stem := "hidden-sql-" + side + "-" + capture.family
+	if outputs != "" {
+		var text strings.Builder
+		fmt.Fprintf(&text, "-- %s target=%q\n", what, capture.target)
+		for _, setting := range capture.settings {
+			fmt.Fprintf(&text, "-- setting %q %#v\n", setting.sql, setting.args)
+		}
+		for index, arg := range capture.query.args {
+			fmt.Fprintf(&text, "-- $%d = %#v\n", index+1, arg)
+		}
+		text.WriteString(capture.query.sql + "\n")
+		if err := os.WriteFile(filepath.Join(outputs, stem+".sql"), []byte(text.String()), 0o644); err != nil {
+			t.Errorf("%s: write the captured statement: %v", what, err)
+		}
+	}
+	plan := func(label, query string, extra ...string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, "savepoint hidden_rows_replay"); err != nil {
+			t.Errorf("%s %s: savepoint: %v", what, label, err)
+			return
+		}
+		defer func() {
+			if _, err := tx.Exec(ctx, "rollback to savepoint hidden_rows_replay"); err != nil {
+				t.Errorf("%s %s: rollback to savepoint: %v", what, label, err)
+			}
+		}()
+		for _, setting := range extra {
+			if _, err := tx.Exec(ctx, setting); err != nil {
+				t.Errorf("%s %s: %s: %v", what, label, setting, err)
+				return
+			}
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (summary on, buffers on, format json) "+query, capture.query.args...).Scan(&raw); err != nil {
+			t.Errorf("%s %s: explain: %v", what, label, err)
+			return
+		}
+		var explained []hiddenRowsSQLExplained
+		if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
+			t.Errorf("%s %s: read the plan (%d plans): %v", what, label, len(explained), err)
+			return
+		}
+		got := explained[0]
+		nodes := strings.Count(string(got.Plan), `"Node Type"`)
+		if nodes == 0 || got.PlanningTime <= 0 {
+			t.Errorf("%s %s: plan has %d nodes and %.3f ms planning", what, label, nodes, got.PlanningTime)
+		}
+		t.Logf("%s %s plan_ms=%.3f planning_hit=%d planning_read=%d nodes=%d subplans=%d relations=%d", what, label, got.PlanningTime,
+			got.Planning.SharedHit, got.Planning.SharedRead, nodes, strings.Count(string(got.Plan), `"Subplan Name"`), strings.Count(string(got.Plan), `"Relation Name"`))
+		if label == "cold" && outputs != "" {
+			if err := os.WriteFile(filepath.Join(outputs, stem+".plan.json"), raw, 0o644); err != nil {
+				t.Errorf("%s: write the cold plan: %v", what, err)
+			}
+		}
+	}
+	query := capture.query.sql
+	plan("cold", query)
+	for _, label := range []string{"warm1", "warm2", "warm3"} {
+		plan(label, query)
+	}
+	plan("stock-enables", query, "set local enable_seqscan to default", "set local enable_bitmapscan to default", "set local enable_sort to default")
+	plan("collapse1", query, "set local join_collapse_limit = 1", "set local from_collapse_limit = 1")
+	if strings.Contains(query, "with q as not materialized (") {
+		plan("q-materialized", strings.Replace(query, "with q as not materialized (", "with q as materialized (", 1))
+	}
+	if strings.Contains(query, " as not materialized (") {
+		plan("all-materialized", strings.ReplaceAll(query, " as not materialized (", " as materialized ("))
+	}
+	plan("warm4", query)
+}
+
 type hiddenRowsSQLProfile struct {
 	mu         sync.Mutex
 	statements map[string]hiddenRowsSQLStat
 	requests   int
+	captures   map[string]hiddenRowsSQLCapture
+	texts      map[string]map[string]bool
 }
 
 type hiddenRowsSQLRequest struct {
-	profile *hiddenRowsSQLProfile
-	calls   int
+	profile  *hiddenRowsSQLProfile
+	calls    int
+	target   string
+	settings []hiddenRowsSQLStatement
 }
 
 type hiddenRowsSQLStat struct {
@@ -825,6 +1029,7 @@ func endHiddenRowsSQL(ctx context.Context) {
 }
 
 func (hiddenRowsSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	noteHiddenRowsSQL(ctx, data.SQL, data.Args)
 	return startHiddenRowsSQL(ctx, data.SQL)
 }
 
@@ -835,6 +1040,9 @@ func (hiddenRowsSQLTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 func (hiddenRowsSQLTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if ctx.Value(hiddenRowsSQLKey{}) == nil || data.Batch == nil || len(data.Batch.QueuedQueries) == 0 {
 		return ctx
+	}
+	for _, queued := range data.Batch.QueuedQueries {
+		noteHiddenRowsSQL(ctx, queued.SQL, queued.Arguments)
 	}
 	label := fmt.Sprintf("batch[%d] %s", len(data.Batch.QueuedQueries), data.Batch.QueuedQueries[0].SQL)
 	return startHiddenRowsSQL(ctx, label)
@@ -882,6 +1090,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 	var trace hiddenRowsSQLRequest
 	if w.sql != nil {
 		trace.profile = w.sql
+		trace.target = target
 		w.sql.requests++
 		handler = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			w.handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), hiddenRowsSQLKey{}, &trace)))
