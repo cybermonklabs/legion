@@ -135,20 +135,30 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	}
 }
 
-// TestARerankedFileCutInsideAnAskAfterItsByteOrderMarkKeepsNoPartOfIt: an uploaded text file keeps
-// the byte order mark it starts with, and an ask that opens right after that mark and that the bound
-// cuts sends the reranker nothing of its attributes or question.
-func TestARerankedFileCutInsideAnAskAfterItsByteOrderMarkKeepsNoPartOfIt(t *testing.T) {
+// TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOfIt: an uploaded text
+// file keeps the byte order mark it starts with and its lone carriage returns, and an ask that opens
+// right after that mark or after such a line break, and that the bound cuts, sends the reranker
+// nothing of its attributes or question.
+func TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOfIt(t *testing.T) {
 	t.Parallel()
-	const bound, word, asked, name = 65_536, "sapphirine", "quillwort", "marked.txt"
+	const bound, word, asked = 65_536, "sapphirine", "quillwort"
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
-	text := "\uFEFF:::ask{#survey urgency=\"med\" multiple=\"false\"}\nDoes the " + asked + " survey hold " +
-		strings.Repeat(asked+" ", bound/len(asked)) + "?\n:::\n\nThe " + word + " survey closes.\n"
-	if !strings.HasPrefix(text, "\uFEFF:::ask{") || strings.Index(text, "\n:::\n") < bound {
-		t.Fatalf("the ask does not open the text after its mark and run past the bound %d", bound)
+	ask := func(lineEnd string) string {
+		return `:::ask{#survey urgency="med" multiple="false"}` + lineEnd + "Does the " + asked + " survey hold " +
+			strings.Repeat(asked+" ", bound/len(asked)) + "?" + lineEnd + ":::" + lineEnd
 	}
-	id, _ := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
+	files := []struct{ name, text, id string }{
+		{name: "marked.txt", text: "\uFEFF" + ask("\n") + "\nThe " + word + " survey closes.\n"},
+		{name: "carriage.txt", text: "The " + word + " survey opens.\r" + ask("\r")},
+	}
+	for i, file := range files {
+		opens := strings.Index(file.text, ":::ask{")
+		if opens < 0 || opens >= 64 || strings.LastIndex(file.text, ":::") < bound {
+			t.Fatalf("%s: the ask opens at character %d and closes before the bound %d, want it near the start and cut", file.name, opens, bound)
+		}
+		files[i].id, _ = testserver.UploadFileVersion(t, handler, issue, file.name, "text/plain", []byte(file.text))
+	}
 	apitest.DrainSearchItems(t, t.Context(), database)
 
 	var sent []rerank.Input
@@ -168,17 +178,20 @@ func TestARerankedFileCutInsideAnAskAfterItsByteOrderMarkKeepsNoPartOfIt(t *test
 	if page.RerankFallback != "" || len(sent) == 0 {
 		t.Fatalf("a search for %s was not reranked: fallback %q, %d inputs", word, page.RerankFallback, len(sent))
 	}
-	if !slices.ContainsFunc(page.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
-		t.Errorf("a reranked search for %s answers no hit for %s: %+v", word, name, page.Results)
-	}
-	at := slices.IndexFunc(sent, func(input rerank.Input) bool { return input.DocumentName == name })
-	if at < 0 {
-		t.Fatalf("the reranker got no input of %s: %+v", name, sent)
-	}
-	got := sent[at].Text + " " + sent[at].Passage
-	for _, part := range []string{asked, "urgency"} {
-		if strings.Contains(got, part) {
-			t.Errorf("the reranker's input of %s holds %q of its ask: %q", name, part, got)
+	for _, file := range files {
+		if !slices.ContainsFunc(page.Results, func(result displaymodel.SearchResult) bool { return result.ID == file.id }) {
+			t.Errorf("a reranked search for %s answers no hit for %s: %+v", word, file.name, page.Results)
+		}
+		at := slices.IndexFunc(sent, func(input rerank.Input) bool { return input.DocumentName == file.name })
+		if at < 0 {
+			t.Errorf("the reranker got no input of %s: %+v", file.name, sent)
+			continue
+		}
+		got := sent[at].Text + " " + sent[at].Passage
+		for _, part := range []string{asked, "urgency"} {
+			if strings.Contains(got, part) {
+				t.Errorf("the reranker's input of %s holds %q of its ask: %q", file.name, part, got)
+			}
 		}
 	}
 }
