@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -166,7 +167,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Parallel()
 	open := resolvedPriorityClones(t, func(t *testing.T, database *store.Store) testserver.ResolvedSeed {
 		t.Helper()
-		handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
+		handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, DocumentClock: clocktest.Held()})
 		defer stop()
 		apitest.CreateTestProject(t, handler, "ACME", "OTHER")
 		seed := testserver.SeedResolvedPriorities(t, handler, "ACME", "OTHER")
