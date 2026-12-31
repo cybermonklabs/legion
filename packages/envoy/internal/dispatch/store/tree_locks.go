@@ -38,7 +38,7 @@ func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree)
 		return nil
 	}
 	turn := openingTurn(tx)
-	if turn == nil {
+	if turn != nil || turn == nil {
 		var takes advisorystore.Batch
 		batch := &pgx.Batch{}
 		for _, tree := range trees {
