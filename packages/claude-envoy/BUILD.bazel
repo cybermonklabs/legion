@@ -355,8 +355,6 @@ _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
 _CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
 
-_CODEX_NEW_THREAD_LEFT_ROWS = "(a session |after a /)"
-
 _CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
 
 _CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
@@ -567,19 +565,11 @@ bun_test(
             ],
         ),
         (
-            "bun_test_codex_new_thread_left",
-            _CODEX_NEW_THREAD_TESTS,
-            [
-                "-t",
-                "'^%s'" % _CODEX_NEW_THREAD_LEFT_ROWS,
-            ],
-        ),
-        (
             "bun_test_codex_new_thread_rest",
             _CODEX_NEW_THREAD_TESTS,
             [
                 "-t",
-                "'^(?!%s|%s)'" % (_CODEX_NEW_THREAD_HELD_ROWS, _CODEX_NEW_THREAD_LEFT_ROWS),
+                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
             ],
         ),
         (
