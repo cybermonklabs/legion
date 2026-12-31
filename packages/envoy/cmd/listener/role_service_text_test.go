@@ -109,6 +109,14 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				}
 				listener = heardFromTheListener(&sessionRelays{sessions: rig.deps.sessions, private: listedCopy(elsewhere...)}, event.data)
 				service = heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named, Limited: true}, answers)
+				edge := lastFrameStep(edgeFrameVerdict(nil, named, storedScope(payloadSession, comparedTopic, event.data)), event.data, true, payloadSession, logging.NewWithWriter("test", io.Discard))
+				atEdge := heardOfEvent{what: "keeps back"}
+				if edge.action == framePass {
+					atEdge = heardOfEvent{"gives", string(edge.data(event.data))}
+				}
+				if atEdge != service {
+					t.Logf("EDGE %s | edge %s | service %s\n   edge    %s\n   service %s", event.name, atEdge.what, service.what, atEdge.text, service.text)
+				}
 				if listener != service && !mayBeHeardOtherwise(event.name, false, listener, service) {
 					t.Errorf("%s, for a limited member:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
