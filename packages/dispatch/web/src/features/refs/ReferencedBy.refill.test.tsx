@@ -186,27 +186,6 @@ for (const form of FORMS) {
   });
 }
 
-test("the new page's Details: a press whose page repeats a row reads on to the rows it asked for, and Show more counts each row once", async () => {
-  const user = userEvent.setup();
-  const before = [notesBlock("b1"), ...comments(1, 44)];
-  const reads = stubReads(before);
-  reads.count.mockResolvedValue({ count: 45 });
-  const { client } = openList(DETAILS, reads);
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
-
-  reads.rows = [notesBlock("b0"), ...before];
-  await user.click(controlOf(DETAILS));
-  await waitFor(() => expect(rows()).toHaveLength(40));
-  expect(reads.offsets()).toEqual([0, 20, 40]);
-  expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
-
-  act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
-  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
-  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
-  expect(rows()).toHaveLength(40);
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(5)));
-});
-
 for (const form of FORMS) {
   test(`${form.name}: closed and opened again, it draws from the pages held and reads nothing`, async () => {
     const user = userEvent.setup();

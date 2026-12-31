@@ -52,40 +52,42 @@ export function IssueReferencedBy({
   return (
     <ListDrawing
       {...drawing}
-      drawn={drawn.rows}
       edges={edges}
       empty={drawn.empty}
       loading={drawn.loading}
       page={pages !== undefined}
-      retry={list.retry}
-      sizeOf={(key) => sources.get(key)}
-      under={(rowAt) => {
-        const footer = drawn.footer;
-        if (footer?.kind === "retry") {
+      part={{
+        rows: drawn.rows,
+        sizeOf: (key) => sources.get(key),
+        under: (rowAt) => {
+          const footer = drawn.footer;
+          if (footer?.kind === "retry") {
+            return {
+              held: footer.busy,
+              kind: "retry",
+              onRetry: () => void pressNext(rowAt, list.retry),
+              retryRef: nextRetry,
+            };
+          }
+          const onMore = () => void pressNext(rowAt, list.press);
+          if (pages !== undefined) {
+            return {
+              kind: "details",
+              more:
+                footer === undefined
+                  ? null
+                  : { held: footer.disabled, left: footer.left, onMore, words: pages.words },
+            };
+          }
           return {
-            held: footer.busy,
-            kind: "retry",
-            onRetry: () => void pressNext(rowAt, list.retry),
-            retryRef: nextRetry,
+            fetching: footer?.disabled === true,
+            hasMore: footer !== undefined,
+            kind: "app",
+            onFetch: onMore,
           };
-        }
-        const onMore = () => void pressNext(rowAt, list.press);
-        if (pages !== undefined) {
-          return {
-            kind: "details",
-            more:
-              footer === undefined
-                ? null
-                : { held: footer.disabled, left: footer.left, onMore, words: pages.words },
-          };
-        }
-        return {
-          fetching: footer?.disabled === true,
-          hasMore: footer !== undefined,
-          kind: "app",
-          onFetch: onMore,
-        };
+        },
       }}
+      retry={list.retry}
       unavailable={drawn.unavailable}
     />
   );

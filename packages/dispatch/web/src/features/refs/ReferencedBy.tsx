@@ -333,39 +333,41 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
   );
 }
 
+interface ListPart {
+  readonly rows: number;
+  readonly sizeOf: (key: string) => SourceSize | undefined;
+  readonly under: (rowAt: RowAt) => ListFooter;
+}
+
 export function ListDrawing({
   className,
-  drawn,
   edges,
   empty,
   heading,
   loading,
   page,
+  part,
   retried,
   retry,
   retryRef,
-  sizeOf,
   toggle,
-  under,
   unavailable,
 }: ListPlace & {
-  drawn?: number;
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
   heading?: number;
   loading: boolean;
   page: boolean;
+  part?: ListPart;
   retried?: RefObject<boolean>;
   retry: () => Promise<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
-  sizeOf?: (key: string) => SourceSize | undefined;
-  under?: (rowAt: RowAt) => ListFooter;
   unavailable: { readonly retrying: boolean } | undefined;
 }): ReactNode {
-  const groups = groupBySource(edges ?? [], sizeOf);
+  const groups = groupBySource(edges ?? [], part?.sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
-  if (drawn !== undefined) {
-    let rowsLeft = drawn;
+  if (part !== undefined) {
+    let rowsLeft = part.rows;
     const drawnGroups = groups.flatMap((group) => {
       const drawnEdges = group.edges.slice(0, rowsLeft);
       rowsLeft -= drawnEdges.length;
@@ -413,7 +415,7 @@ export function ListDrawing({
           {groups.map((group) => (
             <li
               className={`rounded-lg border p-3 ${tokens.row}`}
-              data-reference-card={drawn === undefined ? undefined : ""}
+              data-reference-card={part === undefined ? undefined : ""}
               key={group.key}
             >
               <div className={`text-xs font-medium ${tokens.line}`}>
@@ -439,7 +441,7 @@ export function ListDrawing({
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
-                      data-reference-rows={drawn === undefined ? undefined : rowsMark}
+                      data-reference-rows={part === undefined ? undefined : rowsMark}
                       key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
@@ -495,7 +497,7 @@ export function ListDrawing({
           ))}
         </ul>
       )}
-      {under === undefined ? null : <ListFooterControl footer={under(rowAt)} page={page} />}
+      {part === undefined ? null : <ListFooterControl footer={part.under(rowAt)} page={page} />}
     </section>
   );
 }

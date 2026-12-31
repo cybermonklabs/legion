@@ -57,13 +57,10 @@ async function readCountAfter(
   return client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
 }
 
-function nextOffset(page: ReferencedByPage): number {
-  return page.offset + page.limit;
-}
-
 export const referencedByPagesQuery = (reference: string, surface: ReferencedBySurface) =>
   infiniteQueryOptions({
-    getNextPageParam: (last: ReferencedByPage) => (last.more ? nextOffset(last) : undefined),
+    getNextPageParam: (last: ReferencedByPage) =>
+      last.more ? last.offset + last.limit : undefined,
     initialPageParam: 0,
     queryFn: async ({ client, pageParam, signal }): Promise<ReferencedByPage> => {
       const request = {
@@ -225,6 +222,7 @@ export interface ReferencedByRead {
 }
 
 export interface ReferencedByView {
+  readonly empty: boolean;
   readonly rows: number;
   readonly listed: number | undefined;
   readonly left: number | undefined;
@@ -328,6 +326,7 @@ export function referencedByView(
   const failed = state.failed !== undefined;
   const more = !failed && pages !== undefined && (held > window || follows(pages) || again);
   return {
+    empty: pages !== undefined && held === 0 && !follows(pages),
     failed,
     left: leftOf(state, pages, count, rows),
     listed: listedCountOf(pages, count),
