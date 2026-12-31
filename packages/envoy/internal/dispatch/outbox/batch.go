@@ -781,7 +781,7 @@ func forwardUnanswered(forward bool, err error) bool {
 func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
 	old := item
 	if old.Topic = subjectnames.OldForm(subject); old.Topic != subject {
-		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old))
+		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old), nil)
 	}
 	return sender.PublishAsync(item)
 }

@@ -4,11 +4,13 @@ import (
 	"encoding/csv"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"io"
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -23,10 +25,15 @@ type movePlacementKey struct {
 }
 
 type movePlacement struct {
+	key   movePlacementKey
 	owner string
 	fixed bool
 	line  int
 	used  bool
+	// uses is what a numbered row (`_#2=judgeAsk`, `_#1=PUT /api/v2/asks/{id}/state`) says its
+	// declaration names: an identifier or the value of a string literal. A number alone counts
+	// position in the file, which an added or removed declaration shifts.
+	uses string
 }
 
 type movePlanDiagnostics struct {
@@ -44,7 +51,12 @@ type moveUnit struct {
 	fixed      string
 	registers  bool
 	unresolved bool
+	wrapper    bool
 	place      string
+	// rows are the placement rows that label a member with a subject.
+	rows []*movePlacement
+	// promotedBy is the use that made closeMoveDependencies move the unit to core.
+	promotedBy *moveEdge
 }
 
 type moveEdge struct {
@@ -98,6 +110,7 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 				unit.fixed = "core"
 				if filepath.Base(d.file.name) == "server_embedding.go" {
 					unit.fixed = "api"
+					unit.wrapper = p.serverWrapper(d) != nil
 				}
 			}
 			if isTestBridge(d) && p.testBridgeUsesServer(d) {
@@ -109,6 +122,10 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 					continue
 				}
 				row.used = true
+				if row.uses != "" && !declNames(d, row.uses) {
+					blockers = append(blockers, fmt.Sprintf("placement row %d: %s:%s does not name %s, so the numbering moved since the row was written", row.line, filepath.Base(d.file.name), name, row.uses))
+					continue
+				}
 				if row.fixed {
 					fixed := row.owner
 					if fixed == "app" && !selected["app"] {
@@ -121,6 +138,7 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 					}
 				} else if row.owner != "" {
 					unit.owners[row.owner] = true
+					unit.rows = append(unit.rows, row)
 				}
 			}
 		}
@@ -139,7 +157,14 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 		}
 	}
 	closeMoveDependencies(edges, ranks)
+	warnings = append(warnings, coreLabelWarnings(units)...)
 	for _, edge := range edges {
+		// The api server that wraps core.Server is the receiver of every route method. A method
+		// that moves keeps its receiver and names only: it becomes a method of its own package's
+		// Server, which wraps the same core.Server.
+		if edge.to.wrapper {
+			continue
+		}
 		if ranks[edge.from.place] < ranks[edge.to.place] {
 			blockers = append(blockers, fmt.Sprintf("upward dependency: %s (%s) uses %s (%s)", moveLocation(edge.d), edge.from.place, moveLocation(edge.use), edge.to.place))
 		}
@@ -160,6 +185,7 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 			warnings = append(warnings, fmt.Sprintf("unplaced declaration retained in api: %s", moveLocation(d)))
 		}
 	}
+	blockers = append(blockers, wrapperFieldBlockers(p, plan)...)
 	for key, row := range table {
 		if !row.used {
 			warnings = append(warnings, fmt.Sprintf("placement row %d absent from current program: %s:%s (%s)", row.line, key.file, key.name, row.owner))
@@ -215,8 +241,13 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 			return nil, fmt.Errorf("placement row %d has no package value", line)
 		}
 		key := movePlacementKey{filepath.Base(strings.TrimSpace(fields[0])), strings.TrimSpace(fields[1])}
+		name, uses, _ := strings.Cut(key.name, "=")
+		key.name = name
 		if key.file == "." || key.name == "" {
 			return nil, fmt.Errorf("placement row %d needs a file and declaration name", line)
+		}
+		if numberedPlacementName(key.name) && strings.TrimSpace(uses) == "" {
+			return nil, fmt.Errorf("placement row %d places %s:%s by its number alone; write %s=<a name or string that declaration holds>", line, key.file, key.name, key.name)
 		}
 		label := strings.TrimSpace(fields[column])
 		fixed := strings.HasPrefix(label, "!")
@@ -237,9 +268,37 @@ func readMovePlacements(input io.Reader, ranks map[string]int) (map[movePlacemen
 			return nil, fmt.Errorf("placement rows %d and %d disagree for %s:%s", old.line, line, key.file, key.name)
 		}
 		if old := table[key]; old == nil || fixed || !old.fixed {
-			table[key] = &movePlacement{owner: owner, fixed: fixed, line: line}
+			table[key] = &movePlacement{key: key, owner: owner, fixed: fixed, line: line, uses: uses}
 		}
 	}
+}
+
+// numberedPlacementName says whether a placement row's name counts position (`_#2`, `init#1`), the
+// form that movePlacementNames gives declarations whose name repeats in one file.
+func numberedPlacementName(name string) bool {
+	_, number, ok := strings.Cut(name, "#")
+	return ok && number != "" && strings.Trim(number, "0123456789") == ""
+}
+
+// declNames says whether the source of d holds the identifier name or a string literal whose value is name.
+func declNames(d *decl, name string) bool {
+	if d.node == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(d.node, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			found = found || n.Name == name
+		case *ast.BasicLit:
+			if n.Kind == token.STRING {
+				value, err := strconv.Unquote(n.Value)
+				found = found || err == nil && value == name
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func isMoveTest(d *decl) bool {
@@ -552,15 +611,109 @@ func initialMovePlace(unit *moveUnit, selected map[string]bool) string {
 func closeMoveDependencies(edges []moveEdge, ranks map[string]int) {
 	for changed := true; changed; {
 		changed = false
-		for _, edge := range edges {
+		for i, edge := range edges {
 			if ranks[edge.from.place] < ranks[edge.to.place] && edge.to.fixed == "" && !edge.to.registers {
 				edge.to.place = "core"
+				edge.to.promotedBy = &edges[i]
 				changed = true
 			}
 		}
 	}
 }
 
+// coreLabelWarnings names each placement row whose subject label lost to core: a lower subject
+// uses the declaration, so closeMoveDependencies moved it, or several subjects use it. The row
+// then does not decide where its declaration goes, and whoever wrote the row must know.
+func coreLabelWarnings(units []*moveUnit) []string {
+	var warnings []string
+	for _, unit := range units {
+		if unit.place != "core" {
+			continue
+		}
+		for _, row := range unit.rows {
+			if row.owner == "core" {
+				continue
+			}
+			cause := fmt.Sprintf("its owners are %v", sorted(unit.owners))
+			if edge := unit.promotedBy; edge != nil {
+				cause = fmt.Sprintf("%s (%s) uses %s", moveLocation(edge.d), edge.from.place, moveLocation(edge.use))
+			}
+			warnings = append(warnings, fmt.Sprintf("placement row %d labels %s:%s %s, but it goes to core: %s", row.line, row.key.file, row.key.name, row.owner, cause))
+		}
+	}
+	return warnings
+}
+
 func moveLocation(d *decl) string {
 	return filepath.Base(d.file.name) + ":" + d.name()
+}
+
+// serverWrapper returns the struct of the api server when an earlier move left it as a wrapper of
+// core.Server, and nil otherwise.
+func (p *pkg) serverWrapper(d *decl) *types.Struct {
+	obj, ok := p.types.Scope().Lookup("server").(*types.TypeName)
+	if !ok || d == nil || p.declOf(obj) != d {
+		return nil
+	}
+	shape, ok := obj.Type().Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	for i := range shape.NumFields() {
+		if field := shape.Field(i); field.Embedded() && p.coreServerPointer(field.Type()) {
+			return shape
+		}
+	}
+	return nil
+}
+
+// coreServerPointer says whether t is *core.Server of this package's core.
+func (p *pkg) coreServerPointer(t types.Type) bool {
+	ptr, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "Server" && named.Obj().Pkg().Path() == p.path+"/core"
+}
+
+// wrapperFieldBlockers refuses a moved declaration that reads a field the api server declares
+// beside the core.Server it wraps: outside api a server is a core.Server or a subject's Server,
+// and neither holds that field.
+func wrapperFieldBlockers(p *pkg, plan map[*decl]string) []string {
+	var shape *types.Struct
+	for _, d := range p.decls {
+		if d.kind == "type" && d.name() == "server" {
+			shape = p.serverWrapper(d)
+		}
+	}
+	if shape == nil {
+		return nil
+	}
+	own := map[types.Object]bool{}
+	for i := range shape.NumFields() {
+		if field := shape.Field(i); !field.Embedded() {
+			own[field] = true
+		}
+	}
+	var blockers []string
+	for _, d := range p.decls {
+		if isMoveTest(d) || d.node == nil || plan[d] == "api" {
+			continue
+		}
+		ast.Inspect(d.node, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if s := p.info.Selections[sel]; s != nil && s.Kind() == types.FieldVal && own[s.Obj()] {
+				blockers = append(blockers, fmt.Sprintf("%s (%s) uses the api server field %s", moveLocation(d), plan[d], s.Obj().Name()))
+			}
+			return true
+		})
+	}
+	return blockers
 }
