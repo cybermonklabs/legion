@@ -917,7 +917,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
-  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  Dispatch takes an agent result at the repository and commit the agent tested once its CI record of that commit is settled, whether or not the job ran there (spec R11a).
+  It refuses one while the job's run there is pending, or while that record is missing, unsettled or unreadable, because the record cannot yet show whether a run decides the check.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
   A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
   Expiry of the listener record does not restore a superseded result.
