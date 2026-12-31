@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET` and `PUT /api/v1/projects/{key}/legion/fence`: each answers
+  `410 API_V1_ENDED`. Read and raise a project's Legion fence at
+  `/api/v2/projects/{key}/legion/fence`, which answers as before. The `409 EPOCH_NOT_RAISED` refusal of a
+  Legion daemon's write names that path.
+time: 2026-12-31T04:05:00Z
+custom:
+  Issue: INFRA-10463
