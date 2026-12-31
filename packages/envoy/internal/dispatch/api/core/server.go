@@ -33,7 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -112,10 +112,10 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -426,16 +426,44 @@ type Queryer interface {
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time.
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
-// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
-// stopped counter.
-func (s *Server) GoReadWorker(work func()) {
-	s.ReadWorkers.Go(work)
+func OnContextEnd(ctx context.Context, callback func()) func() {
+	return joinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func joinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
+	}
+}
+
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
+func (s *Server) GoReadWorker(work func()) bool {
+	s.ReadWorkers.Begin(1)
+	if !s.ReadWork.Go(func() {
+		defer s.ReadWorkers.Done()
+		work()
+	}) {
+		s.ReadWorkers.Done()
+		return false
+	}
+	return true
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -654,6 +682,8 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
+
+var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
 func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.RefuseInput(input, code, format, args...)

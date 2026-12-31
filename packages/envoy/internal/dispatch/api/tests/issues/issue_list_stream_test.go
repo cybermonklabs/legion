@@ -43,8 +43,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -1070,7 +1072,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	setIssueStreamBound(served, 2*time.Second)
 	logged := apitest.CaptureLog(t)
 
-	ts := httptest.NewServer(handler)
+	ts := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{}))
 	testcleanup.Add(t, ts.Close)
 
 	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
@@ -1151,7 +1153,7 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			setIssueStreamBound(served, bound)
 			requireStreamPoolClean(t, database, 0)
 			logged := apitest.CaptureLog(t)
-			ts := httptest.NewServer(handler)
+			ts := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}}))
 			defer ts.Close()
 
 			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
@@ -1191,8 +1193,8 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			}
 			hold, _ := horizontest.Field(line, "stream_hold_ms")
 			ms, err := strconv.ParseInt(hold, 10, 64)
-			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
-				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			if err != nil || ms < (2*listingAnswerWhole).Milliseconds() || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want at least twice the %s bound of a whole answer and at most one second past its own %s bound: %s", hold, listingAnswerWhole, bound, line)
 			}
 		})
 	}
@@ -1296,7 +1298,7 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+				if !sqlstatetest.InText(logged.String(), pgerrcode.QueryCanceled) {
 					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
@@ -1748,7 +1750,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+		if logs := logged.String()[mark:]; !sqlstatetest.InText(logs, pgerrcode.QueryCanceled) {
 			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)

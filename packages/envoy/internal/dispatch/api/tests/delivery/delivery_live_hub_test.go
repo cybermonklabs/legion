@@ -1061,15 +1061,15 @@ func subscribeOnItsOwn(t *testing.T, hub *core.DeliveryHubForTest, conn core.Del
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
+// A hub whose server stopped admission answers a subscribe that would start a generation with
+// nothing, though the server's lifetime has not ended, and starts no goroutine for it: shutdown
+// waits for the hub's goroutines before the pool closes (server.waitBackground), and a generation
+// started once that wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
-	testwait.Returns(t, "the hub's wait, with no generation running", core.DeliveryHubWaitFuncForTest(rig.Hub))
+	testwait.Returns(t, "the server's stop and join, with no generation running", rig.Join)
 
 	conn := testserver.NewFakeLiveConn()
 	subscriber, subscribed := subscribeOnItsOwn(t, rig.Hub, conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -1082,7 +1082,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	if started {
 		t.Fatal("the refused subscribe started a generation of the hub; want none")
 	}
-	if workers := goroutinesStartedBy(subscriber); len(workers) != 0 {
+	if workers := apitest.GoroutinesStartedBy(subscriber); len(workers) != 0 {
 		t.Fatalf("the refused subscribe started %d goroutines; want none:\n%s", len(workers), strings.Join(workers, "\n\n"))
 	}
 	if sent := len(conn.Frames); sent != 0 {
@@ -1090,9 +1090,9 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a view's read that still runs after its generation has ended: shutdown
+// The server's join holds for a view's read that still runs after its generation has ended: shutdown
 // waits for the hub before the pool closes (server.waitBackground), and that read uses the pool. The
-// test holds a view's first read, closes the view, and lets the read go once the wait is parked.
+// test holds a view's first read, closes the view, and lets the read go once the join is parked.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	t.Parallel()
@@ -1107,9 +1107,44 @@ func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	}
 	point.Wait(t, "recompute position")
 	rig.Hub.Close(conn)
-	waited := apitest.WaitParkedIn(t, "the hub's wait", core.DeliveryHubWaitFuncForTest(rig.Hub), "core.(*DeliveryHub).Wait", "a view's read was still held")
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "a view's read was still held")
 	point.proceed()
-	testwait.Receive(t, "the hub's wait to return once the view's read ended", waited)
+	testwait.Receive(t, "the server's join to return once the view's read ended", waited)
+}
+
+// The server's join holds for the change mover's own move, and its stop refuses the mover another
+// one: a move uses the pool, which closes once the join has returned (server.waitBackground). The
+// test holds the change log's lock, so the mover's move waits for it, first when the join begins and
+// then again once it has returned.
+// If this test fails because it is brittle, delete it.
+func TestTheServersJoinHoldsForTheChangeMoversMoveAndItsStopRefusesTheNext(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	mover := rig.Hub.Server.DeliveryChanges
+	requireRefused := func() {
+		t.Helper()
+		if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')`); err != nil {
+			t.Fatalf("leave a change waiting for its move: %v", err)
+		}
+		if moved, refused, err := mover.Move(t.Context()); err != nil || !refused || moved != 0 {
+			t.Fatalf("a move with the change log's lock held: moved %d, refused %t, %v; want it refused", moved, refused, err)
+		}
+	}
+
+	lock := deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	deliverytest.AwaitChangeLogTurn(t, rig.Database)
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "the mover's move still waited for the change log's lock")
+	if err := lock.Commit(t.Context()); err != nil {
+		t.Fatalf("give the change log's lock back: %v", err)
+	}
+	testwait.Receive(t, "the server's join to return once the mover's move ended", waited)
+
+	deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	if running := mover.Work().Running(); running != 0 {
+		t.Fatalf("a move refused once the server had stopped started %d moves of the mover's own, want none", running)
+	}
 }
 
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
