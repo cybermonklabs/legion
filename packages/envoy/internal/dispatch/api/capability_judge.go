@@ -219,7 +219,7 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 		case judged.inputRefusal != nil:
 			return inputRefused(judged.inputRefusal)
 		case judged.unreadInHandler:
-			unread, q = true, core.UnreadTargetQueryer{Authority: q}
+			unread, q = true, core.RefusedQueryer{Err: core.ErrStepTargetUnreadable, Authority: q}
 		case judged.unreadable, unread && judged.atCall != nil:
 			return unreadableTargetStep(), nil
 		case judged.atCall != nil:
