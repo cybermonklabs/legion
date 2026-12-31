@@ -1041,7 +1041,14 @@ test("Ctrl+Enter on a control of an approval request's document leaves the reque
     await card.getByRole("button", { exact: true, name: "Request changes" }).first().click();
     const reason = card.getByRole("textbox", { name: "Reason (required)" });
     await reason.fill("Name the rollback step.");
-    await pressInDocument(page, documents, where, ["Version 1", "a link"]);
+    await pressInDocument(page, documents, where, ["a link"]);
+    const line = card.locator("[data-approval-document-line]");
+    if (where === "the reading pane") {
+      await expect(line, `${where}: the request's one document stands on its line`).toHaveCount(1);
+    }
+    if ((await line.count()) > 0) {
+      await pressInDocument(page, line, `${where}, the document's line`, []);
+    }
     await page.waitForTimeout(1000);
     expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
     await expect(reason, `${where}: the reason stays unsent`).toHaveValue(
