@@ -1,3 +1,4 @@
+import { innermostModal, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { putTheBoxAt } from "../features/doc/readers-place";
@@ -32,6 +33,7 @@ interface Float {
 interface PlacedFloat {
   readonly band: Band;
   readonly element: Element;
+  readonly layer: FootLayer;
   readonly left: number;
   readonly right: number;
   readonly room: boolean;
@@ -55,7 +57,16 @@ export const MARK_ATTRIBUTE = "data-foot-clearance";
 
 export const CLEARANCE_PROPERTY = "--foot-clearance";
 
+export const DIALOG_FOOT_PROPERTY = "--dialog-foot";
+
+export const DIALOG_FOOT_ATTRIBUTE = "data-dialog-foot";
+
 export const FOOT_TOP_EVENT = "foot-top-change";
+
+const SHARED_FRAME = '[class~="z-(--layer-modal)"]';
+
+const OVER_THE_SHARED_FRAME: readonly FootLayer[] = ["banner"];
+const OVER_ANOTHER_DIALOG: readonly FootLayer[] = ["banner", "status"];
 
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
@@ -83,6 +94,8 @@ let resized = false;
 let mutations: MutationObserver | undefined;
 
 let listening = false;
+
+let unwatchModals: (() => void) | undefined;
 
 let scrollFrame = 0;
 
@@ -661,12 +674,14 @@ function listenWhileNeeded(): void {
   if (wanted) {
     window.addEventListener("scroll", followScrollEvent, { capture: true, passive: true });
     window.addEventListener("resize", clearAfterResize);
+    unwatchModals = watchModals(() => publish());
     mutations ??= new MutationObserver(clearAfterElementsJoinOrLeave);
     mutations.observe(document.body, { childList: true, subtree: true });
     return;
   }
   window.removeEventListener("scroll", followScrollEvent, { capture: true });
   window.removeEventListener("resize", clearAfterResize);
+  unwatchModals?.();
   mutations?.disconnect();
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame);
   scrollFrame = 0;
@@ -711,10 +726,36 @@ function followFloats(placed: readonly PlacedFloat[], moved: boolean): void {
   passNow();
 }
 
+function bandsBesideTheFloats(modal: HTMLElement | null): Band[] {
+  const bands: Band[] = [];
+  for (const [element, band] of pageBands) {
+    if (modal === null || modal.contains(element)) bands.push(band);
+  }
+  return bands;
+}
+
+function footOverDialog(
+  modal: HTMLElement | null,
+  placed: readonly PlacedFloat[],
+  gap: number
+): number {
+  if (modal === null) return 0;
+  const { left, right } = modal.getBoundingClientRect();
+  const over = modal.matches(SHARED_FRAME) ? OVER_THE_SHARED_FRAME : OVER_ANOTHER_DIALOG;
+  let foot = 0;
+  for (const float of placed) {
+    if (over.includes(float.layer) && float.left < right && float.right > left) {
+      foot = Math.max(foot, float.band.hi + gap);
+    }
+  }
+  return foot;
+}
+
 function publishFloats(): PlacedFloat[] {
   const gap = remPixels();
   const screen = window.innerHeight;
-  const obstacles: Band[] = [...pageBands.values()];
+  const modal = innermostModal();
+  const obstacles = bandsBesideTheFloats(modal);
   const placed: PlacedFloat[] = [];
   for (const { name, room } of FOOT_LAYERS) {
     if (name === "page") continue;
@@ -724,9 +765,13 @@ function publishFloats(): PlacedFloat[] {
       writePixels(element.style, LAYER_INSET, inset);
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, right: float.right, room });
+      placed.push({ band, element, layer: name, left: float.left, right: float.right, room });
     }
   }
+  const foot = footOverDialog(modal, placed, gap);
+  const root = document.documentElement;
+  writePixels(root.style, DIALOG_FOOT_PROPERTY, foot);
+  root.toggleAttribute(DIALOG_FOOT_ATTRIBUTE, foot > 0);
   return placed;
 }
 

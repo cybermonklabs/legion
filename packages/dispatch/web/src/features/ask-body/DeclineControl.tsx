@@ -200,7 +200,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
+          className={`pointer-events-auto relative flex max-h-[calc(100%+1rem-max(1rem,var(--dialog-foot,0px)))] w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+5rem-max(1rem,var(--dialog-foot,0px)))] ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}

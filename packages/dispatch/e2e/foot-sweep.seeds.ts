@@ -2,6 +2,7 @@ import {
   type FakeSession,
   listedSession,
   seedUnreadReply,
+  setInterests,
   setLiveSessions,
   setSessionLive,
 } from "./agents";
@@ -9,7 +10,9 @@ import {
   createAsk,
   createIssue,
   createMessage,
+  createProject,
   queueIssue,
+  requestApproval,
   seedAgentStreamConversations,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
@@ -179,6 +182,83 @@ export const heldFootSeed: BlockSeed<{
   run: async () => {
     const [moves, approval] = await Promise.all([seedRefusedMoves(3), seedApprovalPlace()]);
     return { approvalAskId: approval.approvalAskId, moves: moves.map(({ key }) => key) };
+  },
+};
+
+export function declineDialogSeed(
+  refusedMoves: number
+): BlockSeed<{ readonly ask: string; readonly moves: readonly string[] }> {
+  return {
+    name: "foot-sweep decline dialog",
+    params: { refusedMoves },
+    run: async () => {
+      const moves = await seedRefusedMoves(refusedMoves);
+      const issue = await createIssue({ project: "CORE", title: "The replay window" });
+      const ask = await createAsk(
+        issue.key,
+        {
+          options: [{ label: "One hour" }, { label: "One day" }],
+          question: "Which window does the mirror replay?",
+        },
+        agent
+      );
+      return { ask: ask.id, moves: moves.map(({ key }) => key) };
+    },
+  };
+}
+
+export const requestChangesDialogSeed: BlockSeed<{
+  readonly issue: string;
+  readonly moves: readonly string[];
+}> = {
+  name: "foot-sweep request changes dialog",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The mirror replays one hour.\n",
+      title: "The replay window",
+    });
+    await requestApproval(issue.primary_artifact_id, {}, agent);
+    return { issue: issue.key, moves: moves.map(({ key }) => key) };
+  },
+};
+
+export const versionDialogSeed: BlockSeed<{ readonly issue: string; readonly refused: string }> = {
+  name: "foot-sweep version dialog",
+  params: {},
+  run: async () => {
+    const move = await seedRefusedMove();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The mirror replays one hour.\n",
+      title: "The replay window",
+    });
+    return { issue: issue.key, refused: move.key };
+  },
+};
+
+const SUBSCRIBER = "01a04731-0c07-7000-8000-000000000600";
+
+export const unsubscribeDialogSeed: BlockSeed<{ readonly ask: string; readonly issue: string }> = {
+  fakes: async ({ issue }) => {
+    await setLiveSessions([listedSession(SUBSCRIBER, "Release notes and changelog watcher")]);
+    await setInterests([
+      { session_id: SUBSCRIBER, topics: [`notifications.dispatch.issue.${issue}.>`] },
+    ]);
+  },
+  name: "foot-sweep unsubscribe dialog",
+  params: {},
+  run: async () => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "The replay window" });
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "One hour" }, { label: "One day" }], question: "Which window?" },
+      agent
+    );
+    return { ask: ask.id, issue: issue.key };
   },
 };
 

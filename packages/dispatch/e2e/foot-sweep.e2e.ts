@@ -1,6 +1,7 @@
 /** @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
  *  margin of asks, a transcript the relay replays and a long Inbox document */
+import { openCardRecipients } from "./ask-card";
 import {
   discardPending,
   dismissBanner,
@@ -10,6 +11,7 @@ import {
   refuseStartNext,
   reloadWithBanner,
   routeFloats,
+  serveNextBuild,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -30,6 +32,7 @@ import {
   agentsSeed,
   CODE_LINES,
   CONVERSATION_MESSAGES,
+  declineDialogSeed,
   heldFootSeed,
   inboxSeed,
   LIVE_SESSION,
@@ -37,8 +40,11 @@ import {
   liveSeed,
   MARGIN_WORDS,
   marginSeed,
+  requestChangesDialogSeed,
   reviewCorpus,
   stickySeed,
+  unsubscribeDialogSeed,
+  versionDialogSeed,
 } from "./foot-sweep.seeds";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
@@ -52,7 +58,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { settledValue } from "./settled";
-import { type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
+import { type Browser, expect, type Locator, NO_SERVER_STATE, type Page, test } from "./test";
 import { asUser } from "./users";
 
 test.use({ seededByBlock: true });
@@ -435,6 +441,226 @@ test("Pending changes with three refused writes, then one, stands clear of the I
         await expect(page.locator("[data-held-foot]")).toBeVisible();
         await expectFootClear(page, cellName(`inbox:${left} pending`, size, ["pending"]));
       }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+const PHONE: Size = { width: 390, height: 664 };
+const DIALOG_SIZES: readonly Size[] = [PHONE, { width: 1280, height: 720 }];
+
+async function coveredByAFloat(
+  covers: Readonly<Record<string, Locator>>,
+  parts: readonly Locator[]
+): Promise<string[]> {
+  const boxOf = async (part: Locator) => {
+    const box = await part.boundingBox();
+    if (box === null) throw new Error("a part of the dialog or a float is not drawn");
+    return box;
+  };
+  const floats = await Promise.all(
+    Object.entries(covers).map(async ([name, cover]) => ({ ...(await boxOf(cover)), name }))
+  );
+  const covered: string[] = [];
+  for (const part of parts) {
+    await part.scrollIntoViewIfNeeded();
+    const box = await boxOf(part);
+    for (const float of floats) {
+      if (
+        box.x < float.x + float.width &&
+        box.x + box.width > float.x &&
+        box.y < float.y + float.height &&
+        box.y + box.height > float.y
+      ) {
+        covered.push(
+          `${await part.innerText()} at ${Math.round(box.y)} under ${float.name} at ${Math.round(float.y)}`
+        );
+      }
+    }
+  }
+  return covered;
+}
+
+async function expectDialogInReach(
+  page: Page,
+  cell: string,
+  covers: Readonly<Record<string, Locator>>,
+  words: readonly Locator[],
+  buttons: readonly Locator[],
+  field?: Locator
+): Promise<void> {
+  await expect
+    .poll(() => coveredByAFloat(covers, [...words, ...buttons]), { message: cell })
+    .toEqual([]);
+  if (field !== undefined) {
+    await field.click({ timeout: 5_000 });
+    await expect(field).toBeFocused();
+  }
+  const reload = updateBanner(page).getByRole("button", { name: "Reload" });
+  for (const button of [...buttons, reload]) {
+    await button.click({ timeout: 5_000, trial: true });
+  }
+}
+
+for (const refusedMoves of [1, 3]) {
+  test(`the update banner and Pending changes with ${refusedMoves} refused writes leave the open decline dialog and the banner's Reload in reach on a phone and a desktop @foot`, async ({
+    blockState,
+    browser,
+  }) => {
+    const { ask, moves } = await blockState(declineDialogSeed(refusedMoves));
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openWithRefusedMoves(page, moves, inboxAt(ask));
+      await page.route(/\/api\/v\d\/asks\/[^/]+\/(?:decline|state)$/u, (route) =>
+        route.fulfill({ status: 410, json: { code: "GONE", error: "This route is gone." } })
+      );
+      await serveNextBuild(page);
+      for (const size of DIALOG_SIZES) {
+        await page.setViewportSize(size);
+        await page.goto(inboxAt(ask));
+        await expect(page.locator("[data-held-foot]")).toBeVisible();
+        await inboxPane(page).getByRole("button", { name: "More actions" }).first().click();
+        await page.getByRole("menuitem", { name: "Decline to answer" }).click();
+        const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+        const reason = dialog.getByRole("textbox");
+        await reason.fill("The release owner decides this. Ask in the release room.");
+        await dialog.getByRole("button", { name: "Decline to answer" }).click();
+        const refusal = dialog.getByRole("alert");
+        await expect(refusal).toBeVisible();
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(updateBanner(page)).toBeVisible();
+        await expectDialogInReach(
+          page,
+          cellName(`decline-dialog:${refusedMoves}`, size, ["banner", "pending"]),
+          { "Pending changes": pendingWrites(page), "the update banner": updateBanner(page) },
+          [refusal],
+          [
+            dialog.getByRole("button", { name: "Cancel" }),
+            dialog.getByRole("button", { name: "Decline to answer" }),
+          ],
+          reason
+        );
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("the update banner and Pending changes with 3 refused writes leave the open Request changes dialog and the banner's Reload in reach on a phone @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { issue, moves } = await blockState(requestChangesDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, `/issues/${issue}`);
+    await serveNextBuild(page);
+    await page.goto(`/issues/${issue}`);
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    const reason = dialog.getByLabel("Reason");
+    await reason.fill("Name the owner of the mirror.\n".repeat(8));
+    await page.setViewportSize(PHONE);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(updateBanner(page)).toBeVisible();
+    await expectDialogInReach(
+      page,
+      cellName("request-changes-dialog", PHONE, ["banner", "pending"]),
+      { "Pending changes": pendingWrites(page), "the update banner": updateBanner(page) },
+      [dialog.getByRole("heading")],
+      [
+        dialog.getByRole("button", { name: "Cancel" }),
+        dialog.getByRole("button", { name: "Request changes" }),
+      ],
+      reason
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+const SIDEWAYS_PHONE: Size = { width: 740, height: 320 };
+
+test("the update banner and Pending changes leave the open Name this version dialog and the banner's Reload in reach on a phone, upright and sideways, and a desktop @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { issue, refused } = await blockState(versionDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const spec = `/issues/${issue}/spec`;
+    await openWithRefusedMoves(page, [refused], spec);
+    await page.route(/\/api\/v\d\/artifacts\/[^/]+\/versions$/u, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 410, json: { code: "GONE", error: "This route is gone." } })
+        : route.fallback()
+    );
+    await serveNextBuild(page);
+    for (const size of [...DIALOG_SIZES, SIDEWAYS_PHONE]) {
+      await page.setViewportSize(size);
+      await page.goto(spec);
+      await expect(pendingWrites(page)).toBeVisible();
+      await page.getByRole("button", { name: "Name version" }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Name this version" });
+      const summary = dialog.getByRole("textbox", { name: "What changed?" });
+      await summary.fill("One hour is the window");
+      await summary.press("Enter");
+      const refusal = dialog.getByRole("alert");
+      await expect(refusal).toBeVisible();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(updateBanner(page)).toBeVisible();
+      await expect(page.getByTestId("pending-writes")).toBeVisible();
+      await expectDialogInReach(
+        page,
+        cellName("version-dialog", size, ["banner", "pending"]),
+        { "the update banner": updateBanner(page) },
+        [dialog.getByRole("heading"), refusal],
+        [
+          dialog.getByRole("button", { name: "Cancel" }),
+          dialog.getByRole("button", { name: "Save" }),
+        ],
+        summary
+      );
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("the update banner leaves the open Unsubscribe dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { ask } = await blockState(unsubscribeDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await serveNextBuild(page);
+    for (const size of [PHONE, SIDEWAYS_PHONE]) {
+      await page.setViewportSize(size);
+      await page.goto(inboxAt(ask));
+      const recipients = await openCardRecipients(page.getByTestId(`ask-${ask}`));
+      await recipients.getByRole("button", { name: "Unsubscribe" }).click();
+      const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
+      await expect(dialog).toBeVisible();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(updateBanner(page)).toBeVisible();
+      await expectDialogInReach(
+        page,
+        cellName("unsubscribe-dialog", size, ["banner"]),
+        { "the update banner": updateBanner(page) },
+        [dialog.getByText("You cannot take a request back.")],
+        [
+          dialog.getByRole("button", { name: "Cancel" }),
+          dialog.getByRole("button", { name: "Confirm" }),
+        ]
+      );
     }
   } finally {
     await context.close();
