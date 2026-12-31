@@ -1,7 +1,7 @@
 # The ways back a rollback runs
 
 A store migration has no down file: what undoes it at a rollback is its way back.
-`legiond ways-back` runs the ways back of a rollback in one transaction ("The command that runs them" below), and an operator can run them by hand instead (the manual route of step 5).
+`legiond ways-back` runs the ways back of a rollback in one transaction ("The command that runs them" below); where it refuses only a way back that holds `<PROJECT>` or an optional part, an operator runs them by hand instead (the manual route of step 5).
 Not every migration carries a way back: one stays recorded, and a rollback past another needs the database restored from a backup ("What stays recorded" below).
 Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `--` and one space, its last line ending with `;`.
 A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.
@@ -68,7 +68,8 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 `legiond ways-back`, run with the image of the release the rollback leaves, is the automatic route of steps 3 and 5 below.
 In one transaction it runs each procedure of "The SQL that belongs to no migration" whose entry applies, then the delete of the queued outbox rows that "Queued rows of an outbox kind the target release does not know" below says go, then the ways back the command above prints, in its order.
 It takes none of the steps that steps 1, 4 and 6 give the operator: those stay steps the operator takes.
-Choose the automatic route or the manual route before step 3, and take steps 3 and 5 by that route alone: a run after a manual step 3 runs the procedures and the deletes a second time, and a write by hand is outside the run's transaction.
+Choose the route before step 3, and take steps 3 and 5 by that route alone: a run after a manual step 3 runs the procedures and the deletes a second time, and a write by hand is outside the run's transaction.
+The manual route is only for a rollback that the command refuses for nothing but a way back that holds `<PROJECT>` or an inner comment that marks an optional part, as step 5 says, and `legiond ways-back --plan` shows that before step 3.
 It reads the database from `postgres_dsn` in the `legion.yaml` that `--config` names.
 It names the target release by a checkout that holds the whole history of main, `--repository <dir> --target <tag or commit>`, or by the manifest that `legiond ways-back manifest --repository <dir> --target <tag or commit>` printed from one, `--target-manifest <file>`, so a cluster Job with no checkout can run it.
 That manifest holds the target's migrations, the outbox kinds its daemon decodes, and for each procedure whether the target lacks the feature commit that procedure takes back.

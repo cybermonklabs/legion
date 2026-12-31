@@ -401,7 +401,7 @@ A rollback past the release whose owner's plan picks the steps, the release that
 The phase entry's way back is the last paragraph of the header of `20261111225552_phase_entry.up.sql`.
 It restores the assignment columns the earlier release reads, strips the entry keys that release refuses, drops the entry columns and deletes its own version row so the roll forward fills the entries again.
 The header of `20261114061900_phase_entry_verbatim.up.sql` carries the shared way back for that migration and `20261113181500_architect_stalled_notices`, `20261113182000_architect_entry_upgrade` and `20261114020537_claim_entry_handshake`; their headers explain what the rollback loses and what their re-armed migrations reconstruct at the roll forward.
-To roll contract 146 back to contract 144, run only the ways back that target selects, through `legiond ways-back` with that target, or by hand from what the shell command under "The command that prints them" in [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints for it: it keeps the phase entry.
+To roll contract 146 back to contract 144, run only the ways back that target selects, through `legiond ways-back` with that target, or, on the manual route, by hand from what the shell command under "The command that prints them" in [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints for it: it keeps the phase entry.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
