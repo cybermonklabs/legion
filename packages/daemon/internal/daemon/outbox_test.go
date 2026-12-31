@@ -300,6 +300,229 @@ func TestOutboxFinishesARefusedRetryOfAPersonsHandoverAndLeavesItsWriteUnlandedA
 	}
 }
 
+// A handover row the outbox finishes before it records the landing of its write would leave a
+// listing read before the write's event free to queue the handover again. So a database error on
+// that landing, on Dispatch's answer or on a retry that finds the lost write's todo, keeps the row
+// for a retry instead of finishing it, and the retry lands the record without a second write.
+func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the reply to the status write was lost")
+	for _, tc := range []struct {
+		name  string
+		first func(*outboxDispatch)
+	}{
+		{name: "the landing of Dispatch's answer", first: func(client *outboxDispatch) {
+			client.statusWritten = func(issue dispatch.Issue, status string) (dispatch.Issue, error) {
+				return dispatch.Issue{Key: issue.Key, Status: status, LastSeq: 3}, nil
+			}
+		}},
+		{name: "the landing of a retry that finds the todo whose reply was lost", first: func(client *outboxDispatch) { client.statusErr = lost }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := &landingRefusedStore{Store: record.NewStore()}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+				statusApplied: true}
+			tc.first(client)
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			if errors.Is(client.statusErr, lost) {
+				if err := runner.execute(t.Context(), row); !errors.Is(err, lost) {
+					t.Fatalf("the first attempt returned %v, want the lost reply", err)
+				}
+				client.statusErr = nil
+			}
+			records.refusals = 1
+			err := runner.execute(t.Context(), row)
+			if err == nil || permanentRefusal(row, err) || records.refusals != 0 {
+				t.Fatalf("the attempt whose landing the database refused returned %v with %d refusals left, want an error that is no refusal", err, records.refusals)
+			}
+			runner.settle(t.Context(), row, err)
+			if !outboxRowPending(t, pool, row.ID) {
+				t.Fatalf("the handover row %d whose landing the database refused is gone, want it kept for a retry", row.ID)
+			}
+			if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, map[int64]int64{2: 0}) {
+				t.Fatalf("after the refused landing the own writes of LEGION-208 read and landed at %v, want one unlanded at 2", landed)
+			}
+
+			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if !slices.Equal(client.statuses, []string{"todo"}) {
+				t.Fatalf("status writes = %v, want one todo", client.statuses)
+			}
+			if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, map[int64]int64{2: 3}) {
+				t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want read at 2 and landed at 3", landed)
+			}
+		})
+	}
+}
+
+// A person's approval hands a stopped root over with a write under the row's request key, whose
+// record names the person; intake reads that record's landing as the sequence of the write's event.
+// When the reply is lost, the retry finds the root at todo and asks Dispatch again under the same
+// key: the answer Dispatch stored for the key lands the record at the write's own sequence, so the
+// approval gate queues no second handover before the event applies. A write that never reached
+// Dispatch is refused as changed and lands nothing, and a key whose first request Dispatch has not
+// settled keeps the row until Dispatch answers.
+func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	lost := errors.New("the reply to the status write was lost")
+	for _, tc := range []struct {
+		name       string
+		took       bool
+		unsettled  bool
+		personTodo bool
+		statuses   []string
+		landed     int64
+	}{
+		{name: "Dispatch took the write", took: true, statuses: []string{"todo"}, landed: 4},
+		{name: "Dispatch has not settled the key", took: true, unsettled: true, statuses: []string{"todo"}, landed: 4},
+		{name: "the write never reached Dispatch and a person moved the root to todo", personTodo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			client := &keyedReplayDispatch{approvalStatusDispatch: approvalBoard(key, spec, spec, person, false), answers: map[string]dispatch.Issue{}}
+			if tc.took {
+				client.lose = lost
+			} else {
+				client.unreached = lost
+			}
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = 3
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			if err := runner.execute(ctx, row); !errors.Is(err, lost) {
+				t.Fatalf("the first attempt returned %v, want the lost reply", err)
+			}
+			var requester, named, operation string
+			if err := pool.QueryRow(ctx, `select requester, person, operation from own_write_askers where issue = $1 and reading_seq = 3`, key).
+				Scan(&requester, &named, &operation); err != nil {
+				t.Fatalf("premise: the approved handover's first attempt recorded no own write at 3: %v", err)
+			}
+			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d", row.ID) {
+				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key",
+					requester, named, operation, person)
+			}
+			if tc.personTodo {
+				client.issue.Status, client.issue.LastSeq = "todo", 4
+			}
+			if tc.unsettled {
+				client.unsettled = true
+				err := runner.execute(ctx, row)
+				if err == nil || permanentRefusal(row, err) {
+					t.Fatalf("the retry while Dispatch has not settled the key returned %v, want an error that keeps the row", err)
+				}
+				if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: 0}) {
+					t.Fatalf("while Dispatch has not settled the key the own writes of %s read and landed at %v, want one unlanded at 3", key, landed)
+				}
+				client.unsettled = false
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if !slices.Equal(client.statuses, tc.statuses) {
+				t.Fatalf("status writes = %v, want %v", client.statuses, tc.statuses)
+			}
+			if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: tc.landed}) {
+				t.Fatalf("after the retry the own writes of %s read and landed at %v, want read at 3 and landed at %d", key, landed, tc.landed)
+			}
+			var gateSees bool
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				gateSees, err = record.OwnWriteLanded(ctx, records, tx, key, "todo", 3)
+				return err
+			}); err != nil {
+				t.Fatalf("read the landed own writes of %s: %v", key, err)
+			}
+			if gateSees != (tc.landed > 0) {
+				t.Fatalf("the approval gate sees a landed handover of %s read at 3: %t, want %t", key, gateSees, tc.landed > 0)
+			}
+		})
+	}
+}
+
+// keyedReplayDispatch is Dispatch's keyed layer over the approval board: a key Dispatch took answers
+// each later request with the stored answer of its first, or as still in flight while unsettled, and
+// a new key at a reading the issue moved past is refused as changed. lose loses the answer of the
+// first write Dispatch takes; unreached fails the first write before it reaches Dispatch.
+type keyedReplayDispatch struct {
+	*approvalStatusDispatch
+	answers   map[string]dispatch.Issue
+	lose      error
+	unreached error
+	unsettled bool
+}
+
+func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	if answer, took := d.answers[key]; took {
+		if d.unsettled {
+			return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyInFlight, Message: "the key's first request runs", Echoed: true}
+		}
+		return answer, nil
+	}
+	if err := d.unreached; err != nil {
+		d.unreached = nil
+		return dispatch.Issue{}, err
+	}
+	if issue.LastSeq != d.issue.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed", Echoed: true}
+	}
+	answer, err := d.approvalStatusDispatch.SetStatusAtKeyed(ctx, issue, status, key)
+	if err != nil {
+		return answer, err
+	}
+	d.answers[key] = answer
+	if err := d.lose; err != nil {
+		d.lose = nil
+		return dispatch.Issue{}, err
+	}
+	return answer, nil
+}
+
+// landingRefusedStore refuses the next refusals landings of own writes, as a database error would.
+type landingRefusedStore struct {
+	record.Store
+	refusals int
+}
+
+func (s *landingRefusedStore) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker record.OwnWriteAsker, landedSeq int64) error {
+	if s.refusals > 0 {
+		s.refusals--
+		return errors.New("the database refused the landing")
+	}
+	return s.Store.LandOwnWriteAsker(ctx, tx, asker, landedSeq)
+}
+
+func ownWriteLandings(t *testing.T, pool *store.Pool, issue string) map[int64]int64 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select reading_seq, landed_seq from own_write_askers where issue = $1`, issue)
+	if err != nil {
+		t.Fatalf("read the own writes of %s: %v", issue, err)
+	}
+	landed := map[int64]int64{}
+	var reading, at int64
+	if _, err := pgx.ForEachRow(rows, []any{&reading, &at}, func() error { landed[reading] = at; return nil }); err != nil {
+		t.Fatalf("read the own writes of %s: %v", issue, err)
+	}
+	return landed
+}
+
+func outboxRowPending(t *testing.T, pool *store.Pool, id int64) bool {
+	t.Helper()
+	var pending bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, id).Scan(&pending); err != nil {
+		t.Fatalf("read outbox row %d: %v", id, err)
+	}
+	return pending
+}
+
 func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 	t.Parallel()
 	row, err := record.NewOutboxRow("LEGION-208", record.MessagePost{Body: "Pull request checks are blocked."}, time.Now())
