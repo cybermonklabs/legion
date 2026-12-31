@@ -822,11 +822,6 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
-		if rec.carriesKeys() {
-			if err := mp.replicateSessions(ctx, r); err != nil {
-				return fmt.Errorf("replicate agent_sessions replica %d: %w", r, err)
-			}
-		}
 		for _, table := range tables {
 			if err := mp.replicate(ctx, logger, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
