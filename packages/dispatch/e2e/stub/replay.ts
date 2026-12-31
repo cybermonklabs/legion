@@ -1,202 +1,294 @@
-import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { Page, Route } from "@playwright/test";
+import { STATUS_CODES } from "node:http";
+import type { Page } from "@playwright/test";
 
+import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
+import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
 import type { SentRequest } from "./known-misses";
-import { type Har, type HarEntry, type HarHeader, REPLAYED_ROUTES } from "./recording";
+import {
+  type Har,
+  type HarHeader,
+  READS_ROUTE,
+  REPLAYED_ROUTES,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
+  readsBatchedAnotherWay,
+  recordedWrite,
+} from "./recording";
 
-export const READS_ROUTE = "/api/v1/reference-reads";
+const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
-export interface ReplayedAnswer {
+interface Fulfilment {
+  readonly body: Buffer | string;
+  readonly contentType?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly status?: number;
+}
+
+type Replayed =
+  | { readonly kind: "build-poll" }
+  | { readonly kind: "fulfil"; readonly fulfilment: Fulfilment }
+  | { readonly kind: "hang" }
+  | { readonly kind: "redirect"; readonly url: string }
+  | { readonly kind: "refuse" };
+
+export interface Replay {
+  readonly har: Har;
+  readonly origin: string;
+  readonly refuse: (sent: SentRequest) => void;
+}
+
+function headersObject(headers: readonly HarHeader[]): Record<string, string> {
+  return Object.fromEntries(headers.map(({ name, value }) => [name, value]));
+}
+
+function answered({ body, headers, status }: ReplayedAnswer): Replayed {
+  return { fulfilment: { body, headers: headersObject(headers), status }, kind: "fulfil" };
+}
+
+function recordedAnswer(found: Extract<HarLookup, { action: "fulfill" }>): Replayed {
+  if (found.status === -1) return { kind: "hang" };
+  const headers: Record<string, string> = {};
+  for (const { name, value } of found.headers) {
+    if (name.toLowerCase() !== "set-cookie") headers[name] = value;
+    else if (!headers["set-cookie"]) headers["set-cookie"] = value;
+    else headers["set-cookie"] += `\n${value}`;
+  }
+  return { fulfilment: { body: found.body, headers, status: found.status }, kind: "fulfil" };
+}
+
+function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replayed {
+  const { har } = replay;
+  const { method, url } = request;
+  if (held && method !== "GET" && HELD_WRITE.test(url)) {
+    return { fulfilment: HELD_ANSWER, kind: "fulfil" };
+  }
+  if (method !== "GET" && method !== "POST") {
+    const write = recordedWrite(har, method, url, request.postData ?? null);
+    if (write === undefined) return { kind: "refuse" };
+    return {
+      fulfilment: { body: write.body, headers: headersObject(write.headers), status: write.status },
+      kind: "fulfil",
+    };
+  }
+  if (new URL(url).pathname === READS_ROUTE) {
+    const batched = readsBatchedAnotherWay(har, method, url);
+    if (batched !== undefined) return answered(batched);
+  }
+  if (method === "GET" && url === `${replay.origin}/api/v1/dashboard/builds`) {
+    return { kind: "build-poll" };
+  }
+  const found = harLookup(har, request);
+  if (found.action === "fulfill") return recordedAnswer(found);
+  if (found.action === "redirect") return { kind: "redirect", url: found.redirectURL };
+  const alone = readAloneFromItsBatch(har, method, url);
+  return alone === undefined ? { kind: "refuse" } : answered(alone);
+}
+
+function buildPoll(entry: string): Fulfilment {
+  return {
+    body: JSON.stringify({ live: [entry], serving: entry }),
+    contentType: "application/json",
+  };
+}
+
+function redirectTo(url: string): Fulfilment {
+  return { body: "", headers: { location: url }, status: 302 };
+}
+
+function entryScript(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
+    return script === null ? "" : new URL(script.src).pathname;
+  });
+}
+
+const playwrightPhrases: Readonly<Record<number, string | undefined>> = {
+  306: "Switch Proxy",
+  418: "I'm a teapot",
+  509: undefined,
+};
+
+function phraseOf(status: number): string {
+  const phrase = status in playwrightPhrases ? playwrightPhrases[status] : STATUS_CODES[status];
+  return phrase ?? "Unknown";
+}
+
+interface FetchFulfilment {
   readonly body: string;
-  readonly headers: readonly HarHeader[];
-  readonly status: number;
+  readonly responseCode: number;
+  readonly responseHeaders: HarHeader[];
+  readonly responsePhrase: string;
 }
 
-export function readsBatchedAnotherWay(
-  har: Har,
-  method: string,
-  url: string
-): ReplayedAnswer | undefined {
-  const asked = new URL(url);
-  if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
-  if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
-  const reads = asked.searchParams.getAll("read");
-  if (reads.length === 0 || new Set(reads).size !== reads.length) return undefined;
-  if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
-  const answered = new Map<string, Set<string>>();
-  let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
-  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
-    if (!readsOnly) continue;
-    if (held.join("\n") === reads.join("\n")) return undefined;
-    const answer = wholeReadsPage(entry, held);
-    if (answer === undefined) continue;
-    page ??= { entry, limit: answer.limit };
-    for (const member of answer.items) {
-      const read = String(member.read);
-      answered.set(read, (answered.get(read) ?? new Set()).add(JSON.stringify(member)));
-    }
+function fetchFulfilment(
+  fulfilment: Fulfilment,
+  request: Pick<LookedUp, "headers" | "url">
+): FetchFulfilment {
+  const { body } = fulfilment;
+  const length = typeof body === "string" ? Buffer.byteLength(body) : body.length;
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(fulfilment.headers ?? {})) {
+    headers[name.toLowerCase()] = String(value);
   }
-  if (page === undefined) return undefined;
-  const items = reads.map((read) => answered.get(read));
-  if (items.some((members) => members?.size !== 1)) return undefined;
-  return {
-    body: JSON.stringify({
-      items: items.map((members) => JSON.parse([...(members ?? [])][0] ?? "null")),
-      limit: page.limit,
-      offset: 0,
-      total: reads.length,
-    }),
-    headers: headersWithout(page.entry, ["content-encoding", "content-length"]),
-    status: page.entry.response.status,
-  };
-}
-
-export function readAloneFromItsBatch(
-  har: Har,
-  method: string,
-  url: string
-): ReplayedAnswer | undefined {
-  if (method !== "GET") return undefined;
-  const asked = new URL(url);
-  asked.hash = "";
-  const read = asked.href.slice(asked.origin.length);
-  const answers = new Map<string, HarEntry>();
-  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
-    if (!held.includes(read)) continue;
-    const page = readsOnly ? wholeReadsPage(entry, held) : undefined;
-    const inOrder = page?.items.every((item, index) => item.read === held[index]);
-    const member = inOrder ? page?.items[held.indexOf(read)] : undefined;
-    if (member?.status !== 200 || !("body" in member)) return undefined;
-    answers.set(JSON.stringify(member.body), entry);
-  }
-  const [answer, ...others] = answers;
-  if (answer === undefined || others.length > 0) return undefined;
-  const [body, entry] = answer;
-  return {
-    body,
-    headers: headersWithout(entry, ["content-encoding", "content-length", "link"]),
-    status: 200,
-  };
-}
-
-interface BatchedReads {
-  readonly entry: HarEntry;
-  readonly held: string[];
-  readonly readsOnly: boolean;
-}
-
-function* batchedReads(har: Har, origin: string): Generator<BatchedReads> {
-  for (const entry of har.log.entries) {
-    const address = new URL(entry.request.url);
-    if (entry.request.method !== "GET" || address.origin !== origin) continue;
-    if (address.pathname !== READS_ROUTE) continue;
-    const readsOnly = [...address.searchParams.keys()].every((name) => name === "read");
-    yield { entry, held: address.searchParams.getAll("read"), readsOnly };
-  }
-}
-
-function headersWithout(entry: HarEntry, names: readonly string[]): HarHeader[] {
-  return entry.response.headers.filter(({ name }) => !names.includes(name.toLowerCase()));
-}
-
-function bytesOf(content: { readonly encoding?: unknown; readonly text?: string } | undefined) {
-  return Buffer.from(content?.text ?? "", content?.encoding === "base64" ? "base64" : "utf8");
-}
-
-export function recordedWrite(
-  har: Har,
-  method: string,
-  url: string,
-  body: Buffer | null
-): { readonly body: Buffer; readonly headers: HarHeader[]; readonly status: number } | undefined {
-  const sent = body ?? Buffer.alloc(0);
-  const entry = har.log.entries.find(
-    ({ request }) =>
-      request.method === method && request.url === url && bytesOf(request.postData).equals(sent)
+  if (fulfilment.contentType) headers["content-type"] = fulfilment.contentType;
+  if (length && !("content-length" in headers)) headers["content-length"] = String(length);
+  const responseHeaders = Object.entries(headers).map(([name, value]) => ({ name, value }));
+  const origin = new Map(request.headers.map(({ name, value }) => [name.toLowerCase(), value])).get(
+    "origin"
   );
-  if (entry === undefined) return undefined;
+  const asked = new URL(request.url);
+  if (
+    origin &&
+    asked.protocol.startsWith("http") &&
+    asked.origin !== origin.trim() &&
+    !responseHeaders.some(({ name }) => name === "access-control-allow-origin")
+  ) {
+    responseHeaders.push(
+      { name: "access-control-allow-origin", value: origin },
+      { name: "access-control-allow-credentials", value: "true" },
+      { name: "vary", value: "Origin" }
+    );
+  }
+  const status = fulfilment.status || 200;
   return {
-    body: bytesOf(entry.response.content),
-    headers: entry.response.headers.filter(
-      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
+    body: Buffer.from(body).toString("base64"),
+    responseCode: status,
+    responseHeaders: responseHeaders.flatMap((header) =>
+      header.name.toLowerCase() === "set-cookie"
+        ? header.value.split("\n").map((value) => ({ name: header.name, value }))
+        : [header]
     ),
-    status: entry.response.status,
+    responsePhrase: phraseOf(status),
   };
 }
 
-function wholeReadsPage(
-  entry: HarEntry,
-  reads: readonly string[]
-): { readonly items: readonly Record<string, unknown>[]; readonly limit: unknown } | undefined {
-  if (entry.response.status !== 200 || new Set(reads).size !== reads.length) return undefined;
-  const { content } = entry.response;
-  if (content.text === undefined || content.text === "") return undefined;
-  const text =
-    content.encoding === "base64"
-      ? Buffer.from(content.text, "base64").toString("utf8")
-      : content.text;
-  let answer: unknown;
-  try {
-    answer = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  if (answer === null || typeof answer !== "object" || !("items" in answer)) return undefined;
-  if (!Array.isArray(answer.items) || answer.items.length !== reads.length) return undefined;
-  const items = answer.items.filter(
-    (member: unknown): member is Record<string, unknown> =>
-      member !== null && typeof member === "object" && "read" in member
-  );
-  if (items.map((member) => String(member.read)).join("\n") !== reads.join("\n")) return undefined;
-  return { items, limit: "limit" in answer ? answer.limit : undefined };
-}
-
-function fulfil(
-  route: Route,
-  { body, headers, status }: Omit<ReplayedAnswer, "body"> & { readonly body: Buffer | string }
+export async function replayByRoute(
+  page: Page,
+  replay: Replay,
+  route: Page["route"] = page.route.bind(page),
+  held: () => boolean = () => false
 ): Promise<void> {
-  return route.fulfill({
-    body,
-    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
-    status,
+  await route(REPLAYED_ROUTES, async (routed) => {
+    const request = routed.request();
+    const asked: LookedUp = {
+      headers: await request.headersArray(),
+      isNavigationRequest: request.isNavigationRequest(),
+      method: request.method(),
+      postData: request.postDataBuffer() ?? undefined,
+      url: request.url(),
+    };
+    const answer = replayedAnswer(replay, asked, held());
+    switch (answer.kind) {
+      case "build-poll":
+        return routed.fulfill(buildPoll(await entryScript(page)));
+      case "fulfil":
+        return routed.fulfill(answer.fulfilment);
+      case "hang":
+        return;
+      case "redirect":
+        return routed.fulfill(redirectTo(answer.url));
+      case "refuse":
+        replay.refuse({ body: request.postDataBuffer(), method: asked.method, url: asked.url });
+        return routed.abort();
+    }
   });
 }
 
-export async function answerFromRecording(
-  page: Pick<Page, "route" | "routeFromHAR">,
-  file: string,
-  recorded: Har
-): Promise<readonly SentRequest[]> {
-  const unanswered: SentRequest[] = [];
-  const refuse = (route: Route) => {
-    const request = route.request();
-    unanswered.push({
-      body: request.postDataBuffer(),
-      method: request.method(),
-      url: request.url(),
-    });
-    return route.abort();
-  };
-  await page.route(REPLAYED_ROUTES, (route) => {
-    const request = route.request();
-    const alone = readAloneFromItsBatch(recorded, request.method(), request.url());
-    return alone === undefined ? refuse(route) : fulfil(route, alone);
-  });
-  await page.routeFromHAR(file, { notFound: "fallback", update: false, url: REPLAYED_ROUTES });
-  await page.route(
-    (url) => url.pathname === READS_ROUTE,
-    (route) => {
-      const request = route.request();
-      const answer = readsBatchedAnotherWay(recorded, request.method(), request.url());
-      return answer === undefined ? route.fallback() : fulfil(route, answer);
-    }
+function headersArray(headers: Readonly<Record<string, string>>): HarHeader[] {
+  return Object.entries(headers).flatMap(([name, values]) =>
+    values.split("\n").map((value) => ({ name, value: value.trim() }))
   );
-  await page.route(REPLAYED_ROUTES, (route) => {
-    const request = route.request();
-    const method = request.method();
-    if (method === "GET") return route.fallback();
-    const answer = recordedWrite(recorded, method, request.url(), request.postDataBuffer());
-    return answer === undefined ? refuse(route) : fulfil(route, answer);
+}
+
+export async function replayByFetch(
+  page: Page,
+  replay: Replay,
+  held: () => boolean = () => false
+): Promise<() => Promise<void>> {
+  const session = await page.context().newCDPSession(page);
+  let stopped = false;
+  const ignoreAClosedTarget = () => undefined;
+  session.on("Fetch.requestPaused", async (event) => {
+    if (stopped) return;
+    const { requestId } = event;
+    const { method, url } = event.request;
+    if (!event.networkId || !REPLAYED_ROUTES.test(url)) {
+      await session.send("Fetch.continueRequest", { requestId }).catch(ignoreAClosedTarget);
+      return;
+    }
+    const sent = event.request.headers;
+    if (method === "OPTIONS" && sent["Access-Control-Request-Method"] !== undefined) {
+      const responseHeaders = [
+        { name: "Access-Control-Allow-Origin", value: sent.Origin || "*" },
+        {
+          name: "Access-Control-Allow-Methods",
+          value: sent["Access-Control-Request-Method"] || "GET, POST, OPTIONS, DELETE",
+        },
+        { name: "Access-Control-Allow-Credentials", value: "true" },
+      ];
+      if (sent["Access-Control-Request-Headers"]) {
+        responseHeaders.push({
+          name: "Access-Control-Allow-Headers",
+          value: sent["Access-Control-Request-Headers"],
+        });
+      }
+      await session
+        .send("Fetch.fulfillRequest", {
+          body: "",
+          requestId,
+          responseCode: 204,
+          responseHeaders,
+          responsePhrase: phraseOf(204),
+        })
+        .catch(ignoreAClosedTarget);
+      return;
+    }
+    const entries = (event.request.postDataEntries ?? []).flatMap(({ bytes }) =>
+      bytes ? [Buffer.from(bytes, "base64")] : []
+    );
+    const asked: LookedUp = {
+      headers: headersArray(sent),
+      isNavigationRequest: event.resourceType === "Document",
+      method,
+      postData: entries.length > 0 ? Buffer.concat(entries) : undefined,
+      url,
+    };
+    const fulfil = (fulfilment: Fulfilment) =>
+      session
+        .send("Fetch.fulfillRequest", { requestId, ...fetchFulfilment(fulfilment, asked) })
+        .catch(ignoreAClosedTarget);
+    const answer = replayedAnswer(replay, asked, held());
+    switch (answer.kind) {
+      case "build-poll": {
+        const entry = await entryScript(page);
+        if (!stopped) await fulfil(buildPoll(entry));
+        return;
+      }
+      case "fulfil":
+        await fulfil(answer.fulfilment);
+        return;
+      case "hang":
+        return;
+      case "redirect":
+        await fulfil(redirectTo(answer.url));
+        return;
+      case "refuse":
+        replay.refuse({ body: asked.postData ?? null, method, url });
+        await session
+          .send("Fetch.failRequest", { errorReason: "Failed", requestId })
+          .catch(ignoreAClosedTarget);
+        return;
+    }
   });
-  return unanswered;
+  await session.send("Fetch.enable", {
+    patterns: FETCHED_ROUTES.map((urlPattern) => ({
+      requestStage: "Request" as const,
+      urlPattern,
+    })),
+  });
+  return async () => {
+    stopped = true;
+    await session.send("Fetch.disable").catch(ignoreAClosedTarget);
+    await session.detach().catch(ignoreAClosedTarget);
+  };
 }

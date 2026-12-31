@@ -1,23 +1,37 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base } from "@playwright/test";
+import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
-import { type KnownMisses, knownMisses, requestKey, unknownMisses } from "./known-misses";
-import { captureReads, normalise, retargeted, written } from "./recording";
+import { holdsInTheReplay } from "./held-writes";
+import {
+  type KnownMisses,
+  knownMisses,
+  requestKey,
+  type SentRequest,
+  unknownMisses,
+} from "./known-misses";
+import { capturedReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
-import { answerFromRecording } from "./replay";
+import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
 
 export { answerTheBuildPoll };
 
+interface PagesOfARow {
+  answer(page: Page): Promise<void>;
+  settled(): Promise<void>;
+}
+
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
+  const rows = new WeakMap<BrowserContext, PagesOfARow>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;
     deadRecordingGuard: undefined;
+    stubPage: () => Promise<Page>;
   }>({
     abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
@@ -40,7 +54,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       },
       { auto: true },
     ],
-    scene: async ({ page, context, baseURL, abortsUnanswered }, use, test) => {
+    scene: async ({ page, context, baseURL, abortsUnanswered, browserName }, use, test) => {
       scened.add(test.testId);
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
@@ -56,13 +70,47 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           return;
         }
         const origin = new URL(baseURL ?? "").origin;
-        const replayed = retargeted(readFileSync(har, "utf8"), origin);
-        const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(retargetedHar, JSON.stringify(replayed));
         await keepTodaysConversation(context, "alice");
-        await answerTheLiveSocket(page);
-        const unanswered = await answerFromRecording(page, retargetedHar, replayed);
-        await answerTheBuildPoll(page, origin);
+        const unanswered: SentRequest[] = [];
+        const replay: Replay = {
+          har: retargeted(readFileSync(har, "utf8"), origin),
+          origin,
+          refuse: (sent) => unanswered.push(sent),
+        };
+        const moves = new Set<() => Promise<void>>();
+        let routed = browserName !== "chromium";
+        if (!routed) {
+          const contextRoute = context.route.bind(context);
+          context.route = (async (...args: Parameters<BrowserContext["route"]>) => {
+            routed = true;
+            for (const move of moves) await move();
+            return contextRoute(...args);
+          }) as BrowserContext["route"];
+        }
+        const replayOn = async (target: Page) => {
+          await answerTheLiveSocket(target);
+          let held = false;
+          const holding = () => held;
+          holdsInTheReplay(target, () => {
+            held = true;
+          });
+          const route = target.route.bind(target);
+          if (routed) return replayByRoute(target, replay, route, holding);
+          const stop = await replayByFetch(target, replay, holding);
+          let moved: Promise<void> | undefined;
+          const move = () => {
+            moved ??= replayByRoute(target, replay, route, holding).then(() => stop());
+            return moved;
+          };
+          moves.add(move);
+          target.once("close", () => moves.delete(move));
+          target.route = (async (...args: Parameters<Page["route"]>) => {
+            await move();
+            return route(...args);
+          }) as Page["route"];
+        };
+        await replayOn(page);
+        rows.set(context, { answer: replayOn, settled: async () => undefined });
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
@@ -88,8 +136,13 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await signIn(context, "alice");
       const value = await seed();
       const seeded = `${JSON.stringify(value, null, 2)}\n`;
-      await answerTheLiveSocket(page);
-      const recorded = await captureReads(page);
+      const recorded = capturedReads();
+      const recordOn = async (target: Page) => {
+        await answerTheLiveSocket(target);
+        await recorded.capture(target);
+      };
+      await recordOn(page);
+      rows.set(context, { answer: recordOn, settled: recorded.settled });
       await use(value);
       await recorded.settled();
       await context.close();
@@ -104,6 +157,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       mkdirSync(dirname(scene), { recursive: true });
       writeFileSync(scene, seeded);
       writeFileSync(har, recording);
+    },
+    stubPage: async ({ context, scene }, use) => {
+      void scene;
+      const opened: Page[] = [];
+      await use(async () => {
+        const row = rows.get(context);
+        if (row === undefined) throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const another = await context.newPage();
+        opened.push(another);
+        await row.answer(another);
+        return another;
+      });
+      if (opened.length > 0) await rows.get(context)?.settled();
+      for (const another of opened) await another.close();
     },
   });
 }

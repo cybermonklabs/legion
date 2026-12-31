@@ -696,11 +696,7 @@ class SkippedNameTests(unittest.TestCase):
     the same test ended in another target of the same run, which the declaration of the skip
     names: a test that skips itself in one configuration and must run in another has both
     attempts in the list, and the skip stays visible. A test that skips everywhere ran nowhere,
-    and the run is not complete, by name.
-
-    The pair of this repository is `//packages/dispatch:e2e_full_shard_1083`, whose two cases
-    need `DISPATCH_E2E_EMBEDDER=fake`, and `//packages/dispatch:e2e_embedder`, the target that
-    sets it."""
+    and the run is not complete, by name."""
 
     OTHER = "//p:api_other_test"
 

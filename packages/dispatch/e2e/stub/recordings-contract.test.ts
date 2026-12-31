@@ -16,19 +16,18 @@ import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
+  type CapturedReads,
   capturable,
-  captureReads,
+  capturedReads,
   type Har,
   type HarEntry,
   normalise,
-  retargeted,
-} from "../stub/recording";
-import {
   READS_ROUTE,
   type ReplayedAnswer,
   readAloneFromItsBatch,
   recordedWrite,
-} from "../stub/replay";
+  retargeted,
+} from "../stub/recording";
 import {
   familyOf,
   recordingFamily,
@@ -821,14 +820,16 @@ function checkTreeAnswer(
   return checkTrees(relative(recordings, file), checks);
 }
 
-async function capturing(limits?: Parameters<typeof captureReads>[1]) {
+type Limits = Parameters<typeof capturedReads>[0];
+
+async function capturing(limits?: Limits, captured: CapturedReads = capturedReads(limits)) {
   let handle: ((route: Route) => Promise<unknown>) | undefined;
   const page = {
     route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
       handle = handler;
     },
   };
-  const captured = await captureReads(page as unknown as Pick<Page, "route">, limits);
+  await captured.capture(page as unknown as Pick<Page, "route">);
   const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
     let outcome = "";
     const route = {
@@ -1143,6 +1144,28 @@ describe("every committed recording answers what the generated contract declares
     expect(await settled).toBe("settled");
     expect(await left).toBe("fulfill");
     expect(captured.har.log.entries).toHaveLength(1);
+  });
+
+  test("a recording holds what each page of its row read, and settles once the last page is answered", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const another = await capturing({}, captured);
+    const answer = Promise.withResolvers<void>();
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    const left = another.send(
+      "GET",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+      {},
+      answer.promise
+    );
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues/CORE-1",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+    ]);
   });
 
   test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {

@@ -4,9 +4,10 @@ import type { Page, Route } from "@playwright/test";
 import { answers } from "../stub/fixtures/endpoint";
 import { serveEndpoints } from "../stub/fixtures/fixtured";
 import { world } from "../stub/fixtures/world";
+import type { SentRequest } from "../stub/known-misses";
 import { recordedOrigin } from "../stub/origin";
 import type { Har, HarEntry } from "../stub/recording";
-import { answerFromRecording, recordedWrite } from "../stub/replay";
+import { replayByRoute } from "../stub/replay";
 
 interface Asked {
   readonly body?: string;
@@ -31,66 +32,51 @@ function answered(method: string, path: string, body?: string): HarEntry {
   };
 }
 
-function routedPage(origin: string, har: Har = { log: { entries: [] } }) {
+function routedPage(origin: string) {
   type Handler = (route: Route) => Promise<unknown>;
-  const handlers: { readonly handler: Handler; readonly matches: (url: string) => boolean }[] = [];
-  const matching = (url: unknown) => (href: string) =>
-    url instanceof RegExp ? url.test(href) : (url as (address: URL) => boolean)(new URL(href));
+  const handlers: { readonly handler: Handler; readonly matches: RegExp }[] = [];
   const page = {
-    route: async (url: unknown, handler: Handler) => {
-      handlers.unshift({ handler, matches: matching(url) });
-    },
-    routeFromHAR: async (_file: string, { url }: { url: RegExp }) => {
-      const handler = async (route: Route) => {
-        const request = route.request();
-        if (request.method() !== "GET") throw new Error("a write reached the HAR handler");
-        const answer = recordedWrite(
-          har,
-          request.method(),
-          request.url(),
-          request.postDataBuffer()
-        );
-        return answer === undefined
-          ? route.fallback()
-          : route.fulfill({ body: answer.body, status: answer.status });
-      };
-      handlers.unshift({ handler, matches: matching(url) });
+    route: async (matches: RegExp, handler: Handler) => {
+      handlers.unshift({ handler, matches });
     },
   };
   const send = async ({ body, method, path }: Asked): Promise<string> => {
     const url = `${origin}${path}`;
-    const chain = handlers.filter(({ matches }) => matches(url));
+    const handler = handlers.find(({ matches }) => matches.test(url))?.handler;
+    if (handler === undefined) return "reached the static server";
     let outcome = "";
-    const run = async (at: number): Promise<unknown> => {
-      const route = {
-        abort: async () => {
-          outcome = "aborted";
-        },
-        continue: async () => {
-          outcome = "reached the static server";
-        },
-        fallback: () => run(at + 1),
-        fulfill: async (answer: { body?: Buffer | string; json?: unknown; status: number }) => {
-          outcome = `${answer.status} ${answer.body ?? JSON.stringify(answer.json)}`;
-        },
-        request: () => ({
-          method: () => method,
-          postDataBuffer: () => (body === undefined ? null : Buffer.from(body)),
-          url: () => url,
-        }),
-      };
-      const next = chain[at];
-      return next === undefined ? route.continue() : next.handler(route as unknown as Route);
+    const route = {
+      abort: async () => {
+        outcome = "aborted";
+      },
+      continue: async () => {
+        outcome = "reached the static server";
+      },
+      fulfill: async (answer: { body?: Buffer | string; json?: unknown; status: number }) => {
+        outcome = `${answer.status} ${answer.body ?? JSON.stringify(answer.json)}`;
+      },
+      request: () => ({
+        headersArray: async () => [],
+        isNavigationRequest: () => false,
+        method: () => method,
+        postDataBuffer: () => (body === undefined ? null : Buffer.from(body)),
+        url: () => url,
+      }),
     };
-    await run(0);
+    await handler(route as unknown as Route);
     return outcome;
   };
-  return { page: page as unknown as Pick<Page, "route" | "routeFromHAR">, send };
+  return { page: page as unknown as Page, send };
 }
 
 async function replayed(har: Har, asked: readonly Asked[]) {
-  const { page, send } = routedPage(recordedOrigin, har);
-  const unanswered = await answerFromRecording(page, "recording.har", har);
+  const { page, send } = routedPage(recordedOrigin);
+  const unanswered: SentRequest[] = [];
+  await replayByRoute(page, {
+    har,
+    origin: recordedOrigin,
+    refuse: (sent) => unanswered.push(sent),
+  });
   const outcomes: string[] = [];
   for (const one of asked) outcomes.push(await send(one));
   return {

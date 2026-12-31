@@ -55,10 +55,10 @@ const server = Bun.serve({
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
           "recording answers `/api/v1/**`, `/api/v2/**`, `/api/github/**` and " +
-          "`/auth/whoami`, so a request for one of those that reaches " +
-          "here is one no fixture caught: the row's fixture was not installed, or it was " +
-          "installed after the request was made. Every other path under `/api` or `/auth` no " +
-          "recording answers at all, and " +
+          "`/auth/whoami` through the row's replay (e2e/stub/replay.ts), so a request for one " +
+          "of those that reaches here is one no fixture caught: the row's fixture was not " +
+          "installed, or it was installed after the request was made. Every other path under " +
+          "`/api` or `/auth` no recording answers at all, and " +
           "a document in its place would be parsed as JSON somewhere far from this cause.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" }, status: 404 }
       );
