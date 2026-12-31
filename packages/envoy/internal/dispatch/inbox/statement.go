@@ -303,9 +303,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
 	),
-	seen_conversations as materialized (
-		` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentInboxRoots, login, rawID(), `null`), viewer) + `
-	),
+	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentInboxRoots, login, rawID(), `null`), viewer) + `,
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
 		select r.root_id from roots r where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `

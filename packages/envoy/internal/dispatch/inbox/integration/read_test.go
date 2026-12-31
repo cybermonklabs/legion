@@ -343,13 +343,18 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 					t.Errorf("SECRET private %t, state %s: the conversations listed are %v, want %d with CORE's agents and %d with SECRET's",
 						private, state, listed, wanted, hidden)
 				}
+				judged := 0
 				for at, statement := range sent.since(0) {
-					if !strings.Contains(statement, "seen_conversations") {
+					if !strings.Contains(statement, "unread_agents") {
 						continue
 					}
+					judged++
 					if got := asked(statement, sent.argsOf(at)); got != times {
 						t.Errorf("SECRET private %t, state %s, counts only %t: the rule is asked %v times, want %v", private, state, countsOnly, got, times)
 					}
+				}
+				if judged == 0 {
+					t.Errorf("SECRET private %t, state %s, counts only %t: no statement reads the conversations", private, state, countsOnly)
 				}
 			}
 		}
@@ -420,10 +425,18 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		}
 		var seen []string
 		for _, id := range ids {
-			seen = append(seen, names[id.String()])
+			seen = append(seen, id.String())
 		}
 		slices.Sort(seen)
 		return seen
+	}
+	named := func(ids []string) []string {
+		var held []string
+		for _, id := range ids {
+			held = append(held, names[id]+" "+id[:8])
+		}
+		slices.Sort(held)
+		return held
 	}
 	partly := 0
 	for _, reader := range []struct {
@@ -447,11 +460,12 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 			}
 		}
 		viewer := string(access.VisibilityArgument(resolved))
-		grouped := seenOf(inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4"), viewer)
+		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
+			select root_id from seen_conversations`, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
 			select root.id from roots r join messages root on root.id = r.root_id where `+access.MessageClause("root", "$4"), viewer)
 		if !slices.Equal(grouped, judged) {
-			t.Errorf("%s reads %q by SeenConversations and %q by the message rule", reader.name, grouped, judged)
+			t.Errorf("%s reads %q by SeenConversations and %q by the message rule", reader.name, named(grouped), named(judged))
 		}
 		if held := len(judged); held > 0 && held < len(names) {
 			partly++
