@@ -9,6 +9,8 @@ import (
 
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -65,7 +67,9 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	call := goingplan.Call{Method: effect.Undo.Method, Path: effect.Undo.Path, Body: undo}
+	post := ""
 	if operation, values, err := s.GoingAPI.Resolve(*effect.Undo); err == nil {
+		post = values["id"]
 		call.Keyed = operation.Keyed
 		if operation.Since.Match {
 			_, pattern, _ := strings.Cut(operation.Since.Read, " ")
@@ -74,6 +78,10 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 			}
 			call.IfMatch = tag
 		}
+	}
+	sent, err := goingMentionsSent(ctx, s.Deps.Store.Pool, id, post)
+	if err != nil {
+		return line, false, err
 	}
 	answer, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
 	if err != nil {
@@ -97,6 +105,11 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: lasting})
+		}
+	}
+	for i := range line.Fields {
+		if sent && line.Fields[i].OK {
+			line.Fields[i].Message = goingMentionsStaySentWords
 		}
 	}
 	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
@@ -126,4 +139,17 @@ func (s *server) keepCallReversal(ctx context.Context, id, login string, signIn 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+const goingMentionsStaySentWords = "reversed; the mentions it sent stay sent"
+
+func goingMentionsSent(ctx context.Context, q core.Queryer, run, post string) (bool, error) {
+	if uuid.Validate(post) != nil {
+		return false, nil
+	}
+	var sent bool
+	err := q.QueryRow(ctx, `select exists (select from delivery_intents d join events e on e.id = d.event_id
+		where d.post_kind in ('comment', 'message') and d.post_id = $1::uuid and d.reason = $2
+		and e.actor->'act'->>'run' = $3)`, post, model.IntentReasonMention, run).Scan(&sent)
+	return sent, err
 }
