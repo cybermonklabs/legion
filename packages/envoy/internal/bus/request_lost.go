@@ -378,6 +378,13 @@ func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject stri
 	return Reconnecting(nats.ErrConnectionReconnecting)
 }
 
+func (c *Client) endedBeforeSend(ctx context.Context, conn *nats.Conn, subject string) error {
+	if ctx.Err() != nil {
+		return c.unreadBeforeSend(ctx, conn)
+	}
+	return c.unsentAtLoss(ctx, conn, subject)
+}
+
 func (c *Client) refusedAtSend(subject string, err error) error {
 	if closeAnswer(err) {
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(err, true))

@@ -146,6 +146,176 @@ func parkedOnConnLock(id uint64) bool {
 
 const natsFrame = "github.com/nats-io/nats%2ego."
 
+func TestEachRequestFormThatFlushesEndsWhileNatsLockHoldsItsFlush(t *testing.T) {
+	t.Parallel()
+	for _, form := range stateForms() {
+		if !form.flush {
+			continue
+		}
+		for _, row := range []struct {
+			event     string
+			lost      bool
+			want, not error
+		}{
+			{event: "the loss of its connection", lost: true, want: ErrRequestLostWithConnection, not: nats.ErrConnectionClosed},
+			{event: "its caller's cancel", want: context.Canceled, not: ErrRequestLostWithConnection},
+		} {
+			if row.lost && form.rooms {
+				continue
+			}
+			t.Run(form.name+" at "+row.event, func(t *testing.T) {
+				t.Parallel()
+				url := testnats.URL(t)
+				replies := testnats.StartReplyHold(t, url)
+				hold := testnats.StartHandshakeHold(t, replies.URL())
+				client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+				if err != nil {
+					t.Fatalf("connect through the holds: %v", err)
+				}
+				t.Cleanup(client.Close)
+				conn := client.Connection()
+				rig := &stateRig{client: client, hold: replies, at: stateHandle{conn: conn}}
+				if form.rooms {
+					rig.openRooms(t, url)
+				}
+				cell := &stateCell{rig: rig, form: form}
+				life := lifeOf(conn)
+				ctx, cancel := context.WithCancel(testnats.Context(t))
+				defer cancel()
+
+				replies.Hold(cell.subject())
+				flush := replies.HoldFlush(cell.subject())
+				call := startHeldCall(func() error {
+					_, err := form.ask(ctx, client, rig.at)
+					return err
+				})
+				testwait.Receive(t, "the hold to withhold the PONG of the request's flush", flush.Withheld())
+				release := hold.HoldWriteLockUnfrozen(t, conn)
+				if row.lost {
+					life.reports <- nats.RECONNECTING
+				} else {
+					cancel()
+				}
+				err = answeredWhileHeld(t, conn, "the request through "+form.name+" at "+row.event+", nats.go's lock taken while its flush was open,", call)
+				if !errors.Is(err, row.want) || errors.Is(err, row.not) || RequestUnsent(err) || (ctx.Err() == nil) != row.lost {
+					t.Errorf("the request answered %v (unsent: %t, ctx: %v) at %s, nats.go's lock taken while its flush was open; want %v, sent, and not %v", err, RequestUnsent(err), ctx.Err(), row.event, row.want, row.not)
+				}
+				release()
+			})
+		}
+	}
+}
+
+func TestARequestThatEndsWhileNatsLockHoldsItsSubscribeSendsNothingAndLeavesNoInbox(t *testing.T) {
+	t.Parallel()
+	for _, form := range stateForms() {
+		if form.call == nil {
+			continue
+		}
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			var beforeSend atomic.Pointer[func()]
+			client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour), withBeforeRequestSend(func() {
+				if seam := beforeSend.Swap(nil); seam != nil {
+					(*seam)()
+				}
+			}))
+			conn := client.Connection()
+			subject, responder, counted := answeringSubject(t, "subscribe."+form.name)
+			inboxes := conn.NumSubscriptions()
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			defer cancel()
+			call, proceed := stopBeforeRead(t, func(seam func()) { beforeSend.Store(&seam) }, func() error {
+				_, err := form.call(ctx, client, subject)
+				return err
+			})
+			release := hold.HoldWriteLockUnfrozen(t, conn)
+			proceed()
+			cancel()
+			err := answeredWhileHeld(t, conn, "the request whose subscribe waits for nats.go's lock as its caller cancels it", call)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("the request answered %v, want its caller's cancel", err)
+			}
+			release()
+			if reached := requestsReached(t, conn, responder, counted); reached != 0 {
+				t.Errorf("%d request(s) reached the responder's subject, want none: the request ended before its publish", reached)
+			}
+			untilSubscriptions(t, conn, inboxes, "the inbox of the request that had ended to be gone once nats.go's lock was free")
+		})
+	}
+}
+
+func TestAPublishLeftWaitingForNatsLockAnswersThatItMayHaveGoneOut(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	subject, _, counted := answeringSubject(t, "left-publish")
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	call := startHeldCall(func() error { return publishUnder(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}) })
+	cancel()
+	err := answeredWhileHeld(t, conn, "a publish that waits for nats.go's lock as its caller cancels it", call)
+	var sent flushFailed
+	if !errors.As(err, &sent) || !errors.Is(err, context.Canceled) || errors.Is(err, ErrWindowEndedBeforePublish) {
+		t.Errorf("the publish answered %v, want its caller's cancel as a failed flush, which says that the message may have gone out", err)
+	}
+	release()
+	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
+		t.Errorf("the publish left behind did not go out once nats.go's lock was free: %v", err)
+	}
+}
+
+func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, answered(t)...)
+	conn := client.Connection()
+	rooms, err := NewRooms(client, [][]byte{make([]byte, 32)})
+	if err != nil {
+		t.Fatalf("make the rooms on the client: %v", err)
+	}
+	consumers := sessionConsumersOn(client, 0, nil)
+	const session = "ses_detach_lock_held"
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure the session's consumer: %v", err)
+	}
+	pull := pullSession(t, consumers, session)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	rows := []struct {
+		what string
+		call func() error
+		want error
+	}{
+		{what: "Rooms.Request", want: context.Canceled, call: func() error {
+			_, err := rooms.Request(ctx, roomStateSubject, []byte("query"), RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(RoomMessage) bool { return true })
+			return err
+		}},
+		{what: "SessionPull.Detach", want: context.Canceled, call: func() error { return pull.Detach(ctx) }},
+		{what: "flushWithinRequestWait", want: context.DeadlineExceeded, call: func() error {
+			return (&Client{requestWait: heldBound}).flushWithinRequestWait(conn, "the row")
+		}},
+	}
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	calls := make([]heldCall, len(rows))
+	for i, row := range rows {
+		calls[i] = startHeldCall(row.call)
+	}
+	testwait.Eventually(t, "Rooms.Request to read its connection, past its check of its context", func() bool {
+		return len(goroutinetest.Running("bus.(*Rooms).prepareSend")) > 0
+	})
+	cancel()
+	for i, row := range rows {
+		if err := answeredWhileHeld(t, conn, row.what, calls[i]); !errors.Is(err, row.want) {
+			t.Errorf("%s answered %v while nats.go's lock was held, want %v", row.what, err, row.want)
+		}
+	}
+	release()
+	if err := pull.Detach(testwait.Context(t)); err != nil {
+		t.Errorf("a later Detach answered %v, want the end of the drain that the first one left behind", err)
+	}
+}
+
 func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLock(t *testing.T) {
 	t.Parallel()
 	var beforeSend atomic.Pointer[func()]
