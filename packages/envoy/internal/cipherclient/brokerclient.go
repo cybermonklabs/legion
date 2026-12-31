@@ -185,7 +185,7 @@ func (e *RefusedError) PrintableText() string {
 	if identity == "" {
 		identity = "the identity traded"
 	}
-	text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", identity, e.Status), e.Code)
+	text := withCode(fmt.Sprintf("the broker turned down %s with HTTP %d", identity, e.Status), e.Code)
 	if e.Description != "" {
 		text += ": " + e.Description
 	}
@@ -392,7 +392,7 @@ func (c *Client) token(ctx context.Context) (*Token, error) {
 		return token, nil
 	}
 	if held := c.held.Load(); held != nil && c.now().Before(held.Expiry) {
-		c.logRetried(ctx, err, held, "the token in hand is still live")
+		c.logRetried(ctx, err, held, "keeping the current token")
 		return held, nil
 	}
 	c.held.Store(nil)
