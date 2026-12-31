@@ -124,9 +124,11 @@ check nothing:
                        create's alone, for a hub that no Dispatch serves (single-node compose):
                        also make envoy_private_projects where it is absent, and write in it the
                        completion marker alone, a finished list that names no private project. The
-                       marker lands only in a bucket that has never held a message; one that holds
-                       the marker alone is left as it is (exit 0), and one that holds anything else,
-                       such as a project's key, is left as it is and refuses the run (exit 1)
+                       marker lands only in a bucket that has never held a message. A bucket whose
+                       marker's value is a time holds a finished list, alone or with the project
+                       keys of a Dispatch beside the hub, and is left as it is (exit 0); one without
+                       such a marker, such as one with a project's key alone, is left as it is and
+                       refuses the run (exit 1)
 
 create sends a read or a create of a bucket's stream that its user's grant refuses again every 5s, for
 up to 180s from its start, since a grant just applied reaches a hub at its next reload; then the
