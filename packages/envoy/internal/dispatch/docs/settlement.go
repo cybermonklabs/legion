@@ -458,10 +458,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, s.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled); err != nil {
+	if err := st.reconcileOtherBlocks(ctx, &reconciliation); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if st.issueClosed {
@@ -474,6 +471,13 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		s.afterSettleReconcile(st.room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) reconcileOtherBlocks(ctx context.Context, reconciliation *settlementReconciliation) error {
+	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.service.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
+		return err
+	}
+	return reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled)
 }
 
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
