@@ -231,6 +231,7 @@ type DispatchArgs struct {
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
+	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
@@ -794,6 +795,7 @@ type dispatchSettings struct {
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
+	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
 	signingKeys                                 []dispatchSecretKey
@@ -1212,6 +1214,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
+		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
 		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
@@ -2242,6 +2245,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
+	s.sourceCheck = args.SourceCheck
 	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
 	}

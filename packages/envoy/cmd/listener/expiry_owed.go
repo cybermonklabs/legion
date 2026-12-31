@@ -25,7 +25,8 @@ func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyr
 	if frame.Refusal() != "" {
 		return true
 	}
-	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || m.expiryNeverTold(stored, frame, maxAge)
+	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || m.expiryNeverTold(stored, frame, maxAge) ||
+		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,

@@ -1,12 +1,12 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2721,6 +2721,9 @@
+@@ -2722,6 +2722,9 @@
  		}
  		held := m.messageHeld(run, streamID, msg.StreamSeq)
  		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +		if m.cfg.edge != nil {
 +			checked, refusal = copyrules.ReadStoredFrame("", msg.Data)
 +		}
- 		m.takeExpiry(run, streamID, msg, checked, refusal)
+ 		checked, rules := m.sourceVerdict(msg, checked, refusal)
+ 		m.takeExpiry(run, streamID, msg, checked, rules.reason)
  		if refusal != "" {
- 			m.refuse(run, streamID, msg, checked.Role(), refusal, m.acknowledgeWithheld(sessionID, streamID, msg, refusal), held)
