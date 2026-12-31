@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -171,6 +172,7 @@ func censusRecordHookRoutes(mux *http.ServeMux) {
 				return
 			}
 			do(holds, hook, func() {
+				time.Sleep(500 * time.Millisecond)
 				w.WriteHeader(http.StatusNoContent)
 				_ = http.NewResponseController(w).Flush()
 			})
