@@ -1043,7 +1043,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	session := answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
+	session := s.answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
 	if attempt.ReplyID != nil {
 		reply, err := s.LoadComment(r.Context(), tx, *attempt.ReplyID)
 		if err != nil {

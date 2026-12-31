@@ -846,7 +846,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	if intentNamesActor {
 		attempt.SessionID = actor.ID
 	}
-	session := answeredBy(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
+	session := s.answeredBy(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

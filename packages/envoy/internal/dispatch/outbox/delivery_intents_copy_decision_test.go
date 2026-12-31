@@ -250,6 +250,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
 		{name: "through the role service, an earlier answer to a mention that was kept was lost", sender: through, holder: holder,
 			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent, keys: map[string]string{holder: rolesKey[session]}},
+		{name: "through the role service, an earlier answer to a mention that was kept for another role of the holder's was lost", sender: through, holder: holder, others: map[string]string{"other": holder},
+			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent},
 		{name: "through the role service, a mention is kept for another role of the holder's", sender: through, holder: holder, others: map[string]string{"other": holder},
 			mentions: []mention{{other, "", "kept"}}, want: unsent},
 		{name: "through the role service, a mention is kept for a role that another session holds", sender: through, holder: holder, others: map[string]string{"other": session},

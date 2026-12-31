@@ -47,12 +47,11 @@ func (s contractRoles) Request(ctx context.Context, body []byte, _ func() bool) 
 		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
 	}
 	request := rolesend.Request{
-		PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
+		Role: sent.Role, PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
 	}
 	if err := json.Unmarshal(sent.Envelope, &request.Envelope); err != nil {
 		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read the envelope %s: %w", sent.Envelope, err)
 	}
-	request.Role = strings.TrimPrefix(request.Envelope.Topic, contracts.RoleTopicPrefix)
 	told := s.told.Send(ctx, request)
 	if told.Reason == rolesend.MaybeStored {
 		return envoybus.RoleServiceAnswer{}, context.DeadlineExceeded

@@ -262,7 +262,8 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 				}
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, publisherFence(firstPublisher))
-				// Only the end of a first try has a write that asks for the hold. Every other end stops the lane.
+				// The end of a try asks for the hold only where it takes something back: a first try's time, or a cause
+				// that the try took away. Every other end stops the lane.
 				wantError := errPublisherHoldTaken
 				if row.cancelled || row.tried {
 					wantError = model.ErrFencePassed

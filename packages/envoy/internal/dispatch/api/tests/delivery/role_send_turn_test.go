@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -89,12 +90,23 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 
 	t.Run("a holder that may have the message and takes it no more", func(t *testing.T) {
 		t.Parallel()
+		lost := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
+			requireRelayed(t, rig.server, post.ID)
+		}
+		timeoutThenStop := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+			rig.exec(t, `update `+post.Kind+`_deliveries set session_id = $2 where `+post.Kind+`_id = $1`, post.ID, left)
+			rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = $2 where post_id = $1`, post.ID, contracts.ReceiptTimeoutCause)
+			rig.stopDuringASend(t, post)
+		}
 		for _, row := range []struct {
 			name  string
+			try   func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost)
 			after readAsBeforeSession
 		}{
-			{"since it is gone", readAsBeforeSession{registry: readAsBeforeGone}},
-			{"since it lacks the mode now", readAsBeforeSession{title: "Holder", capabilities: []string{"aside"}}},
+			{"since it is gone", lost, readAsBeforeSession{registry: readAsBeforeGone}},
+			{"since it lacks the mode now", lost, readAsBeforeSession{title: "Holder", capabilities: []string{"aside"}}},
+			{"after a timeout of the listener and a stop, since it lacks the mode now", timeoutThenStop, readAsBeforeSession{title: "Holder", capabilities: []string{"aside"}}},
 		} {
 			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 				t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -102,10 +114,9 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					rig := newRoleSendRig(t)
 					post := rig.seed(t, kind)
 					rig.reads.set(holds(left, "steer"))
-					rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
-					requireRelayed(t, rig.server, post.ID)
+					row.try(t, rig, post)
 					if got, want := attemptOfPost(t, rig.database, post, 1), (recordedAttempt{state: "pending", session: left}); got != want {
-						t.Fatalf("after the lost answer the attempt is %+v, want %+v", got, want)
+						t.Fatalf("after the try that may have arrived the attempt is %+v, want %+v", got, want)
 					}
 
 					listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
@@ -279,6 +290,39 @@ func TestACallThatRecordsNothingNamesNobody(t *testing.T) {
 				rig.reads.set(holds(first, "steer"))
 				if answer := rig.answer(t, post, next, "body"); answer.Code != http.StatusForbidden {
 					t.Errorf("a reply once the role is given up: status=%d body=%s, want 403", answer.Code, answer.Body.String())
+				}
+			})
+		}
+	}
+}
+
+// At listener an attempt names the session before its send goes to it, so that session may have the post, and
+// an answer of the role's next holder does not take its right to reply.
+func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
+	t.Parallel()
+	const first, next = "s-role-holder", "s-role-next"
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, row := range []struct {
+			name, field string
+			later       int
+		}{
+			{"after the next holder's report", "error", http.StatusCreated},
+			{"after the next holder's reply", "body", http.StatusOK},
+		} {
+			t.Run(kind+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+				post := rig.seed(t, kind)
+				rig.exec(t, `update `+kind+`_deliveries set session_id = $2 where `+kind+`_id = $1`, post.ID, first)
+				rig.reads.set(holds(next, "steer"))
+				if answer := rig.answer(t, post, next, row.field); answer.Code/100 != 2 {
+					t.Fatalf("the next holder's call: status=%d body=%s, want it recorded", answer.Code, answer.Body.String())
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.session != first {
+					t.Errorf("the attempt is %+v, want it to name %s still", got, first)
+				}
+				if answer := rig.answer(t, post, first, "body"); answer.Code != row.later {
+					t.Errorf("the reply of the session that the attempt named: status=%d body=%s, want %d", answer.Code, answer.Body.String(), row.later)
 				}
 			})
 		}

@@ -26,10 +26,12 @@ func AttemptIsFor(attemptSession, session string) bool {
 
 // answeredBy is the session that an attempt for target names once replier's first reply or report is recorded.
 // Whoever answers has the post, so an attempt that names nobody names it. So does one of a role that is still
-// pending: the session it names may have had nothing, since the answer to that send was lost. A call that
-// records no answer names nobody, since a session that an attempt names may answer it for good (AttemptIsFor).
-func answeredBy(target, named, state, replier string) string {
-	if named == "" || state == model.DeliveryStatePending && routeRole(target) != "" {
+// pending at the role service: the session it names may have had nothing, since the answer to that send was
+// lost. At the listener's way an attempt names the session that its send goes to, and keeps that name. A call
+// that records no answer names nobody, since a session that an attempt names may answer it for good
+// (AttemptIsFor).
+func (s *Server) answeredBy(target, named, state, replier string) string {
+	if named == "" || s.throughRoleService(target, false) && state == model.DeliveryStatePending {
 		return replier
 	}
 	return named

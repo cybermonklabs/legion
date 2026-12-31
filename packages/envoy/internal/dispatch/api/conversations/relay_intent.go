@@ -181,7 +181,7 @@ func (s *Server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	sendBy := beforeClock.Add(limit.Sub(now))
-	try, err := s.stampTry(ctx, intent, state.firstTried, outcome.failure == "")
+	try, err := s.stampTry(ctx, intent, state.firstTried, outcome.failure == "", prepared.throughRoleService)
 	if err != nil || try == nil {
 		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
@@ -617,10 +617,14 @@ var stampTrySQL = `
 
 // stampTry marks a try of intent right before it. Where the try sends to a role, it takes away the cause of
 // an earlier try that did not arrive: if Dispatch stops before it records this try, that cause would
-// speak for a message that the role's holder may have (rolesend.EarlierCause).
-func (s *Server) stampTry(ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, sends bool) (*stampedTry, error) {
+// speak for a message that the role's holder may have (rolesend.EarlierCause). A try of the role service
+// takes any cause away, since a stop then leaves its own (rolesend.UnconfirmedCause).
+func (s *Server) stampTry(
+	ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, sends, throughRoleService bool,
+) (*stampedTry, error) {
 	try := stampedTry{isFirst: firstTried == nil}
-	if cause := core.Deref(intent.LastError); sends && routeRole(intent.Target) != "" && rolesend.LastingCause(cause) == "" && cause != "" {
+	if cause := core.Deref(intent.LastError); sends && cause != "" && routeRole(intent.Target) != "" &&
+		(throughRoleService || rolesend.LastingCause(cause) == "") {
 		try.tookCause = intent.LastError
 	}
 	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.tookCause != nil).Scan(&try.firstTried)
