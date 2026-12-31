@@ -485,6 +485,52 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 }
 
+// TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside drives
+// a running member's event through the regular consumer's prepare and apply while its root is live.
+// The event puts the member under an issue of another tree, with that tree's root as the last of its
+// ancestors. Where Dispatch's current rows still show that chain, the member leaves and runs as a
+// tree of its own at generation 2: that row is the control that this route moves a member at all.
+// Where Dispatch shows the new parent back under the member's root since the event, the event's
+// ancestors are stale, and the member stays in its tree at generation 1.
+func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainStillPutsItOutside(t *testing.T) {
+	t.Parallel()
+	const tree, member, elsewhere, elsewhereChild = "LEGION-720", "LEGION-721", "LEGION-730", "LEGION-731"
+	for _, tc := range []struct {
+		name   string
+		under  string
+		leaves bool
+	}{
+		{name: "an ancestor Dispatch still shows in the other tree", under: elsewhere, leaves: true},
+		{name: "an ancestor Dispatch shows back under the member's root since the event", under: tree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			running := recordedOn(member, tree, "in_progress")
+			running.Parent, running.Phase, running.DispatchStatus, running.LastDispatchSeq = new(tree), phase.Implementing, "in_progress", 1
+			otherChild := recordedOn(elsewhereChild, elsewhere, "in_progress")
+			otherChild.Parent = new(elsewhere)
+			line := newAncestryLine(t, tree, running, recordedOn(elsewhere, elsewhere, "in_progress"), otherChild)
+			line.w.engine = line.engine
+			line.client.issues[member] = shownUnder(member, "in_progress", elsewhereChild, true)
+			line.client.issues[elsewhereChild] = shownUnder(elsewhereChild, "in_progress", tc.under, true)
+			line.client.issues[elsewhere] = shownUnder(elsewhere, "in_progress", "", true)
+
+			line.deliver(intake.DispatchIssue{Key: member, Seq: 2, Type: "issue.updated", Status: "in_progress", Title: member, Parent: elsewhereChild,
+				ParentKnown: true, Ancestors: []string{elsewhereChild, elsewhere}, AncestorsKnown: true, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+
+			moved := readIssue(t, line.pool, member)
+			if tc.leaves && (moved.Tree != member || moved.Generation != 2) {
+				t.Fatalf("%s after its event under %s, which Dispatch still shows under %s = tree %s, generation %d; want its own tree at generation 2",
+					member, elsewhereChild, tc.under, moved.Tree, moved.Generation)
+			}
+			if !tc.leaves && (moved.Tree != tree || moved.Generation != 1) {
+				t.Fatalf("%s after its event under %s, which Dispatch shows back under %s = tree %s, generation %d; want it kept in %s at generation 1",
+					member, elsewhereChild, tc.under, moved.Tree, moved.Generation, tree)
+			}
+		})
+	}
+}
+
 func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"

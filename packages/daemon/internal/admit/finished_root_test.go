@@ -975,7 +975,7 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 		{name: "no parent, or a parent whose whole chain Dispatch hides, which it writes alike as a null with no ancestors", parent: "", known: true, ancestors: []string{}, leaves: true},
 		{name: "no parent, while the record holds a status of the daemon's own that Dispatch does not show yet", parent: "", known: true, ancestors: []string{}, drift: true, leaves: true},
 		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, ancestors: []string{ltElsewhereChild, ltElsewhere}, leaves: true},
-		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, ancestors: []string{ltRoot}, leaves: false},
+		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, ancestors: []string{}, leaves: false},
 		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, ancestors: []string{"LEGION-999"}, leaves: false},
 		{name: "a parent in the same tree", parent: ltSibling, known: true, ancestors: []string{ltSibling, ltRoot}, leaves: false},
 		{name: "a hidden parent beneath the old root, which Dispatch writes as a null with the old root among the ancestors", parent: "", known: true, ancestors: []string{ltRoot}, leaves: false},

@@ -36,7 +36,6 @@ import (
 type servedEventsBoard struct {
 	*nativeStopBoard
 	issue  string
-	rows   map[string]dispatch.Issue
 	mu     sync.Mutex
 	served map[int64]int
 }
@@ -58,14 +57,6 @@ func (b *servedEventsBoard) EventsPage(ctx context.Context, issue string, after 
 		b.served[head.Seq]++
 	}
 	return page, nil
-}
-
-func (b *servedEventsBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	row, ok := b.rows[key]
-	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "the test board has no row of " + key}
-	}
-	return row, nil
 }
 
 func (b *servedEventsBoard) servedTimes(seq int64) int {
@@ -172,7 +163,8 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 
 			snapshot := nativeParkSnapshot("todo", 4)
 			stops := nativeParkBoard(map[int64]json.RawMessage{1001: running, 1002: notice, 1003: title, 1004: tc.todo})
-			board := &servedEventsBoard{nativeStopBoard: stops, issue: nativeParkChild, rows: rows, served: map[int64]int{}}
+			stops.rows = rows
+			board := &servedEventsBoard{nativeStopBoard: stops, issue: nativeParkChild, served: map[int64]int{}}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
 				quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
@@ -571,8 +563,10 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 // child. So does one patch that moves the parent and the status together, a parent-only move while
 // the record holds a status of the daemon's own that Dispatch does not show yet, and a title edit
 // whose ancestors show the parent the daemon already recorded outside the tree. A move under its
-// sibling, a hidden parent whose visible ancestors hold its root, and a parent change a later event
-// moved back, keep it in its tree at generation 1. A listing at todo that recorded the event's null
+// sibling, a hidden parent whose visible ancestors hold its root, a parent change a later event moved
+// back, and a parent whose ancestor Dispatch shows back under the root since the event, though the
+// event's ancestors do not hold it, keep it in its tree at generation 1: the worker reads Dispatch's
+// current chain before it moves a member out. A listing at todo that recorded the event's null
 // parent and sequence before the event leaves the event's move to the event; a hidden parent so
 // listed, a listing that recorded a later move back under its root before the event was read, or one
 // at a later sequence that recorded the legion label taken away, keeps it, and the event does not
@@ -601,6 +595,7 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		listed       int64
 		listedParent string
 		removedLabel bool
+		movedBack    map[string]string
 	}{
 		{name: "a title edit after its parent left", events: map[int64]json.RawMessage{1002: nativeStatusMove(nativeParkChild, 2, person, "in_progress",
 			map[string]any{"parent": elsewhereChild, "changed": []string{"title"}, "ancestors": []string{elsewhereChild, elsewhere}})}, revision: 2, leaves: true, ordinary: true},
@@ -610,6 +605,9 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 		{name: "no parent", events: map[int64]json.RawMessage{1002: move(2, nil, []string{})}, revision: 2, leaves: true},
 		{name: "a parent in another live tree", events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})},
 			revision: 2, leaves: true},
+		{name: "a parent in another live tree whose ancestor Dispatch shows back under its root since the event",
+			events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})}, revision: 2,
+			movedBack: map[string]string{elsewhereChild: nativeParkRoot, nativeParkRoot: ""}},
 		{name: "a parent beside it in its own tree", events: map[int64]json.RawMessage{1002: move(2, nativeParkSibling, []string{nativeParkSibling, nativeParkRoot})},
 			revision: 2},
 		{name: "a hidden parent beneath its own root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{nativeParkRoot})}, revision: 2},
@@ -665,7 +663,9 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 			})
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
-			queue := nativeStopQueue(t, pool, records, nativeParkBoard(tc.events), admit.Handlers(records, "LEGION", engine, admission)...)
+			board := nativeParkBoard(tc.events)
+			board.rows = nativeShownChain(t, nativeParkChild, tc.events, tc.movedBack)
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine, queue.work.admission = engine, admission
 			snapshot := dispatch.WorkflowSnapshot{Issue: nativeParkChild, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: tc.revision}
 			if tc.ordinary || tc.combined {
@@ -764,6 +764,50 @@ func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testi
 	}
 }
 
+// nativeShownChain is the board's current rows as the event of member with the highest sequence
+// leaves them: member under that event's parent and each of its ancestors under the next, the last
+// under none. movedBack names the parent Dispatch shows now, or "" for none, for an issue that moved
+// since that event.
+func nativeShownChain(t *testing.T, member string, events map[int64]json.RawMessage, movedBack map[string]string) map[string]dispatch.Issue {
+	t.Helper()
+	type shown struct {
+		Seq     int64 `json:"seq"`
+		Payload struct {
+			Parent    *string  `json:"parent"`
+			Ancestors []string `json:"ancestors"`
+		} `json:"payload"`
+	}
+	var latest shown
+	for _, raw := range events {
+		var event shown
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatalf("read the event of %s: %v", member, err)
+		}
+		if event.Seq > latest.Seq {
+			latest = event
+		}
+	}
+	row := func(key string, parent *string) dispatch.Issue {
+		return dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "in_progress", Parent: parent, HandedOver: true, ResolvedRepo: "acme/widgets"}
+	}
+	rows := map[string]dispatch.Issue{member: row(member, latest.Payload.Parent)}
+	for i, ancestor := range latest.Payload.Ancestors {
+		var parent *string
+		if i+1 < len(latest.Payload.Ancestors) {
+			parent = &latest.Payload.Ancestors[i+1]
+		}
+		rows[ancestor] = row(ancestor, parent)
+	}
+	for key, parent := range movedBack {
+		var under *string
+		if parent != "" {
+			under = &parent
+		}
+		rows[key] = row(key, under)
+	}
+	return rows
+}
+
 // TestANativeCloseCarriesTheCommitsItsWorkflowShowsDelivered: the issue worker applies a root's done
 // with the commits the workflow snapshot it read shows delivered, the reported commit of each delivered
 // attempt and the head of each merged pull request on a protected base, once each. An undelivered
@@ -802,5 +846,113 @@ func TestANativeCloseCarriesTheCommitsItsWorkflowShowsDelivered(t *testing.T) {
 	}
 	if want := []string{commit("a"), commit("c")}; applied.Key != key || applied.Type != "issue.closed" || !slices.Equal(applied.DeliveredCommits, want) {
 		t.Fatalf("the applied done of %s = %q %s with delivered commits %v; want %v", key, applied.Key, applied.Type, applied.DeliveredCommits, want)
+	}
+}
+
+// TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHeadDelivered drives an
+// agent's done of a root in verifying whose change carries an unmerged head through the native issue
+// worker. Legion runs the issue as a tree of its own, so its done takes the root route whether or not
+// Dispatch still binds it to a task of a parent: where the workflow read at the done shows the head
+// merged on a protected base, the run ends there and the head is proved. Where the merge comes after
+// the done, the done is kept in verifying, and the read a pull_request.finalized asks for, which shows
+// the merge, judges that done again and ends the run. A merge of another head judges it again too and
+// keeps it in verifying, with the carried head unproved.
+func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHeadDelivered(t *testing.T) {
+	t.Parallel()
+	const key, parent = "LEGION-217", "LEGION-300"
+	head, other := strings.Repeat("9", 40), strings.Repeat("1", 40)
+	mergedHead := func(commit string) []dispatch.WorkflowPull {
+		return []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: 7, Head: commit, State: "merged", Protected: true}}
+	}
+	architect := dispatch.Actor{Kind: "session", ID: "ses-architect"}
+	for _, tc := range []struct {
+		name   string
+		bound  bool
+		atDone []dispatch.WorkflowPull
+		after  []dispatch.WorkflowPull
+		ends   bool
+	}{
+		{name: "a parentless root whose head is merged at the done", atDone: mergedHead(head), ends: true},
+		{name: "a root still bound to a Dispatch parent task whose head is merged at the done", bound: true, atDone: mergedHead(head), ends: true},
+		{name: "a parentless root whose head merges after the done", after: mergedHead(head), ends: true},
+		{name: "a root still bound to a Dispatch parent task whose head merges after the done", bound: true, after: mergedHead(head), ends: true},
+		{name: "a parentless root of which another head merges after the done", after: mergedHead(other)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			root := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key,
+				Title: key, Phase: phase.Verifying, Generation: 2, Status: "testing", DispatchStatus: "testing", Rank: "U", LastDispatchSeq: 2, HandedOver: true}
+			payload := map[string]any{"key": key, "title": key, "status": record.DoneStatus, "rank": "U", "labels": []string{dispatch.LegionLabel},
+				"resolved_repo": "acme/widgets", "changed": []string{"status", "closed_at"}, "closed_at": time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)}
+			var bound *dispatch.WorkflowTaskReference
+			if tc.bound {
+				root.Parent, payload["parent"] = new(parent), parent
+				bound = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}
+			}
+			putOutboxIssue(t, pool, records, root)
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				token, err := claim.ProjectToken("LEGION")
+				if err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
+				if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+					values ($1, 2, 'unmerged_head', $2, $3, $4, 2, $4)`, key, "task t passed at "+head, head, time.Date(2026, 12, 31, 5, 0, 0, 0, time.UTC))
+				return err
+			})
+			finalized := issueEvent(key, 4, "pull_request.finalized", dispatch.Actor{Kind: "system", ID: "pull-request-finalized"},
+				map[string]any{"repository": "acme/widgets", "number": 7, "state": "merged", "base": "main", "protected": true})
+			board := &nativeStopBoard{events: map[int64]json.RawMessage{1003: issueEvent(key, 3, "issue.closed", architect, payload), 1004: finalized}}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine, queue.work.admission = engine, admission
+			read := func(hint intake.IssueHint, pulls []dispatch.WorkflowPull) *record.Issue {
+				t.Helper()
+				snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Status: record.DoneStatus, Labeled: true, Revision: hint.Revision,
+					Parent: bound, PullRequests: pulls, People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: record.DoneStatus,
+						IssueRevision: hint.Revision, Changed: &dispatch.WorkflowPeopleSource{EventID: 1003, Sequence: 3,
+							At: time.Date(2026, 10, 23, 17, 0, 3, 0, time.UTC), Actor: architect}}}}
+				queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+				if err := queue.reconcile(t.Context(), hint); err != nil {
+					t.Fatalf("reconcile the %s of %s at %d: %v", hint.Kind, key, hint.Revision, err)
+				}
+				return readIssue(t, pool, key)
+			}
+			ended := func(issue *record.Issue) bool {
+				return issue.Status == record.DoneStatus && issue.Phase != phase.Verifying
+			}
+
+			got := read(intake.IssueHint{Issue: key, Kind: "issue.closed", Revision: 3, Event: 1003}, tc.atDone)
+			if tc.atDone != nil && !ended(got) {
+				t.Fatalf("%s after the agent's done that Dispatch shows with its carried head merged = %s/%s, Dispatch's %s; want it done, out of verifying",
+					key, got.Phase, got.Status, got.DispatchStatus)
+			}
+			if tc.atDone == nil && (got.Phase != phase.Verifying || got.Status != "testing") {
+				t.Fatalf("%s after the agent's done that Dispatch shows with no merge = %s/%s; want it kept in verifying at testing", key, got.Phase, got.Status)
+			}
+			if tc.after != nil {
+				got = read(intake.IssueHint{Issue: key, Kind: "pull_request.finalized", Revision: 4, Event: 1004, Reload: true}, tc.after)
+			}
+			if tc.ends && !ended(got) {
+				t.Fatalf("%s after the read of its merge = %s/%s, Dispatch's %s; want its kept done judged again and the run ended", key, got.Phase, got.Status, got.DispatchStatus)
+			}
+			if !tc.ends && (got.Phase != phase.Verifying || got.Status != "testing") {
+				t.Fatalf("%s after the read of a merge of another head = %s/%s; want it kept in verifying at testing", key, got.Phase, got.Status)
+			}
+			var proved bool
+			if err := pool.QueryRow(t.Context(), `select unmerged_head_proved_at is not null from defects where issue = $1 and head = $2`, key, head).Scan(&proved); err != nil {
+				t.Fatal(err)
+			}
+			if proved != tc.ends {
+				t.Fatalf("the carried head of %s is proved delivered = %v, want %v", key, proved, tc.ends)
+			}
+		})
 	}
 }

@@ -99,14 +99,16 @@ func TestTheNextChangesStartInstructionsNameNoUnprovableUnmergedHead(t *testing.
 // TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarriedHeadsDelivered: an
 // agent's done of a verifying issue whose change carries an unmerged head ends the run only where the
 // Dispatch workflow read at the done shows that head delivered, and that proof is recorded on the head.
-// A head the read does not show delivered keeps the issue in verifying, as before. No carried head,
+// A head the read does not show delivered keeps the issue in verifying, as before. Of two carried
+// heads, one shown delivered keeps it in verifying too, and only that head is proved. No carried head,
 // and a close Dispatch ended as folded, end the run whatever the read shows.
 func TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarriedHeadsDelivered(t *testing.T) {
 	t.Parallel()
-	const head = "9999999999999999999999999999999999999999"
+	const head, second = "9999999999999999999999999999999999999999", "8888888888888888888888888888888888888888"
 	for _, tc := range []struct {
 		name      string
 		carried   bool
+		second    bool
 		delivered []string
 		folded    bool
 		ends      bool
@@ -114,6 +116,7 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarr
 		{name: "a carried head Dispatch shows delivered", carried: true, delivered: []string{"1111111111111111111111111111111111111111", head}, ends: true},
 		{name: "a carried head Dispatch shows no delivery of", carried: true, delivered: []string{"1111111111111111111111111111111111111111"}},
 		{name: "a carried head and no Dispatch read", carried: true},
+		{name: "two carried heads, one of them Dispatch shows delivered", carried: true, second: true, delivered: []string{head}},
 		{name: "no carried head", ends: true},
 		{name: "a folded close of a carried head", carried: true, folded: true, ends: true},
 	} {
@@ -134,11 +137,17 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarr
 			engine := testEngine(config.DesignGateOff, nil)
 			if tc.carried {
 				reported := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
-						values ($1, $2, 'unmerged_head', $3, $4, $5, $2, $5)`, key, int64(generation), "task t passed at "+head, head, reported)
-					return err
-				})
+				heads := []string{head}
+				if tc.second {
+					heads = append(heads, second)
+				}
+				for _, carried := range heads {
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						_, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+							values ($1, $2, 'unmerged_head', $3, $4, $5, $2, $5)`, key, int64(generation), "task t passed at "+carried, carried, reported)
+						return err
+					})
+				}
 			}
 			done := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.closed", Status: record.DoneStatus,
 				Title: "a verifying change", Rank: "U", HandedOver: true, ActorSession: "ses-architect", StatusChanged: true, DeliveredCommits: tc.delivered}
@@ -160,12 +169,15 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarr
 			if !tc.carried {
 				return
 			}
-			var proved bool
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return tx.QueryRow(t.Context(), `select unmerged_head_proved_at is not null from defects where issue = $1 and head = $2`, key, head).Scan(&proved)
-			})
-			if want := slices.Contains(tc.delivered, head); proved != want {
-				t.Fatalf("the carried head of %s with %s is proved delivered = %t, want %t", key, tc.name, proved, want)
+			for _, carried := range []string{head, second} {
+				var proved bool
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return tx.QueryRow(t.Context(), `select coalesce(bool_or(unmerged_head_proved_at is not null), false) from defects where issue = $1 and head = $2`,
+						key, carried).Scan(&proved)
+				})
+				if want := slices.Contains(tc.delivered, carried); proved != want {
+					t.Fatalf("the carried head %s of %s with %s is proved delivered = %t, want %t", carried, key, tc.name, proved, want)
+				}
 			}
 		})
 	}
