@@ -108,14 +108,6 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	}
 	t.Logf("from Dispatch's Backlog commit to the sandbox returning its successful start: %v", interval)
 
-	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
-	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
-	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
-		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
-	}
-	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the boot's first task roster pass to end, or its listing to be refused, while Dispatch refuses the issue's workflow reads", func() bool {
-		return rig.logged(bootPassLine, nil) > 0 || rig.logged("could not reconcile the task issue roster", nil) > 0
-	})
 	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
 	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
@@ -127,6 +119,11 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
+	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil, dispatch.Logs(quietLogger()))
+	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
+	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
+		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
+	}
 	rig.board.refuseProjectListings(false)
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
@@ -175,6 +172,7 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 	issue.status, issue.seq = "backlog", seq
 	board.issues[key] = issue
 	board.putEvent(key, id, raw)
+	board.refuseHistoryUntilReadLocked(key, id)
 	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), seq: seq, raw: raw, committed: time.Now()}, nil
 }
 

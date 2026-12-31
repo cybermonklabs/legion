@@ -87,6 +87,7 @@ type liveDispatch struct {
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
 	refusesListings   bool
+	historyAfterRead  map[string]int64
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -471,6 +472,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
+		b.mu.Lock()
+		refused := b.historyRefusedLocked(key)
+		b.mu.Unlock()
+		if refused {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
@@ -1838,6 +1846,18 @@ func (b *liveDispatch) refuseProjectListings(refuse bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refusesListings = refuse
+}
+
+func (b *liveDispatch) refuseHistoryUntilReadLocked(key string, id int64) {
+	if b.historyAfterRead == nil {
+		b.historyAfterRead = map[string]int64{}
+	}
+	b.historyAfterRead[key] = id
+}
+
+func (b *liveDispatch) historyRefusedLocked(key string) bool {
+	id, gated := b.historyAfterRead[key]
+	return gated && !slices.Contains(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
