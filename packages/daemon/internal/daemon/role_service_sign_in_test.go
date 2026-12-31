@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,9 +72,14 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 	if err := service.Start(); err != nil {
 		t.Fatalf("start the role service: %v", err)
 	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = service.Wait()
+	}()
 	t.Cleanup(func() {
 		_ = service.Process.Kill()
-		_ = service.Wait()
+		<-ended
 		if t.Failed() {
 			t.Logf("the role service logged:\n%s\nthe auth service logged:\n%s", logs, r.hub.ServiceLog())
 		}
@@ -88,6 +94,11 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 		r.listener.bearer = signInShared
 	}
 	testwait.Eventually(t, "the role service to be ready", func() bool {
+		select {
+		case <-ended:
+			t.Fatalf("the role service ended before it was ready: %v", service.ProcessState)
+		default:
+		}
 		response, err := http.Get("http://" + address + "/readyz")
 		if err != nil {
 			return false
@@ -192,7 +203,7 @@ func (r *realServiceRig) claims(t *testing.T, role string) (session string, epoc
 	return session, epoch
 }
 
-func (r *realServiceRig) silences(t *testing.T, session string) {
+func (r *realServiceRig) silences(t *testing.T, role, session string) {
 	t.Helper()
 	sessions, err := r.stream.KeyValue(t.Context(), "envoy_sessions")
 	if err != nil {
@@ -213,6 +224,28 @@ func (r *realServiceRig) silences(t *testing.T, session string) {
 	}
 	if _, err := sessions.Update(t.Context(), session, aged, entry.Revision()); err != nil {
 		t.Fatal(err)
+	}
+	listener := notify.New(r.listener.url, r.listener.bearer)
+	testwait.Eventually(t, "the listener to call "+session+" unresponsive", func() bool {
+		holder, err := listener.RoleHolder(t.Context(), role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return holder.Session == session && holder.State == notify.StateUnresponsive
+	})
+}
+
+func (r *realServiceRig) wantStored(t *testing.T, when, text string, listener, mailbox int) {
+	t.Helper()
+	if l, m := r.stored(t, text), r.storedIn(t, native.RoleMailboxStream, text); l != listener || m != mailbox {
+		t.Fatalf("%s the listener's stream holds the message %d times and the role mailboxes %d times, want %d and %d", when, l, m, listener, mailbox)
+	}
+}
+
+func wantNobodyHolds(t *testing.T, taken notify.Published, err error) {
+	t.Helper()
+	if !errors.Is(err, notify.ErrNoHolder) || !strings.Contains(err.Error(), "("+native.RoleSendRefusalUnclaimed+")") {
+		t.Fatalf("the send = %+v, %v; want a refusal with the reason %q", taken, err, native.RoleSendRefusalUnclaimed)
 	}
 }
 
@@ -251,9 +284,7 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 					if err != nil || taken.Kept || taken.Holder != session {
 						t.Fatalf("attempt %d = %+v, %v; want the message with %s", attempt+1, taken, err, session)
 					}
-				}
-				if n := r.stored(t, text); n != 1 {
-					t.Fatalf("the stream holds the message %d times, want one copy for its holder", n)
+					r.wantStored(t, fmt.Sprintf("after attempt %d", attempt+1), text, 1, 0)
 				}
 			})
 		}
@@ -279,26 +310,19 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		if taken, err := send(t, service, role("implementer")); err != nil || taken.Kept || taken.Holder != session {
 			t.Fatalf("the send = %+v, %v; want it delivered to %s", taken, err, session)
 		}
-		if n := r.stored(t, "words for "+role("implementer")); n != 1 {
-			t.Fatalf("the stream holds the message %d times, want once", n)
-		}
+		r.wantStored(t, "after the send", "words for "+role("implementer"), 1, 0)
 	})
 	t.Run("a role that nobody holds", func(t *testing.T) {
-		if taken, err := send(t, service, role("tester")); !errors.Is(err, notify.ErrNoHolder) {
-			t.Fatalf("the send = %+v, %v; want a refusal that nobody holds the role", taken, err)
-		}
-		if n := r.stored(t, "words for "+role("tester")); n != 0 {
-			t.Fatalf("the stream holds a refused message %d times", n)
-		}
+		taken, err := send(t, service, role("tester"))
+		wantNobodyHolds(t, taken, err)
+		r.wantStored(t, "after the refusal", "words for "+role("tester"), 0, 0)
 	})
 	t.Run("a role whose holder is unresponsive", func(t *testing.T) {
-		r.silences(t, r.holds(t, role("reviewer")))
+		r.silences(t, role("reviewer"), r.holds(t, role("reviewer")))
 		if taken, err := send(t, service, role("reviewer")); !errors.Is(err, notify.ErrHolderUnresponsive) {
 			t.Fatalf("the send = %+v, %v; want a refusal that names its unresponsive holder", taken, err)
 		}
-		if n := r.stored(t, "words for "+role("reviewer")); n != 0 {
-			t.Fatalf("the stream holds a refused message %d times", n)
-		}
+		r.wantStored(t, "after the refusal", "words for "+role("reviewer"), 0, 0)
 	})
 	t.Run("a role that the service serves, from the question to the receipt", func(t *testing.T) {
 		asks := func() (holder notify.Holder) {
@@ -321,16 +345,9 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		publish := func(key string) (notify.Published, error) {
 			return service.Publish(t.Context(), notify.RoleTopicPrefix+signInServed, text, map[string]string{"kind": "example"}, key)
 		}
-		wantCopies := func(when string, want int) {
-			t.Helper()
-			if mailbox, listener := r.storedIn(t, native.RoleMailboxStream, text), r.stored(t, text); mailbox != want || listener != 0 {
-				t.Fatalf("%s the role's mailbox holds the message %d times and the listener's stream %d times, want %d and 0", when, mailbox, listener, want)
-			}
-		}
-		if taken, err := publish(first); !errors.Is(err, notify.ErrNoHolder) {
-			t.Fatalf("the send before any claim = %+v, %v; want a refusal that nobody holds the role", taken, err)
-		}
-		wantCopies("after that refusal", 0)
+		taken, err := publish(first)
+		wantNobodyHolds(t, taken, err)
+		r.wantStored(t, "after the refusal before any claim", text, 0, 0)
 		session, epoch := r.claims(t, signInServed)
 		if holder := asks(); holder.Session != session || holder.Epoch != epoch || epoch == 0 || holder.State != notify.StateLive {
 			t.Fatalf("the holder = %+v; want %s live with the epoch %d of its claim", holder, session, epoch)
@@ -351,8 +368,8 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 			if taken, err := publish(record.AfterRefusals(first, 1)); err != nil || taken != (notify.Published{Holder: session, Epoch: epoch}) {
 				t.Fatalf("send %d under the next id = %+v, %v; want it delivered to %s with the epoch %d", attempt+1, taken, err, session, epoch)
 			}
+			r.wantStored(t, fmt.Sprintf("after send %d under the next id", attempt+1), text, 0, 1)
 		}
-		wantCopies("after two sends under one id", 1)
 		push, err := pushes.NextMsg(5 * time.Second)
 		if err != nil {
 			t.Fatalf("%s hears of no message: %v", session, err)
@@ -376,15 +393,17 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		if done, err := native.DecodeRoleEndAnswer(r.calls(t, session, native.RoleCallVerbReceipt, request)); err != nil || done.Result != native.RoleEndResultDone {
 			t.Fatalf("the receipt of %s is answered %+v, %v; want it done", session, done, err)
 		}
-		wantCopies("after the receipt", 0)
+		r.wantStored(t, "after the receipt", text, 0, 0)
 	})
 	t.Run("the question who holds a role that the listener serves", func(t *testing.T) {
-		var undecided *notify.UndecidedError
-		if holder, err := service.RoleHolder(t.Context(), role("implementer")); !errors.As(err, &undecided) ||
-			undecided.Answer != string(native.LeaseResultUnavailable) || undecided.AfterMS != 5000 {
-			t.Fatalf("the holder = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", holder, err)
+		for _, asked := range []string{role("implementer"), string(claim.ControllerToken(signInToken))} {
+			var undecided *notify.UndecidedError
+			if holder, err := service.RoleHolder(t.Context(), asked); !errors.As(err, &undecided) ||
+				undecided.Answer != string(native.LeaseResultUnavailable) || undecided.AfterMS != 5000 {
+				t.Fatalf("the holder of %s = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", asked, holder, err)
+			}
 		}
-		p := plan{project: signInProject, roleService: service}
+		p := plan{project: signInToken, roleService: service}
 		if err := p.askRoleService(t.Context(), "", isolatedOutboxPool(t), quietLogger()); err != nil {
 			t.Fatalf("the start check = %v, want it passed", err)
 		}
