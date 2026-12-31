@@ -264,7 +264,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	}
 	var missingStopErr error
 	withReconcileErrors := func(err error) error {
-		if foldErr == nil && missingStopErr == nil {
+		if (foldErr == nil || err != nil) && missingStopErr == nil {
 			return err
 		}
 		return errors.Join(err, foldErr, missingStopErr)
