@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -322,7 +322,7 @@
- 		if covered, ok := pos.read.covering(req); ok {
- 			return covered, pos
+@@ -336,7 +336,7 @@
+ 			}
+ 			continue
  		}
--		if slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) }) {
-+		if slices.ContainsFunc(pos.read, func(e Result) bool { return false }) {
+-		if later {
++		if later && false {
  			r.Err = errors.Join(w.owned(req.copy.Session), errLaterStay)
  			return r, pos
  		}

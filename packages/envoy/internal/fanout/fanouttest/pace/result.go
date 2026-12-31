@@ -500,7 +500,7 @@ func Summarize(r Result) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Limits.Cores)) {
 		p := r.Limits.Procs[name]
-		line("cores of %s: %s, GOMAXPROCS %d, %d visible", name, r.Limits.Cores[name], p.GOMAXPROCS, p.Visible)
+		line("cores of %s: %s, GOMAXPROCS %d, %d visible", name, cmp.Or(r.Limits.Cores[name], "not recorded"), p.GOMAXPROCS, p.Visible)
 	}
 	if r.Program.SHA256 != "" {
 		line("program: %s, sha256 %s", r.Program.Path, r.Program.SHA256)
@@ -730,8 +730,12 @@ func (r *Result) useSummary(line func(string, ...any)) {
 			break
 		}
 		m, name := use.Machine, use.Process.Process
-		line("  container of %-11s %5.2f cores (peak %5.2f) under cpu.max %s on %d cores; its machine %.1f of %d cores busy (peak %.1f)", name, m.Cores, m.PeakCores, m.CPUMax, m.Usable, m.NodeBusy, m.NodeCores, m.PeakNodeBusy)
-		if i < len(s.Cores) {
+		took := fmt.Sprintf("%5.2f cores (peak %5.2f)", m.Cores, m.PeakCores)
+		if m.NoTime {
+			took = "its CPU is not recorded,"
+		}
+		line("  container of %-11s %s under cpu.max %s on %d cores; its machine %.1f of %d cores busy (peak %.1f)", name, took, cmp.Or(m.CPUMax, "(not recorded)"), m.Usable, m.NodeBusy, m.NodeCores, m.PeakNodeBusy)
+		if i < len(s.Cores) && !m.NoTime {
 			c, replica, of := s.Cores[i], 0.0, "it"
 			if i == 0 && r.Replica.Beside && r.Limits.Use != nil {
 				replica, of = r.Limits.WindowCores, "it and the replica"
