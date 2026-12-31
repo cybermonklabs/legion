@@ -584,28 +584,31 @@ func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
 	}
 }
 
-// TestClaudeCodesToolShellsGetNoSpendTags runs the pinned Claude Code on each route with a stand-in
-// that asks for one Bash call, which writes its shell's ANTHROPIC_CUSTOM_HEADERS to a file. Claude
-// Code leaves the variable out of the environment of its tool shells, so a client that a role starts
-// there does not send the launch's tags.
-func TestClaudeCodesToolShellsGetNoSpendTags(t *testing.T) {
+// TestWhatClaudeCodesToolShellsSeeOfTheCustomHeaders runs the pinned Claude Code on each route with a
+// stand-in that asks for one Bash call, which writes its shell's ANTHROPIC_CUSTOM_HEADERS to a file.
+// Where the host manages the provider (the environment key), Claude Code leaves the variable out of
+// its tool shells. On the key command's route and on the role's own route the shells inherit the
+// value that Legion gives Claude Code: with the launch's tag line on the key command's route, and
+// without the role's old tag line on the role's own route.
+func TestWhatClaudeCodesToolShellsSeeOfTheCustomHeaders(t *testing.T) {
 	t.Parallel()
 	routes := []struct {
-		name   string
-		launch func(t *testing.T, r role, env []string) ([]string, []string)
+		name, want string
+		launch     func(t *testing.T, r role, env []string) ([]string, []string)
 	}{
-		{"the bridge, the environment key", func(t *testing.T, _ role, env []string) ([]string, []string) {
+		{"the bridge, the environment key", "unset|ABC-12", func(t *testing.T, _ role, env []string) ([]string, []string) {
 			return bridgeLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
 		}},
-		{"the bridge, the key command", func(t *testing.T, r role, env []string) ([]string, []string) {
-			keyCommand := filepath.Join(r.root, "model-key")
-			writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
-			return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
-		}},
-		{"the launcher, the environment key", func(_ *testing.T, _ role, env []string) ([]string, []string) {
+		{"the bridge, the key command", "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12|ABC-12",
+			func(t *testing.T, r role, env []string) ([]string, []string) {
+				keyCommand := filepath.Join(r.root, "model-key")
+				writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+				return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
+			}},
+		{"the launcher, the environment key", "unset|ABC-12", func(_ *testing.T, _ role, env []string) ([]string, []string) {
 			return HoldModelRoute(append(env, "ANTHROPIC_API_KEY=synthetic-key")), nil
 		}},
-		{"the bridge, the role's own route", func(t *testing.T, r role, env []string) ([]string, []string) {
+		{"the bridge, the role's own route", "X-Route-Probe: kept|ABC-12", func(t *testing.T, r role, env []string) ([]string, []string) {
 			writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
 			return bridgeLaunch(t, env)
 		}},
@@ -619,13 +622,13 @@ func TestClaudeCodesToolShellsGetNoSpendTags(t *testing.T) {
 			// LEGION_ISSUE, which the shell inherits, shows that the shell reads the launch's environment.
 			r.gateway.shell = `printf '%s|%s' "${ANTHROPIC_CUSTOM_HEADERS-unset}" "${LEGION_ISSUE-unset}" > ` + shellprefix.Literal(written)
 			r.gateway.mu.Unlock()
-			env, args := route.launch(t, r, r.environment("ANTHROPIC_CUSTOM_HEADERS=X-Route-Probe: kept", "LEGION_ISSUE=ABC-12"))
+			env, args := route.launch(t, r, r.environment("ANTHROPIC_CUSTOM_HEADERS=X-Route-Probe: kept\nX-LiteLLM-Tags: legion-issue:OLD-1", "LEGION_ISSUE=ABC-12"))
 			r.takesOneTurn(t, env, args...)
 			r.gateway.mu.Lock()
 			asked := r.gateway.asked
 			r.gateway.mu.Unlock()
 			got, err := os.ReadFile(written)
-			if want := "unset|ABC-12"; !asked || err != nil || string(got) != want {
+			if want := route.want; !asked || err != nil || string(got) != want {
 				_, said := r.gateway.received()
 				result := fmt.Sprintf("no tool result; the calls named the Bash tool %d times", strings.Count(said, `"name":"Bash"`))
 				if i := strings.LastIndex(said, `"tool_result"`); i >= 0 {

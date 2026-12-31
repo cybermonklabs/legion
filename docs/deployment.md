@@ -1516,7 +1516,8 @@ On the route of `model_key_command` and on the route of `ANTHROPIC_API_KEY`, als
 On these two routes Claude Code reads that variable from its environment and from no settings file, so the repository's settings and the role's own settings cannot change or remove the line.
 Legion removes each `x-litellm-tags` line that the role's environment brings, in any letter case, and keeps the role's other lines, so a call reports one issue, or none when `LEGION_ISSUE` is not an issue key.
 On a role's own route (its `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN`) Legion adds no line: the role's settings choose where those calls go, and the launch's issue does not go there.
-The commands that Claude Code runs, its tool shells among them, inherit `ANTHROPIC_CUSTOM_HEADERS`, so an Anthropic SDK client that a role starts in one of them sends the same line.
+On the `ANTHROPIC_API_KEY` route, Claude Code leaves `ANTHROPIC_CUSTOM_HEADERS` out of the environment of its tool shells, as it leaves out its model credentials.
+On the `model_key_command` route its tool shells inherit the variable with the line, so an Anthropic SDK client that a role starts in one of them sends the launch's tag. On a role's own route they inherit the role's other lines and no `x-litellm-tags` line.
 The gateway writes the tags into the call's spend row, unless the call's body holds its own `tags` list.
 
 ### How a harness plugs in

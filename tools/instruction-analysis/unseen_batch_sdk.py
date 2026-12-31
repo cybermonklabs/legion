@@ -32,9 +32,11 @@ def dump_batch_payload(reply) -> dict:
 def _spend_tags_alone(headers: str) -> bool:
     """Whether ANTHROPIC_CUSTOM_HEADERS holds the line x-litellm-tags alone.
 
-    A Legion launch gives Claude Code, and so its shells, that line: the call's spend tags. The SDK
-    sends each line that has a colon as a header named by the text before the colon, so any other
-    line would add a header that the batch request does not choose.
+    That line names the spend tags of the call, which the gateway writes into its spend row, and it
+    holds no credential. The tool shells of a Claude Code launch on Legion's model_key_command route
+    inherit it, so a batch may run there. The SDK sends each line that has a colon as a header named
+    by the text before the colon, so any other line would add a header that the batch request does
+    not choose.
     """
     lines = [line for line in headers.split('\n') if line.strip()]
     return (len(lines) == 1 and ':' in lines[0]

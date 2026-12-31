@@ -626,7 +626,7 @@ class GatewayTest(WireTest):
 
 
 class BatchEnvironmentTest(unittest.TestCase):
-    """The batch SDK reads ANTHROPIC_CUSTOM_HEADERS, which a Legion launch sets in Claude Code's shells."""
+    """The batch SDK reads ANTHROPIC_CUSTOM_HEADERS: a spend-tag line alone may reach it, and no other line."""
 
     def reason(self, headers):
         from unseen_batch_sdk import open_batches
@@ -655,7 +655,6 @@ class BatchEnvironmentTest(unittest.TestCase):
                         'x-litellm-tags-extra: 1', 'x-litellm-tags'):
             with self.subTest(headers=headers):
                 self.assertEqual(self.reason(headers), 'invalid_batch_sdk_environment')
-
 
 
 if __name__ == '__main__':
