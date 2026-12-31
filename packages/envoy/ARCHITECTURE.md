@@ -802,6 +802,10 @@ The three share one module, which pins their dependency versions, and one image;
   A pass asks the database for the place of each range once, after all loops, and not each loop for its own part: a loop knows only what it looked at, so the place could otherwise pass a receipt of another installation or of the other limit.
   That write and the one of the turns go through the fence of the lease (`duty.WriteFenced`), because a process that lost the lease could write its places over those of the next one.
 
+- The two limits in bytes of a pass count the answer of a lost object when `storeAnswers` has stored it, not when it is published.
+  While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.
+  `bus.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`.
+
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
   `Publisher.RawStream` names the stream that gives a read its boundary, for the recovery the stream of the copies, and not the stream that the answers go to.

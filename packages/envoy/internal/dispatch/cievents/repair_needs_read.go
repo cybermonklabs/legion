@@ -48,7 +48,7 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 func (s *RepairStep) readDue(sc *accountScan, at int) (read bool) {
 	n := sc.due[at]
 	sc.due = slices.Delete(sc.due, at, at+1)
-	err := s.readNeed(sc.reads.ctx, n)
+	err := s.readNeed(sc.reads, n)
 	if err != nil && !sc.reads.deferred(err) {
 		o := n.object
 		s.log().Warn("dispatch ci repair: an owed object remains unread", "kind", o.Kind, "repo", o.Repo, "head_sha", o.HeadSHA,
@@ -57,7 +57,8 @@ func (s *RepairStep) readDue(sc *accountScan, at int) (read bool) {
 	return err == nil
 }
 
-func (s *RepairStep) readNeed(ctx context.Context, n owed) error {
+func (s *RepairStep) readNeed(r *installationReads, n owed) error {
+	ctx := r.ctx
 	fields := lanerepair.Fields{Reason: contracts.RepairOverdue, Need: strconv.Itoa(n.need)}
 	if reason, ok := reasons[n.need]; ok {
 		fields.Reason = reason
@@ -77,7 +78,9 @@ func (s *RepairStep) readNeed(ctx context.Context, n owed) error {
 	if listing {
 		fields.ListingResult = listingResult(read.Answers, held)
 	}
-	if _, err := s.Publisher.PublishRead(ctx, read, fields); err != nil {
+	acks, err := s.Publisher.PublishRead(ctx, read, fields)
+	r.counts.needBytes.Add(bytesOf(acks))
+	if err != nil {
 		if listing {
 			s.answers.Inc([2]string{"need", fields.Need}, [2]string{"result", contracts.ListingFailed})
 		}

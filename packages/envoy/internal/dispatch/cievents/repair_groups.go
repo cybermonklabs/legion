@@ -198,7 +198,7 @@ func (s *RepairStep) answerTogether(ctx context.Context, sc *accountScan, claime
 		}
 	}
 	if len(answers)+len(unanswered) != 0 {
-		err = s.storeAndPublish(ctx, &sc.reads.pass.lostStop, epoch, through, answers, unanswered)
+		err = s.storeAndPublish(ctx, sc.reads, epoch, through, answers, unanswered)
 	}
 	return alone, err
 }

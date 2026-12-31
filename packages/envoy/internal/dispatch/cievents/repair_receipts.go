@@ -190,7 +190,7 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, stream *streamStop, d receiptDebt, interior bool, stop func()) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, r *installationReads, d receiptDebt, interior bool) (bool, error) {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
@@ -204,8 +204,8 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, stream *streamStop,
 		return claimed, err
 	})
 	_, limited := githubapp.AsRateLimit(err)
-	if limited && stop != nil {
-		stop()
+	if limited {
+		r.stopped.Store(true)
 	}
 	if (!sent || limited) && claimedTo != 0 {
 		err = errors.Join(err, s.giveClaimsBack(ctx, d.epoch, claimedTo, []lanerepair.Object{o}))
@@ -227,15 +227,24 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, stream *streamStop,
 	if a.Status < http.StatusInternalServerError {
 		var answers []storedAnswer
 		if answers, err = s.prepared(answer, fields); err == nil {
-			err = s.storeAndPublish(ctx, stream, d.epoch, claimedTo, answers, nil)
+			err = s.storeAndPublish(ctx, r, d.epoch, claimedTo, answers, nil)
 		}
-	} else if err = s.streamRoom(ctx, stream); err == nil {
-		_, err = s.Publisher.PublishRead(ctx, answer, fields)
+	} else if err = s.streamRoom(ctx, &r.pass.lostStop); err == nil {
+		var acks []bus.StoredAck
+		acks, err = s.Publisher.PublishRead(ctx, answer, fields)
+		r.counts.lostBytes.Add(bytesOf(acks))
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return true, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
 	return true, err
+}
+
+func bytesOf(acks []bus.StoredAck) (bytes int64) {
+	for _, ack := range acks {
+		bytes += int64(ack.Bytes)
+	}
+	return bytes
 }
 
 const claimedObjects = `unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[]) with ordinality

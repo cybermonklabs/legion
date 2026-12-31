@@ -92,7 +92,7 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 ## How it reads
 
 Each delivery reconcile pass reads each App installation's missed objects apart, one read at a time for each installation, and installations run side by side.
-Four numbers bound what it sends GitHub for one installation:
+Five numbers bound what it sends GitHub for one installation:
 
 - **`cievents.CIRepairReadsPerPass` requests in a pass**, REST and GraphQL together, with token mints, redirects and the lookups of which installation covers a repository.
   `GET /rate_limit` draws on neither limit and does not count.
@@ -110,6 +110,13 @@ Four numbers bound what it sends GitHub for one installation:
   A pass writes its start to the table `ci_repair_passes` once, right before its first request, and deletes the rows that are 65 minutes old.
   Where 17 rows are left, it sends nothing, leaves every object and receipt owed, and logs that.
   Where the write fails, it sends nothing either.
+
+- **6 MB of answers in a pass for lost objects** (`cievents.CIRepairAnswerBytesPerPass`) **and 4 MB for the objects that the record proves owed** (`cievents.CIRepairNeedAnswerBytesPerPass`).
+  An answer counts once, with its subject, headers and body, as the notification stream counts its message.
+  The answer of a lost object counts when the pass stores it in `ci_repair_outbox`, so it counts also while no publish goes through, and not again when a later pass publishes it.
+  The other answers count when they are published.
+  A kind at its limit sends nothing more in this pass and leaves the rest owed; the other kind goes on.
+  The pass asks before a read and not before each of its pages, so the last read can go over the limit: by one page for lost objects, and by all pages of a suite's runs for an owed object.
 
 A pass sends its last request at most 5 minutes after its start, so any 60 minutes hold the requests of at most 17 passes: 17 times `CIRepairReadsPerPass` for one installation, whatever other callers do, and across restarts and lease moves.
 65 minutes touch at most 16 periods of the reconcile's lease, so a pass that a deploy cut short, and whose period another process runs again, still sends.

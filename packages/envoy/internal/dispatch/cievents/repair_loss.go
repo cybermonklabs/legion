@@ -858,7 +858,7 @@ func (s *RepairStep) nextInside(ctx context.Context, sc *accountScan) *readJob {
 		if in.states[i] != insideWaits {
 			continue
 		}
-		if ctx.Err() != nil || r.halted() || r.lostStopped.Load() || in.given >= in.most {
+		if ctx.Err() != nil || r.halted() || !r.mayReadLost() || in.given >= in.most {
 			return nil
 		}
 		if i == in.firstUnknown {

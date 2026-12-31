@@ -163,7 +163,7 @@ func (s *RepairStep) offersOf(ctx context.Context, sc *accountScan) readOffers {
 	for limit := range o.room {
 		o.room[limit] = r.roomOn(repairLimit(limit))
 	}
-	if !r.lostStopped.Load() {
+	if r.mayReadLost() {
 		if err := s.offerLost(ctx, sc, &o); err != nil {
 			sc.err = errors.Join(sc.err, err)
 			r.lostStopped.Store(true)
@@ -305,7 +305,7 @@ func (s *RepairStep) readLost(ctx context.Context, sc *accountScan, j *readJob) 
 	if !ok {
 		reserved = r.ctx
 	}
-	sent, err := s.readExpiredReceipt(reserved, &r.pass.lostStop, j.debt, j.interior, func() { r.stopped.Store(true) })
+	sent, err := s.readExpiredReceipt(reserved, r, j.debt, j.interior)
 	githubreads.Release(reserved)
 	if sent {
 		s.setAloneNext(j.debt.object, false)

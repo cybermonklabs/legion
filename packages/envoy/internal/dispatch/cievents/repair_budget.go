@@ -53,11 +53,11 @@ type needMoment struct {
 	silent            bool
 	silentNeeds       int
 	graphQL, lostOwed bool
-	published         int
+	published, most   int
 }
 
 func needRoom(m needMoment) int {
-	if !mayPublishMore(m.published, needBytesPerPass) {
+	if !mayPublishMore(m.published, cmp.Or(m.most, CIRepairNeedAnswerBytesPerPass)) {
 		return 0
 	}
 	room := passRoom(m.sent, m.passesBegun)
@@ -277,11 +277,6 @@ func (t *limitTurns) went(read chosenRead) {
 	t.restWentLast = read.limit == onREST
 }
 
-const (
-	lostBytesPerPass = 6_000_000
-	needBytesPerPass = 4_000_000
-)
-
 func mayPublishMore(published, most int) bool {
 	return published < most
 }
@@ -386,6 +381,12 @@ type installationReads struct {
 	lostStopped    atomic.Bool
 	restFull       atomic.Bool
 	graphQLFull    atomic.Bool
+	mostLostBytes  int
+	mostNeedBytes  int
+}
+
+func (r *installationReads) mayReadLost() bool {
+	return !r.lostStopped.Load() && (r.counts == nil || mayPublishMore(int(r.counts.lostBytes.Load()), r.mostLostBytes))
 }
 
 func (r *installationReads) halted() bool {
@@ -449,7 +450,7 @@ func (r *installationReads) taken() needMoment {
 		return needMoment{sent: r.admitted, needs: r.needsAdmitted, silentNeeds: r.silentAdmitted}
 	}
 	return needMoment{sent: int(r.counts.requests.Load()), needs: int(r.counts.needs.Load()), queries: int(r.counts.queries.Load()),
-		silentNeeds: int(r.counts.silent.Load())}
+		silentNeeds: int(r.counts.silent.Load()), published: int(r.counts.needBytes.Load()), most: r.mostNeedBytes}
 }
 
 func (r *installationReads) roomOn(limit repairLimit) int {
@@ -810,7 +811,8 @@ func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string)
 	r := &installationReads{account: account, allowance: s.readsPerPass(), deadline: p.start.Add(p.interval),
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
 		busy: map[lanerepair.Object]bool{}, alone: s.goAloneNow(), runOf: map[int64]int64{}, attempts: map[int64]int{},
-		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log()}
+		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
+		mostLostBytes: cmp.Or(s.answerBytes, CIRepairAnswerBytesPerPass), mostNeedBytes: s.needAnswerBytes}
 	r.streamRoom = func(ctx context.Context) error {
 		if r.needs {
 			return s.streamRoom(ctx, &p.needsStop)

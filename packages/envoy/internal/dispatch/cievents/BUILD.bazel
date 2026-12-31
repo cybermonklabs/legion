@@ -85,6 +85,7 @@ go_test(
         "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",
+        "repair_answer_bytes_test.go",
         "repair_batches_test.go",
         "repair_budget_test.go",
         "repair_counts_test.go",

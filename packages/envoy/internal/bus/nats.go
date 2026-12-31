@@ -2302,6 +2302,16 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 
 func storedBytes(msg *nats.Msg) int { return 34 + len(msg.Subject) + MessageBytes(msg) }
 
+// StoredEnvelopeBytes is what item, stored on subject under msgID, adds to a file stream's size: the
+// Bytes of its StoredAck, for a caller that counts it before it is published.
+func StoredEnvelopeBytes(subject string, item contracts.Envelope, msgID string) (int, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return storedBytes(&nats.Msg{Subject: subject, Data: data, Header: withMsgID(nil, msgID)}), nil
+}
+
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
 	_, err := c.PublishStoredAck(ctx, subject, item, msgID)
 	return err

@@ -85,7 +85,7 @@ func theRule() recoveryRule {
 
 func listsAndBatches(openOfSix int) recoveryRule {
 	return recoveryRule{name: "lists and batches", openOfSix: openOfSix, places: CIRepairReadsPerPass, readers: 1, lists: true, batches: true, needs: true,
-		mostPublished: lostBytesPerPass, countRule: theCountRule()}
+		mostPublished: CIRepairAnswerBytesPerPass, countRule: theCountRule()}
 }
 
 func withPlaces(rule recoveryRule, places int) recoveryRule {
@@ -363,7 +363,7 @@ func hours(d time.Duration) float64 {
 // slowest.
 //
 // The test fails if a request leaves at the stop of the count that its pass knows, if a pass publishes
-// more for an installation than lostBytesPerPass and one page of check runs with their jobs, or if an
+// more for an installation than CIRepairAnswerBytesPerPass and one page of check runs with their jobs, or if an
 // order at the load that decides leaves an object owed past its receipt's life with CIRepairReadsPerPass
 // places, or if the repair's order takes over half the hours of the order by age for the objects of the
 // heads of open pull requests. It fails too if main, or a rule that reads each object alone, drains in
@@ -402,8 +402,8 @@ func TestWhatEachRecoveryPolicyLeavesUnread(t *testing.T) {
 					t.Errorf("%s, %s: a request of the repair left while the count that its pass knew was at %d%% of the limit", row.Rule, row.Load, countStopsAt)
 				}
 			}
-			if page := objectsPerPage * (messageBytes[checkRun] + messageBytes[workflowJob]); row.MostPublished >= lostBytesPerPass+page {
-				t.Errorf("%s, %s: a pass published %d bytes for an installation, over its %d and the %d of one page", row.Rule, row.Load, row.MostPublished, lostBytesPerPass, page)
+			if page := objectsPerPage * (messageBytes[checkRun] + messageBytes[workflowJob]); row.MostPublished >= CIRepairAnswerBytesPerPass+page {
+				t.Errorf("%s, %s: a pass published %d bytes for an installation, over its %d and the %d of one page", row.Rule, row.Load, row.MostPublished, CIRepairAnswerBytesPerPass, page)
 			}
 			if row.Decides && row.Places == CIRepairReadsPerPass && row.LateRuns > 0 {
 				t.Errorf("%s is late in %d of %d runs. The first: %s", row.Rule, row.LateRuns, row.Runs, row.FirstLate)

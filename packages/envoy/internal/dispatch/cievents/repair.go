@@ -106,6 +106,8 @@ type RepairStep struct {
 	turnTaken         func()
 	stopBeforePublish func() bool
 	publishRefused    func() error
+	answerBytes       int
+	needAnswerBytes   int
 }
 
 // NewRepairStep is a step that reads through publisher and whose needs wait by waits. On registry it

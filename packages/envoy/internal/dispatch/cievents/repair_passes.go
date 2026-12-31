@@ -32,6 +32,15 @@ const NeedGraphQLReadsPerPass = 10
 // other object that the record proves incomplete can be read.
 const SilentRunReadsPerPass = 10
 
+// CIRepairAnswerBytesPerPass is how many bytes of answers of lost objects a pass may store for an
+// installation before it reads no more of them, each answer as its message counts in the stream. The pass
+// asks before a read, so the last one can go over it by a page of a list.
+const CIRepairAnswerBytesPerPass = 6_000_000
+
+// CIRepairNeedAnswerBytesPerPass is the same for the published answers of the objects that the record
+// proves incomplete. The last read can go over it by the pages of a suite's runs.
+const CIRepairNeedAnswerBytesPerPass = 4_000_000
+
 // CIRepairPassWindow is an hour and the 5 minutes that a pass may go on sending after it began, so
 // that every request of any 60 minutes belongs to a pass that began in one such window.
 const CIRepairPassWindow = 65 * time.Minute
@@ -54,6 +63,7 @@ func (p *repairPass) begunBefore() int {
 
 type passCounts struct {
 	requests, needs, queries, silent atomic.Int64
+	lostBytes, needBytes             atomic.Int64
 
 	statusQueries atomic.Int64
 	queryFailed   atomic.Bool

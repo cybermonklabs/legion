@@ -25,28 +25,39 @@ type storedAnswer struct {
 	id, subject string
 	object      lanerepair.Object
 	input       contracts.RepairInput
+	bytes       int
 }
 
 func (s *RepairStep) prepared(answer lanerepair.Read, fields lanerepair.Fields) ([]storedAnswer, error) {
 	owner, repo, _ := strings.Cut(answer.Object.Repo, "/")
+	subject := contracts.GithubCIRepairSubject(owner, repo)
 	inputs, err := s.Publisher.Prepare(answer, fields)
 	if err != nil {
 		return nil, err
 	}
 	answers := make([]storedAnswer, len(inputs))
 	for i, in := range inputs {
-		answers[i] = storedAnswer{id: contracts.RepairMessageID(in), subject: contracts.GithubCIRepairSubject(owner, repo), object: answer.Object, input: in}
+		bytes, err := lanerepair.StoredBytes(subject, in)
+		if err != nil {
+			return nil, err
+		}
+		answers[i] = storedAnswer{id: contracts.RepairMessageID(in), subject: subject, object: answer.Object, input: in, bytes: bytes}
 	}
 	return answers, nil
 }
 
-func (s *RepairStep) storeAndPublish(ctx context.Context, stop *streamStop, epoch, through int64, answers []storedAnswer,
+func (s *RepairStep) storeAndPublish(ctx context.Context, r *installationReads, epoch, through int64, answers []storedAnswer,
 	unanswered []lanerepair.Object) error {
-	err := s.storeAnswers(ctx, epoch, through, answers, unanswered)
-	if err != nil || s.stopBeforePublish != nil && s.stopBeforePublish() {
+	if err := s.storeAnswers(ctx, epoch, through, answers, unanswered); err != nil {
 		return err
 	}
-	return s.publishStored(ctx, stop, answers)
+	for _, answer := range answers {
+		r.counts.lostBytes.Add(int64(answer.bytes))
+	}
+	if s.stopBeforePublish != nil && s.stopBeforePublish() {
+		return nil
+	}
+	return s.publishStored(ctx, &r.pass.lostStop, answers)
 }
 
 func (s *RepairStep) storeAnswers(ctx context.Context, epoch, through int64, answers []storedAnswer, unanswered []lanerepair.Object) error {
