@@ -83,6 +83,11 @@ func writeRestoreOutputManifest(t *testing.T, dir string, load []dumpLoadStep) {
 // directory of its -dsn-file.
 func runRestoreOutput(t *testing.T, dir string) (string, error, string) {
 	t.Helper()
+	return runRestoreOutputWith(t, "-dump", dir, "-dump-prefix", "dumps/test/")
+}
+
+func runRestoreOutputWith(t *testing.T, args ...string) (string, error, string) {
+	t.Helper()
 	work := t.TempDir()
 	dsnFile := filepath.Join(work, "dsn")
 	if err := os.WriteFile(dsnFile, []byte(restoreTestTarget(t)), 0o600); err != nil {
@@ -93,10 +98,10 @@ func runRestoreOutput(t *testing.T, dir string) (string, error, string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = printed.Close() }()
-	was := os.Stderr
-	os.Stderr = printed
-	err = runRestore([]string{"-dump", dir, "-dump-prefix", "dumps/test/", "-dsn-file", dsnFile})
-	os.Stderr = was
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = printed, printed
+	err = runRestore(append(args, "-dsn-file", dsnFile))
+	os.Stdout, os.Stderr = stdout, stderr
 	raw, readErr := os.ReadFile(printed.Name())
 	if readErr != nil {
 		t.Fatal(readErr)

@@ -99,3 +99,33 @@ func copyProtocolRead(t *testing.T, handler http.Handler, path, person string, o
 		t.Fatalf("decode GET %s: %v", path, err)
 	}
 }
+
+func stderrOf(t *testing.T, run func()) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		stderr := os.Stderr
+		os.Stderr = f
+		defer func() { os.Stderr = stderr }()
+		run()
+	}()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(logged)
+}
+
+func copyWithLog(t *testing.T, database *store.Store, opts copyOptions) (rec *copyRecord, logged string, err error) {
+	t.Helper()
+	logged = stderrOf(t, func() {
+		rec, err = copyDatabase(context.Background(), newStoreTestCopyTarget(t, database), opts)
+	})
+	return rec, logged, err
+}
