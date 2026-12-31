@@ -314,6 +314,17 @@ type keptPod struct {
 	checker        string
 	recorded       bool
 	virtual        bool
+	lattice        bool
+}
+
+// usesLattice says whether the role starts in a pod whose workspace uses Lattice: a kept pod's own
+// workspace mode, whatever the configuration now selects, or else the mode of the pod the launch
+// renders.
+func (l launch) usesLattice() bool {
+	if l.kept != nil {
+		return l.kept.lattice
+	}
+	return l.lattice != nil
 }
 
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
@@ -743,6 +754,7 @@ func (l launch) claudeArgv() []string {
 		Resume:     l.claude.resume,
 		PromptFile: systemPromptPath(l.spec.Generation),
 		Model:      l.spec.Model,
+		Lattice:    l.usesLattice(),
 	}
 	current, legacy := claudelaunch.Layouts(paths, args)
 	argv := make([]string, 0, 8+len(current.Argv)+len(legacy.Argv))

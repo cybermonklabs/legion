@@ -94,8 +94,13 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   before.
 - After each tool call (`PostToolUse`) and each failed one (`PostToolUseFailure`: a Bash command
   can write and then fail), `dist/lattice-save-hook.js` asks the launcher of a Lattice issue pod to
-  save the workspace, as pi-legion's `tool_result` handler does for Oh My Pi. It is active only
-  where `LEGION_LATTICE_SERVER` is set; elsewhere it reads its input and exits 0 with no output.
+  save the workspace, as pi-legion's `tool_result` handler does for Oh My Pi. The build writes its
+  hooks to a plugin of their own, `legion/lattice` (`.claude-plugin/plugin.json` and
+  `hooks/hooks.json`), not to the plugin root's shared `hooks/hooks.json`. The daemon adds that
+  plugin only for a Claude Code role of a pod whose workspace uses Lattice, both to a native
+  launch (`--plugin-dir`) and to the agent program's Claude Code adapter (`plugins`), so no other
+  pod starts the hook. The hook also checks `LEGION_LATTICE_SERVER`: where it is unset, the hook
+  reads its input and exits 0 with no output.
   Read-only tools (`Read`, `Glob`, `Grep`, `LS`) ask nothing; every other tool asks, MCP tools and
   Bash included. The hook sends `POST /save` with `{"cwd": <the hook input's cwd>}` over the Unix
   socket that `LEGION_LATTICE_SAVE_SOCKET` names, waits at most 2 s, and gives the model the answer
@@ -104,9 +109,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   variable is unset, the request fails, the launcher refuses it or answers in a shape it does not
   know, or the wait expires. It always exits 0, so it never stops a tool's result. Its `timeout` is
   10 s, for Bun's start-up and the 2 s wait. It runs with `--no-env-file --config=/dev/null`, as
-  the Codex hooks do, so a workspace's `.env` or `bunfig.toml` preload does not run in it. The
-  plugin root carries it, not `legion/roles/<role>/legion`, because the agent program's Claude Code
-  adapter loads only the plugin root while a Claude Code role loads both.
+  the Codex hooks do, so a workspace's `.env` or `bunfig.toml` preload does not run in it. Its
+  command runs `${CLAUDE_PLUGIN_ROOT}/../../dist/lattice-save-hook.js`, the bundle in the plugin
+  root's `dist/`.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.

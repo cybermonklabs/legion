@@ -9,12 +9,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { buildPlugin } from "./plugin-build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// Each case runs the hooks/hooks.json of a built plugin as Claude Code runs it after a tool call:
-// every command hook of the event whose matcher takes the tool, with ${CLAUDE_PLUGIN_ROOT}
-// replaced, the hook input that Claude Code's hooks reference documents on standard input, the
-// session's directory as the working directory, and the hook's own timeout. Both the Claude Code
-// role's launch (--plugin-dir) and the agent program's Claude Code adapter (the `plugins` option)
-// load this plugin root, so the hooks found here are the hooks both of them run.
+// Each case runs the hooks/hooks.json of the Lattice save hook's plugin in a built plugin,
+// legion/lattice, as Claude Code runs it after a tool call: every command hook of the event whose
+// matcher takes the tool, with ${CLAUDE_PLUGIN_ROOT} replaced by that plugin's directory, the hook
+// input that Claude Code's hooks reference documents on standard input, the session's directory as
+// the working directory, and the hook's own timeout. The daemon adds this plugin for a Claude Code
+// role of a Lattice pod alone, both to the role's launch (--plugin-dir) and to the agent program's
+// Claude Code adapter (the `plugins` option); the plugin root's shared hooks/hooks.json has no
+// save hook, so a pod with no Lattice workspace starts none.
 
 const packageRoot = resolve(import.meta.dir, "..")
 const prefix = "claude-envoy-lattice-save"
@@ -87,20 +89,31 @@ function takes(matcher: string | undefined, tool: string): boolean {
   return new RegExp(matcher).test(tool)
 }
 
+// The Lattice save hook's plugin in the built plugin: the directory the daemon adds for a Lattice
+// pod (claudelaunch.LatticePluginDir), and Claude Code's CLAUDE_PLUGIN_ROOT for its hooks.
+const latticeRoot = (): string => join(pluginRoot, "legion", "lattice")
+
 function substituted(word: string): string {
-  const replaced = word.replaceAll(PLUGIN_ROOT, pluginRoot)
+  const replaced = word.replaceAll(PLUGIN_ROOT, latticeRoot())
   if (replaced.includes("${")) throw new Error(`this test substitutes no other variable: ${word}`)
   return replaced
+}
+
+async function hookFile(
+  path: string,
+): Promise<Readonly<Record<string, readonly HookGroup[] | undefined>>> {
+  const file = JSON.parse(await readFile(path, "utf8")) as {
+    readonly hooks: Readonly<Record<string, readonly HookGroup[] | undefined>>
+  }
+  return file.hooks
 }
 
 async function hookCommands(
   event: ToolEvent,
   tool: string,
 ): Promise<{ readonly argv: readonly string[]; readonly timeoutMs: number }[]> {
-  const file = JSON.parse(await readFile(join(pluginRoot, "hooks", "hooks.json"), "utf8")) as {
-    readonly hooks: Readonly<Record<string, readonly HookGroup[] | undefined>>
-  }
-  return (file.hooks[event] ?? [])
+  const hooks = await hookFile(join(latticeRoot(), "hooks", "hooks.json"))
+  return (hooks[event] ?? [])
     .filter((group) => takes(group.matcher, tool))
     .flatMap((group) => group.hooks.filter((hook) => hook.type === "command"))
     .map((hook) => ({
@@ -129,7 +142,7 @@ async function runHooks(
       env: {
         PATH: path,
         HOME: cwd,
-        CLAUDE_PLUGIN_ROOT: pluginRoot,
+        CLAUDE_PLUGIN_ROOT: latticeRoot(),
         CLAUDE_PROJECT_DIR: cwd,
         ...NO_TRANSPILER_CACHE,
         ...env,
@@ -348,6 +361,29 @@ async function saveAfter(
   )
   return { runs, requests: save.requests, work }
 }
+
+test("the plugin root's shared hooks start no save hook, and the Lattice plugin starts it after each tool call and each failed one", async () => {
+  const saves = (hooks: Readonly<Record<string, readonly HookGroup[] | undefined>>) =>
+    Object.entries(hooks).flatMap(([event, groups]) =>
+      (groups ?? []).flatMap((group) =>
+        group.hooks
+          .filter((hook) => (hook.args ?? []).some((word) => word.includes("lattice-save-hook")))
+          .map((hook) => ({ event, matcher: group.matcher, args: hook.args, timeout: hook.timeout })),
+      ),
+    )
+  expect(saves(await hookFile(join(pluginRoot, "hooks", "hooks.json")))).toEqual([])
+  const bundle = `${PLUGIN_ROOT}/../../dist/lattice-save-hook.js`
+  expect(existsSync(join(latticeRoot(), ".claude-plugin", "plugin.json"))).toBe(true)
+  expect(saves(await hookFile(join(latticeRoot(), "hooks", "hooks.json")))).toEqual(
+    (["PostToolUse", "PostToolUseFailure"] as const).map((event) => ({
+      event,
+      matcher: undefined,
+      args: ["--no-env-file", "--config=/dev/null", bundle],
+      timeout: 10,
+    })),
+  )
+  expect(existsSync(substituted(bundle))).toBe(true)
+}, 30_000)
 
 test.each(WRITING_TOOLS)(
   "in a Lattice pod, %s on PostToolUse asks the launcher to save and hands the model the receipt",

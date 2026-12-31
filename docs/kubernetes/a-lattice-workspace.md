@@ -55,8 +55,9 @@ Any other restore failure stops provisioning and reports the error from `vwsd`.
 
 After a tool that can write finishes, the agent's harness asks the launcher to save the pane's working copy through a pod-local Unix socket.
 In Oh My Pi, pi-legion's `tool_result` handler asks.
-In Claude Code, the claude-envoy plugin's hook asks on `PostToolUse` and on `PostToolUseFailure`, since a command that fails can also write.
-The plugin's root carries the hook, so it runs for a native Claude Code role and for the agent program's Claude Code adapter, which loads only that root.
+In Claude Code, the claude-envoy plugin's Lattice save hook asks on `PostToolUse` and on `PostToolUseFailure`, since a command that fails can also write.
+The hook is in a plugin of its own, `legion/lattice` in the built plugin, and the daemon adds it only for a Claude Code role of a pod whose workspace uses Lattice: to a native Claude Code launch and to the agent program's Claude Code adapter.
+A pod with no Lattice workspace starts no save hook.
 The harness waits up to two seconds for one line of durability information and gives it to the model with the tool's result.
 Read-only tools skip the request: Oh My Pi's `read`, `find`, `glob`, `grep` and `ls`, and Claude Code's `Read`, `Glob`, `Grep` and `LS`.
 Codex and every other backend have no hook that sends this request, so the launch of such a role on an issue that uses Lattice is refused.

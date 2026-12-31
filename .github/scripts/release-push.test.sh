@@ -1097,14 +1097,15 @@ mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
 # <dir>/legion, each naming itself and <marker>. Each row has its generated plugins under
 # legion/roles/<role>: Legion's own with agents and hooks, plus superpowers and
-# compound-engineering with their LICENSE. The implementer's superpowers plugin holds
-# executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
-# those alone are executable.
+# compound-engineering with their LICENSE. The Lattice save hook's plugin is legion/lattice. The
+# implementer's superpowers plugin holds executing-plans and subagent-driven-development, whose
+# scripts a skill runs by their path, so those alone are executable.
 plugin_tree() {
   local dir=$1 marker=$2 file role plugin
   local helpers=legion/roles/implementer/superpowers/skills
   local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
-    dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES)
+    dist/lattice-save-hook.js dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES
+    legion/lattice/.claude-plugin/plugin.json legion/lattice/hooks/hooks.json)
   for role in architect planner implementer tester reviewer merger controller; do
     for plugin in legion superpowers compound-engineering; do
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
@@ -1180,6 +1181,12 @@ check_refused "a member under legion/ that no role loads" "member legion/command
 built_tar stray-hook rebuilt 'printf "{}\n" > legion/roles/tester/legion/hooks/session.json'
 check_built "$tars/stray-hook.tar"
 check_refused "an extra hook file in a role's Legion plugin" "member legion/roles/tester/legion/hooks/session\.json of .* is no part of a role's generated plugins"
+built_tar stray-lattice-hook rebuilt 'printf "{}\n" > legion/lattice/hooks/session.json'
+check_built "$tars/stray-lattice-hook.tar"
+check_refused "an extra hook file in the Lattice save hook's plugin" "member legion/lattice/hooks/session\.json of .* is no part of a role's generated plugins"
+built_tar missing-lattice-hooks rebuilt 'rm legion/lattice/hooks/hooks.json'
+check_built "$tars/missing-lattice-hooks.tar"
+check_refused "the Lattice save hook's plugin without its hooks" ".*missing-lattice-hooks\.tar lacks legion/lattice/hooks/hooks\.json, a file every build of the plugin holds"
 built_tar symlink rebuilt 'ln -s envoy-channel.js dist/link.js'
 check_built "$tars/symlink.tar"
 check_refused "a symlink member" "member dist/link\.js of .*symlink\.tar is a symlink"

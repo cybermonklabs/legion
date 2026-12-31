@@ -42,6 +42,13 @@ func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
 	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
 }
 
+// LatticePluginDir is the plugin of the Lattice save hook in the claude-envoy plugin directory.
+// A Claude Code role loads it only in a pod whose workspace uses Lattice, so no other pod starts
+// the hook.
+func LatticePluginDir(pluginDir string) string {
+	return filepath.Join(pluginDir, "legion", "lattice")
+}
+
 func PluginFiles() []string {
 	files := []string{"dist/envoy-channel.js"}
 	for _, role := range claim.Roles {
@@ -59,6 +66,9 @@ type Args struct {
 	Resume     bool
 	PromptFile string
 	Model      string
+	// Lattice loads the Lattice save hook's plugin (LatticePluginDir): the role's pod uses a
+	// Lattice workspace. A plugin of the legacy layout has none.
+	Lattice bool
 }
 
 func Argv(paths Paths, args Args) []string {
@@ -105,6 +115,9 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 				legionDir = dir
 			}
 			argv = append(argv, "--plugin-dir", dir)
+		}
+		if args.Lattice {
+			argv = append(argv, "--plugin-dir", LatticePluginDir(paths.PluginDir))
 		}
 	}
 	if args.Model != "" {

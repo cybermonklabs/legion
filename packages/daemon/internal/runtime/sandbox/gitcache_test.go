@@ -546,6 +546,52 @@ func TestALiveGitPodKeepsItsWorkspaceWhenItsIssueJoinsLattice(t *testing.T) {
 	}
 }
 
+// A Claude Code role loads the Lattice save hook's plugin by the workspace mode of the pod it
+// starts in. A live Lattice pod kept after the project removes its Lattice block keeps the hook,
+// and a live Git pod kept after its issue joins the Lattice selection starts none.
+func TestAKeptPodsWorkspaceModeDecidesTheLatticeSaveHook(t *testing.T) {
+	t.Parallel()
+	hook := filepath.Join(claudePluginDir, "legion", "lattice")
+	for _, tc := range []struct {
+		name        string
+		first, then bool
+	}{
+		{name: "a Lattice pod kept after the Lattice block is removed", first: true},
+		{name: "a Git pod kept after its issue joins the Lattice selection", then: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := claudeWorkerSpec(t)
+			selection := func(on bool) func(*Options) {
+				return func(opts *Options) {
+					opts.Sandbox.Lattice = nil
+					if on {
+						opts.Sandbox.Lattice = latticeFor(spec.Repository)
+					}
+				}
+			}
+			g := newRig(t, []k8sruntime.Object{latticeClient(newCertificate(t, true))}, withOptions(selection(tc.first)))
+			loc := g.spawn(spec)
+			if got := slices.Contains(lastStart(t, g, spec.Claim).Argv, hook); got != tc.first {
+				t.Fatalf("the first start in the new pod loads the Lattice save hook %s: %t, want %t", hook, got, tc.first)
+			}
+			secondRuntime(t, g, selection(tc.then))()
+			spec = nextGeneration(spec, spec.Generation+1)
+			next := g.spawn(spec)
+			if next.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the launch replaced pod %s with %s, so this case proves nothing", loc.Sandbox.PodUID, next.Sandbox.PodUID)
+			}
+			start := lastStart(t, g, spec.Claim)
+			if start.Generation != spec.Generation {
+				t.Fatalf("the last start is of generation %d, want %d", start.Generation, spec.Generation)
+			}
+			if got := slices.Contains(start.Argv, hook); got != tc.first {
+				t.Errorf("the start in the kept pod loads the Lattice save hook %s: %t, want %t, by the kept pod's own workspace mode", hook, got, tc.first)
+			}
+		})
+	}
+}
+
 func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string, ghrepo.Repository) {
 	t.Helper()
 	var pods []string
