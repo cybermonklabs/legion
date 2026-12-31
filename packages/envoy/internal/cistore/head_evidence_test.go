@@ -49,12 +49,14 @@ func TestHeadEvidenceBatchRefusedStatusLeavesSuiteAndExistingStatuses(t *testing
 			s := openStore(t, conn)
 			writer := dispatchWriter(t, conn)
 			h := statusHead
+			var before State
 			if held {
 				putRecord(t, s, h, func(st *State) {
 					st.Checks = nil
 					st.Suites = nil
 					st.Statuses = map[string]Status{"ci/held": {Context: "ci/held", State: "success"}}
 				})
+				before = getState(t, s, h.owner, h.repo, h.number, h.sha)
 			}
 			tooBig := h.status("ci/large", "failure", "2026-12-01T00:05:00Z")
 			tooBig.Description = strings.Repeat("x", maxRecordBytes)
@@ -74,6 +76,7 @@ func TestHeadEvidenceBatchRefusedStatusLeavesSuiteAndExistingStatuses(t *testing
 				if st.Statuses["ci/held"].State != "success" {
 					t.Fatal("the oversized status displaced the held status")
 				}
+				requireNewGeneration(t, before, st)
 			}
 			if len(st.Statuses) != wantStatuses {
 				t.Fatalf("stored %d statuses; want %d", len(st.Statuses), wantStatuses)

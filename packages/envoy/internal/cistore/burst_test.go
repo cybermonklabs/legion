@@ -166,6 +166,14 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	}
 }
 
+func requireNewGeneration(t *testing.T, before, after State) {
+	t.Helper()
+	if after.Hash() == before.Hash() || after.Generation <= before.Generation {
+		t.Fatalf("the record went from generation %d and snapshot %s to %d and %s, want a new snapshot in a new generation",
+			before.Generation, before.Hash(), after.Generation, after.Hash())
+	}
+}
+
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
