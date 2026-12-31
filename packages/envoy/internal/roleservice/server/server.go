@@ -62,6 +62,7 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
+	shifts.seen = rolestore.NewSeen(time.Now)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})

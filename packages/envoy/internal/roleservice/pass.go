@@ -40,14 +40,20 @@ func (e *Engine) Run(ctx context.Context) {
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
 // the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
 // at the end: the pass was not whole then. An engine runs one pass at a time.
+//
+// It makes the groups' records whole first, whoever serves the roles.
 func (e *Engine) Pass(ctx context.Context) error {
+	wholeErr := e.stores.Groups.MakeWhole(ctx)
+	if wholeErr != nil {
+		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
+	}
 	if err := e.passGroups(ctx); err != nil {
-		return err
+		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
 	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	err := errors.Join(wholeErr, mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))

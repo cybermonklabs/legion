@@ -4,6 +4,7 @@ package rolestoretest
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ const projectsStream = "KV_" + bus.PrivateProjectsBucket
 // Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket,
 		native.PresenceBucket, bus.PrivateProjectsBucket,
 	}
 }
@@ -51,7 +52,7 @@ func Configs() map[string]nats.StreamConfig {
 			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true,
 		}
 		switch bucket {
-		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
+		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket:
 			config.MaxMsgsPerSubject = rolestore.KeptValues
 		case bus.RoleOutcomesBucket:
 			config.MaxAge = rolelease.CopyAge
@@ -72,7 +73,11 @@ func Configs() map[string]nats.StreamConfig {
 func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
 	config.Replicas = len(cluster.Servers)
-	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	config.Metadata = maps.Clone(config.Metadata)
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[bus.StreamIDMetadataKey] = id.New()
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 	awaitWriters(t, cluster, config)
@@ -186,16 +191,36 @@ func jetStream(t testing.TB, conn *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-// Serve writes the records of both groups.
+// Serve writes the records of both groups into both of their stores, the first one first, each with a number
+// above that of every record that it replaces.
 func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 	t.Helper()
+	stores := []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
 	for key, group := range map[string]roles.Group{bus.RoleGroupSmall: small, bus.RoleGroupRest: rest} {
-		value, err := roles.EncodeGroup(key, group)
-		if err != nil {
-			t.Fatal(err)
+		for _, bucket := range stores {
+			if stored, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key); err == nil {
+				if before, err := roles.DecodeGroup(key, stored.Data); err == nil {
+					group.Number = max(group.Number, before.Number)
+				}
+			} else if !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatalf("read %s of bucket %s: %v", key, bucket, err)
+			}
 		}
-		Put(t, conn, bus.RoleGroupsBucket, key, value)
+		group.Number++
+		for _, bucket := range stores {
+			PutGroup(t, conn, bucket, key, group)
+		}
 	}
+}
+
+// PutGroup writes the record of one group into one of its stores, as it is.
+func PutGroup(t testing.TB, conn *nats.Conn, bucket, key string, group roles.Group) {
+	t.Helper()
+	value, err := roles.EncodeGroup(key, group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, bucket, key, value)
 }
 
 // Private writes the whole list of the private projects with its marker, as Dispatch does: each value without

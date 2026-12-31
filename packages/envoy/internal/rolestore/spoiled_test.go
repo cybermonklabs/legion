@@ -315,7 +315,7 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	for key, value := range want {
 		r.put(t, bus.RoleLeasesBucket, key, []byte(value))
 	}
-	seen := &rolestore.SeenLeases{}
+	seen := rolestore.NewSeen(time.Now)
 	follow := func() roleservice.HeldLeases {
 		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {

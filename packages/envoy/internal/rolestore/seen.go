@@ -3,7 +3,27 @@ package rolestore
 import (
 	"maps"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/roles"
 )
+
+// Seen is what one process has read at the leader, over all its connections: the good values of the leases
+// (SeenLeases), and the newest good record of each group, in each of its stores (roles.GroupMemory) and of both
+// (roles.JoinedMemory). A server that searches wrongly can name an older record of a key, or none, and says nothing
+// of it.
+type Seen struct {
+	now    func() time.Time
+	leases SeenLeases
+	groups [len(groupBuckets)]roles.GroupMemory
+	joined roles.JoinedMemory
+
+	groupsWritten atomic.Bool
+}
+
+// NewSeen is the memory of a process that has seen nothing yet.
+func NewSeen(now func() time.Time) *Seen { return &Seen{now: now} }
 
 // SeenLeases is which values of the leases one process has read at the leader and found good, over all its
 // connections. Its zero value has seen none.

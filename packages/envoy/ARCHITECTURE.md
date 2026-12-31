@@ -2360,6 +2360,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
+  A leader can also name an older record of a group than the newest, or none.
+  So each process remembers the newest good record of each group that it has read, over all its connections (`rolestore.Seen`, `roles.GroupMemory`, `roles.JoinedMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  A new process has nothing to compare, and follows what the leader names.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
@@ -2373,6 +2376,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+
+- The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
+  Each record has a number, one higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
+  The loss of one bucket stops nothing, and the next minute pass writes the record there again.
+  Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.

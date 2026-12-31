@@ -1,6 +1,7 @@
 package roles
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,6 +34,9 @@ func TestGroupRecordsReadBackAsWritten(t *testing.T) {
 		{"a move back to the listener", bus.RoleGroupRest,
 			`{"v":1,"side":"moving","from":"service","started_at":1798387200123,"leases_lost_at":null,"restored_at":null}`,
 			Group{Side: GroupMoving, From: GroupService, StartedAt: started}},
+		{"a number, the largest that is taken", bus.RoleGroupSmall,
+			`{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9007199254740991,"roles":["ACME.reviewer"]}`,
+			Group{Side: GroupService, Number: 9007199254740991, Roles: []string{"ACME.reviewer"}}},
 		{"the first and the last time that is taken", bus.RoleGroupRest,
 			`{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":1577836800000,"restored_at":4102444800000}`,
 			Group{Side: GroupService, LeasesLostAt: groupTimesFrom, RestoredAt: groupTimesTo}},
@@ -75,6 +79,11 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"a time before the first", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":1577836799999`},
 		{"a time after the last", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":4102444800001`},
 		{"a time as text", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":"1798387200123"`},
+		{"a number of 0", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":0`},
+		{"no number that says so", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":null`},
+		{"a number below 0", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":-1`},
+		{"a number above the largest", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":9007199254740992`},
+		{"a number as text", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":"1"`},
 		{"an unknown side", bus.RoleGroupRest, rest, `"side":"moving"`, `"side":"dispatch"`},
 		{"a side that leaves one while it does not move", bus.RoleGroupSmall, small, `"from":null`, `"from":"service"`},
 		{"a move that leaves no side", bus.RoleGroupRest, rest, `"from":"listener"`, `"from":null`},
@@ -112,11 +121,31 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"no side", bus.RoleGroupSmall, Group{}},
 		{"a move with no start", bus.RoleGroupSmall, Group{Side: GroupMoving, From: GroupListener}},
 		{"a time in 1970", bus.RoleGroupSmall, Group{Side: GroupListener, LeasesLostAt: time.UnixMilli(1798387200)}},
+		{"a number above the largest", bus.RoleGroupRest, Group{Side: GroupListener, Number: 9007199254740992}},
 		{"a role with a space", bus.RoleGroupSmall, Group{Side: GroupListener, Roles: []string{"ACME.re viewer"}}},
 		{"roles in the other group", bus.RoleGroupRest, Group{Side: GroupListener, Roles: []string{"ACME.reviewer"}}},
 	} {
 		if text, err := EncodeGroup(bad.key, bad.group); err == nil {
 			t.Errorf("EncodeGroup of %s = %s, want a refusal", bad.name, text)
+		}
+	}
+}
+
+func TestARecordOfALaterReleaseIsToldApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		newer      bool
+	}{
+		{"the next version", `{"v":2}`, true},
+		{"a later version with fields that nobody knows", `{"v":7,"side":{"of":"dispatch"},"note":"x"}`, true},
+		{"this version with an unknown field", `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"note":"x"}`, false},
+		{"an earlier version", `{"v":0}`, false},
+		{"no version", `{"side":"listener"}`, false},
+		{"a version as text", `{"v":"2"}`, false},
+		{"a later version in half a value", `{"v":2`, false},
+	} {
+		if group, err := DecodeGroup(bus.RoleGroupRest, []byte(tc.text)); err == nil || errors.Is(err, ErrNewerGroup) != tc.newer {
+			t.Errorf("%s: DecodeGroup = %+v (%v), want a refusal, and one of a later release: %t", tc.name, group, err, tc.newer)
 		}
 	}
 }
@@ -129,5 +158,62 @@ func TestTheKeysOfTheGroupsAreNoClaims(t *testing.T) {
 		if ValidClaimKey(key) {
 			t.Errorf("%s is the claim key of a role", key)
 		}
+	}
+}
+
+func TestAnOlderRecordOfAGroupIsFollowedOnlyWithALaterNote(t *testing.T) {
+	early, late := time.UnixMilli(1798387100000).UTC(), time.UnixMilli(1798387200000).UTC()
+	seen := Group{Side: GroupService, LeasesLostAt: early, RestoredAt: early}
+	other := func(change func(g *Group)) *Group {
+		g := seen
+		g.Side = GroupListener
+		change(&g)
+		return &g
+	}
+	for _, tc := range []struct {
+		name     string
+		revision uint64
+		group    *Group
+		want     error
+	}{
+		{"the same one", 9, &seen, nil},
+		{"a newer one", 10, other(func(*Group) {}), nil},
+		{"an older one", 8, other(func(*Group) {}), ErrOlderGroup},
+		{"an older one with an earlier loss", 8, other(func(g *Group) { g.LeasesLostAt = early.Add(-time.Minute) }), ErrOlderGroup},
+		{"one with a later loss in a store that was made again", 1, other(func(g *Group) { g.LeasesLostAt = late }), nil},
+		{"one with a later restore in a store that was set back", 1, other(func(g *Group) { g.RestoredAt = late }), nil},
+		{"none", 0, nil, ErrOlderGroup},
+		{"an older one that nobody can decode", 8, &Group{}, ErrOlderGroup},
+		{"a newer one that nobody can decode", 10, &Group{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var memory GroupMemory
+			text := func(g *Group) []byte {
+				if g == nil {
+					return nil
+				}
+				text, err := EncodeGroup(bus.RoleGroupRest, *g)
+				if err != nil {
+					return []byte("{}")
+				}
+				return text
+			}
+			asked := memory.Ask(bus.RoleGroupRest)
+			if err := memory.Ask(bus.RoleGroupRest)(9, text(&seen)); err != nil {
+				t.Fatalf("the first record is judged as %v", err)
+			}
+			if err := memory.Ask(bus.RoleGroupSmall)(tc.revision, text(tc.group)); err != nil {
+				t.Errorf("the other group's record is judged by this one: %v", err)
+			}
+			if err := asked(tc.revision, text(tc.group)); err != nil {
+				t.Errorf("a record that was asked for before the first one came is judged as %v", err)
+			}
+			if err := memory.Ask(bus.RoleGroupRest)(8, text(&seen)); !errors.Is(err, ErrOlderGroup) && tc.revision >= 9 {
+				t.Errorf("the memory lost the newest record: %v", err)
+			}
+			if err := memory.Ask(bus.RoleGroupRest)(tc.revision, text(tc.group)); !errors.Is(err, tc.want) {
+				t.Errorf("the record is judged as %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
