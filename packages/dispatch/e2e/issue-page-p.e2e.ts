@@ -1806,9 +1806,11 @@ test("the labels' count names every label the line leaves out, at every width of
         async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
+          const box = line.querySelector('[data-testid="issue-header-labels"]');
+          const readingItsLabels = () => box?.classList.contains("invisible") === true;
           for (let by = 0; by <= 260; by += 1) {
             line.style.maxWidth = `${full - by}px`;
-            for (let frames = 0; frames < 4; frames += 1) {
+            for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
               const drawn = Promise.withResolvers<void>();
               requestAnimationFrame(() => drawn.resolve());
               await drawn.promise;

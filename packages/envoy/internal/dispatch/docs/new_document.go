@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
@@ -66,8 +65,10 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 // ref_key holds before `/<slug>` (RefPrefix: the issue's key, the project's, or the
 // conversation's owner key), the slug the write took for it within that owner, its name, its
 // kind (doc, image or file), the role its slug gives it (nil for none) and who created it. The
-// row is never primary: an issue's spec is created with the issue, by the issue's own write.
+// row is never primary: an issue's spec is created with the issue, by the issue's own write. ID is
+// empty unless the caller chose the id, to lock the new artifact's owner before it writes.
 type NewArtifact struct {
+	ID        string
 	IssueKey  *string
 	Project   *string
 	Session   *string
@@ -85,11 +86,10 @@ type NewArtifact struct {
 // two uploads at once - `plan.md` and `plan-md` - could each miss the other and leave two
 // documents that one reference names. The API also takes this lock before rereading the row for
 // a title correction (beginArtifactWrite) or removal (beginRemovalWrite) of a project document.
-// These writes take the project lock before any row lock, room lock or document owner lock. The
-// wait lifts the session's default statement_timeout while keeping any bound the transaction set
-// of its own (advisorystore.Take.Exec), since another upload holds the lock through its write.
+// These writes take the project lock before any row lock, room lock or document owner lock. It
+// waits as store.LockAdvisory does, since another upload holds the lock through its write.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := advisorystore.LockProjectArtifacts(project).Exec(ctx, tx); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('project-artifacts:' || $1)`, Arg: project}); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil
@@ -98,13 +98,13 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // QueueNewArtifact queues, on ledger, the insert of row, an artifact the transaction creates, and
 // returns the row as the insert will leave it and the node the store holds at its address, which
 // the caller states under the event that records the creation (graphstore.QueueCaused). Its id,
-// which the document's own writes name before the row is written, is taken here
-// (gen_random_uuid, which assigns no transaction id), in the statement that reads its
-// created_at; its ref_key is the one the 0071 trigger fills in, the owner's RefPrefix and the
-// slug. The caller has taken the slug (no other artifact of the owner holds it) under the lock
-// that serialises the owner's new artifacts, and row.Role is the part the new document plays,
-// which its slug decided: the row the insert leaves carries it, so the reads this transaction
-// makes of the artifact it just created see it as every later reader will.
+// which the document's own writes name before the row is written, is row.ID, or where that is empty
+// is taken here (gen_random_uuid, which assigns no transaction id); its ref_key is the one the
+// 0071 trigger fills in, the owner's RefPrefix and the slug. The caller has taken the slug (no
+// other artifact of the owner holds it) under the lock that serialises the owner's new artifacts,
+// and row.Role is the part the new document plays, which its slug decided: the row the insert
+// leaves carries it, so the reads this transaction makes of the artifact it just created see it as
+// every later reader will.
 //
 // The create's one time is read here, in the read phase, under the owner lock the caller holds: its
 // row's created_at and its node's statements are both dated with it (graphstore.StatementTime),
@@ -135,14 +135,16 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("encode JSON: %w", err)
 	}
 	artifact := model.Artifact{
-		IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
+		ID: row.ID, IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
 		RefKey: row.RefPrefix + "/" + row.Slug, Slug: row.Slug, Name: row.Name, Kind: row.Kind, Role: stringOf(row.Role),
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)
 	}
-	if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
-		return model.Artifact{}, graphstore.Uncaused{}, err
+	if artifact.ID == "" {
+		if err := ledger.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&artifact.ID); err != nil {
+			return model.Artifact{}, graphstore.Uncaused{}, err
+		}
 	}
 	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err

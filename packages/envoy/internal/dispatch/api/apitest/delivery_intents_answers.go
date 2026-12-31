@@ -36,7 +36,6 @@ func NewNoticeHub(database *store.Store) *NoticeHub {
 	}
 	notices.Hub = &pglisten.Hub{Owner: "dispatch-test-notices", Dial: notices.Dial}
 	notices.Hub.Wake(relaySettleNoticeChannel)
-	notices.Hub.OnConnected(func() { SignalOnce(notices.connected) })
 	notices.Hub.OnDisconnected(func() { SignalOnce(notices.lost) })
 	return notices
 }
@@ -77,6 +76,7 @@ func (n *NoticeHub) Run(t *testing.T) {
 
 func (n *NoticeHub) RunUntil(t *testing.T, atEnd func(func())) {
 	t.Helper()
+	n.Hub.OnConnected(func() { SignalOnce(n.connected) })
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

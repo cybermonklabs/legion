@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -126,17 +127,32 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	if err != nil {
 		return nil, err
 	}
-	message, err := readStoredMessage[storedAnswer]("KV_"+kv.Bucket(), answer.Data)
-	eventline.APIError("KeyValue.nextFromLeader", "STREAM.MSG.GET", err)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return nil, nats.ErrKeyNotFound
+	var next struct {
+		Error   *nats.APIError `json:"error"`
+		Message *struct {
+			Subject  string    `json:"subject"`
+			Sequence uint64    `json:"seq"`
+			Header   []byte    `json:"hdrs"`
+			Data     []byte    `json:"data"`
+			Time     time.Time `json:"time"`
+		} `json:"message"`
 	}
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(answer.Data, &next); err != nil {
+		return nil, fmt.Errorf("decode the stream's answer: %w", err)
 	}
-	key, ok := strings.CutPrefix(message.Subject, prefix)
-	if !ok || message.Sequence < revision {
-		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", message.Subject, message.Sequence)
+	if next.Error != nil {
+		eventline.APIError("KeyValue.nextFromLeader", "STREAM.MSG.GET", next.Error)
+		if errors.Is(next.Error, nats.ErrMsgNotFound) {
+			return nil, nats.ErrKeyNotFound
+		}
+		return nil, next.Error
 	}
-	return kv.entryOf(key, message), nil
+	if next.Message == nil {
+		return nil, errors.New("the stream's answer holds no message")
+	}
+	key, ok := strings.CutPrefix(next.Message.Subject, prefix)
+	if !ok || next.Message.Sequence < revision {
+		return nil, fmt.Errorf("the stream answered subject %s at sequence %d", next.Message.Subject, next.Message.Sequence)
+	}
+	return kv.entryOf(key, (*storedAnswer)(next.Message)), nil
 }
