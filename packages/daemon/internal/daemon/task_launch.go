@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -631,10 +632,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
-	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	selection := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	if selection.Hold != nil {
+		w.deferTaskLaunch(launch, snapshot.Revision, selection.Hold)
+		return noticeKeeper(w.bootStore)(ctx, snapshot.Issue, "launch/no-join/"+launch.BindingID,
+			fmt.Sprintf("Legion is holding task %s. %s", slot.ID, selection.Hold))
+	}
+	binding := selection.Binding
 	expected := taskSessionPlacement(snapshot, launch, attempt)
 	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
-	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
+	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository, binding.Revision)
 	pendingDelivery := c.Pending != nil && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch
 	if tmuxRuntime != nil {
 		if expected.Workspace == "pod" {
@@ -1344,8 +1351,14 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
 }
 
-func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {
-	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
+type taskLaunchSelection struct {
+	report.Binding
+	Hold error
+}
+
+func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) taskLaunchSelection {
+	b := taskLaunchSelection{Binding: report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID,
+		ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	for _, confirmed := range attempt.Launches {
 		p := confirmed.Placement
@@ -1393,13 +1406,98 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if b.PullRequest != 0 {
 		return b
 	}
-	for _, input := range slices.Backward(attempt.Inputs) {
-		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
-			b.Revision = a.Report.Commit
+	if slices.ContainsFunc(attempt.Inputs, func(input dispatch.WorkflowInput) bool { return input.Attests }) {
+		for _, prior := range slices.Backward(attempt.Launches) {
+			if prior.Number >= saved.Launch {
+				continue
+			}
+			if p := prior.Placement; p != nil {
+				branchIssue, task, legacyKey := claim.BranchTask(p.PlaceKey)
+				importedWorktree := p.Workspace == "worktree" && legacyKey && branchIssue == snapshot.Issue && task != ""
+				if !prior.Retired || saved.Launch != prior.Number+1 || prior.EndResult != report.CheckoutMismatch || importedWorktree {
+					b.Repository, b.Revision = p.Repository, p.Revision
+					return b
+				}
+			}
 			break
 		}
+		b.Revision, b.Hold = taskLaunchAttestedRevision(snapshot, attempt, b.Repository)
 	}
 	return b
+}
+
+func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, repository string) (string, error) {
+	var issueRepository string
+	if snapshot.Repository != nil {
+		issueRepository = *snapshot.Repository
+	}
+	taskIDs := make(map[string]string, len(snapshot.Tasks))
+	for _, slot := range snapshot.Tasks {
+		taskIDs[slot.Key] = slot.ID
+	}
+	revisions := make(map[string]string)
+	attests := make(map[string]bool)
+	var joinedRevision string
+	for _, input := range attempt.Inputs {
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || source.Report == nil || source.Report.Commit == "" {
+			continue
+		}
+		repo := cmp.Or(source.Definition.Repository, issueRepository)
+		if pull := taskReportedPull(source); pull != nil {
+			repo = pull.Repository
+		}
+		if !strings.EqualFold(repo, repository) {
+			continue
+		}
+		if input.Attempt == attempt.JoinedInputAttempt {
+			joinedRevision = source.Report.Commit
+		}
+		id := cmp.Or(taskIDs[source.TaskKey], source.Task, source.Definition.ID, source.TaskKey)
+		revisions[id] = source.Report.Commit
+		if input.Attests {
+			attests[id] = true
+		}
+	}
+	if len(attests) == 0 {
+		return "", nil
+	}
+	if joinedRevision != "" {
+		return joinedRevision, nil
+	}
+	needs := make(map[string][]string)
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			needs[task.ID] = slices.Clone(task.Needs)
+			for _, need := range task.QualifiedNeeds {
+				if id := taskIDs[need.TaskKey]; need.Issue == snapshot.Issue && id != "" {
+					needs[task.ID] = append(needs[task.ID], id)
+				}
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(revisions)) {
+		seen := make(map[string]bool)
+		reached := 0
+		var visit func(string)
+		visit = func(task string) {
+			if seen[task] {
+				return
+			}
+			seen[task] = true
+			if attests[task] {
+				reached++
+			}
+			for _, need := range needs[task] {
+				visit(need)
+			}
+		}
+		visit(id)
+		if reached == len(attests) {
+			return revisions[id], nil
+		}
+	}
+	return "", fmt.Errorf("no attested task holds the others: add a task that joins them (%s)", strings.Join(slices.Sorted(maps.Keys(attests)), ", "))
 }
 
 // importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
@@ -1449,7 +1547,7 @@ func taskSessionPlacement(snapshot dispatch.WorkflowSnapshot, launch store.Saved
 }
 
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
-	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
+	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository, revision string,
 ) bool {
 	want := taskSessionPlacement(snapshot, launch, attempt)
 	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
@@ -1472,7 +1570,8 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
 		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
-			strings.EqualFold(live.Repository, repository)
+			strings.EqualFold(live.Repository, repository) &&
+			(want.Workspace != "worktree" || revision == "" || live.Revision == revision)
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
 		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&

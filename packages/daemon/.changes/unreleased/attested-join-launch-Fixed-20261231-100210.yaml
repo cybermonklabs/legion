@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A tester or reviewer without an assigned pull request starts at the reported commit of an input
+  that joins the attested work in its repository. A check with no such input waits and tells the
+  architect which tasks need a join.
+time: 2026-12-31T10:02:10Z
+custom:
+    Issue: INFRA-3570

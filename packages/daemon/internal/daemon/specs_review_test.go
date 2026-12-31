@@ -270,6 +270,31 @@ func TestASandboxTesterKeepsTheCheckoutInputsOfItsWorkerImage(t *testing.T) {
 	}
 }
 
+func TestSandboxWorktreeCheckCarriesConfirmedPlacement(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, false)
+	const issue = "S1-2"
+	f.builder.runtimeName = "kubernetes"
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
+			Definition: dispatch.WorkflowTask{Role: string(role)},
+			Placement:  report.Placement{Workspace: "worktree", PlaceKey: "joined-check", Repository: f.working.Repo.String(), Revision: f.head},
+			Snapshot:   dispatch.WorkflowSnapshot{Issue: issue},
+		})
+		spec, err := f.builder.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.TaskWorktree == nil || spec.TaskWorktree.Name == "" || spec.TaskWorktree.Revision != f.head || spec.ReviewHead != f.head {
+			t.Errorf("sandbox %s got worktree %+v and head %q, want a separate checkout of %s", role, spec.TaskWorktree, spec.ReviewHead, f.head)
+		}
+	}
+}
+
 type selectedReviewRange struct {
 	working   workspace.Workspace
 	builder   specs

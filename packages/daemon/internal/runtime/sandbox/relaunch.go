@@ -941,6 +941,14 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 }
 
 func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
+	if l.spec.TaskWorktree != nil {
+		if mismatch := r.workerImageDrift(pod); mismatch != nil {
+			return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+				Reason: fmt.Sprintf("pod %s runs %s and the task checkout needs the configured worker image %s", l.name, mismatch.image, mismatch.expected),
+			})
+		}
+	}
 	if !l.spec.ReviewsRecordedCommits() {
 		return nil
 	}
