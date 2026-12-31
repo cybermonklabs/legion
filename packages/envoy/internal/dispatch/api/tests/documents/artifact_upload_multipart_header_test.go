@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {
@@ -41,7 +41,7 @@ func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			header, _, err := api.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(row.input)), 4096, nil)
+			header, _, err := documents.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(row.input)), 4096, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +61,7 @@ func TestArtifactMultipartHeaderRejectsInvalidDuplicate(t *testing.T) {
 		"X: first\r\nx: invalid\x00value\r\n\r\n",
 		"X: first\r\nx: second\r\n\tinvalid\x7fvalue\r\n\r\n",
 	} {
-		_, _, err := api.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), 4096, nil)
+		_, _, err := documents.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), 4096, nil)
 		var protocolError textproto.ProtocolError
 		if !errors.As(err, &protocolError) {
 			t.Fatalf("invalid duplicate error = %v, want textproto.ProtocolError", err)
@@ -81,7 +81,7 @@ func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T
 		{name: "over bound", memory: 512, wantErr: multipart.ErrMessageTooLarge},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, _, err := api.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), row.memory, nil)
+			_, _, err := documents.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), row.memory, nil)
 			if !errors.Is(err, row.wantErr) {
 				t.Fatalf("header error = %v, want %v", err, row.wantErr)
 			}
@@ -92,7 +92,7 @@ func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T
 func TestArtifactMultipartHeaderBoundsRetainedEmptyDuplicates(t *testing.T) {
 	t.Parallel()
 	input := strings.Repeat("x:\r\nX:\r\n", 10000) + "\r\n"
-	header, _, err := api.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), 1024, nil)
+	header, _, err := documents.ReadArtifactMultipartHeaderForTest(bufio.NewReader(strings.NewReader(input)), 1024, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
