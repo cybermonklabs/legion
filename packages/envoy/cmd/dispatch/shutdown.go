@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const stopGrace = 30 * time.Second
@@ -85,7 +86,7 @@ const logExitMargin = 500 * time.Millisecond
 
 const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
 
-const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the GitHub rate reading and the event log go through neither),"
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
 
 type switchedLines struct {
 	direct io.Writer
@@ -102,7 +103,7 @@ func (s *switchedLines) Write(lines []byte) (int, error) {
 func (state *startupState) startLogLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
 	queueNamed := func(name string) *accesslog.Lines {
-		warn := slog.NewTextHandler(os.Stderr, nil).WithAttrs([]slog.Attr{slog.String("queue", name)})
+		warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", name)})
 		return accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
 	}
 	state.diagnostics, state.stopReport = queueNamed("diagnostic"), queueNamed("stop-report")

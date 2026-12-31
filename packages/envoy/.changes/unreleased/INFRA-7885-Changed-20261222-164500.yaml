@@ -24,7 +24,7 @@ body: |-
   the outer read's exemption. Every App client of the process keeps its answers in the one cache. The rate
   reading's core reads are conditional too and read the core counter off a `304`'s own
   rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
-  unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
+  unconditional. The process logs `github conditional reads` with `not_modified` and
   `kept_bytes`.
 time: 2026-12-22T16:45:00Z
 custom:

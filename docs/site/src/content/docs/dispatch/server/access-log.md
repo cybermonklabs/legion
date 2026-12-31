@@ -71,7 +71,7 @@ Their queued writes can also be lost at a full queue, a failed write or the exit
 After a full queue dropped writes, the next line that its writer starts is the WARN `dispatch: a full queue dropped log writes`.
 Its `dropped` is the number of writes that the full queue dropped since the last such WARN, at every level.
 Its `queue` is `access`, `diagnostic` or `stop-report`.
-The access queue writes the WARN as a JSON object, as it writes its access lines, and the other two write it as text.
+The WARN is one JSON object, as each line of the log is.
 Each queue writes one queued line between two such WARNs.
 If standard error refuses a WARN, the next one includes its number.
 The two counters do not count the WARN itself.

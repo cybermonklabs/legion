@@ -192,8 +192,8 @@ func TestEachLogQueueNamesItselfInItsWarn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		` level=WARN msg="dispatch: a full queue dropped log writes" queue=diagnostic dropped=1` + "\n",
-		` level=WARN msg="dispatch: a full queue dropped log writes" queue=stop-report dropped=2` + "\n",
+		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"diagnostic","dropped":1}` + "\n",
+		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"stop-report","dropped":2}` + "\n",
 		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":3}` + "\n",
 	} {
 		if strings.Count(string(written), want) != 1 {
@@ -213,7 +213,7 @@ func TestAFullLogPipeHoldsNoFailedWrite(t *testing.T) {
 	p.waitHealthy(t)
 	refuseEveryNewProject(t, database)
 	p.call(t, http.MethodPost, "/api/v1/projects", project, http.StatusInternalServerError)
-	p.awaitLog(t, `level=ERROR msg="dispatch: API handler failed"`)
+	p.awaitLoggedLine(t, logLine("dispatch: API handler failed"))
 
 	pipe.block(t)
 	if err := pipe.closeFiller(); err != nil {
@@ -258,5 +258,5 @@ func TestAFullLogPipeHoldsNoFailedWrite(t *testing.T) {
 	}
 
 	pipe.resume(t, p)
-	p.awaitLog(t, `level=WARN msg="dispatch: a full queue dropped log writes" queue=diagnostic dropped=`)
+	p.awaitLoggedLine(t, logLine("dispatch: a full queue dropped log writes", "queue", "diagnostic"))
 }
