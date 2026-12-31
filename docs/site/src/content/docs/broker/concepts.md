@@ -2847,11 +2847,14 @@ each of the three git still sends only the run's placeholder, never a value. An 
 Where the run binds `github.com`, or writes the trust bundle below, it also appends
 `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit `C`, the
 characters a GitHub owner's name can start with. git rewrites a URL by the longest `insteadOf`
-that is a prefix of it, so these keep every `https://github.com/` URL on GitHub over a rewrite
+that is a prefix of it, so these keep a `https://github.com/OWNER/` URL on GitHub over a rewrite
 of `https://github.com/` itself, from an inherited pair or any configuration file, such as the
-catch-all of a pod's git cache: the cache's address takes neither the run's proxy nor its
-placeholder, and the run's trust bundle does not hold the cache's root. A rewrite of a longer
-prefix, such as `https://github.com/OWNER/`, still wins over them. The
+catch-all of a pod's git cache. Without them, git under the run would go to the cache, which is
+outside the run's proxy, so nothing puts the value in place of a placeholder git sends there; and
+`GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
+configuration names. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still
+wins over them, and they do not cover a URL whose path starts with another character, such as
+`%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while

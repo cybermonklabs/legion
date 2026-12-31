@@ -1054,30 +1054,37 @@ func TestGitUnderTheRunKeepsGitHubURLsOverACacheRoute(t *testing.T) {
 			})
 		}
 	}
-	for _, row := range []struct {
-		name, prefix, base, want string
-	}{
-		{"a job's rewrite of https://github.com/acme-org/, longer than the run's, wins over them", "https://github.com/acme-org/", "https://job-mirror.example.test/acme-org/", "https://job-mirror.example.test/acme-org/proofs"},
-		{"the control: a job's rewrite of https://github.com/ itself loses to them, as the cache's does", "https://github.com/", "https://job-mirror.example.test/", "https://github.com/acme-org/proofs"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			world := newGitWorld(t)
-			inherited := []gitPair{{"include.path", route}, {"url." + row.base + ".insteadOf", row.prefix}}
-			child := run(t, world, world.parent(pairEntries("2", inherited)...), githubName, "GHNAME")
-			requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)), githubSelfMaps())...)
-			requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", row.want)
-			requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
-		})
-	}
-	t.Run("GIT_CONFIG_COUNT=2147483645 under a grant of another host, room for its proxy pairs and not for the rewrites", func(t *testing.T) {
+	t.Run("a job's rewrite of https://github.com/acme-org/, longer than the run's, wins over them", func(t *testing.T) {
 		t.Parallel()
 		world := newGitWorld(t)
-		s := newCipherStandIn(t)
-		s.answerRelease(t, "release-mixed.json", otherHost)
-		requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT=2147483645"), gitCountLine(2147483645, 64), "STEST")
-		world.requireUnchanged(t)
+		inherited := []gitPair{{"include.path", route}, {"url.https://job-mirror.example.test/acme-org/.insteadOf", "https://github.com/acme-org/"}}
+		child := run(t, world, world.parent(pairEntries("2", inherited)...), githubName, "GHNAME")
+		requireGitPairs(t, child, slices.Concat(inherited, githubPairs(proxyOf(t, child)), githubSelfMaps())...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
+		requireGetURL(t, world.repo, child, "https://github.com/Acme-Org/proofs", "https://github.com/Acme-Org/proofs")
 	})
+	t.Run("a job's own rewrite of https://github.com/ itself loses to them, as the cache's does", func(t *testing.T) {
+		t.Parallel()
+		world := newGitWorld(t)
+		inherited := []gitPair{{"url.https://job-mirror.example.test/.insteadOf", "https://github.com/"}}
+		child := run(t, world, world.parent(pairEntries("1", inherited)...), githubName, "GHNAME")
+		own := githubPairs(proxyOf(t, child))
+		requireGitPairs(t, child, slices.Concat(inherited, own, githubSelfMaps())...)
+		requireGetURL(t, world.repo, child, "https://github.com/acme-org/proofs", "https://github.com/acme-org/proofs")
+		t.Run("the control: without the rewrites, git takes the job's rewrite", func(t *testing.T) {
+			requireGetURL(t, world.repo, withGitPairs(child, slices.Concat(inherited, own)...), "https://github.com/acme-org/proofs", "https://job-mirror.example.test/acme-org/proofs")
+		})
+	})
+	for _, count := range []int{2147483645, 2147483584} {
+		t.Run(fmt.Sprintf("GIT_CONFIG_COUNT=%d under a grant of another host, room for its proxy pairs and not for all the rewrites", count), func(t *testing.T) {
+			t.Parallel()
+			world := newGitWorld(t)
+			s := newCipherStandIn(t)
+			s.answerRelease(t, "release-mixed.json", otherHost)
+			requireRefusedAfterTheRelease(t, s, binary, keyDir, world.parent("GIT_CONFIG_COUNT="+strconv.Itoa(count)), gitCountLine(count, 64), "STEST")
+			world.requireUnchanged(t)
+		})
+	}
 	t.Run("the control: GIT_CONFIG_COUNT=2147483583 under a grant of another host, room for all 64 pairs", func(t *testing.T) {
 		t.Parallel()
 		world := newGitWorld(t)
