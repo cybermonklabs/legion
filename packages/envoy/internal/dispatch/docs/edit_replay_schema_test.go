@@ -408,7 +408,7 @@ func schemaInstallTotalsRow(t *testing.T, run *replayRun) {
 		return err
 	}
 	var after func(met *pmdoc.Node)
-	if schemaInstallHeld != nil {
+	if schemaInstallHeld != nil && schemaInstallHeld.totals != nil {
 		commit, after = schemaInstallHeld.totals(t, run, artifactID, staged)
 	}
 	before := run.versionNumber(t, artifactID)
