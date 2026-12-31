@@ -20,7 +20,7 @@ import (
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
 	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
-	"stored-attribution",
+	"stored-attribution", "tester-wait-notices",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -31,9 +31,11 @@ var BackgroundStepNames = []string{
 // most half of the time that its context has left, and Hold is how long it may keep its locks, from
 // the first of them to the end of its commit. Its work is stopped a tenth of Hold before that, at
 // most half a second, so that the commit fits. Zero is the time in TurnLimits, and less than zero is
-// no time to give way, and no limit to hold. OutsidePlaces takes the step's wait at a lock in
-// Postgres out of TurnLimits.Places: it is for a loop that runs one step at a time, and for a pass
-// that runs once.
+// no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
+// opening is done, the time in which it gives way included: a step that needs longer ends with
+// ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
+// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a loop that runs one step at a
+// time, and for a pass that runs once.
 //
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
@@ -45,6 +47,7 @@ type BackgroundStep struct {
 	Subject       string
 	GiveWay       time.Duration
 	Hold          time.Duration
+	Wait          time.Duration
 	OutsidePlaces bool
 	Options       pgx.TxOptions
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
@@ -65,6 +68,9 @@ func (e *HoldEndedError) Error() string {
 }
 
 func (e *HoldEndedError) Unwrap() error { return e.err }
+
+// ErrStepWaited is the end of a step that did not get its turn within its BackgroundStep.Wait.
+var ErrStepWaited = errors.New("store: the step waited for its turn for as long as it may")
 
 var errHoldEnded = errors.New("store: the step kept its locks for as long as it may")
 
@@ -100,8 +106,17 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	watchInTurn(p)
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
-	tx, err := w.begin(ctx)
+	waiting := ctx
+	if step.Wait > 0 {
+		var stop context.CancelFunc
+		waiting, stop = context.WithTimeoutCause(ctx, step.Wait, ErrStepWaited)
+		defer stop()
+	}
+	tx, err := w.begin(waiting)
 	if err != nil {
+		if errors.Is(context.Cause(waiting), ErrStepWaited) {
+			return fmt.Errorf("%w: %w", ErrStepWaited, err)
+		}
 		return err
 	}
 	return w.runStep(ctx, tx.(*turnTx))
