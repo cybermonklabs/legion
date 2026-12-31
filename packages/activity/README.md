@@ -19,6 +19,11 @@ bun run build:server -- ./dist/server
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
 
+The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
+They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
+The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.
+A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
