@@ -25,8 +25,13 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 		t.Fatalf("hold messages: %v", err)
 	}
 
+	set := migrationsThrough(t, latestVersion)
+	const messagesEmbeddings = "migrations/0077_messages_embeddings_trigger.up.sql"
+	set[messagesEmbeddings].Data = append([]byte("lock table public.issues in access exclusive mode;\n"), set[messagesEmbeddings].Data...)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- store.MigrateSet(runCtx, set) }()
 
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "ShareRowExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
