@@ -12,8 +12,11 @@ import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { openChoices } from "../../__tests__/issue-picks";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
-import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { IssueIdentityRow } from "./IssueIdentityRow";
+import {
+  DetailsDrawerShell,
+  DetailsDrawerToggle,
+  detailsDrawerClient,
+} from "./details-drawer-fixture";
 import { type MarginDrawer, useMarginDrawer, useMarginDrawerState } from "./margin-slot";
 import { useFollowing } from "./slots/following";
 
@@ -21,7 +24,7 @@ function Controls(): ReactNode {
   const details = useMarginDrawer();
   return (
     <>
-      <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+      <DetailsDrawerToggle />
       <button
         onClick={() => details?.setOpen(!details.open, "reader")}
         onMouseDown={(event) => event.preventDefault()}
@@ -56,7 +59,7 @@ function renderBesideDetails(): RenderResult {
   );
 }
 
-test("the Details control leaves the focus where it is as Details opens, and asks it of that open alone", async () => {
+test("the drawer can leave the focus in place for a single reader open", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = renderBesideDetails();

@@ -16,6 +16,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
+import { issueControlHeight } from "./issue-control-look";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -104,10 +105,11 @@ export interface IssueLabelsProps {
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  readonly listMax?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly saving: boolean;
-  readonly variant?: "default" | "rail";
+  readonly variant?: "default" | "rail" | "sidebar";
 }
 
 export function IssueLabels({
@@ -116,6 +118,7 @@ export function IssueLabels({
   externalLinks,
   issueKey,
   labels,
+  listMax,
   onSave,
   project,
   saving,
@@ -193,7 +196,7 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
+        <EditorLabels chip={chip} labels={displayLabels} max={listMax} />
         <MultiSelect
           ariaDisabled={saving}
           disabled={disabled}
@@ -209,7 +212,7 @@ export function IssueLabels({
           searchLabel="Search or create label"
           selected={draft}
           triggerAriaLabel={triggerName}
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={`${variant === "sidebar" ? `ds-control ${issueControlHeight} px-2` : "min-h-11 px-3 py-1 sm:min-h-7 sm:px-2"} shrink-0 rounded-lg border text-xs font-medium whitespace-nowrap ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
               : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`

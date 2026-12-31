@@ -1,86 +1,70 @@
 import { PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import type { IssueDetails } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { PinButton } from "../../components/PinButton";
+import { textSecondaryHoverToPrimary } from "../../theme/classes";
+import { secondaryButtonDisabledText } from "../../theme/shell-classes";
 
-import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath } from "../refs/page-routes";
+import { HeaderTree } from "../issue/HeaderTree";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { PageButton } from "./PageButton";
-import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
+/** Shows navigation, the issue tree, Pin, Close or Reopen, and the actions menu in that order. */
 export function IssueIdentityRow({
   actions,
-  issueKey,
-  parent,
-  project,
+  isClosed,
+  issue,
+  onPin,
+  pendingStatus,
+  pinPending,
+  pinned,
+  requestStatus,
+  statusBusy,
 }: {
   actions: readonly IssueAction[];
-  issueKey: string;
-  parent: string | null;
-  project: string;
+  isClosed: boolean;
+  issue: IssueDetails;
+  onPin: () => void;
+  pendingStatus: string | undefined;
+  pinPending: boolean;
+  pinned: boolean;
+  requestStatus: (next: "backlog" | "done") => void;
+  statusBusy: boolean;
 }): ReactNode {
-  const details = useMarginDrawer();
+  const status = isClosed ? "backlog" : "done";
+  const label = isClosed ? CONTROL_LABELS.reopen_into_backlog : CONTROL_LABELS.close_issue;
+  const pendingLabel = isClosed ? ANSWER_LINES.saving_reopen : ANSWER_LINES.saving_close;
+  const statusLabel = pendingStatus === status ? pendingLabel : label;
+
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div className="flex min-w-0 items-center gap-2 [&>button:first-child]:size-7 pointer-coarse:[&>button:first-child]:size-9">
       <PaletteScope name="page">
-        <ShellNavigationButton variant="secondary-small" />
+        <ShellNavigationButton variant="ghost" />
       </PaletteScope>
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+      <HeaderTree issue={issue} />
+      <PinButton
+        busy={pinPending ? ANSWER_LINES.saving_field : undefined}
+        className="ds-control min-h-7! min-w-7! pointer-coarse:min-h-9! pointer-coarse:min-w-9!"
+        label={pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue}
+        onClick={onPin}
+        pinned={pinned}
+        quiet
+      />
+      <button
+        aria-label={statusLabel}
+        className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:w-9 pointer-coarse:h-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
+        key={status}
+        type="button"
+        {...heldPress(statusBusy, () => requestStatus(status))}
       >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
-          {project}
+        <span aria-hidden="true" className="md:hidden">
+          {isClosed ? "↶" : "✓"}
         </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-          ›
-        </span>
-        {parent === null ? null : (
-          <>
-            {}
-            <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
-              to={buildIssuePath({ key: parent, kind: "issue" })}
-              {...authorText}
-            >
-              {parent}
-            </Link>
-            <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-              ›
-            </span>
-          </>
-        )}
-        <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
-          {issueKey}
-        </span>
-        {}
-        <CopyRefButton
-          className="size-6 min-h-6! min-w-6!"
-          primary={{ label: `issue key ${issueKey}`, value: issueKey }}
-          route={{ key: issueKey, kind: "issue" }}
-        />
-      </div>
-      <IssueActionsMenu actions={actions} />
-      <span className="flex-1" />
-      {details === undefined ? null : (
-        <PageButton
-          aria-expanded={details.open}
-          data-dd-action-name="Issue details"
-          data-testid="issue-details-control"
-          {...{ [DETAILS_ATTRIBUTE]: "" }}
-          onClick={() => {
-            const opening = !details.open;
-            if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening, "reader");
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          {CONTROL_LABELS.details}
-        </PageButton>
-      )}
+        <span className="max-md:sr-only">{statusLabel}</span>
+      </button>
+      <IssueActionsMenu actions={actions} issueKey={issue.key} />
     </div>
   );
 }

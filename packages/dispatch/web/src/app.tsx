@@ -61,14 +61,10 @@ import {
 } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
-import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
+import { ChoiceSwapRange, ReaderEntry } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
-import {
-  type MarginDrawer,
-  MarginSlotProvider,
-  useMarginDrawerState,
-} from "./features/issue-page/margin-slot";
+import { MarginSlotProvider } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -533,20 +529,18 @@ function NavigationContents({
 function ShellProviders({
   agentWorkspace,
   children,
-  drawer,
   navigation,
   openHelp,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
-  drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
-        <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
+        <MarginSlotProvider>
           <ShellNavigationContext.Provider value={navigation}>
             <ShortcutHelpOpener.Provider value={openHelp}>
               <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
@@ -646,9 +640,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
-  const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const drawerState = useMarginDrawerState(detailsIssue);
-  const detailsDrawer = issueFrame ? drawerState : undefined;
   const conversationHere = useConversationHere(location.pathname, location.search);
   const hasMargin = routeHasMargin(
     location.pathname,
@@ -879,25 +870,17 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       },
       when: () => !isCompactViewport && !issueFrame,
     },
-    detailsDrawer === undefined
-      ? {
-          effect: "moves nothing",
-          id: "toggle-margin",
-          keys: "Shift+M",
-          label: "Toggle margin",
-          run: () => {
-            armBarFor(document.activeElement);
-            setMarginHidden(!marginHidden);
-          },
-          when: () => !isCompactViewport && hasMargin,
-        }
-      : {
-          effect: "moves the reader",
-          id: "toggle-details",
-          keys: "Shift+M",
-          label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
-        },
+    {
+      effect: "moves nothing",
+      id: "toggle-margin",
+      keys: "Shift+M",
+      label: "Toggle margin",
+      run: () => {
+        armBarFor(document.activeElement);
+        setMarginHidden(!marginHidden);
+      },
+      when: () => !issueFrame && !isCompactViewport && hasMargin,
+    },
   ]);
   const login = user.login;
   const signOut = useKeyedWrite({
@@ -979,7 +962,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   return (
     <ShellProviders
       agentWorkspace={workspace.navigation}
-      drawer={detailsDrawer}
       navigation={shellNavigation}
       openHelp={openHelp}
     >
@@ -1146,7 +1128,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </aside>
         )}
         {}
-        <PageReadTogether page={location.pathname}>
+        <PageReadTogether eventFresh={issueFrame} page={location.pathname}>
           <main
             className={
               issueFrame
@@ -1165,7 +1147,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <ReaderEntry entry={location.key}>
+                  <ShellRoutes />
+                </ReaderEntry>
               </Suspense>
             </ErrorBoundary>
             {}

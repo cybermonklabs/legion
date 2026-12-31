@@ -1,6 +1,7 @@
 import type { SyntheticEvent } from "react";
 
 import { hasFocusVisibleRing } from "../../theme/classes";
+import { issueControlHeight } from "./issue-control-look";
 
 const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
 
@@ -19,7 +20,7 @@ const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 export const badgeSelectTrigger = `${badgeSelectTriggerFrame} md:max-xl:-my-1.5`;
 export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
-export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full max-xl:-my-2.5`;
+export const badgeSelectHeaderTrigger = `ds-control ${badgeSelectTriggerFrame} ${issueControlHeight} min-w-0 max-w-full`;
 
 export function badgeReachHandlers(want?: () => void) {
   return {

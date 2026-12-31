@@ -1,18 +1,17 @@
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
-import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
-import { useAgentText } from "../refs/AgentName";
-import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { useLoadedEngine } from "../refs/parsed-references";
-import { usePlainHeadline } from "../refs/plain-text";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { DeletedLine } from "../issue/DeletedLine";
+import { authorText, pageChrome } from "../issue/page-text-marks";
+import { firstLineReading, type FirstLineReading, useFirstLine } from "../refs/first-line-reading";
+import { EditedMark } from "../refs/PostMarks";
+import { postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
-import { EMPTY_CUT } from "../refs/task-comments";
-import { drawnLine, firstLineOf } from "./first-line";
-import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
-import { authorText, pageChrome } from "./page-structure";
+import type { ParentLine, TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
+import { titleReading } from "./statement-rules";
+
+export { DeletedLine };
 
 export function useNodeLine(
   node: Pick<TreeNode, "id" | "source" | "text" | "tree" | "type">,
@@ -28,31 +27,13 @@ export function useNodeLine(
       | "plan-task-line";
   }
 ): { line: string | undefined; reads: ReactNode } {
-  const { id, source, text: stored, tree, type } = node;
-  const reading = useMemo(
-    () => lineReading({ id, text: stored, tree, type }),
-    [id, stored, tree, type]
-  );
-  const markdown = "markdown" in reading ? reading.markdown : undefined;
-  const { engine } = useLoadedEngine();
-  const parsed = useMemo(
-    () =>
-      markdown === undefined || engine === undefined
-        ? undefined
-        : (engine.parse(markdown, "line")?.toJSON() as DisplayTree | undefined),
-    [engine, markdown]
-  );
-  const { reads, text } = usePlainHeadline(
-    "tree" in reading ? reading.tree : parsed,
-    parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
-  );
-  const words = "none" in reading ? "" : text?.text;
-  const key = "key" in reading ? reading.key : undefined;
-  return {
-    line: words === undefined ? undefined : drawnLine(firstLineOf(words, key)),
-    reads,
-  };
+  const { id, source, text, tree, type } = node;
+  const reading = useMemo<FirstLineReading>(() => {
+    if (type === "issue") return { key: id, tree: titleReading(text) };
+    if (type === "child_issue") return { tree: titleReading(text) };
+    return firstLineReading(text, tree);
+  }, [id, text, tree, type]);
+  return useFirstLine(reading, { issue: source?.issue, surface });
 }
 
 export function lineOrKindWord(line: string | undefined, type: NodeType): string {
@@ -121,16 +102,5 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
     >
       {words}
     </Link>
-  );
-}
-
-export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
-  const agentText = useAgentText(deleted.by);
-  return (
-    <DeletedBody
-      {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}
-      deleted={deleted}
-      marks={{ own: pageChrome, theirs: authorText }}
-    />
   );
 }

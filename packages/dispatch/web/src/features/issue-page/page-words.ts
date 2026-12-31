@@ -5,8 +5,10 @@ import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
+import { SHARED_STATE_LINES } from "../issue/shared-page-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
+import { BLOCK_ITEM_WORDS } from "../refs/block-item-words";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
@@ -259,13 +261,13 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
   },
   kinds: {
     artifact: "document",
-    ask: "question",
+    ask: BLOCK_ITEM_WORDS.ask,
     block: "document",
     check: "check",
-    comment: "comment",
+    comment: BLOCK_ITEM_WORDS.comment,
     component: "component",
     issue: "issue",
-    message: "message",
+    message: BLOCK_ITEM_WORDS.message,
     person: "person",
     requirement: "requirement",
     role: "role",
@@ -326,6 +328,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
+  header_pin_failed: SHARED_STATE_LINES.header_pin_failed,
+  header_update_failed: SHARED_STATE_LINES.header_update_failed,
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",

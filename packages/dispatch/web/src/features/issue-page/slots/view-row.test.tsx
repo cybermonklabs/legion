@@ -251,7 +251,7 @@ test("view counts follow changed words and cached blocks after switching presets
   }
 });
 
-test("the view row draws no count, unit word or flag while a read of the tree is out, and the real counts once every read has answered", async () => {
+test("the desktop view row draws names while a tree read is pending and real counts when it settles", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
@@ -281,9 +281,9 @@ test("the view row draws no count, unit word or flag while a read of the tree is
       ).toEqual(ANSWERED_COUNTS)
     );
     expect(
-      view.getByRole("toolbar").textContent,
-      "the Plan control drew no unit word once every read had answered"
-    ).toContain(FILTER_SIGNAL_WORDS.steps);
+      view.getByRole("button", { name: PRESET_NAMES.plan }),
+      "the Plan control draws its name and count alone"
+    ).toHaveTextContent(/^Plan\s*0$/);
   } finally {
     view.unmount();
     restoreMatchMedia();

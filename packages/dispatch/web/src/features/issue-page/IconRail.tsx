@@ -32,7 +32,7 @@ export function IconRail({
   return (
     <nav
       aria-label="App"
-      className={`fixed inset-y-0 left-0 z-10 flex w-14 flex-col overflow-y-auto py-2.5 ${iconRailBg} ${iconRailText}`}
+      className={`fixed top-0 bottom-[var(--review-dock-inset,0px)] left-0 z-10 flex w-14 flex-col overflow-y-auto py-2.5 ${iconRailBg} ${iconRailText}`}
       data-testid="icon-rail"
       ref={rail}
     >

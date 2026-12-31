@@ -1,6 +1,6 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
@@ -145,15 +145,27 @@ export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
+export function GitHubLink({
+  deferDetails = false,
+  inline = false,
+  knownState,
+  link,
+}: {
+  deferDetails?: boolean;
+  inline?: boolean;
+  knownState?: string;
+  link: ExternalLink;
+}): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const [detailsWanted, setDetailsWanted] = useState(false);
+  const readDetails = !deferDetails || detailsWanted;
   const githubReference = useQuery({
     ...GITHUB,
-    enabled: address !== undefined,
+    enabled: address !== undefined && readDetails,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
@@ -166,7 +178,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
     ...GITHUB,
-    enabled: headSHA !== undefined,
+    enabled: headSHA !== undefined && readDetails,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
@@ -230,7 +242,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
   const state =
     reference === undefined
-      ? undefined
+      ? knownState
       : isPullRequest && reference.merged
         ? "merged"
         : reference.state;
@@ -241,11 +253,22 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       : `${repository}${number}: ${reference.title}`;
   return (
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={
+        inline
+          ? `max-w-full text-sm underline [overflow-wrap:anywhere] ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`
+          : `inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`
+      }
       href={href}
+      onFocus={() => setDetailsWanted(true)}
+      onPointerEnter={() => setDetailsWanted(true)}
       title={tooltips ? linkTitle : undefined}
     >
-      {page === null ? (
+      {inline ? (
+        <>
+          <span className="font-medium" {...page?.authorText}>{`${repository}${number}`}</span>
+          {reference === undefined ? null : <span {...page?.authorText}> {reference.title}</span>}
+        </>
+      ) : page === null ? (
         <>
           <span className="shrink-0 font-medium">{number}</span>
           <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">

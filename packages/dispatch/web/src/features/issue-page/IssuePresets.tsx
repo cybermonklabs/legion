@@ -1,6 +1,15 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { DisplayMenu } from "../../components/DisplayMenu";
+import { DisplayMenu, type DisplayMenuOption } from "../../components/DisplayMenu";
+import { observeStrip } from "../../hooks/observe-strip";
 import {
   pageDecisionText,
   pageFailedText,
@@ -18,6 +27,7 @@ import {
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
+import { useFocusKeeper } from "./focus-keeper";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { PageButton } from "./PageButton";
@@ -32,6 +42,35 @@ import {
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
+const ONE_CONTROL_QUERY = "(max-width: 1279px)";
+const VIEW_GAP = "gap-2";
+const VIEW_CONTROL =
+  "inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap border-b-2 px-2 pt-[7px] pb-1.5 text-sm leading-5";
+const COUNT = `text-xs leading-4 font-medium ${pageQuietText}`;
+const MORE = "More";
+const MORE_LOOK = `${VIEW_CONTROL} ${borderTransparent} ${pageMutedText} font-medium`;
+const CHOOSER_LOOK = `flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`;
+
+function viewLook(active: boolean): string {
+  return `${VIEW_CONTROL} ${
+    active
+      ? `font-semibold ${pageInkText} ${pageInkBorder}`
+      : `font-medium ${pageMutedText} ${borderTransparent}`
+  }`;
+}
+
+function fitViews(room: number, gap: number, widths: readonly number[], more: number): number {
+  const full = widths.reduce((total, width) => total + width, 0) + gap * (widths.length - 1);
+  if (full <= room) return widths.length;
+  let occupied = more;
+  for (const [index, width] of widths.entries()) {
+    occupied += gap + width;
+    if (occupied > room) return index;
+  }
+  return widths.length;
+}
+
+/** Shows the views in order, followed by More when needed, then Keys. */
 export function IssuePresets({
   active,
   issueKey,
@@ -50,20 +89,57 @@ export function IssuePresets({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const wide = !useMediaQuery(ONE_CONTROL_QUERY) && outline === undefined;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const [open, setOpen] = useState(false);
+  const room = useRef<HTMLDivElement>(null);
+  const measure = useRef<HTMLDivElement>(null);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
+  const [limit, setLimit] = useState<number>(PRESET_ORDER.length);
+  const [stop, setStop] = useState<Preset>(active);
   const ids = useId();
-  const nameId = (preset: Preset) => `${ids}-name-${preset}`;
-  const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
-  const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
+  const narrow = !wide || limit === 0;
+  const visible = PRESET_ORDER.slice(0, limit);
+  const overflow = PRESET_ORDER.slice(limit);
+  const tabStop = visible.includes(stop) ? stop : visible[0];
+
+  useEffect(() => setStop(active), [active]);
+  useLayoutEffect(() => {
+    const frame = room.current;
+    const strip = measure.current;
+    if (!wide || frame === null || strip === null) return;
+    const fit = () => {
+      const available = frame.getBoundingClientRect().width;
+      if (available <= 0) return;
+      const widths = Array.from(strip.children, (control) => control.getBoundingClientRect().width);
+      const more = widths.pop();
+      if (more === undefined || widths.length !== PRESET_ORDER.length) return;
+      const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
+      setLimit(fitViews(available, gap, widths, more));
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
+    sizes?.observe(frame);
+    const stopObserving = observeStrip(strip, fit, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    fit();
+    return () => {
+      sizes?.disconnect();
+      stopObserving();
+    };
+  }, [wide]);
+  useFocusKeeper(room, [
+    ({ root }) =>
+      root.querySelector<HTMLElement>("[data-preset-chooser] button") ??
+      root.querySelector<HTMLElement>('button[data-preset][tabindex="0"]'),
+  ]);
+
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
     if (isFilter(preset)) return { preset, signal: signals?.[preset] };
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
-
   const press = (preset: Preset) => {
     if (
       preset === "conversation" &&
@@ -77,16 +153,17 @@ export function IssuePresets({
     const to = presetPath(issueKey, chosen);
     if (takePress?.(chosen, to) !== true) navigate(to);
   };
+  const choose = (value: string) => {
+    const preset = PRESET_ORDER.find((candidate) => candidate === value);
+    if (preset !== undefined) press(preset);
+  };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
-    const at = PRESET_ORDER.indexOf(from);
-    const to = step(event.key, at, PRESET_ORDER.length);
-    const next = to === undefined ? undefined : PRESET_ORDER[to];
+    const to = step(event.key, visible.indexOf(from), visible.length);
+    const next = to === undefined ? undefined : visible[to];
     if (next === undefined) return;
     event.preventDefault();
-    toggles.current[next]?.focus();
+    toggles.current[next]?.focus({ preventScroll: true });
   };
-  const [stop, setStop] = useState<Preset>(active);
-  useEffect(() => setStop(active), [active]);
   const showKeys = () => {
     document
       .querySelector<HTMLElement>(
@@ -95,147 +172,190 @@ export function IssuePresets({
       ?.focus({ preventScroll: true });
     openKeys?.();
   };
-
-  const keys =
-    openKeys === undefined ? null : (
-      <PageButton onClick={showKeys}>{CONTROL_LABELS.keys}</PageButton>
-    );
-  const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
-  const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
-
-  if (!row || outline !== undefined) {
-    const choose = (value: string) => {
-      const preset = PRESET_ORDER.find((candidate) => candidate === value);
-      if (preset !== undefined) press(preset);
-    };
-    return (
-      <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
-        {}
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
-        <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
-          data-testid="issue-presets"
-          onMouseDown={keepFocusOnPress}
-        >
-          <DisplayMenu
-            closeOnChoice
-            label={CONTROL_LABELS.presets}
-            onOpenChange={setOpen}
-            open={open}
-            openOnArrow
-            sections={[
-              {
-                id: "view",
-                onChange: choose,
-                onChosenPress: (value) => {
-                  if (value === "conversation") press("conversation");
-                },
-                options: PRESET_ORDER.map((preset) => {
-                  const drawn = drawnSignal(preset);
-                  return {
-                    detail:
-                      drawn === undefined ? undefined : (
-                        <Signal preset={drawn.preset} signal={drawn.signal} />
-                      ),
-                    label: PRESET_NAMES[preset],
-                    value: preset,
-                  };
-                }),
-                value: active,
-              },
-            ]}
-            trigger={
-              <>
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span data-preset-name="" {...pageChrome}>
-                    {PRESET_NAMES[active]}
-                  </span>
-                  {activeSignal === undefined ? null : (
-                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
-                  )}
-                </span>
-                <MenuMark />
-              </>
-            }
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-          />
-        </div>
-        {}
-        {outline}
-        {phone ? null : (
+  const chooser = (presets: readonly Preset[], compact: boolean) => (
+    <PresetChooser
+      active={active}
+      choose={choose}
+      compact={compact}
+      key={compact ? "more" : "all"}
+      options={presets.map((preset) => {
+        const drawn = drawnSignal(preset);
+        return {
+          detail: compact ? (
+            <ViewCount count={drawn?.signal?.count} preset={preset} />
+          ) : drawn === undefined ? undefined : (
+            <Signal preset={drawn.preset} signal={drawn.signal} />
+          ),
+          label: PRESET_NAMES[preset],
+          value: preset,
+        };
+      })}
+      trigger={
+        compact ? undefined : (
           <>
-            <span className="flex-1" />
-            {atTheEnd}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
-      <div
-        aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-0.5"
-        data-testid="issue-presets"
-        role="toolbar"
-      >
-        {PRESET_ORDER.map((preset) => {
-          const on = preset === active;
-          const drawn = drawnSignal(preset);
-          const signal = drawn?.signal;
-          return (
-            <span
-              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
-                on
-                  ? `font-semibold ${pageInkText} ${pageInkBorder}`
-                  : `${borderTransparent} font-medium ${pageMutedText}`
-              }`}
-              key={preset}
-            >
-              <button
-                aria-describedby={signal === undefined ? undefined : signalId(preset)}
-                aria-labelledby={nameId(preset)}
-                aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
-                id={toggleId(preset)}
-                onClick={() => press(preset)}
-                onFocus={() => setStop(preset)}
-                onKeyDown={(event) => walk(event, preset)}
-                onMouseDown={(event) => event.preventDefault()}
-                ref={(node) => {
-                  toggles.current[preset] = node;
-                }}
-                tabIndex={preset === stop ? 0 : -1}
-                type="button"
-              >
-                <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
-                  {PRESET_NAMES[preset]}
-                </span>
-              </button>
-              {}
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
-                  keyboard's way in; the label takes no focus, so no key reaches it. */}
-              <label
-                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
-                htmlFor={toggleId(preset)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  press(preset);
-                }}
-                onMouseDown={(event) => event.preventDefault()}
-              >
-                {drawn === undefined ? null : (
-                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
-                )}
-              </label>
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span data-preset-name="" {...pageChrome}>
+                {PRESET_NAMES[active]}
+              </span>
+              {activeSignal === undefined ? null : (
+                <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
+              )}
             </span>
-          );
-        })}
+            <MenuMark />
+          </>
+        )
+      }
+    />
+  );
+  const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
+  return (
+    <div
+      className={`flex min-w-0 ${narrow ? "items-center gap-2 py-2" : "items-end gap-2"}`}
+      {...filterRow}
+    >
+      <div
+        className={
+          wide
+            ? "relative min-w-0 flex-1"
+            : "relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+        }
+        ref={room}
+      >
+        {wide ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden"
+          >
+            <div className={`flex w-max ${VIEW_GAP}`} ref={measure}>
+              {PRESET_ORDER.map((preset) => {
+                const count = drawnSignal(preset)?.signal?.count;
+                return (
+                  <span className={viewLook(preset === active)} key={preset}>
+                    <span {...pageChrome}>{PRESET_NAMES[preset]}</span>
+                    <ViewCount count={count} />
+                  </span>
+                );
+              })}
+              <span className={MORE_LOOK}>{MORE}</span>
+            </div>
+          </div>
+        ) : null}
+        <div className={`flex min-w-0 flex-1 items-end ${VIEW_GAP}`} data-testid="issue-presets">
+          {narrow ? chooser(PRESET_ORDER, false) : (
+            <>
+              <div
+                aria-label={CONTROL_LABELS.presets}
+                className={`flex shrink-0 ${VIEW_GAP}`}
+                role="toolbar"
+              >
+                {visible.map((preset) => {
+                  const signal = drawnSignal(preset)?.signal;
+                  const description =
+                    signal?.unit === undefined
+                      ? signal?.count.toString()
+                      : `${signal.count} ${FILTER_SIGNAL_WORDS[signal.unit]}`;
+                  const nameId = `${ids}-name-${preset}`;
+                  return (
+                    <button
+                      aria-description={description}
+                      aria-labelledby={nameId}
+                      aria-pressed={preset === active}
+                      className={`-mb-px ${viewLook(preset === active)} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink`}
+                      data-preset={preset}
+                      id={`${ids}-toggle-${preset}`}
+                      key={preset}
+                      onClick={() => press(preset)}
+                      onFocus={() => setStop(preset)}
+                      onKeyDown={(event) => walk(event, preset)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      ref={(node) => {
+                        toggles.current[preset] = node;
+                      }}
+                      tabIndex={preset === tabStop ? 0 : -1}
+                      type="button"
+                    >
+                      <span data-preset-name="" id={nameId} {...pageChrome}>
+                        {PRESET_NAMES[preset]}
+                      </span>
+                      <ViewCount count={signal?.count} preset={preset} />
+                    </button>
+                  );
+                })}
+              </div>
+              {overflow.length === 0 ? null : chooser(overflow, true)}
+            </>
+          )}
+        </div>
       </div>
-      <span className="flex-1" />
-      <div className="mb-[7px]">{atTheEnd}</div>
+      {outline}
+      {!wide && !phone ? <span className="flex-1" /> : null}
+      {phone || openKeys === undefined ? null : (
+        <div className={narrow ? "shrink-0" : "mb-[7px] shrink-0"}>
+          <PageButton onClick={showKeys}>{CONTROL_LABELS.keys}</PageButton>
+        </div>
+      )}
     </div>
+  );
+}
+
+function PresetChooser({
+  active,
+  choose,
+  compact,
+  options,
+  trigger,
+}: {
+  active: Preset;
+  choose: (value: string) => void;
+  compact: boolean;
+  options: readonly DisplayMenuOption[];
+  trigger: ReactNode;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: preserve focus on the outline during a narrow chooser pointer press.
+    <div
+      className={compact ? "shrink-0" : "flex min-w-0 flex-1"}
+      data-preset-chooser=""
+      onMouseDown={compact ? undefined : keepFocusOnPress}
+    >
+      <DisplayMenu
+        closeOnChoice
+        label={compact ? MORE : CONTROL_LABELS.presets}
+        onOpenChange={setOpen}
+        open={open}
+        openOnArrow
+        sections={[
+          {
+            id: "view",
+            onChange: choose,
+            onChosenPress: compact
+              ? choose
+              : (value) => {
+                  if (value === "conversation") choose(value);
+                },
+            options,
+            value: active,
+          },
+        ]}
+        trigger={trigger}
+        triggerClassName={compact ? `${MORE_LOOK} ${focusVisibleRing}` : CHOOSER_LOOK}
+      />
+    </div>
+  );
+}
+
+function ViewCount({
+  count,
+  preset,
+}: {
+  count: number | undefined;
+  preset?: Preset;
+}): ReactNode {
+  return count === undefined ? null : (
+    <span className={COUNT} data-preset-count={preset} {...authorText}>
+      {count}
+    </span>
   );
 }
 
@@ -251,8 +371,6 @@ export function MenuMark(): ReactNode {
     </svg>
   );
 }
-
-const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
 function step(key: string, at: number, count: number): number | undefined {
   if (key === "ArrowRight") return (at + 1) % count;
@@ -274,22 +392,13 @@ interface DrawnSignal {
   readonly signal: PresetSignal | undefined;
 }
 
-function Signal({
-  id,
-  preset,
-  signal,
-}: {
-  id?: string;
-  preset: DrawnSignal["preset"];
-  signal: PresetSignal | undefined;
-}): ReactNode {
+function Signal({ preset, signal }: DrawnSignal): ReactNode {
   const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
   return (
     <span
       aria-hidden={signal === undefined ? true : undefined}
-      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
+      className={`inline-block${room} ${COUNT}`}
       data-preset-signal={preset}
-      id={id}
     >
       {signal === undefined ? null : (
         <>

@@ -56,9 +56,11 @@ const detailsChip = `rounded-md border px-[7px] text-xs leading-[18px] font-medi
 export function EditorLabels({
   chip = "default",
   labels,
+  max,
 }: {
   chip?: LabelChipShape;
   labels: readonly string[];
+  max?: number;
 }): ReactNode {
   const page = usePageWords();
   const chips = labels.map((label) => (
@@ -80,8 +82,8 @@ export function EditorLabels({
       {label}
     </span>
   ));
-  return page === null ? (
-    <CappedGroup className="contents" label="labels" name="labels">
+  return page === null || max !== undefined ? (
+    <CappedGroup className="contents" label="labels" max={max} name="labels">
       {chips}
     </CappedGroup>
   ) : (

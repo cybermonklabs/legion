@@ -413,87 +413,108 @@ function signalRoom(
       };
 }
 
-test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
-  async (width) => {
-    const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(width);
-    const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
-      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
-      </MemoryRouter>
+test("the desktop view row adds counts without adding unit or status words to the buttons", () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
+    </MemoryRouter>
+  );
+  const view = render(drawn());
+  const buttons = () =>
+    PRESET_ORDER.map((preset) =>
+      within(screen.getByRole("toolbar")).getByRole("button", {
+        name: PRESET_NAMES[preset],
+        pressed: preset === "spec",
+      })
     );
-    const view = render(drawn());
-    try {
-      const row = width === DESKTOP_WIDTH;
-      if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-      const controls = (
-        named: (preset: Preset) => RegExp | string
-      ): (readonly [string, Preset, Element])[] =>
-        row
-          ? PRESET_ORDER.map((preset) => {
-              const toggle = screen.getByRole("button", {
-                name: named(preset),
-                pressed: preset === "spec",
-              });
-              return [
-                `the ${PRESET_NAMES[preset]} toggle`,
-                preset,
-                toggle.parentElement ?? toggle,
-              ] as const;
-            })
-          : [
-              ["the one control", "spec", screen.getByRole("button", { name: named("spec") })],
-              ...PRESET_ORDER.map(
-                (preset) =>
-                  [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
-              ),
-            ];
-      const classes = new Map<string, string>();
-      for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
-        const room = signalRoom(control);
-        if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
-          continue;
-        }
-        expect(
-          room,
-          `${what} holds no room for its signal before the counts arrive`
-        ).not.toBeNull();
-        expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
-          "true"
-        );
-        expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
-        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
-        classes.set(what, room?.className ?? "");
-      }
-
-      view.rerender(drawn(SIGNALS));
-      for (const [what, preset, control] of controls((preset) =>
-        row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
-      )) {
-        const room = signalRoom(control);
-        if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
-          continue;
-        }
-        expect(
-          room?.className,
-          `${what}'s room changed its class when the counts arrived, so its width may change`
-        ).toBe(classes.get(what));
-        expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
-        expect(
-          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
-          `${what}'s room does not draw its count once the counts arrive`
-        ).toBe(String(SIGNALS[preset].count));
-      }
-      expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
-    } finally {
-      view.unmount();
-      restoreMatchMedia();
-    }
+  try {
+    expect(buttons().map((button) => button.textContent)).toEqual(
+      PRESET_ORDER.map((preset) => PRESET_NAMES[preset])
+    );
+    view.rerender(
+      drawn({
+        ...SIGNALS,
+        plan: { count: 42, unit: "steps" },
+        verification: { count: 1234, flag: { count: 1, word: "failing" } },
+      })
+    );
+    expect(buttons().map((button) => button.textContent?.replace(/\s/g, ""))).toEqual([
+      "Dashboard",
+      "Conversation",
+      "Spec2",
+      "Verification1234",
+      "Plan42",
+      "Decisions0",
+      "Threads",
+    ]);
+    expect(missingReferences(view.baseElement)).toEqual([]);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
   }
-);
+});
+
+test("the narrow chooser and its menu reserve signal room and fill it when counts arrive", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
+    </MemoryRouter>
+  );
+  const view = render(drawn());
+  try {
+    await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
+    const controls = (
+      named: (preset: Preset) => RegExp | string
+    ): (readonly [string, Preset, Element])[] => [
+      ["the one control", "spec", screen.getByRole("button", { name: named("spec") })],
+      ...PRESET_ORDER.map(
+        (preset) =>
+          [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
+      ),
+    ];
+    const classes = new Map<string, string>();
+    for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
+      const room = signalRoom(control);
+      if (!isFilter(preset)) {
+        expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
+        continue;
+      }
+      expect(room, `${what} holds no room for its signal before the counts arrive`).not.toBeNull();
+      expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
+        "true"
+      );
+      expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
+      expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
+      classes.set(what, room?.className ?? "");
+    }
+
+    view.rerender(drawn(SIGNALS));
+    for (const [what, preset, control] of controls(
+      (preset) => new RegExp(`^${PRESET_NAMES[preset]}\\b`)
+    )) {
+      const room = signalRoom(control);
+      if (!isFilter(preset)) {
+        expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
+        continue;
+      }
+      expect(room?.className, `${what}'s room changed its class when the counts arrived`).toBe(
+        classes.get(what)
+      );
+      expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
+      expect(
+        control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
+        `${what}'s room does not draw its count once the counts arrive`
+      ).toBe(String(SIGNALS[preset].count));
+    }
+    expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
 
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   "Conversation draws no count or missing ARIA reference even when filters have counts (width %i)",

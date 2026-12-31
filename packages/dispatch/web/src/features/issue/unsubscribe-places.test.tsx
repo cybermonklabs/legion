@@ -9,7 +9,6 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
@@ -25,9 +24,8 @@ import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
 import { renderRecipients } from "../inbox/ask-recipients-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
-import { DetailsPeople } from "../issue-page/details-more";
-import { NoTooltips } from "../issue-page/NoTooltips";
+import { decisionsRead, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { HeaderSlot } from "../issue-page/slots/header";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -142,7 +140,6 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const mock of mocks) mock.mockRestore();
-  window.localStorage.removeItem(ALICE_DETAILS_KEY);
 });
 
 interface OpenPlace {
@@ -174,9 +171,30 @@ function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
   );
 }
 
+function mockSubscriberHeaderReads(): () => void {
+  const restoreHeaderReads = mockHeaderReads();
+  const reads = [
+    spyOn(api, "getIssue").mockResolvedValue(ISSUE),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({
+      gaps: [],
+      has_plan: false,
+      issue: ISSUE.key,
+      requirements: [],
+      spec_artifact_id: "",
+    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  return () => {
+    for (const read of reads) read.mockRestore();
+    restoreHeaderReads();
+  };
+}
+
 async function openHeader(): Promise<OpenPlace> {
   const client = pageClient();
-  const restoreReads = mockHeaderReads();
+  const restoreReads = mockSubscriberHeaderReads();
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
   const view = drawn(
     client,
@@ -189,8 +207,8 @@ async function openHeader(): Promise<OpenPlace> {
     />
   );
   const user = userEvent.setup();
-  await openIssueDetails(user);
-  await user.click(await screen.findByRole("button", { name: `Subscribers: ${listed.length}` }));
+  await user.click(await screen.findByRole("button", { name: "More" }));
+  await user.click(await screen.findByRole("button", { name: `Agents following ${listed.length}` }));
   return {
     client,
     close: () => {
@@ -202,21 +220,23 @@ async function openHeader(): Promise<OpenPlace> {
   };
 }
 
-async function openDetails(): Promise<OpenPlace> {
+async function openOutlineHeader(): Promise<OpenPlace> {
   const client = pageClient();
+  const restoreReads = mockSubscriberHeaderReads();
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
   const view = drawn(
     client,
-    <NoTooltips>
-      <DetailsPeople issue={ISSUE} state={undefined} />
-    </NoTooltips>
+    <HeaderSlot issue={ISSUE} route={{ key: ISSUE.key, kind: "issue" }} />
   );
-  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?[1-9]/u }));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Issue actions" }));
+  await user.click(await screen.findByRole("button", { name: `Agents following ${listed.length}` }));
   return {
     client,
     close: () => {
       view.unmount();
       subscribers.mockRestore();
+      restoreReads();
     },
     container: view.container,
   };
@@ -308,8 +328,8 @@ const LISTS: ListPlace[] = [
   },
   {
     ...ON_ISSUE,
-    name: "the issue page's Details",
-    open: openDetails,
+    name: "the Outline header",
+    open: openOutlineHeader,
   },
   {
     ...ON_DOCUMENT,

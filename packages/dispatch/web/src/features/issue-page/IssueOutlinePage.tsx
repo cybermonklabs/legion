@@ -1,21 +1,35 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { QueryError } from "../../components/QueryError";
+import { usePageColumnEnd } from "../../hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { pageLineBorder } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
+import { IssueReferencedBy } from "../issue/IssueReferencedBy";
+import {
+  CODE_GROUP_ID,
+  SIDEBAR_GROUPS,
+  SidebarFold,
+  sidebarRowSelector,
+  useIssueSidebar,
+  useRowRefusals,
+} from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
-import { useDrawerPage } from "./drawer-page";
+import { OutlineSidebarOpenContext } from "./focused-node";
 import { IssueLoadError } from "./IssueLoadError";
 import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
-import { DetailsSlot } from "./slots/details";
+import { SidebarSlot } from "./slots/sidebar";
 import { FootSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
@@ -32,7 +46,7 @@ export function IssueOutlinePage(): ReactNode {
   const route = parseIssuePath(pathname, search);
   return (
     <FollowingReaderActsProvider>
-      <div data-issue-page="">
+      <div className="pb-[var(--review-dock-inset,0px)]" data-issue-page="">
         {route === undefined ? (
           <NotFoundPage />
         ) : route.kind === "steps" ? (
@@ -64,9 +78,30 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key, true));
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const contentsWidth = useContentsPaneWidth(body);
-  // While the page is mounted, the shell's Details drawer draws its head in the page's words and
-  // lands an address on its cards by the page's rule.
-  useDrawerPage(issue.data);
+  const [sidebarBox, setSidebarBox] = useState<HTMLElement | null>(null);
+  const { revealSidebar, setSidebarOpen, sidebarAfter, sidebarFolds, sidebarOpen } = useIssueSidebar();
+  usePageColumnEnd(sidebarAfter || sidebarFolds ? null : body);
+  const [parentEditing, setParentEditing] = useState(false);
+  const pendingRow = useRef<string | null>(null);
+  const folded = !sidebarOpen;
+  const refusals = useRowRefusals();
+  const openParent = useCallback(() => {
+    pendingRow.current = sidebarRowSelector("Parent");
+    revealSidebar();
+    setParentEditing(true);
+  }, [revealSidebar]);
+  const openCode = useCallback(() => {
+    pendingRow.current = `#${CODE_GROUP_ID}`;
+    revealSidebar();
+  }, [revealSidebar]);
+  useLayoutEffect(() => {
+    if (folded || pendingRow.current === null) return;
+    const target = sidebarBox?.querySelector<HTMLElement>(pendingRow.current);
+    if (target == null) return;
+    pendingRow.current = null;
+    placeInView(target, { block: "nearest" });
+  }, [folded, parentEditing, sidebarBox]);
+  useKeymapScope(issue.isPending ? "issue" : null);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
@@ -76,7 +111,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError) {
+  if (issue.isError && issue.data === undefined) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
@@ -91,32 +126,71 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
   }
 
-  // The slots, each given the same props: the header and the view row across the page; then the
-  // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
-  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is; then Details' slot, whose fill the shell draws in its drawer
-  // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
-  // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <HeaderSlot {...props} />
-      <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
-      <div className="flex min-w-0 items-start" ref={setBody}>
-        <IssueContentsPane {...props} width={contentsWidth} />
-        <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-        >
-          <StageSlot {...props} />
-          <FootSlot {...props} />
+      <HeaderSlot
+        {...props}
+        onOpenParent={openParent}
+        onRevealCode={folded ? openCode : undefined}
+        sidebarRefusals={folded ? refusals.rows : undefined}
+      />
+      {issue.isError ? (
+        <QueryError
+          message="Could not refresh the issue properties."
+          onRetry={() => void issue.refetch()}
+          retrying={issue.isFetching}
+        />
+      ) : null}
+      {sidebarFolds ? (
+        <div className={PAGE_INSET}>
+          <SidebarFold
+            groups={[...SIDEBAR_GROUPS, "History"]}
+            onOpenChange={setSidebarOpen}
+            open={sidebarOpen}
+            slot={setSidebarBox}
+          />
         </div>
+      ) : null}
+      <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
+      <div className="flex min-w-0 flex-col items-start xl:flex-row">
+        <div className="flex w-full min-w-0 items-start xl:flex-1" ref={setBody}>
+          <IssueContentsPane {...props} width={contentsWidth} />
+          <div
+            className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+            data-testid="issue-column"
+            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          >
+            <OutlineSidebarOpenContext.Provider value={sidebarOpen}>
+              <StageSlot {...props} />
+            </OutlineSidebarOpenContext.Provider>
+            {sidebarAfter ? null : <IssueReferencedBy issue={issue.data} room="mt-3" />}
+            <FootSlot {...props} />
+          </div>
+        </div>
+        {sidebarFolds ? null : (
+          <aside
+            aria-label="Issue properties"
+            className={`w-full min-w-0 border-t pt-4 [overflow-anchor:none] xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l ${PAGE_INSET} ${pageLineBorder}`}
+            data-issue-sidebar-slot=""
+            hidden={folded}
+            ref={setSidebarBox}
+          />
+        )}
+        {sidebarAfter ? (
+          <div className={`w-full ${PAGE_INSET}`} {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+            <IssueReferencedBy issue={issue.data} />
+          </div>
+        ) : null}
       </div>
-      <DetailsSlot {...props} />
+      <SidebarSlot
+        {...props}
+        place={{ box: sidebarBox, report: refusals.report }}
+        parentEditing={parentEditing}
+        onParentEditing={setParentEditing}
+        revealSidebar={revealSidebar}
+        sidebarOpen={sidebarOpen}
+      />
     </ProvidersSlot>
   );
 }

@@ -1,7 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export async function assertWhole(locator: Locator): Promise<void> {
-  const clips = await locator.evaluate((element) => {
+export async function assertWhole(locator: Locator, verticalScrollport?: string): Promise<void> {
+  if (verticalScrollport !== undefined) {
+    await locator.scrollIntoViewIfNeeded();
+    await expect(locator).toBeInViewport({ ratio: 1 });
+  }
+  const clips = await locator.evaluate((element, scrollport) => {
     const found: string[] = [];
     let deepest: Node = element;
     while (deepest.firstChild !== null) {
@@ -16,8 +20,14 @@ export async function assertWhole(locator: Locator): Promise<void> {
       if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") {
         found.push(`${node.tagName}: line clamp ${style.webkitLineClamp}, ${style.textOverflow}`);
       }
+      const scrollsVertically =
+        scrollport !== undefined &&
+        node.matches(scrollport) &&
+        (style.overflowY === "auto" || style.overflowY === "scroll");
       if (
-        (style.overflowY !== "visible" && node.scrollHeight > node.clientHeight + 1) ||
+        (!scrollsVertically &&
+          style.overflowY !== "visible" &&
+          node.scrollHeight > node.clientHeight + 1) ||
         (style.overflowX !== "visible" && node.scrollWidth > node.clientWidth + 1)
       ) {
         found.push(
@@ -26,7 +36,7 @@ export async function assertWhole(locator: Locator): Promise<void> {
       }
     }
     return found;
-  });
+  }, verticalScrollport);
   expect(clips, clips.join(", ")).toEqual([]);
 }
 

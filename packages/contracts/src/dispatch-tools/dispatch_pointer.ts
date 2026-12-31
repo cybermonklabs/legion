@@ -27,7 +27,10 @@ export function dispatch_pointer() {
       "- has_kind links a lens to its kind ID. To change it, retarget it. A pre-mortem keeps its kind.\n" +
       "- triggered_by links a lens to an earlier lens on this issue. Use the earlier lens that prompted it.\n" +
       "- constrained_by links a spec requirement to a constraint on this issue or in the catalogue.\n" +
-      "- prevented_by links a risk to a visible check in an active document on any issue in this project.\n\n" +
+      "- prevented_by links a risk to a visible check in an active document on any issue in this project.\n" +
+      "- duplicate_of links an issue to another issue.\n" +
+      "- filed_from links an issue to a comment, ask or message in this project.\n" +
+      "An issue has at most one link of each of these last two kinds. Use retarget to replace one.\n\n" +
       "If NOT_FOUND names a link to remove or change, check that the node still holds it. " +
       "If NODE_GONE names the source, use a current node. Choose a visible target in the allowed scope. " +
       "Each lens keeps exactly one kind. Retarget its kind rather than adding a second or removing its only kind. " +

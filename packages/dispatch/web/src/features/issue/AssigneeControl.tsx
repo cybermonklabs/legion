@@ -14,6 +14,7 @@ import {
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "./badge-select";
+import { useIssueFieldRefusal } from "./issue-field-refusal";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 const UNASSIGNED = "";
@@ -37,6 +38,8 @@ export function AssigneeControl({
   const [wanted, setWanted] = useState(false);
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
+  const failure = write.error ?? `Could not update the assignee of ${issueKey}.`;
+  useIssueFieldRefusal(write.failed && write.stopped === undefined ? failure : null);
   const assignee = write.shown;
   const value = assignee ?? UNASSIGNED;
   const tone = assignee === null ? badgeLow : badgePrimary;
@@ -74,7 +77,7 @@ export function AssigneeControl({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm leading-5 [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -97,7 +100,7 @@ export function AssigneeControl({
       </span>
       {write.failed ? (
         <QueryError
-          message={write.error ?? `Could not update the assignee of ${issueKey}.`}
+          message={failure}
           onRetry={write.retry}
           retrying={write.pending}
         />

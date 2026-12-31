@@ -15,7 +15,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { nearestScroll } from "../doc/readers-place";
+import { moveTheBox, nearestScroll, placeInView, scrollportHeight } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -63,6 +63,7 @@ export function IssueHistory({
   fold,
   issue,
   item,
+  mayLand,
   open,
   state,
   visitMark,
@@ -72,6 +73,7 @@ export function IssueHistory({
   fold: HandoffFold;
   issue: IssueDetails;
   item: AddressedTurn | undefined;
+  mayLand?: () => boolean;
   open: boolean;
   state: UserState | undefined;
   visitMark: number;
@@ -287,6 +289,7 @@ export function IssueHistory({
     heading,
     item,
     listDrawn,
+    mayLand,
   });
   useEffect(() => {
     if (listDrawn && landed()) {
@@ -355,7 +358,10 @@ export function IssueHistory({
   useEffect(() => () => focusKept.current?.abort(), []);
   const bringIntoBox = (element: HTMLElement) => {
     const box = scroller.current;
-    if (box === null) return;
+    if (box === null) {
+      placeInView(element, { block: "nearest" });
+      return;
+    }
     const by = nearestScroll(element.getBoundingClientRect(), box.getBoundingClientRect());
     if (by !== 0) anchor.current?.scrollBox(by);
   };
@@ -365,14 +371,12 @@ export function IssueHistory({
     bringIntoBox(element);
     element.focus({ preventScroll: true });
     const box = scroller.current;
-    if (box !== null) {
-      focusKept.current = keepFocusedInView(
-        element,
-        box,
-        (by) => anchor.current?.scrollBox(by),
-        handTo
-      );
-    }
+    focusKept.current = keepFocusedInView(
+      element,
+      box,
+      box === null ? (by) => moveTheBox(null, by) : (by) => anchor.current?.scrollBox(by),
+      handTo
+    );
   };
   useLayoutEffect(() => {
     const press = pressed.held();
@@ -609,7 +613,7 @@ interface HeldParts {
 
 function keepFocusedInView(
   element: HTMLElement,
-  box: HTMLElement,
+  box: HTMLElement | null,
   moveBy: (by: number) => void,
   handOn: (control: HTMLElement) => void
 ): AbortController {
@@ -628,7 +632,8 @@ function keepFocusedInView(
       return;
     }
     const at = element.getBoundingClientRect();
-    const view = box.getBoundingClientRect();
+    const height = scrollportHeight(box);
+    const view = box?.getBoundingClientRect() ?? { top: 0, bottom: height, height };
     if (at.height > view.height || !overlaps(at, view)) return;
     const by = nearestScroll(at, view);
     if (by !== 0) moveBy(by);

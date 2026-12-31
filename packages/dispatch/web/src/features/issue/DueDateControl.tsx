@@ -19,7 +19,8 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { issueControlHeight } from "./issue-control-look";
+import { useIssueFieldRefusal } from "./issue-field-refusal";
 import { useIssueDueDate } from "./useIssueDueDate";
 
 type DueDateLayoutMode = "page-details" | "today";
@@ -103,7 +104,7 @@ export function DueDateControl({
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed && !stopped ? message : null);
+  useIssueFieldRefusal(write.failed && !stopped ? message : null);
   const box = useRef<HTMLInputElement>(null);
   const commit = () => {
     if (draft === null) return;
@@ -163,7 +164,7 @@ export function DueDateControl({
         ) : showsText ? (
           <button
             aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
-            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
+            className={`ds-control ${issueControlHeight} min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
             onBlur={() => {
               focusHeld.current = false;
             }}
@@ -182,34 +183,36 @@ export function DueDateControl({
           </button>
         ) : (
           <>
-            <input
-              aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
-              disabled={disabled}
-              onBlur={(event) => {
-                if (leavesPlace(event.relatedTarget)) {
-                  focusHeld.current = false;
-                  setOpened(false);
-                }
-                commit();
-              }}
-              onChange={(event) => setDraft(event.target.value)}
-              onFocus={() => {
-                focusHeld.current = true;
-              }}
-              onKeyDown={(event) => {
-                if (inputMethodKey(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
+            <label className={inRow ? `ds-control block w-full min-w-0 ${issueControlHeight}` : "block w-full min-w-0"}>
+              <input
+                aria-label={dueDateControlName(issueKey)}
+                className={`${layout.box} ${inRow ? `ds-control ${issueControlHeight} px-2` : `min-h-11 py-0.5 pl-1.5 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"}`} rounded-sm border text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+                disabled={disabled}
+                onBlur={(event) => {
+                  if (leavesPlace(event.relatedTarget)) {
+                    focusHeld.current = false;
+                    setOpened(false);
+                  }
                   commit();
-                } else if (event.key === "Escape" && page === null) {
-                  setDraft(null);
-                }
-              }}
-              ref={box}
-              type="date"
-              value={draft ?? dueDate ?? ""}
-            />
+                }}
+                onChange={(event) => setDraft(event.target.value)}
+                onFocus={() => {
+                  focusHeld.current = true;
+                }}
+                onKeyDown={(event) => {
+                  if (inputMethodKey(event)) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commit();
+                  } else if (event.key === "Escape" && page === null) {
+                    setDraft(null);
+                  }
+                }}
+                ref={box}
+                type="date"
+                value={draft ?? dueDate ?? ""}
+              />
+            </label>
             {dueDate === null ? null : (
               <button
                 aria-label={`Clear the due date of ${issueKey}`}

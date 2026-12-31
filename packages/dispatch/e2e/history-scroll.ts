@@ -1,8 +1,9 @@
 import type { Page } from "@playwright/test";
 
 const FIND_SCROLLPORT = `(() => {
-  const history = document.querySelector('[data-testid="issue-history"]');
-  for (let node = history?.parentElement; node != null; node = node.parentElement) {
+  const groups = document.querySelector('[data-issue-page] [data-issue-sidebar]');
+  if (groups === null) throw new Error("the issue properties did not mount");
+  for (let node = groups.parentElement; node !== null && node !== document.body; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY;
     if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) {
       return node;
@@ -14,8 +15,9 @@ const FIND_SCROLLPORT = `(() => {
 export function historyScrollRange(page: Page): Promise<{ end: number; top: number }> {
   return page.evaluate(`(() => {
     const port = ${FIND_SCROLLPORT};
-    if (port === null) throw new Error("no box of Details scrolls the history");
-    return { end: port.scrollHeight - port.clientHeight, top: port.scrollTop };
+    const owner = port ?? document.scrollingElement;
+    if (owner === null) throw new Error("no scroll owner for the issue properties");
+    return { end: owner.scrollHeight - owner.clientHeight, top: owner.scrollTop };
   })()`) as Promise<{ end: number; top: number }>;
 }
 
@@ -45,7 +47,14 @@ export async function scrollHistoryBy(page: Page, delta: number): Promise<void> 
 export function historyViewport(page: Page): Promise<{ bottom: number; top: number }> {
   return page.evaluate(`(() => {
     const port = ${FIND_SCROLLPORT};
-    if (port === null) return { bottom: window.innerHeight, top: 0 };
+    if (port === null) {
+      const header = document.querySelector('[data-issue-page] [data-issue-header] > :first-child');
+      if (header === null) throw new Error("the issue header did not mount");
+      const top = getComputedStyle(header).position === "sticky"
+        ? Math.max(0, header.getBoundingClientRect().bottom)
+        : 0;
+      return { bottom: window.innerHeight, top };
+    }
     const box = port.getBoundingClientRect();
     return { bottom: box.bottom, top: box.top };
   })()`) as Promise<{ bottom: number; top: number }>;

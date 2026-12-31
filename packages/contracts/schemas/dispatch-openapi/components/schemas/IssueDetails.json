@@ -136,6 +136,12 @@
         "string"
       ]
     },
+    "duplicate_of": {
+      "type": "string"
+    },
+    "duplicate_of_title": {
+      "type": "string"
+    },
     "external_links": {
       "items": {
         "$ref": "#/components/schemas/ExternalLink"
@@ -144,6 +150,23 @@
         "array",
         "null"
       ]
+    },
+    "filed_from": {
+      "type": "string"
+    },
+    "filed_from_deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "filed_from_deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "filed_from_edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "filed_from_line": {
+      "type": "string"
     },
     "holder_state": {
       "type": [

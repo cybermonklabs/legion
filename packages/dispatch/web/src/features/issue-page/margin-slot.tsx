@@ -77,7 +77,7 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
-export const DETAILS_ATTRIBUTE = "data-details";
+export { DETAILS_ATTRIBUTE } from "../issue/page-text-marks";
 
 export function MarginSlotProvider({
   children,

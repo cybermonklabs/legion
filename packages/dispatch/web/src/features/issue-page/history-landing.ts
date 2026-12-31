@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, scrollportHeight } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -35,15 +35,15 @@ function landEntry(
   entry: HTMLElement | null
 ): void {
   const box = scrollingAncestor(target);
-  const tall = box !== null && target.getBoundingClientRect().height > box.clientHeight;
+  const tall = target.getBoundingClientRect().height > scrollportHeight(box);
   placeInView(target, { block: tall ? "start" : "center" });
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
-  if (box === null) return;
-  scrollElementToTop(element, box);
+  if (box === null) placeInView(element, { block: "start" });
+  else scrollElementToTop(element, box);
   element.dispatchEvent(new CustomEvent(HISTORY_HEADING_LANDED_EVENT, { bubbles: true }));
 }
 
@@ -77,6 +77,7 @@ export function useHistoryLandings({
   heading,
   item,
   listDrawn,
+  mayLand,
 }: {
   activityFollowing: string | undefined;
   addressed: AddressedHistory | undefined;
@@ -85,6 +86,7 @@ export function useHistoryLandings({
   heading: RefObject<HTMLHeadingElement | null>;
   item: AddressedTurn | undefined;
   listDrawn: boolean;
+  mayLand?: () => boolean;
 }): () => boolean {
   const turnLanding = useLanding(item?.following);
   const headingLanding = useLanding(activityFollowing);
@@ -94,12 +96,13 @@ export function useHistoryLandings({
     const turn = drawnTurn(document, item.id);
     if (turn === undefined) return;
     turnLanding.note();
+    if (mayLand?.() === false) return;
     landEntry(anchor.current, turn, turn.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`));
   });
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);
     if (element === null || headingLanding.settled()) return;
-    if (!headingLanding.note()) landHeading(element);
+    if (!headingLanding.note() && mayLand?.() !== false) landHeading(element);
   });
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);
@@ -113,7 +116,7 @@ export function useHistoryLandings({
     if (addressedEntry !== undefined && (entry === null || entry.getClientRects().length === 0)) {
       return;
     }
-    if (entryLanding.note()) return;
+    if (entryLanding.note() || mayLand?.() === false) return;
     if (entry === null) {
       landHeading(element);
       return;

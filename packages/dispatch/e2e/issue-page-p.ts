@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { listTrigger } from "./filters";
 import { functionInPage } from "./function-in-page";
+import { issueSidebar } from "./issue-details";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -262,15 +263,15 @@ export function priorityTrigger(page: Page, key: string): Locator {
 }
 
 export function assigneeTrigger(page: Page, key: string): Locator {
-  return listTrigger(issueHeader(page), `Assignee of ${key}`);
+  return listTrigger(issueSidebar(page), `Assignee of ${key}`);
 }
 
 export function approvalChip(page: Page, artifactId: string): Locator {
-  return issueHeader(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
+  return issueSidebar(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
 }
 
 export function approvalEntry(page: Page, step: string): Locator {
-  return issueHeader(page)
+  return issueSidebar(page)
     .getByTestId("issue-approval-steps")
     .locator(`[data-approval-step="${cssValue(step)}"]`);
 }

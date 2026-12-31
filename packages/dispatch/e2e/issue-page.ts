@@ -115,6 +115,41 @@ export function iconRail(page: Page): Locator {
   return page.getByTestId("icon-rail");
 }
 
+export function issueProperties(page: Page): Locator {
+  return issuePage(page).locator("aside[data-issue-sidebar-slot]");
+}
+
+export function issuePropertiesBody(page: Page): Locator {
+  return issueProperties(page).locator("[data-issue-sidebar]");
+}
+
+export function issuePropertiesFold(page: Page): Locator {
+  return issueProperties(page).getByRole("button", { name: /^People · .* · History$/ });
+}
+
+export async function openIssueProperties(page: Page): Promise<void> {
+  const body = issuePropertiesBody(page);
+  await expect(body).toBeAttached();
+  if (await body.isVisible()) return;
+  const fold = issuePropertiesFold(page);
+  if (await fold.isVisible()) await fold.click();
+  else await page.keyboard.press("Shift+M");
+  await expect(body, "the issue properties did not open").toBeVisible();
+}
+
+export async function foldIssueProperties(page: Page): Promise<void> {
+  const fold = issuePropertiesFold(page);
+  await expect(fold, "this viewport does not offer the issue properties fold").toBeVisible();
+  await fold.press("Enter");
+  const body = issuePropertiesBody(page);
+  await expect(body, "the issue properties did not fold").toBeHidden();
+  await expect(fold).toBeFocused();
+  expect(
+    await body.evaluate((properties) => properties.contains(document.activeElement)),
+    "folding the issue properties left focus inside them"
+  ).toBe(false);
+}
+
 export function marginShell(page: Page): Locator {
   return page.getByTestId("desktop-margin-shell");
 }

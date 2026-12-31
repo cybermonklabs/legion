@@ -20,7 +20,6 @@ import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
@@ -629,11 +628,9 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
   const scope = within(view.container);
   const field = () => scope.queryByRole("combobox", { name: "Repository of CORE-1" });
   try {
-    await user.click(
-      scope.getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-1` })
-    );
+    await user.click(scope.getByRole("button", { name: "No repository, Repository of CORE-1" }));
     const typed = field();
-    if (!(typed instanceof HTMLInputElement)) throw new Error("the none control opened no box");
+    if (!(typed instanceof HTMLInputElement)) throw new Error("the control opened no box");
     await settleReads();
     await user.keyboard("acme/web");
     expect(

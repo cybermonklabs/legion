@@ -6,18 +6,12 @@ import { closedField, refusedFor } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { surfaceMutedStrongBg } from "../../theme/classes";
+import { dangerText, linkHoverText, linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
+import { issueControlLook } from "./issue-control-look";
 import type { IssueDrafts } from "./useIssueDrafts";
 
 export const routeHint =
@@ -206,7 +200,7 @@ export function IssueRouteDetails({
     <button
       aria-describedby={routeHintId}
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+      className={`${issueControlLook} min-w-0 max-w-full rounded-full text-left ${surfaceMutedStrongBg}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
       ref={handOff.opener}
@@ -264,7 +258,7 @@ export function IssueParentDetails({
     );
   }
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-2">
+    <span className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:h-7 [&>button]:min-h-0! pointer-coarse:[&>button]:h-9 any-pointer-coarse:[&>button]:before:w-[calc(100%+2px)]">
       {parent === null ? null : (
         <Link
           className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}

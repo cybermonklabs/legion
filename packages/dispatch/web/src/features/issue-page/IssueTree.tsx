@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,6 +16,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { ISSUE_SIDEBAR_SELECTOR } from "../issue/IssueSidebar";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -24,7 +26,12 @@ import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/r
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
+import {
+  type FocusedNode,
+  isBlurringKeptSlot,
+  OutlineSidebarOpenContext,
+  useSetFocusedNode,
+} from "./focused-node";
 import {
   bringOnScreen,
   FOOT_BOX,
@@ -256,6 +263,19 @@ export function IssueTree({
   const [unplaced, setUnplaced] = useState<string | undefined>(undefined);
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
+  const publishedFocus = useRef<FocusedNode | undefined>(undefined);
+  const clearOwnedFacts = useCallback(() => {
+    const owned = publishedFocus.current;
+    publishedFocus.current = undefined;
+    if (owned !== undefined) setFocusedNode(undefined, owned);
+  }, [setFocusedNode]);
+  useLayoutEffect(() => clearOwnedFacts, [clearOwnedFacts]);
+  const sidebarOpen = useContext(OutlineSidebarOpenContext);
+  useLayoutEffect(() => {
+    if (sidebarOpen) return;
+    const focused = document.activeElement;
+    if (!body.current?.contains(focused) && focused?.closest(FOOT_BOX) == null) clearOwnedFacts();
+  }, [clearOwnedFacts, sidebarOpen]);
 
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
@@ -263,7 +283,9 @@ export function IssueTree({
       setStop(row);
       setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
       setReport(undefined);
-      setFocusedNode(focusedNodeOf(node));
+      const selection = focusedNodeOf(node);
+      publishedFocus.current = selection;
+      setFocusedNode(selection);
       if (holdOnFocus.current === node.id) {
         holdOnFocus.current = undefined;
         const element = body.current?.querySelector<HTMLElement>(rowSelectorOf(row));
@@ -282,7 +304,11 @@ export function IssueTree({
     setUnplaced(undefined);
     setReport(undefined);
   }, []);
-  const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
+  const releaseFocus = useReleaseFocus({
+    clearOwnedFacts,
+    editing: editing !== undefined,
+    onLeave: leave,
+  });
   const unfold = useCallback(
     (id: string, open: boolean) => {
       setOpened((held) => {
@@ -830,13 +856,13 @@ export function IssueTree({
         if (nearest !== null) moveToRow(nearest);
       } else {
         leave();
-        setFocusedNode(undefined);
+        clearOwnedFacts();
       }
     }
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
     const focused = focusedRowNote(tree, order);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
+  }, [clearOwnedFacts, editingRow, following, leave, root, rows, stopEditing]);
 
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);
@@ -1113,9 +1139,11 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
 }
 
 export function useReleaseFocus({
+  clearOwnedFacts,
   editing,
   onLeave,
 }: {
+  readonly clearOwnedFacts?: () => void;
   readonly editing: boolean;
   readonly onLeave: () => void;
 }): (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void {
@@ -1149,23 +1177,51 @@ export function useReleaseFocus({
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
       if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      const box =
+        to instanceof Element
+          ? to.closest<HTMLElement>(`${FOOT_BOX}, ${ISSUE_SIDEBAR_SELECTOR}`)
+          : null;
       if (box === null) {
-        setFocusedNode(undefined);
+        if (clearOwnedFacts === undefined) setFocusedNode(undefined);
+        else clearOwnedFacts();
         return;
       }
       const watch = new AbortController();
       inBox.current = watch;
+      const keepIfDeparted = () => {
+        if (watch.signal.aborted) return;
+        const focused = box.ownerDocument.activeElement;
+        if (!box.contains(focused)) keep(tree, focused);
+        else if (!box.isConnected || box.closest("[hidden]") !== null) keep(tree, null);
+      };
+      const sidebarHost = box.closest("[data-issue-sidebar-slot]");
+      if (sidebarHost !== null) {
+        // A responsive host can lose the portal without emitting focusout on the box.
+        const hostChanges = new MutationObserver(() => {
+          if (!sidebarHost.contains(box) || box.closest("[hidden]") !== null) keepIfDeparted();
+        });
+        hostChanges.observe(sidebarHost, {
+          attributeFilter: ["hidden"],
+          childList: true,
+          subtree: true,
+        });
+        watch.signal.addEventListener("abort", () => hostChanges.disconnect(), { once: true });
+      }
       box.addEventListener(
         "focusout",
         (event) => {
           const next = event.relatedTarget;
+          if (next === null) {
+            // The last Show more unmounts before it can focus the first revealed row.
+            queueMicrotask(keepIfDeparted);
+            return;
+          }
           if (!(next instanceof Node && box.contains(next))) keep(tree, next);
         },
         { signal: watch.signal }
       );
     },
-    [setFocusedNode]
+    [clearOwnedFacts, setFocusedNode]
   );
   const letGo = useCallback(
     (tree: HTMLElement, to: EventTarget | null) => {

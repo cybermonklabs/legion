@@ -1,10 +1,11 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import { HEADER_SCROLLS_QUERY } from "../issue/header-layout";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
-export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
+export { HEADER_SCROLLS_QUERY };
 
-export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
+export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 

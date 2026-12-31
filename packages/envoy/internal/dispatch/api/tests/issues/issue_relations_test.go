@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -652,4 +653,256 @@ func TestRecoveryDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPointerWritesDuplicateOfAndFiledFrom(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	keys := apitest.CreateListedIssues(t, handler, "SRC", 3)
+	outside := apitest.CreateListedIssues(t, handler, "OUT", 1)[0]
+	comment := apitest.CreateReferenceAPIComment(t, handler, keys[1], "Question about sizing")
+	other := apitest.CreateReferenceAPIComment(t, handler, outside, "A different project")
+	ask := apitest.CreateReferenceAPIAsk(t, handler, keys[2], "Another source?")
+	const messageBody = "A message that became an issue."
+	message := apitest.CreateIssueMessage(t, handler, keys[2], map[string]any{"body": messageBody}, "alice")
+	path := "/api/v1/issues/" + keys[0] + apitest.NodePath("dispatch://"+keys[0], "pointers")
+	write := func(kind, action, to, from string, want int) {
+		t.Helper()
+		body := map[string]string{"kind": kind, "action": action, "to": to}
+		if from != "" {
+			body["from"] = from
+		}
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		if response.Code != want || (want == http.StatusBadRequest && !strings.Contains(response.Body.String(), "INVALID_POINTER")) {
+			t.Fatalf("%s %s to %s: %d %s; want %d", action, kind, to, response.Code, response.Body.String(), want)
+		}
+	}
+	local := "dispatch://" + keys[1] + "/comment/" + comment.ID
+	question := "dispatch://" + keys[2] + "/ask/" + ask.ID
+	write("filed_from", "append", "dispatch://"+outside+"/comment/"+other.ID, "", http.StatusBadRequest)
+	write("filed_from", "append", "dispatch://"+keys[1], "", http.StatusBadRequest)
+	write("duplicate_of", "append", local, "", http.StatusBadRequest)
+	write("duplicate_of", "append", "dispatch://"+keys[1], "", http.StatusOK)
+	write("duplicate_of", "append", "dispatch://"+keys[2], "", http.StatusConflict)
+	write("filed_from", "append", local, "", http.StatusOK)
+	write("filed_from", "retarget", question, local, http.StatusOK)
+	read := func(kind string) []graphstore.Tuple {
+		t.Helper()
+		rows, err := graphstore.CurrentOut(t.Context(), db.Pool, "issue", keys[0], []string{kind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if rows := read("duplicate_of"); len(rows) != 1 || rows[0].ToKind != "issue" || rows[0].ToID != keys[1] {
+		t.Fatalf("duplicate target: %+v", rows)
+	}
+	if rows := read("filed_from"); len(rows) != 1 || rows[0].ToKind != "ask" || rows[0].ToID != ask.ID {
+		t.Fatalf("filing target: %+v", rows)
+	}
+	issuePath := "/api/v1/issues/" + keys[0]
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice")
+	apitest.WantStatus(t, "read after retargeting to an ask", response, http.StatusOK)
+	fields := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	if string(fields["filed_from"]) != fmt.Sprintf("%q", question) || string(fields["filed_from_line"]) != `"Another source?"` {
+		t.Fatalf("retargeted issue: filed_from=%s filed_from_line=%s", fields["filed_from"], fields["filed_from_line"])
+	}
+	messageRef := "dispatch://" + keys[2] + "/message/" + message.ID
+	write("filed_from", "retarget", messageRef, question, http.StatusOK)
+	response = apitest.DispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice")
+	apitest.WantStatus(t, "read after retargeting to a message", response, http.StatusOK)
+	fields = apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	if string(fields["filed_from"]) != fmt.Sprintf("%q", messageRef) || string(fields["filed_from_line"]) != fmt.Sprintf("%q", messageBody) {
+		t.Fatalf("retargeted issue: filed_from=%s filed_from_line=%s", fields["filed_from"], fields["filed_from_line"])
+	}
+	write("filed_from", "retract", messageRef, "", http.StatusOK)
+	if rows := read("filed_from"); len(rows) != 0 {
+		t.Fatalf("still filed from %+v after retraction", rows)
+	}
+	response = apitest.DispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice")
+	apitest.WantStatus(t, "read after retracting the filing relation", response, http.StatusOK)
+	fields = apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	if fields["filed_from"] != nil || fields["filed_from_line"] != nil {
+		t.Fatalf("issue after retraction: filed_from=%s filed_from_line=%s", fields["filed_from"], fields["filed_from_line"])
+	}
+}
+
+func TestIssueReadCarriesItsRelations(t *testing.T) {
+	t.Parallel()
+	counter := &testserver.RoundTrips{}
+	options, _ := testserver.TracedIssueReadOptions(t, counter)
+	handler, db, deps, served := testserver.NewRegisteredTestServer(t, options)
+	keys := apitest.CreateListedIssues(t, handler, "REL", 2)
+	testserver.CreateIssueDocument(t, handler, keys[0], "relation.md", "# Relation\n\nA document that takes the second batch.\n")
+	duplicate := apitest.CreateListedIssues(t, handler, "RELTO", 1)[0]
+	const title = "A duplicate **with its title written exactly**"
+	apitest.WantStatus(t, "set the duplicate title", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+duplicate,
+		map[string]any{"title": title}, "alice"), http.StatusOK)
+	const commentText = "**The reason**\nfor the [sizing\nnotes](https://example.test/sizing)."
+	const commentLine = "**The reason** for the [sizing notes](https://example.test/sizing)."
+	comment := apitest.CreateReferenceAPIComment(t, handler, keys[1], commentText)
+	const restricted = "relation-reader@example.test"
+	testserver.SeedMember(t, db, deps, restricted, "restricted", "REL")
+	issuePath := "/api/v1/issues/" + keys[0]
+	read := func(login, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		apitest.WantStatus(t, "read "+path+" as "+login, response, http.StatusOK)
+		return response
+	}
+	expectString := func(fields map[string]json.RawMessage, name, want string) {
+		t.Helper()
+		var got string
+		raw := fields[name]
+		if err := json.Unmarshal(raw, &got); err != nil || string(raw) == "null" || got != want {
+			t.Errorf("%s = %s, want %q", name, raw, want)
+		}
+	}
+	expectAbsent := func(fields map[string]json.RawMessage, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if raw := fields[name]; raw != nil {
+				t.Errorf("%s = %s, want no field", name, raw)
+			}
+		}
+	}
+	relationFields := []string{"duplicate_of", "duplicate_of_title", "filed_from", "filed_from_line", "filed_from_edited_at", "filed_from_deleted_at", "filed_from_deleted_by"}
+	get := func() (map[string]json.RawMessage, int, int) {
+		t.Helper()
+		response := countedIssueRead(t, handler, keys[0])
+		if response.Code != http.StatusOK {
+			t.Fatalf("issue read: %d %s", response.Code, response.Body.String())
+		}
+		trips, batch := counter.TakeBatched()
+		return apitest.DecodeBody[map[string]json.RawMessage](t, response), len(apitest.WithoutViewerResolve(t, trips)), len(batch)
+	}
+	before, trips, queries := get()
+	expectAbsent(before, relationFields...)
+	if trips != 2 || queries == 0 {
+		t.Fatalf("unlinked issue: trips=%d, statements=%d, want two trips", trips, queries)
+	}
+	origin := "dispatch://" + keys[1] + "/comment/" + comment.ID
+	pointer := func(kind, action, to, from string) {
+		t.Helper()
+		body := map[string]string{"action": action, "kind": kind, "to": to}
+		if from != "" {
+			body["from"] = from
+		}
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+apitest.NodePath("issue/"+keys[0], "pointers"), body, "alice")
+		apitest.WantStatus(t, action+" "+kind, response, http.StatusOK)
+	}
+	pointer("duplicate_of", "append", "dispatch://"+duplicate, "")
+	pointer("filed_from", "append", origin, "")
+	after, linkedTrips, linkedQueries := get()
+	expectString(after, "duplicate_of", duplicate)
+	expectString(after, "duplicate_of_title", title)
+	expectString(after, "filed_from", origin)
+	expectString(after, "filed_from_line", commentLine)
+	if trips != linkedTrips || queries != linkedQueries {
+		t.Fatalf("issue read trips and statements changed from %d/%d to %d/%d", trips, queries, linkedTrips, linkedQueries)
+	}
+
+	testserver.MakeProjectPrivate(t, db, deps, "RELTO")
+	limited := apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath))
+	expectAbsent(limited, "duplicate_of", "duplicate_of_title")
+	expectString(limited, "filed_from", origin)
+	expectString(limited, "filed_from_line", commentLine)
+	owner := apitest.DecodeBody[map[string]json.RawMessage](t, read("alice", issuePath))
+	expectString(owner, "duplicate_of_title", title)
+
+	draft := testserver.SeedAuthorOnlyComment(t, db, keys[1], model.Actor{Kind: "user", ID: "alice"}, "Only the author reads these words")
+	apitest.SeedExec(t, db, "put the author-only node in REL", `update graph_nodes set project_key = 'REL' where kind = 'comment' and id = $1`, draft)
+	draftRef := "dispatch://" + keys[1] + "/comment/" + draft
+	pointer("filed_from", "retarget", draftRef, origin)
+	expectString(apitest.DecodeBody[map[string]json.RawMessage](t, read("alice", issuePath)), "filed_from_line", "Only the author reads these words")
+	expectAbsent(apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath)),
+		"filed_from", "filed_from_line", "filed_from_edited_at", "filed_from_deleted_at", "filed_from_deleted_by")
+	pointer("filed_from", "retarget", origin, draftRef)
+
+	statusBody := "Dispatch reopened " + duplicate + " because the child reopened."
+	apitest.SeedExec(t, db, "set wording of a status comment naming a private issue",
+		`update comments set body = $2, author = jsonb_build_object('kind', 'system', 'id', $3::text) where id = $1::uuid`,
+		comment.ID, statusBody, contracts.DispatchStatusCommentActor)
+	expectString(apitest.DecodeBody[map[string]json.RawMessage](t, read("alice", issuePath)), "filed_from_line", statusBody)
+	expectString(apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath)),
+		"filed_from_line", "Dispatch reopened an issue because the child reopened.")
+
+	apitest.SeedExec(t, db, "append a paragraph longer than the preview bound after the link",
+		`update comments set body = $2 || E'\n\n' || repeat('x', 4097) where id = $1::uuid`, comment.ID, commentText)
+	long := apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath))
+	expectString(long, "filed_from", origin)
+	expectString(long, "filed_from_line", commentLine)
+
+	t.Run("a long first block keeps its early link", func(t *testing.T) {
+		destination := "dispatch://" + keys[1]
+		tail := strings.Repeat(" café 🧪", 700) + " end of the first block"
+		body := "Équipe [sizing notes](" + destination + ")." + tail
+		apitest.SeedExec(t, db, "write the long first paragraph",
+			`update comments set body = $2 where id = $1::uuid`, comment.ID, body)
+		fields := apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath))
+		expectString(fields, "filed_from", origin)
+		var preview string
+		if err := json.Unmarshal(fields["filed_from_line"], &preview); err != nil || len(preview) == 0 || len(preview) > 4096 {
+			t.Fatalf("long first block returned %d bytes of Markdown, want 1 to 4096: %v", len(preview), err)
+		}
+		tree := pmdoc.ReadForDisplay(preview, pmdoc.DisplayBody)
+		if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" {
+			t.Fatalf("excerpt does not read as the first paragraph: %q", preview)
+		}
+		words := strings.TrimSuffix(pmdoc.TextContent(tree), "…")
+		if len(words) < 100 || !strings.HasPrefix("Équipe sizing notes."+tail, words) || strings.Contains(words, "end of the first block") {
+			t.Errorf("excerpt does not preserve the opening Unicode words and cut the tail: %q", words)
+		}
+		var links []string
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			for _, mark := range node.Marks {
+				if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); mark.Type == "link" && ok {
+					links = append(links, link.Href.Value())
+				}
+			}
+			return true
+		})
+		if !slices.Equal(links, []string{destination}) {
+			t.Errorf("excerpt links = %q, want the full destination %q", links, destination)
+		}
+	})
+
+	apitest.SeedExec(t, db, "set an edited source with an empty line",
+		`update comments set body = '', edited_at = statement_timestamp() where id = $1::uuid`, comment.ID)
+	blank := apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath))
+	expectString(blank, "filed_from", origin)
+	expectString(blank, "filed_from_line", "")
+	if edited := blank["filed_from_edited_at"]; edited == nil || string(edited) == "null" {
+		t.Errorf("edited source has no filed_from_edited_at: %v", blank)
+	}
+
+	apitest.SeedExec(t, db, "keep a visible deletion mark and seed words that must not leak",
+		`update comments set body = 'Deleted source words', deleted_at = statement_timestamp(),
+			deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, comment.ID)
+	deleted := apitest.DecodeBody[map[string]json.RawMessage](t, read(restricted, issuePath))
+	expectString(deleted, "filed_from", origin)
+	expectAbsent(deleted, "filed_from_line", "filed_from_edited_at")
+	if at := deleted["filed_from_deleted_at"]; at == nil || string(at) == "null" {
+		t.Errorf("deleted source has no filed_from_deleted_at: %v", deleted)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(deleted["filed_from_deleted_by"], &actor); err != nil || actor.Kind != "user" || actor.ID != "alice" {
+		t.Errorf("filed_from_deleted_by = %s, want alice, err %v", deleted["filed_from_deleted_by"], err)
+	}
+
+	testserver.SettleServed(t, served)
+	cut := testserver.WithAsOf(t, issuePath, apitest.DatabaseCut(t, db))
+	historical := read("alice", cut)
+	expectAbsent(apitest.DecodeBody[map[string]json.RawMessage](t, historical), relationFields...)
+	omitted := apitest.AbsentPointers(historical.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	for _, name := range relationFields {
+		if !slices.Contains(omitted, "/"+name) {
+			t.Errorf("historical omissions %v did not name %s", omitted, name)
+		}
+	}
+
+	apitest.SeedExec(t, db, "remove the filing target from the visible graph",
+		`update graph_nodes set state = 'gone' where kind = 'comment' and id = $1`, comment.ID)
+	gone := apitest.DecodeBody[map[string]json.RawMessage](t, read("alice", issuePath))
+	expectAbsent(gone, "filed_from", "filed_from_line", "filed_from_edited_at", "filed_from_deleted_at", "filed_from_deleted_by")
 }

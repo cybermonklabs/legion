@@ -368,7 +368,7 @@ export async function expectHandoffLanded(
   id: string,
   what: string
 ): Promise<void> {
-  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
+  await expect(historyPanel(page), `${what}: the address did not reveal History`).toBeVisible();
   await expect(
     historyPanel(page).locator(`[data-history-entry="${entry}"]`),
     `${what}: the address did not mark the entry that holds the handoff`
@@ -383,7 +383,7 @@ export async function expectHandoffLanded(
   ).toBeVisible();
   await expect
     .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
-      message: `${what}: the handoff is not in Details' view`,
+      message: `${what}: the handoff is outside the History scroll viewport`,
     })
     .toBe(true);
   expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);

@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -22,7 +22,12 @@ import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import {
+  ALICE_DETAILS_KEY,
+  issueSidebarFold,
+  openIssueDetails,
+  sidebarRow,
+} from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -77,6 +82,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 import { IssuePage } from "./IssuePage";
 
 beforeAll(async () => {
@@ -332,11 +338,10 @@ afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openSubscribedAgents(count: number) {
   const user = userEvent.setup();
-  await openIssueDetails(user);
-  const toggle = await screen.findByRole("button", { name: `Subscribers: ${count}` });
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(await screen.findByRole("button", { name: "More" }));
+  const toggle = await screen.findByRole("button", { name: `Agents following ${count}` });
+  expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument();
   await user.click(toggle);
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
   return screen.findByRole("region", { name: "Subscribed agents" });
 }
 
@@ -344,9 +349,7 @@ async function expectCreator(label: string): Promise<HTMLElement> {
   const details = await openIssueDetails(userEvent.setup());
   const creator = await within(details).findByTitle(label);
   expect(creator.textContent).toBe(label);
-  expect(within(details).getByTestId("issue-details-opened-by").textContent).toBe(
-    `Opened by${label}`
-  );
+  expect(sidebarRow(details, "Opened by")).toHaveTextContent(label);
   return creator;
 }
 
@@ -417,7 +420,7 @@ test("IssuePage omits creator metadata for historical issues", async () => {
   try {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
-    expect(within(details).queryByTestId("issue-details-opened-by")).not.toBeInTheDocument();
+    expect(sidebarRow(details, "Opened by")).toHaveTextContent("Unknown");
   } finally {
     view.unmount();
     restore();
@@ -425,7 +428,7 @@ test("IssuePage omits creator metadata for historical issues", async () => {
 });
 
 test("IssuePage's header warns when nobody holds the route, and adds nothing when it is live", async () => {
-  const stateRow = async () => screen.findByTestId("issue-state-actions");
+  const stateRow = async () => screen.findByTestId("issue-state");
 
   const unheld = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
   const unheldView = renderIssuePage();
@@ -464,7 +467,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   });
   const unjudgedView = renderIssuePage();
   try {
-    const row = await stateRow();
+    const row = await openIssueDetails(userEvent.setup());
     expect(within(row).getByTestId("issue-route-unknown").textContent).toBe("Route reach unknown");
     expect(within(row).queryByTestId("issue-route-refilling")).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
@@ -481,7 +484,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   });
   const refillingView = renderIssuePage();
   try {
-    const row = await stateRow();
+    const row = await openIssueDetails(userEvent.setup());
     expect(within(row).getByTestId("issue-route-refilling").textContent).toBe(
       `Route reach unknown: ${AGENT_LIST_REFILLING}`
     );
@@ -496,7 +499,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
-test("IssuePage says a refused Details write under the header while Details is closed, and keeps it in its row", async () => {
+test("the folded sidebar reports a refused repository write in the header and keeps the row's error", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -506,25 +509,23 @@ test("IssuePage says a refused Details write under the header while Details is c
   try {
     const details = await openIssueDetails(user);
     await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
-    const row = within(details).getByTestId("issue-details-repository");
+    const row = sidebarRow(details, "Repository");
     expect(await within(row).findByRole("alert")).toHaveTextContent(
       "repo zed/elsewhere is not allowed"
     );
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
 
-    const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
+    const toggle = issueSidebarFold();
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
-    expect(await screen.findByTestId("issue-details-refusals")).toHaveTextContent(
+    expect(await screen.findByTestId("issue-sidebar-refusals")).toHaveTextContent(
       "Repository: repo zed/elsewhere is not allowed"
     );
 
     await user.click(toggle);
     expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
     expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -533,7 +534,48 @@ test("IssuePage says a refused Details write under the header while Details is c
   }
 });
 
-test("IssuePage's closed Details says nothing of a name the open Repository list refused, which wrote nothing", async () => {
+test("a refused due date opens the folded sidebar once and stays reported after folding again", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, due_date: "2026-12-03" });
+  const save = Promise.withResolvers<never>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+  const view = renderIssuePage();
+  try {
+    const sidebar = await openIssueDetails(user);
+    const field = within(sidebar).getByLabelText(`Due date of ${issue.key}`);
+    await user.click(field);
+    fireEvent.change(field, { target: { value: "2026-12-10" } });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(patchIssue).toHaveBeenLastCalledWith(issue.key, { due_date: "2026-12-10" }, keyedAttempt);
+
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("issue-sidebar-refusals")).toBeNull();
+    await act(async () => {
+      save.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: "due_date is no day" }));
+      await save.promise.catch(() => undefined);
+    });
+    const dateRow = sidebarRow(sidebar, "Due date");
+    const refusal = await within(dateRow).findByRole("alert");
+    await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+    expect(refusal).toBeVisible();
+    expect(refusal).toHaveTextContent(DUE_DATE_REFUSAL_WORDS.input);
+    expect(within(dateRow).queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    const refusals = await screen.findByTestId("issue-sidebar-refusals");
+    expect(refusals).toHaveTextContent(`Due date: ${DUE_DATE_REFUSAL_WORDS.input}`);
+    expect(within(refusals).queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("folding the sidebar reports no invalid repository name that the picker never sent", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
@@ -547,18 +589,16 @@ test("IssuePage's closed Details says nothing of a name the open Repository list
     await user.paste("not a repository");
     await user.keyboard("{Enter}");
     expect(panel.getByText("Write the repository as owner/name.")).toBeVisible();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
 
-    const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
+    const toggle = issueSidebarFold();
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
     expect(
       screen.queryByRole("listbox", { name: `Repository of ${issue.key} options` })
     ).toBeNull();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -567,7 +607,7 @@ test("IssuePage's closed Details says nothing of a name the open Repository list
   }
 });
 
-test("IssuePage says a repository write Dispatch refused under the closed Details by its words alone, with no Retry", async () => {
+test("the folded sidebar reports a refused repository save without a second Retry", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -577,18 +617,19 @@ test("IssuePage says a repository write Dispatch refused under the closed Detail
   try {
     const details = await openIssueDetails(user);
     await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
-    const row = within(details).getByTestId("issue-details-repository");
+    const row = sidebarRow(details, "Repository");
     expect(await within(row).findByRole("alert")).toHaveTextContent(
       "repo zed/elsewhere is not allowed"
     );
     expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
 
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
-    const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe("Repository: repo zed/elsewhere is not allowed");
+    await user.click(issueSidebarFold());
+    expect(details).not.toBeVisible();
+    const refusals = await screen.findByTestId("issue-sidebar-refusals");
+    expect(refusals).toHaveTextContent("Repository: repo zed/elsewhere is not allowed");
     expect(within(refusals).queryByRole("button")).toBeNull();
+    await user.click(issueSidebarFold());
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -596,7 +637,7 @@ test("IssuePage says a repository write Dispatch refused under the closed Detail
   }
 });
 
-test("IssuePage keeps a failed read of the priorities in its Details row, not under the closed header", async () => {
+test("a failed priorities read stays in its sidebar row while the properties are folded", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
     ...issue,
@@ -608,13 +649,11 @@ test("IssuePage keeps a failed read of the priorities in its Details row, not un
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const row = within(details).getByTestId("issue-details-advances");
+    const row = sidebarRow(details, "Advances");
     expect(await within(row).findByText("Could not load the priorities.")).toBeDefined();
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await user.click(issueSidebarFold());
     expect(details).not.toBeVisible();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     priorities.mockRestore();
@@ -622,7 +661,7 @@ test("IssuePage keeps a failed read of the priorities in its Details row, not un
   }
 });
 
-test("IssuePage's Details, closed over an open priorities picker, closes the picker and saves its pick", async () => {
+test("folding the sidebar over an open priorities picker closes it and saves its pick", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const priorities = spyOn(api, "listPriorities").mockResolvedValue({
@@ -635,13 +674,11 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const row = within(details).getByTestId("issue-details-advances");
+    const row = sidebarRow(details, "Advances");
     await user.click(within(row).getByRole("button", { name: "Edit priorities" }));
     await user.click(await screen.findByRole("option", { name: /Ship the layout rule/ }));
 
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await user.click(issueSidebarFold());
     expect(screen.queryByRole("listbox", { name: "Priorities options" })).toBeNull();
     expect(details).not.toBeVisible();
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
@@ -661,7 +698,7 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to role:sre" }));
     const routeInput = await screen.findByLabelText("Message route");
@@ -678,9 +715,7 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
     await waitFor(() =>
       expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined()
     );
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await user.click(issueSidebarFold());
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
       "Nobody holds it right now"
     );
@@ -698,7 +733,7 @@ test("IssuePage hides the route's warnings after a save with no answer until the
   );
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
     await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to role:sre" }));
@@ -728,13 +763,13 @@ test("IssuePage hides the route's warnings after a save with no answer until the
   }
 });
 
-test("IssuePage's Details, closed over a route edit not saved, gives the edit up and shows the route's warning again", async () => {
+test("folding the sidebar keeps the route draft until Cancel restores its saved value", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
 
     await openIssueDetails(user);
@@ -744,9 +779,7 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
     await user.type(routeInput, "role:draft");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
 
-    const details = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
+    const details = issueSidebarFold();
     await user.click(details);
     expect(details).toHaveAttribute("aria-expanded", "false");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
@@ -754,9 +787,9 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
     );
 
     await user.click(details);
-    expect(
-      await screen.findByRole("button", { name: "Messages default to role:sre" })
-    ).toBeDefined();
+    expect(await screen.findByRole("textbox", { name: "Message route" })).toHaveValue("role:draft");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Messages default to role:sre" })).toBeDefined();
     expect(screen.queryByDisplayValue("role:draft")).not.toBeInTheDocument();
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
@@ -767,7 +800,8 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
 });
 
 test("IssuePage's header marks an unresponsive route holder apart from an unheld and a refilling route", async () => {
-  const stateRow = async () => screen.findByTestId("issue-state-actions");
+  const routeRow = async () =>
+    sidebarRow(await openIssueDetails(userEvent.setup()), "Messages go to");
 
   const stalled = stubIssuePage({
     ...issue,
@@ -777,7 +811,7 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
   });
   const stalledView = renderIssuePage();
   try {
-    const row = await stateRow();
+    const row = await routeRow();
     const marker = within(row).getByTestId("issue-route-unresponsive");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Unresponsive, still reached");
@@ -798,7 +832,7 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
     const otherView = renderIssuePage();
     try {
       expect(
-        within(await stateRow()).queryByTestId("issue-route-unresponsive")
+        within(await routeRow()).queryByTestId("issue-route-unresponsive")
       ).not.toBeInTheDocument();
     } finally {
       otherView.unmount();
@@ -815,7 +849,7 @@ test("IssuePage omits creator metadata when an issue response omits it", async (
   try {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
-    expect(within(details).queryByTestId("issue-details-opened-by")).not.toBeInTheDocument();
+    expect(sidebarRow(details, "Opened by")).toHaveTextContent("Unknown");
   } finally {
     view.unmount();
     restore();
@@ -933,6 +967,7 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await waitFor(() => expect(getProjectLabels).toHaveBeenCalledWith("CORE"));
@@ -969,6 +1004,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await user.click(input);
@@ -1000,6 +1036,7 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1043,6 +1080,7 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1074,6 +1112,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1102,6 +1141,7 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
     appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     expect(labelsKey()?.enabled).toBe(true);
     await user.click(trigger);
@@ -1161,6 +1201,7 @@ test("IssuePage takes a digit or a binding's letter typed on the closed Assignee
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const assignee = await screen.findByRole("button", { name: /^Assignee of CORE-1\b/ });
     await act(async () => assignee.focus());
     expect(document.activeElement === assignee).toBe(true);
@@ -1229,9 +1270,8 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
     expect(
       screen.queryByText("Subscribed agents unavailable — Envoy listener unreachable.")
     ).not.toBeInTheDocument();
-    await openIssueDetails(userEvent.setup());
-    expect(screen.getByRole("button", { name: "Subscribers" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Subscribers: / })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("button", { name: /^Agents following/ })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
@@ -1532,8 +1572,9 @@ for (const fixture of [
     const view = renderIssuePage();
 
     try {
-      await openIssueDetails(userEvent.setup());
-      const pullRequests = await screen.findByTestId("issue-details-pull-requests");
+      const user = userEvent.setup();
+      const sidebar = await openIssueDetails(user);
+      const pullRequests = sidebarRow(sidebar, "Pull requests");
       await within(pullRequests).findByText("Merge native Dispatch");
       expect(within(pullRequests).getByText("merged")).toBeDefined();
       expect(await within(pullRequests).findByText(`checks: ${fixture.checks}`)).toBeDefined();
@@ -1570,7 +1611,9 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    await openIssueDetails(userEvent.setup());
+    const user = userEvent.setup();
+    const sidebar = await openIssueDetails(user);
+    const pullRequests = within(sidebarRow(sidebar, "Pull requests"));
     await waitFor(() =>
       expect(
         queryClient.getQueryState([
@@ -1580,7 +1623,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
         ])?.status
       ).toBe("error")
     );
-    const link = screen.getByRole("link", { name: /#7 Keep the title when checks vanish/ });
+    const link = pullRequests.getByRole("link", { name: /#7 Keep the title when checks vanish/ });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
     expect(within(link).getByText("open")).toBeDefined();
     expect(within(link).getByText("checks: unavailable")).toBeDefined();
@@ -1643,14 +1686,20 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
   const view = renderIssuePage();
 
   try {
-    const details = await openIssueDetails(userEvent.setup());
-    const pullRequests = within(details).getByTestId("issue-details-pull-requests");
+    const header = await screen.findByTestId("issue-header");
+    expect(await within(header).findByText("Link sent with no kind")).toBeVisible();
+    expect(await within(header).findByText("checks: success")).toBeVisible();
+    const user = userEvent.setup();
+    const details = await openIssueDetails(user);
+    const pullRequests = sidebarRow(details, "Pull requests");
     const link = await within(pullRequests).findByRole("link", {
       name: /#7 Link sent with no kind/,
     });
     expect(within(link).getByText("open")).toBeDefined();
     expect(await within(link).findByText("checks: success")).toBeDefined();
-    const links = within(details).getByTestId("issue-details-links");
+    expect(githubRest.mock.calls.filter(([path]) => path === "repos/owner/repository/pulls/7"))
+      .toHaveLength(1);
+    const links = sidebarRow(details, "Links");
     expect(within(links).getByRole("link", { name: /example\.com\/design-notes/ })).toHaveAttribute(
       "href",
       "https://example.com/design-notes"
@@ -1675,8 +1724,9 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
   const view = renderIssuePage();
 
   try {
-    await openIssueDetails(userEvent.setup());
-    const links = await screen.findByTestId("issue-details-links");
+    const user = userEvent.setup();
+    const sidebar = await openIssueDetails(user);
+    const links = sidebarRow(sidebar, "Links");
     await within(links).findByText("Issue remains an issue");
     expect(within(links).getByText("open")).toBeDefined();
     expect(githubRest).toHaveBeenCalledWith("repos/owner/repository/issues/9");
@@ -3722,18 +3772,16 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 });
 
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
-  const waitingIssue = {
-    ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
-  };
-  const restore = stubIssuePage(waitingIssue);
+  const ask = { ...openIssueAsk, last_reply: null, waiting_on_person: "alice" };
+  const waitingIssue = { ...issue, open_asks: [ask] };
+  const restore = stubIssuePage(waitingIssue, [ask]);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    const waiting = await screen.findByText("Waiting on you (1)");
+    const waiting = await screen.findByText("Waiting on you · 1");
     expect([...waiting.classList]).toEqual(
       expect.arrayContaining([
         "border-page-waiting",
@@ -3742,21 +3790,21 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
       ])
     );
     act(() => {
+      const answeredAsk = {
+        ...openIssueAsk,
+        last_reply: {
+          author: { id: "alice", kind: "user" as const },
+          created_at: "2026-09-11T01:00:00Z",
+        },
+        waiting_on: "agent" as const,
+      };
+      queryClient.setQueryData(["asks", "CORE-1", "open"], [answeredAsk]);
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
-        open_asks: [
-          {
-            ...openIssueAsk,
-            last_reply: {
-              author: { id: "alice", kind: "user" },
-              created_at: "2026-09-11T01:00:00Z",
-            },
-            waiting_on: "agent",
-          },
-        ],
+        open_asks: [answeredAsk],
       });
     });
-    expect(await screen.findByText("Waiting on agents (1)")).not.toBeNull();
+    expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {
     view.unmount();
     restore();
@@ -3797,13 +3845,16 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     expect(pin).toHaveAttribute("aria-pressed", "false");
     expect(pin.querySelector("path")?.getAttribute("fill")).toBe("none");
 
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = screen.getByTestId("issue-state");
     expect(within(stateActions).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
+    const sidebar = await openIssueDetails(userEvent.setup());
+    const review = within(sidebar).getByRole("region", { name: "Review" });
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(stateActions).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(
       within(screen.getByTestId("issue-actions")).getByRole("button", { name: "Close issue" })
     ).not.toBeNull();
@@ -3813,18 +3864,18 @@ test("IssuePage keeps state actions available while approval awaits", async () =
   }
 });
 
-test("IssuePage draws the priorities' chips in the Advances row of Details, not in the state row", async () => {
+test("IssuePage draws priority chips in the sidebar's Advances row, not in the state row", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = screen.getByTestId("issue-state");
     expect(within(stateActions).queryByTestId("issue-advances")).toBeNull();
-    await openIssueDetails(user);
-    const row = screen.getByTestId("issue-details-advances");
-    expect(within(row).getByText("Advances").tagName).toBe("DT");
+    const sidebar = await openIssueDetails(user);
+    const row = sidebarRow(sidebar, "Advances");
+    expect(row).toHaveTextContent("Advances");
     const line = within(row).getByTestId("issue-advances");
     expect(within(line).getByRole("button", { name: "Edit priorities" })).not.toBeNull();
   } finally {
@@ -3837,7 +3888,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
   { approval: null, artifact_id: null, step: "criteria" },
 ];
 
-test("IssuePage draws a gated root issue's steps where the header's one chip sat", async () => {
+test("the Review group draws a gated root issue's approval steps", async () => {
   const spec = {
     ...issue.artifacts[0],
     approval: { carries_version: null, latest_version: 1, state: "awaiting" },
@@ -3855,8 +3906,9 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const sidebar = await openIssueDetails(userEvent.setup());
+    const review = within(sidebar).getByRole("region", { name: "Review" });
+    const steps = await within(review).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -3866,9 +3918,9 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(
-      within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
+      within(review).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
-    expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(within(review).queryAllByRole("button", { name: "Approve" })).toHaveLength(1);
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -3891,8 +3943,9 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const sidebar = await openIssueDetails(userEvent.setup());
+    const review = within(sidebar).getByRole("region", { name: "Review" });
+    const steps = await within(review).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -3922,8 +3975,9 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const sidebar = await openIssueDetails(userEvent.setup());
+    const review = within(sidebar).getByRole("region", { name: "Review" });
+    const steps = await within(review).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -3931,9 +3985,9 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
     ).toEqual(["criteria"]);
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Request changes" })).not.toBeNull();
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -4155,13 +4209,13 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
 });
 
 function statusTrigger(): HTMLElement {
-  return within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+  return within(screen.getByTestId("issue-state")).getByRole("button", {
     name: pickNamed("Status"),
   });
 }
 
 async function findStatusTrigger(): Promise<HTMLElement> {
-  return within(await screen.findByTestId("issue-state-actions")).findByRole("button", {
+  return within(await screen.findByTestId("issue-state")).findByRole("button", {
     name: pickNamed("Status"),
   });
 }
