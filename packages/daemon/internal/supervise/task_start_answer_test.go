@@ -78,3 +78,50 @@ func TestTheRostersAnswerToAMachineWithNoAskWaitsForNothing(t *testing.T) {
 	h.wantCalls("Spawn", 0)
 	h.wantCalls("Resume", 0)
 }
+
+// A start the roster's pass handed back to the machine (AnswerTaskStart) that waits and is tried again later goes
+// through the task gate again (launchGated) once the claim holds a task launch's delivery: the roster starts that
+// process itself, so the machine starts nothing. Here the read of the claim's bound reports fails first, so the start
+// is tried again at the probe interval, and the roster's pass gives the claim a task launch meanwhile. The test fails
+// while the handed-back retry goes past the gate and launches the process.
+func TestAHandedBackStartTriedAgainGoesThroughTheTaskGate(t *testing.T) {
+	t.Parallel()
+	var exact atomic.Bool
+	var failReports atomic.Bool
+	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+			return exact.Load() && token == testToken, nil
+		}
+		h.deps.TaskStartDue = func(Claim) {}
+		h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
+			if failReports.CompareAndSwap(true, false) {
+				return ReportRetirement{}, errBoom
+			}
+			return ReportRetirement{}, nil
+		}
+	})
+	h.ended()
+	exact.Store(true)
+	failReports.Store(true)
+	h.m.mu.Lock()
+	h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a start row's retry"}
+	h.m.mu.Unlock()
+	resumes := len(h.calls("Resume")) + len(h.calls("Spawn"))
+
+	still, err := h.m.AnswerTaskStart(h.ctx, false)
+	if failReports.Load() || len(h.calls("Resume"))+len(h.calls("Spawn")) != resumes {
+		t.Fatalf("the premise: the handed-back start = (%t, %v), the read of the bound reports was not asked (%t), and %d processes started; "+
+			"want the read failed and no start", still, err, failReports.Load(), len(h.calls("Resume"))+len(h.calls("Spawn"))-resumes)
+	}
+	h.must(RequestDeliver{Claim: h.token, Task: "Test it.", ID: "task-launch-2",
+		TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-209", Task: "test-1", Attempt: "attempt-1", Launch: 2}})
+	if p := h.claim().Pending; p == nil || p.TaskLaunch == nil {
+		t.Fatalf("the premise: the claim holds %+v, want the task launch's delivery", p)
+	}
+
+	h.advance(testProbe)
+
+	if started := len(h.calls("Resume")) + len(h.calls("Spawn")) - resumes; started != 0 {
+		t.Fatalf("the handed-back start tried again started %d processes for a claim that holds a task launch's delivery; want none: the roster starts it", started)
+	}
+}
