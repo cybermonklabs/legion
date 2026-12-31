@@ -327,6 +327,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := myThreadsV2{LogPage: core.LogPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer.Items = []displaymodel.MyReplyRow{}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}
