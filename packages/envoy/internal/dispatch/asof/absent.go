@@ -11,7 +11,7 @@ import (
 // AbsentField is absent.Field, which a route's policy names without importing asof.
 //
 // Each route of kind answers states its list on its own declaration (the AbsentFields of package
-// api's routeDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
+// api's RouteDecl, or of its RouteRow for a /api/v2 row with a read class of its own), from the
 // builders and the reasons below. The lists hold the plan's list
 // "Absent fields, by route", and beside it the members that the list does not name for a field
 // the records at the cut do not give (decision 5): the delivery mode and the session of a

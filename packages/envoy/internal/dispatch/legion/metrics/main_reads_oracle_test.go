@@ -292,7 +292,7 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 // answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
 // caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
 // of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
-// daemon reports nothing of, api/legion_board.go:861-879) — over pairs the triggers on events write:
+// daemon reports nothing of, api/core/legion_board.go) — over pairs the triggers on events write:
 // those of the fixture's history, of four events beside it, of WriteOneTreeCases, of updates of
 // created_at, actor and issue_key, and of deferred-constraint transactions combining inserts and
 // updates.

@@ -19,7 +19,7 @@ type PauseLines struct {
 
 // Pause is the pause a fill asks before each batch, on the statistic of the answers reads this
 // process serves (Latency), which the answers routes of both versions record and the fills share.
-// The BM25 counts fill (api.RunBM25CountsFill) pauses on it, logging its own lines to its own
+// The BM25 counts fill (search.RunBM25CountsFill) pauses on it, logging its own lines to its own
 // logger.
 //
 // The pause asks whether a read that took longer than SlowRead ended within the last SlowWithin,

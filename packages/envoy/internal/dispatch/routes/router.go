@@ -330,7 +330,7 @@ func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, erro
 }
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
-// with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
+// with. A pass that does what a route does outside a request (usecases.RunIssueAskRepair, which
 // restores the approval requests a reopen restores) runs on these, so it holds every field the
 // routes hold, the roots of The Spec among them.
 func (ctx *AppContext) APIDeps() core.Deps {
@@ -400,7 +400,7 @@ type APIMount func(api.RouteMux, context.Context, core.Deps) api.Background
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
-// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
+// delivery-resume lease (conversations.RunDeliveryResume). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it. The API's routes
 // are the ones mount mounts (APIMount).
 func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {

@@ -249,7 +249,7 @@ func ReadRepos(ctx context.Context, q store.Queryer, keys []string) (map[string]
 // of whose fields holds a value at its newest observation is one the daemon's recorded state does
 // not carry — the Legion state intake recorded nothing of it, or wrote each of its fields `null`
 // when it left the daemon's state — which is the rule the board's own line reads its issues by
-// (legion.ReadCurrent's Newest, api/legion_board.go's issues map), and the line numbers it in no
+// (legion.ReadCurrent's Newest, api/core/legion_board.go's issues map), and the line numbers it in no
 // place and draws it no card.
 func lineIssue(population *metrics.Population, key string) (legion.LineIssue, bool) {
 	issue := population.Issues[key]

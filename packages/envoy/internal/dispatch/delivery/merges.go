@@ -132,7 +132,7 @@ var (
 // LandingOf is every merged pull request of repo whose head was branch, newest merge first: the
 // pull requests that landed branch on the base each merged into. A reader that follows an
 // issue's merge on an integration branch to the default branch asks it of that branch, and takes
-// the newest one whose final head holds the merge it follows (api/results_merge.go). repo is
+// the newest one whose final head holds the merge it follows (api/core/results_merge.go). repo is
 // compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
@@ -154,7 +154,7 @@ var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n
 // merged, and false where no merged row of it is stored: the read a results read makes of a row
 // it has just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the
 // refresh failed, and nothing where GitHub answered 404 and the row was stamped), to learn the
-// merge commit and the time of merge the refresh stored (api/results_merge.go). repo is compared
+// merge commit and the time of merge the refresh stored (api/core/results_merge.go). repo is compared
 // without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number),

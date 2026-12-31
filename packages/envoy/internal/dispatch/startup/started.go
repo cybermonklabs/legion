@@ -150,7 +150,7 @@ type Deps struct {
 	// whole transaction back, the announcement with it, and the next pass tries again. It answers
 	// what to run once the transaction has committed (nil for nothing), such as handing the events
 	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
-	// (api.DeliveryRankCutover), so this package imports no part of the API server.
+	// (issues.DeliveryRankCutover), so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
