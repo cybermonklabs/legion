@@ -2,18 +2,18 @@
 
 | Read | Parameters |
 | --- | --- |
-| Answers or reviews in a project | `dispatch api --path '/api/v1/me/answers?project=<PROJECT>&until=<CUT>&limit=50&offset=0'`; replace `answers` with `reviews` for reviews |
+| Answers or reviews in a project | `dispatch api --path '/api/v2/me/answers?project=<PROJECT>&to=<CUT>&limit=50&offset=0'`; replace `answers` with `reviews` for reviews |
 | Same issue tree | Replace `project=<PROJECT>` with `root=<ROOT-KEY>` |
 | All projects | Omit `project` and `root` |
-| Direct or token answers | Add `through_token=no`, `through_token=yes`, or `through_token=<token-name>`; keep the provenance when using either |
-| Time window | Use `until=<RFC3339>` as the fixed cut; add `since=<RFC3339>` only for supplementary reads. Bounds are inclusive, so a historical cut must precede the question's first creation |
+| Direct or token answers | Add `through_token=false`, `through_token=true`, or `token_name=<token-name>`; keep the provenance when using any of them |
+| Time window | Use `to=<RFC3339>` as the fixed cut; add `from=<RFC3339>` only for supplementary reads. `from` is inclusive and `to` is exclusive, so a historical cut is the question's first creation itself |
 
 ## Complete the ledger before listing
 
 Use the complete-ledger steps when `whoami` acts for the person. Otherwise follow SKILL.md's other-person search branch, never substitute your own `/me` history, and log that their complete ledger was unavailable.
 
-1. **Fix one upper time bound.** For a historical question, use its supplied cut strictly before first creation. Without one, read first creation and choose the immediately preceding representable instant. Otherwise read the clock at the start, for example with `date -u +%Y-%m-%dT%H:%M:%SZ`. Use that full RFC 3339 instant as `<CUT>` on every page.
-2. **Read the entire project answer ledger, newest first.** Start at offset 0 with the project and `until` filters, no `since` or token filter. Responses have `rows`, `total` and `offset`. Advance by `len(rows)` until `total` is covered. Read every tool continuation of every page. Check offsets, total and unique answer/reply identities; log coverage. A failed read, absent pagination metadata, early empty page or changing total leaves coverage incomplete, not negative.
+1. **Fix one upper time bound.** For a historical question, use its supplied cut, at first creation or before. Without one, use the instant of first creation: `to` leaves out that instant. Otherwise read the clock at the start, for example with `date -u +%Y-%m-%dT%H:%M:%SZ`. Use that full RFC 3339 instant as `<CUT>` on every page.
+2. **Read the entire project answer ledger, newest first.** Start at offset 0 with the project and `to` filters, no `from` or token filter. Responses have `items`, `total` and `offset`. Advance by `len(items)` until `total` is covered. Read every tool continuation of every page. Check offsets, total and unique answer/reply identities; log coverage. A failed read, absent pagination metadata, early empty page or changing total leaves coverage incomplete, not negative.
 3. **Match locally across all rows.** Compare each earlier question and answer with the present choice and its parts, including different wording and implementations. Retain candidate links, dates, selected labels, written words and provenance. Do not use search terms to remove ledger rows before comparing them.
 4. **Read the issue tree.** Page its answer ledger with `root=<ROOT-KEY>` and the same cut to the end. Read the issue's spec, plan, answered asks, relevant comments, parent chain and relevant children. Open each candidate's original question, options and full reply thread before deciding its scope; a ledger row or search excerpt can omit a qualification.
 5. **Add the other sources.** Page the project's and tree's reviews to the end with the same cut and coverage checks. Then use searches and all-project history for similar items. Search supplements the complete project ledger; neither a successful search nor enough candidates replaces that read. For historical questions, use only dated search and historical original records, never today's search as evidence.
