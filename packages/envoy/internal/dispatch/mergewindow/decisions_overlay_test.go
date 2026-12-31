@@ -613,6 +613,10 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 // stack, so #2 would not hold #10. Draft #1 based on b4, which is the head branch of no pull
 // request of the window, may be a layer of #2's stack too, since the window cannot trace its stack
 // to main. A window that counts only a draft's unread state confirms the hold beside the last three.
+//
+// The same holds where every question is answered and #2 holds #10 alone: draft #1 at rank 5
+// whose state is unread or whose read is overdue may be ready for review, and would then free
+// #10's head. A replay that takes the overdue draft as a read draft holds #10 beside it.
 func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	t.Parallel()
 	owed := time.Unix(1_700_000_000, 0).UTC()
@@ -647,6 +651,7 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	stacked := slices.Clone(unanswered)
 	stacked[0] = pull(2, issueAt("ACME", 10), layerOf(7, "main"))
 	layered := append(slices.Clone(unanswered), pull(4, issueAt("ACME", 60), layerOf(7, "main")))
+	answered := []mergewindow.PullRequest{pull(2, issueAt("ACME", 10)), pull(10, issueAt("ACME", 30))}
 	var rows []row
 	for _, limit := range []int{0, 1, 2, 3} {
 		rows = append(rows, row{
@@ -690,6 +695,16 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 			name: "a hold beside an unanswered question and a draft whose landing run is not shown", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "b4")),
 			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold with every question answered and a draft whose state is unread", prs: answered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, stateUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold with every question answered and a draft whose read is overdue", prs: answered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, readOwed),
+			edges: []edge{{headOf(10), headOf(2)}}, pull: 10, holder: 2, lifts: true,
 		},
 	)
 	for _, r := range rows {
