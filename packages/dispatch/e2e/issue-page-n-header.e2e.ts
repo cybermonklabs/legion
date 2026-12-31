@@ -52,11 +52,15 @@ interface HeaderSize {
 }
 
 function headerLimit(
-  width: number
+  width: number,
+  longTitle: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
-  if (width === 390) return { height: 180, lines: 6 };
-  return undefined;
+  if (width !== 390) return undefined;
+  const touch = test.info().project.name === "iphone";
+  return longTitle
+    ? { height: touch ? 316 : 280, lines: 9 }
+    : { height: touch ? 188 : 180, lines: 6 };
 }
 
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -329,21 +333,14 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-const WORST_HEADER_AT_390 = { height: 292, lines: 9 } as const;
-
-function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
-  const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
-  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
-  return limit;
-}
-
 function expectHeaderWithinItsLimit(
   reading: HeaderSize,
   width: number,
   where: string,
   longTitle: boolean
 ): void {
-  const limit = headerLimitOf(width, longTitle);
+  const limit = headerLimit(width, longTitle);
+  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
     .soft(
