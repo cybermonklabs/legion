@@ -4731,8 +4731,8 @@ export async function claudeWhileTheLinkMoves(scenarios: Scenarios, dir: string,
   );
 }
 
-/** In the third case the second plugin wins too, and its terminal ends, without a `/clear`. */
-const WINNERS = ["the-second-plugin", "the-first-plugin", "the-second-plugin-whose-terminal-ends"] as const;
+/** The second plugin wins in the last two cases too. Its terminal ends, without a `/clear`: before a message comes, or just after that plugin took one. */
+const WINNERS = ["the-second-plugin", "the-first-plugin", "the-second-plugin-whose-terminal-ends", "the-second-plugin-that-dies-with-a-message"] as const;
 type Winner = (typeof WINNERS)[number];
 
 /** The session's own Claude Code, and the tmux that shows it, which would wake it at once. The tmux comes first. */
@@ -4779,6 +4779,7 @@ const SHOWS_WITHIN_MS = 180_000;
  */
 async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, winner: Winner): Promise<void> {
   const { model, relay, rig } = scenarios;
+  if (winner === "the-second-plugin-that-dies-with-a-message" && !holdsAt(rig.plugin, "mod-before-next")) throw new Refusal("This build has no hold before a row is written");
   const own = join(dir, `${winner}-wins`);
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
@@ -4925,7 +4926,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
           readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - endedAt,
           isDone: isSettled(each),
         };
-      const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, socket, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs: takenAt === null ? null : takenAt - endedAt, messages };
+      const pluginAtTheEnd = await pluginAt(socket);
+      const seen = { winner, hasWon, firstPlugin, pluginAtTheEnd, holders, stoppedForMs, socket, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs: takenAt === null ? null : takenAt - endedAt, messages };
       record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
       const said = JSON.stringify(seen);
       for (const [name, each] of Object.entries(messages) as [string, Json][]) {
@@ -4933,7 +4935,69 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent has ${name} twice: ${said}`);
         assert(each.isDone, `${name} shows and is never settled: ${said}`);
       }
-      if (!hasWon) throw new Refusal(`The second plugin did not have the first terminal's server until its terminal ended: ${said}`);
+      if (!hasWon || pluginAtTheEnd !== firstPlugin) throw new Refusal(`The server did not go from the second plugin to the first: ${said}`);
+      return;
+    }
+    if (winner === "the-second-plugin-that-dies-with-a-message") {
+      const asked = model.requests.length;
+      const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+      const words = tag("taken-by-a-plugin-that-dies");
+      const firstRequest = (): Json | undefined => model.requests.slice(asked).find((request) => reads(request, words));
+      let id = "";
+      const sentAt = Date.now();
+      try {
+        steer("mod-before-next", "hold");
+        id = (await relay.post(rig.dispatch, `/api/v1/agents/${host.id}/messages`, { body: words, delivery: "steer" }, true)).id as string;
+        await orRefuse("No plugin asked to write the message's row", async () => (await events("mod-before-next")).length > 0);
+        await beside.kill();
+      } finally {
+        letGo();
+      }
+      const endedAt = Date.now();
+      const deliveries = async (): Promise<Json[]> => (await relay.messageThread(id)).message.deliveries as Json[];
+      const isToldOfAFailure = async (): Promise<boolean> => {
+        const all = await deliveries();
+        return all.length > 0 && all.every(({ state }) => state === "failed");
+      };
+      await soon(async () => firstRequest() !== undefined || (await isToldOfAFailure()), SHOWS_WITHIN_MS);
+      await Bun.sleep(QUIET_MS);
+      stage("three-minutes-after-the-end");
+      await host.capture("three-minutes-after-the-end");
+      const readAfterMs = firstRequest() === undefined ? null : firstRequest()!.at - endedAt;
+      const rows = matching(await host.stored("transcript"), host.id, words).length;
+      const isTold = await isToldOfAFailure();
+      const whileTheFirstLives = await deliveries();
+      await host.kill();
+      await host.start(true);
+      await soon(() => firstRequest() !== undefined, COMES_WITHIN_MS);
+      await Bun.sleep(QUIET_MS);
+      await host.capture("final");
+      const seen = {
+        winner,
+        hasWon,
+        firstPlugin,
+        holders,
+        stoppedForMs,
+        socket,
+        stages,
+        endedAfterMs: endedAt - sentAt,
+        readAfterMs,
+        rows,
+        isTold,
+        whileTheFirstLives,
+        afterARestart: {
+          isRead: firstRequest() !== undefined,
+          rows: matching(await host.stored("transcript"), host.id, words).length,
+          deliveries: await deliveries(),
+        },
+        most: whatTheAgentHad(scenarios, words, asked),
+        messages: {},
+      };
+      record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
+      const said = JSON.stringify(seen);
+      if (!hasWon) throw new Refusal(`The second plugin did not have the first terminal's server when the message came: ${said}`);
+      assert(readAfterMs !== null || isTold, `The message neither shows nor fails while the first terminal lives: ${said}`);
+      assert(seen.most.itself <= 1 && seen.most.quotes <= 1, `The agent has the message twice: ${said}`);
       return;
     }
 
@@ -5004,7 +5068,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
 export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
   const only = process.env.HOST_RECORDS_WINNER;
-  const winners = WINNERS.filter((each) => only === undefined || only === each);
+  // The last case needs a build with holds, so it runs only by its name.
+  const winners = WINNERS.filter((each) => (only === undefined ? each !== "the-second-plugin-that-dies-with-a-message" : only === each));
   if (winners.length === 0) throw new Refusal(`HOST_RECORDS_WINNER names no case of this row: ${only}`);
   await sideBySide(
     winners.map((winner) => () => twoTerminalsAfterALostServer(scenarios, dir, winner)),
