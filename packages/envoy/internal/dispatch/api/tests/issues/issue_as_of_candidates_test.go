@@ -956,6 +956,7 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		limits.Hold(t, rig.candidates.name, read, every...)
 	}
 	for _, read := range rig.main.reads {
+		limits.Hold(t, rig.main.name, read, every...)
 		explaintest.RequireControlFails(t, "main's "+read.name+" read at the cut", "a control",
 			"a read whose blocks grow with its candidates from one that builds the state of every issue",
 			fmt.Appendf(nil, "%s %s read: %v", rig.main.name, read.name, read.blocks),
