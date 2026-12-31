@@ -834,17 +834,9 @@ func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice 
 	}
 	to, payload := key, record.OutboxPayload(notice)
 	if !reads(architect(key)) {
-		above := record.OwningIssue(route.project, route.issues, issue, true, reads)
-		if above != key && reads(architect(above)) {
+		if above := record.OwningIssue(route.project, route.issues, issue, true, reads); above != key && reads(architect(above)) {
 			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
 			to, payload = above, notice
-		} else {
-			if notice.Kind == "close-refused" {
-				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
-			}
-			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
-			notice.Kind = record.ArchitectEscalationNotice
-			payload = record.ControllerNotice(notice)
 		}
 	}
 	if failed != nil {
