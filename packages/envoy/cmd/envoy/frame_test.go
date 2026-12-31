@@ -21,10 +21,11 @@ func TestFrameVersionAndRefusal(t *testing.T) {
 	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || out != "" {
 		t.Fatalf("old send stdout = %q, error = %v", out, err)
 	}
-	for _, want := range []string{"envoy session send SESSION --message-file -", "envoy topic publish TOPIC --message-file -", "source agent"} {
-		if !strings.Contains(string(err.(*exec.ExitError).Stderr), want) {
-			t.Errorf("old send stderr lacks %q: %s", want, err.(*exec.ExitError).Stderr)
-		}
+	// --source with a value other than envoy has no row: it is refused as an unknown flag and
+	// names no new form (spec v58 line 1834).
+	stderr := string(err.(*exec.ExitError).Stderr)
+	if !strings.Contains(stderr, "Remove --source") || strings.Contains(stderr, "envoy session send") {
+		t.Errorf("old send --source human: stderr %q; want the refusal of --source and no new form", stderr)
 	}
 }
 

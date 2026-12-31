@@ -25,6 +25,7 @@ go_test(
     size = "small",
     srcs = [
         "caller_cancel_test.go",
+        "caller_firstbyte_test.go",
         "caller_receipt_test.go",
         "caller_retry_test.go",
         "caller_test.go",

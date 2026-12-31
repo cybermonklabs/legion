@@ -19,6 +19,9 @@ const (
 	Retired Class = "retired"
 	// Split means the old form exits 2 and names each new form.
 	Split Class = "split"
+	// RetiredName means the old form is a call of an executable that no longer ships; its new
+	// forms name the program's calls that do its work.
+	RetiredName Class = "retired name"
 )
 
 // Row is one row of a program's migration table.
@@ -29,30 +32,54 @@ type Row struct {
 	// New holds the new forms of a retired or split row, each a whole call that starts with the
 	// program name. An operand or a value in capitals, such as SESSION or FILE, is a placeholder.
 	New []string
+	// Note says what the new forms alone do not, such as where a call with no new form goes.
+	Note string
 	// Names lists each breaking change, against a released catalogue, that the row accepts. A
 	// breaking change passes the diff only when a row lists its Key. Each key's path is a path of
 	// the old form, and an unchanged row names nothing.
 	Names []Key
 }
 
+// TableOf returns the migration table that the catalogue lists, as rows with no Names.
+func TableOf(c *Catalogue) []Row {
+	if len(c.Migration) == 0 {
+		return nil
+	}
+	rows := make([]Row, 0, len(c.Migration))
+	for _, row := range c.Migration {
+		rows = append(rows, Row{Old: row.Old, Class: Class(row.Class), New: slices.Clone(row.New), Note: row.Note})
+	}
+	return rows
+}
+
 // CheckTable compares the head's catalogue with the program's migration table, the baseline
-// before the program's first Go release. Each new form of a retired or split row must name a
-// command, not a group, and be a whole call that the command accepts: each flag exists, a flag
-// with listed values gets one of them, each --fields selection is a declared output field, the
-// operands fit, and each required flag and operand is given. The old form of an unchanged row must
-// still be such a call, or a call of the root's own -h, --help or --version. A command that no row
-// names has no baseline yet, so every change to it is free. A change that breaks a form is never
-// named by a row: the row itself is what the head must keep, so the fix is the head or the row.
+// before the program's first Go release. With a nil table it checks the table that the catalogue
+// lists, the one the program refuses old forms by; a table given beside a catalogue that lists one
+// must hold the same rows. Each new form of a retired or split row must name a command, not a
+// group, and be a whole call that the command accepts: each flag exists, a flag with listed values
+// gets one of them, each --fields selection is a declared output field, the operands fit, and each
+// required flag and operand is given. A form with optional [parts] is checked with and without
+// each part. The old form of an unchanged row must still be such a call, or a call of the root's
+// own -h, --help or --version. A command that no row names has no baseline yet, so every change to
+// it is free. A change that breaks a form is never named by a row: the row itself is what the head
+// must keep, so the fix is the head or the row.
 func CheckTable(head *Catalogue, table []Row) Report {
+	if table == nil {
+		table = TableOf(head)
+	}
 	report := Report{Program: head.Program, Baseline: "the migration table", Head: head.ContractDigest, Rows: len(table)}
-	report.Problems = rowProblems(head.Program, table)
+	report.Problems = append(rowProblems(head.Program, table), tableProblems(head, table)...)
 	commands := index(head)
 	for i, row := range table {
 		forms := row.New
 		if row.Class == Unchanged {
 			forms = []string{row.Old}
 		}
+		var expanded []string
 		for _, form := range forms {
+			expanded = append(expanded, optionalForms(form)...)
+		}
+		for _, form := range expanded {
 			source := fmt.Sprintf("row %d (%s %q), form %q", i+1, row.Class, row.Old, form)
 			changes := checkForm(head.Program, commands, form, row.Class != Unchanged)
 			verdict := "accepted"
@@ -70,6 +97,42 @@ func CheckTable(head *Catalogue, table []Row) Report {
 		}
 	}
 	return report
+}
+
+// tableProblems compares a table with the one the catalogue lists, when it lists one: the old
+// form, class, new forms and note of each row, in order.
+func tableProblems(head *Catalogue, table []Row) []string {
+	listed := TableOf(head)
+	if len(listed) == 0 {
+		return nil
+	}
+	var problems []string
+	for i := range max(len(table), len(listed)) {
+		switch {
+		case i >= len(table):
+			problems = append(problems, fmt.Sprintf("row %d (%q): the catalogue's migration table lists it, and the table given does not", i+1, listed[i].Old))
+		case i >= len(listed):
+			problems = append(problems, fmt.Sprintf("row %d (%q): the table given holds it, and the catalogue's migration table does not", i+1, table[i].Old))
+		case table[i].Old != listed[i].Old || table[i].Class != listed[i].Class || !slices.Equal(table[i].New, listed[i].New) || table[i].Note != listed[i].Note:
+			problems = append(problems, fmt.Sprintf("row %d (%q): the table given differs from the catalogue's migration table", i+1, table[i].Old))
+		}
+	}
+	return problems
+}
+
+// optionalForms gives a form with and without each optional [part], every mix of them, in the
+// order of the parts. A form with no [part] is itself.
+func optionalForms(form string) []string {
+	start := strings.Index(form, "[")
+	end := strings.Index(form, "]")
+	if start < 0 || end < start {
+		return []string{form}
+	}
+	var out []string
+	for _, rest := range optionalForms(form[end+1:]) {
+		out = append(out, strings.Join(strings.Fields(form[:start]+" "+rest), " "), strings.Join(strings.Fields(form[:start]+" "+form[start+1:end]+" "+rest), " "))
+	}
+	return out
 }
 
 var placeholder = regexp.MustCompile(`^[A-Z][A-Z0-9_]*(\.\.\.)?$`)
@@ -207,8 +270,10 @@ func shorthand(command *Command, letter string) *Flag {
 }
 
 // rowProblems checks the shape of each row: a known class, the count of new forms that the class
-// needs, forms that start with the program name, one row for each old form, and names only on a
-// row that is not unchanged and only for a path of its old form.
+// needs, old forms that start with the program name (a retired name names another executable),
+// one row for each old form, and names only on a row that is not unchanged and only for a path of
+// its old form. A retired row with no new form needs a note that says where the call goes, such
+// as "the new form of the rest of the call".
 func rowProblems(program string, table []Row) []string {
 	var problems []string
 	add := func(i int, row Row, format string, args ...any) {
@@ -217,7 +282,7 @@ func rowProblems(program string, table []Row) []string {
 	seen := map[string]int{}
 	for i, row := range table {
 		old := strings.Fields(row.Old)
-		if len(old) == 0 || old[0] != program {
+		if len(old) == 0 || old[0] != program && row.Class != RetiredName {
 			add(i, row, "the old form does not start with %s", program)
 		}
 		if first, ok := seen[strings.Join(old, " ")]; ok {
@@ -233,8 +298,12 @@ func rowProblems(program string, table []Row) []string {
 				add(i, row, "an unchanged row names breaking changes %v; an unchanged form accepts none", row.Names)
 			}
 		case Retired:
+			if len(row.New) == 0 && strings.TrimSpace(row.Note) == "" {
+				add(i, row, "a retired row names no new form and no note")
+			}
+		case RetiredName:
 			if len(row.New) == 0 {
-				add(i, row, "a retired row names no new form")
+				add(i, row, "a retired-name row names no new form")
 			}
 		case Split:
 			if len(row.New) < 2 {

@@ -84,17 +84,12 @@ func newRequestSession() func() (agentsession.Detection, error) {
 	})
 }
 
+// requestSessionID is the session a broker request names: the socket's session or a found
+// session. Any other case, a socket that fails included, names no session and the command goes
+// on, because agent-secrets must never need an agent session (R7).
 func requestSessionID() string {
 	d, _ := requestSession()
 	return d.Session
-}
-
-func sessionRefused(prefix string, stderr io.Writer) bool {
-	_, err := requestSession()
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v; nothing was sent\n", prefix, err)
-	}
-	return err != nil
 }
 
 func exists(path string) bool {

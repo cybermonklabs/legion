@@ -92,6 +92,34 @@ type Declaration struct {
 	Operation    string
 	Steps        []WriteStep
 	Checks       []ClientCheck
+	// RefusedFlags names flags of another command that this one lacks: each key is a flag name and
+	// its value the path, without the program name, of the command that takes it. A call that gives
+	// one exits 2 before any request and names that command.
+	RefusedFlags map[string]string
+}
+
+// MigrationClass is the class of a row of a program's migration table (parent R5 and R14).
+type MigrationClass string
+
+const (
+	// MigrationUnchanged means the old form still runs.
+	MigrationUnchanged MigrationClass = "unchanged"
+	// MigrationRetired means the old form exits 2 before any request and names its new form.
+	MigrationRetired MigrationClass = "retired"
+	// MigrationSplit means the old form exits 2 before any request and names each new form, first
+	// the one that matches its target.
+	MigrationSplit MigrationClass = "split"
+	// MigrationRetiredName means the old form runs an executable that the release no longer ships.
+	MigrationRetiredName MigrationClass = "retired name"
+)
+
+// MigrationRow is one row of a program's migration table, as help --json lists it: the old form,
+// its class, the new forms in the order a refusal names them, and the rest of the row's text.
+type MigrationRow struct {
+	Old   string         `json:"old"`
+	Class MigrationClass `json:"class"`
+	New   []string       `json:"new"`
+	Note  string         `json:"note,omitempty"`
 }
 
 // WriteStep declares one operation in a compound command.
@@ -163,6 +191,11 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 			return fmt.Errorf("%s: invalid declaration for exit %d", cmd.CommandPath(), exit.Code)
 		}
 		exits[exit.Code] = true
+	}
+	for name, owner := range d.RefusedFlags {
+		if cmd.Flags().Lookup(name) != nil || strings.TrimSpace(owner) == "" {
+			return fmt.Errorf("%s: refused flag --%s is a flag of the command or names no command that takes it", cmd.CommandPath(), name)
+		}
 	}
 	return nil
 }

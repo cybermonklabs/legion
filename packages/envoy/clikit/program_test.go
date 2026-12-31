@@ -82,6 +82,7 @@ func TestCheckRefusesIncompleteOrMisnamedLeaves(t *testing.T) {
 		{"syntax example without reason", []string{"item", "send"}, func(d *clikit.Declaration) { d.Examples[0].Class = "syntax" }, "invalid example"},
 		{"unknown kind", []string{"item", "send"}, func(d *clikit.Declaration) { d.Kind = "thing" }, "command kind"},
 		{"redeclared exit", []string{"item", "send"}, func(d *clikit.Declaration) { d.ExitCodes = []clikit.Exit{{Code: 1, Meaning: "again"}} }, "exit 1"},
+		{"refused flag it takes", []string{"item", "send"}, func(d *clikit.Declaration) { d.RefusedFlags = map[string]string{"json": "item list"} }, "refused flag --json"},
 		{"last word not a verb", []string{"item", "frobnicate"}, nil, "want an entity and a verb"},
 		{"verb alone", []string{"send"}, nil, "want an entity and a verb"},
 		{"four words", []string{"space", "item", "part", "send"}, nil, "want an entity and a verb"},
@@ -282,6 +283,88 @@ func TestCatalogueDigestCoversTheContractOnly(t *testing.T) {
 	changed.Description = "Send one item, differently."
 	if _, other := catalogue(t, newTool([]string{"item", "send"}, done, changed)); other == digest {
 		t.Fatal("a changed description kept contract_digest")
+	}
+}
+
+// TestCatalogueListsTheMigrationTable: help --json lists the program's migration table whole as
+// its migration member, one row for each row with its old form, class and new forms, and an empty
+// list for a program with no table. The member is part of the contract, so contract_digest covers
+// it.
+func TestCatalogueListsTheMigrationTable(t *testing.T) {
+	table := []clikit.MigrationRow{
+		{Old: "tool help", Class: clikit.MigrationUnchanged},
+		{Old: "tool send ITEM", Class: clikit.MigrationSplit, New: []string{"tool item send ITEM", "tool note send ITEM"}},
+		{Old: "tool-send ITEM", Class: clikit.MigrationRetiredName, New: []string{"tool item send ITEM"}, Note: "No executable named tool-send ships."},
+	}
+	type row struct {
+		Old   string   `json:"old"`
+		Class string   `json:"class"`
+		New   []string `json:"new"`
+		Note  string   `json:"note"`
+	}
+	read := func(tl *tool) ([]row, string) {
+		doc, digest := catalogue(t, tl)
+		raw, ok := doc["migration"]
+		if !ok {
+			t.Fatalf("help --json has no migration member: %s", tl.stdout.String())
+		}
+		var rows []row
+		if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
+			t.Fatalf("migration member %s: %v; want a list", raw, err)
+		}
+		return rows, digest
+	}
+	none, bare := read(newTool([]string{"item", "send"}, done, declaration()))
+	if len(none) != 0 {
+		t.Fatalf("a program with no table lists %d migration rows", len(none))
+	}
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	tl.program.Migration = table
+	rows, digest := read(tl)
+	if len(rows) != len(table) {
+		t.Fatalf("help --json lists %d migration rows, want %d: %+v", len(rows), len(table), rows)
+	}
+	for i, want := range table {
+		got := rows[i]
+		if got.Old != want.Old || got.Class != string(want.Class) || strings.Join(got.New, "|") != strings.Join(want.New, "|") || got.New == nil || got.Note != want.Note {
+			t.Errorf("migration row %d = %+v, want %+v with new forms as a list", i, got, want)
+		}
+	}
+	if digest == bare {
+		t.Fatal("contract_digest did not change with the migration table")
+	}
+	changed := newTool([]string{"item", "send"}, done, declaration())
+	changed.program.Migration = append([]clikit.MigrationRow{}, table...)
+	changed.program.Migration[1].New = []string{"tool note send ITEM", "tool item send ITEM"}
+	if _, other := read(changed); other == digest {
+		t.Fatal("a reordered split row kept contract_digest")
+	}
+}
+
+// TestARefusedFlagNamesTheCommandThatTakesIt: a flag of another command exits 2 before the leaf
+// runs, names the command that takes the flag, in text and with --json, and an unknown flag still
+// gets the plain refusal.
+func TestARefusedFlagNamesTheCommandThatTakesIt(t *testing.T) {
+	ran := 0
+	decl := declaration()
+	decl.RefusedFlags = map[string]string{"all-items": "item broadcast"}
+	tl := newTool([]string{"item", "send"}, func(*cobra.Command, []string) error { ran++; return nil }, decl)
+	for _, args := range [][]string{
+		{"item", "send", "example", "--all-items"},
+		{"item", "send", "--all-items=true", "example", "--json"},
+	} {
+		if exit := tl.run(args...); exit != clikit.BadUsage || tl.stdout.Len() != 0 {
+			t.Fatalf("%q: exit %d, stdout %q; want exit 2 and no output", args, exit, tl.stdout.String())
+		}
+		if !strings.Contains(tl.stderr.String(), "--all-items is a flag of tool item broadcast") {
+			t.Errorf("%q: stderr %q does not name tool item broadcast", args, tl.stderr.String())
+		}
+	}
+	if exit := tl.run("item", "send", "example", "--no-such-flag"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Unknown flag --no-such-flag.") {
+		t.Errorf("an unknown flag: exit %d, stderr %q", exit, tl.stderr.String())
+	}
+	if ran != 0 {
+		t.Fatalf("the leaf ran %d times", ran)
 	}
 }
 
