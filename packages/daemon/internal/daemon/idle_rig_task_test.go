@@ -621,12 +621,6 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 		scoped = &observed.ScopeEnd.At
 	}
 	held.model, held.ended, held.scope = cmp.Or(held.model, observed.ExecutionModel), cmp.Or(held.ended, observed.EndedAt, scoped), cmp.Or(held.scope, observed.ScopeEnd)
-	w.executions[launch] = held
-	row.EndedAt = held.ended
-	if held.scope != nil {
-		row.ScopeEndedAt = &held.scope.At
-	}
-	rows[at] = row
 	return http.StatusOK, "", w.taskChangedLocked(issue, w.attempts[key], map[string]string{"kind": "system", "id": "legion-launch-execution"})
 }
 
