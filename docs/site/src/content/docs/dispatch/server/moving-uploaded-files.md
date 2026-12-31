@@ -8,10 +8,9 @@ The bucket checks each write before it stores the object, S3 against the row's S
 The `--verify-only` pass leaves file rows intact, so it can run beside a move or a restore.
 It checks file rows with a recorded hash and no bytes stored in the database when the pass starts.
 
-`backfill-files` applies pending serving migrations before handling files.
-With no recorded migration history, the newest baseline can create the deferred indexes it covers.
-Other deferred builds wait.
-With recorded history, the serving run skips standalone deferred index builds and leaves a baseline pending while any deferred index build it covers is still unrecorded.
+`backfill-files` applies pending migrations before handling files.
+It records a marked index build as owed when its table exceeds the size bound or the run spends its small-build budget.
+With no recorded migration history, the newest baseline can create the indexes it covers.
 
 Move files only after every server process has the bucket, because a bucketless process serves bytes from database rows.
 While the bucket is on, a database dump does not hold every file, so back up the bucket too.

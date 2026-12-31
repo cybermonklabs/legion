@@ -110,10 +110,8 @@ func TestVersionReaderRefusalsDoNotChangeLaterChecks(t *testing.T) {
 			break
 		}
 	}
-	if ordinary.Name == "" || !slices.ContainsFunc(baseline.Baseline.Covers, func(c pgmigrate.Covered) bool {
-		return deferredIndexVersion(c.Version)
-	}) {
-		t.Fatal("the shipped set must hold an ordinary replacement and a baseline covering an optional index")
+	if ordinary.Name == "" {
+		t.Fatal("the shipped set must hold an ordinary replacement")
 	}
 	for _, reader := range []struct {
 		name            string
@@ -121,7 +119,6 @@ func TestVersionReaderRefusalsDoNotChangeLaterChecks(t *testing.T) {
 		baselinePending bool
 	}{
 		{"CheckVersions", CheckVersions, true},
-		{"CheckRequiredVersions", CheckRequiredVersions, false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			for _, textMismatch := range []bool{false, true} {
@@ -222,8 +219,7 @@ func TestVersionReaderRefusalsDoNotChangeLaterChecks(t *testing.T) {
 								t.Errorf("after removing the row: recorded %d, refusals %v; want neither", check.Recorded, check.Refusals)
 							}
 							if pending := slices.Contains(check.Pending, migration.Name); pending != reader.baselinePending {
-								t.Errorf("baseline pending = %t; want %t after removing its row, with covered optional indexes still missing",
-									pending, reader.baselinePending)
+								t.Errorf("baseline pending = %t; want %t after removing its row", pending, reader.baselinePending)
 							}
 						})
 					}

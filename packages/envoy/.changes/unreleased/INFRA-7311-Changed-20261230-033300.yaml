@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `github-native-cost` says why it refuses a receipt line, such as a member named twice, a message
+  other than `github_native_cost_receipt` or a wrong log envelope. The verdict is `UNKNOWN`, as before.
+  `native-cost.receipt.schema.json` holds a record to the same envelope rules, but the two can differ on
+  a time spelled as no writer spells it, such as a leap second or a comma before the fraction.
+
+  The Go name `githubrate.ManifestSchema` is now `githubreceipts.ManifestSchema`. The Go function
+  `natscred.FromEnvironment` is gone: use `natscred.EnvironmentCredential(lookup).Option()`.
+time: 2026-12-30T03:33:00Z
+custom:
+  Issue: INFRA-7311

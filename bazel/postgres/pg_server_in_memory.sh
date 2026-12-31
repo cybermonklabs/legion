@@ -17,7 +17,11 @@ memory=
 reason=
 server=
 
-free_mib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1048576)); }
+free_mib() {
+  local available
+  available=$(stat -f -c '%a * %S' -- "$shm") || return
+  echo "$((available / 1048576))"
+}
 
 take_memory() {
   local entry gate lock running=() written left unwritten=0 before free
@@ -39,14 +43,22 @@ take_memory() {
     exec {lock}<&-
   done
   # The smaller of two readings: servers write and delete files while their directories are read.
-  before=$(free_mib)
+  if ! before=$(free_mib); then
+    reason="cannot read free space in $shm (stat failed)"
+    exec {gate}<&-
+    return
+  fi
   for entry in "${running[@]}"; do
     written=$(du -sm -- "$entry" 2>/dev/null | cut -f 1) || true
     entry=${entry##*/}
     left=$((10#${entry%%.*} - written))
     unwritten=$((unwritten + (left > 0 ? left : 0)))
   done
-  free=$(free_mib)
+  if ! free=$(free_mib); then
+    reason="cannot read free space in $shm (stat failed)"
+    exec {gate}<&-
+    return
+  fi
   free=$((free < before ? free : before))
   if ((unwritten + PG_SHM_MIB > free)); then
     reason="$shm has $free MiB free, its servers may still write $unwritten MiB of what they reserved, and this one needs $PG_SHM_MIB MiB"

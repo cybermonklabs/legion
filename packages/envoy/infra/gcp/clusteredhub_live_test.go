@@ -11,10 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,6 +38,8 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -300,6 +305,67 @@ func stringList(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
+	t.Parallel()
+	keys := newLiveHubKeys(t)
+	args := liveHubArgs(keys)
+	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+	render := renderClusteredHubArgs(t, keys, args)
+	container := render.container(t, "waiting-items-metrics")
+	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
+	require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
+	require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, stringList(t, container["args"]))
+	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
+	require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
+	require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))
+	require.Equal(t, true, dig(t, container, "securityContext", "readOnlyRootFilesystem"))
+	require.Equal(t, true, dig(t, container, "securityContext", "runAsNonRoot"))
+	require.NotContains(t, container, "env")
+	require.NotContains(t, container, "volumeMounts")
+}
+
+// hubfile finds the hub's file only by the name of the volume, so the servers must run what that
+// volume holds, and a chart that mounts it in another form would make each read refuse every hub. The
+// test's server names each object's namespace, as the API server does and the chart does not.
+func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	server := r.container(t, "nats")
+	args := stringList(t, server["args"])
+	at := slices.Index(args, "--config")
+	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
+	require.Contains(t, server["volumeMounts"], map[string]any{"name": "config", "mountPath": path.Dir(args[at+1])},
+		"the server's file is in the volume that hubfile reads")
+	configMap := r.release + "-config"
+	served := func(kind, name string) map[string]any {
+		object := maps.Clone(r.one(t, kind, name))
+		metadata := maps.Clone(object["metadata"].(map[string]any))
+		metadata["namespace"] = r.namespace
+		object["metadata"] = metadata
+		return object
+	}
+	objects := map[string]map[string]any{
+		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         served("ConfigMap", configMap),
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		object, held := objects[request.URL.Path]
+		if !held {
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(object)
+	}))
+	t.Cleanup(api.Close)
+	client, err := kubeclient.Open(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL))
+	require.NoError(t, err)
+	file, err := hubfile.Now(testwait.Context(t), client, r.namespace, r.release)
+	require.NoError(t, err)
+	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -809,14 +875,6 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
-// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
-// again after an attempt that ran out of time, its own second or the server's authentication
-// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
-// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
-// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
-// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
-// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	servers := strings.Join(urls, ",")

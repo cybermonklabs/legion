@@ -2,6 +2,9 @@ package model
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 )
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
@@ -64,17 +67,46 @@ type ArtifactApproval struct {
 // that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
 // beside its Kind; a payload a release before it wrote holds no such key.
 type ArtifactReviewEventPayload struct {
-	ArtifactID          string  `json:"artifact_id"`
-	Name                string  `json:"name"`
-	Version             int     `json:"version"`
-	Kind                string  `json:"kind"`
-	CarriesVersion      *int    `json:"carries_version"`
-	Actor               Actor   `json:"actor"`
-	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
-	Reason              *string `json:"reason"`
-	AskID               *string `json:"ask_id"`
-	ContentSHA256       *string `json:"content_sha256,omitempty"`
-	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
+	ArtifactID          string     `json:"artifact_id"`
+	Name                string     `json:"name"`
+	Version             int        `json:"version"`
+	Kind                string     `json:"kind"`
+	CarriesVersion      *int       `json:"carries_version"`
+	Actor               Actor      `json:"actor"`
+	ParentIssueKey      *string    `json:"parent_issue_key,omitempty"`
+	Reason              *string    `json:"reason"`
+	AskID               *string    `json:"ask_id"`
+	ContentSHA256       ReviewHash `json:"content_sha256,omitzero"`
+	ContentSHA256Source ReviewHash `json:"content_sha256_source,omitzero"`
+}
+
+// ReviewHash is a content hash member of a review's event. Where the reviewed version has no stored
+// text, the event that the write publishes leaves the member out (IsZero, read by `omitzero`), and
+// the event's stored row holds null. Value is nil in both, and Recorded tells them apart.
+type ReviewHash struct {
+	Recorded bool
+	Value    *string
+}
+
+// ReviewHashOf is the member that holds value, or the absent member for nil.
+func ReviewHashOf(value *string) ReviewHash {
+	return ReviewHash{Recorded: value != nil, Value: value}
+}
+
+// IsZero reports that the event holds no such member.
+func (h ReviewHash) IsZero() bool { return !h.Recorded }
+
+// MarshalJSON writes the member's value, or null for a recorded member with none.
+func (h ReviewHash) MarshalJSON() ([]byte, error) { return json.Marshal(h.Value) }
+
+// UnmarshalJSON reads a member that the event holds, null included.
+func (h *ReviewHash) UnmarshalJSON(raw []byte) error {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	*h = ReviewHash{Recorded: true, Value: value}
+	return nil
 }
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
@@ -329,6 +361,31 @@ type EditOp struct {
 	Block      string          `json:"block,omitempty"`
 	Index      json.RawMessage `json:"index,omitempty"`
 	Type       string          `json:"type,omitempty"`
-	Attributes map[string]any  `json:"attributes,omitempty"`
+	Attributes EditAttributes  `json:"attributes,omitempty"`
 	Into       string          `json:"into,omitempty"`
+}
+
+// EditAttributes are the attributes that an operation gives a block, each as the caller's own JSON.
+// Each decodes to a Go value: a body that holds one that does not, such as the number 1e999, is
+// refused whichever operation carries it, since most operations never read their attributes.
+type EditAttributes map[string]json.RawMessage
+
+// UnmarshalJSONFrom takes the whole body's decoder, since the refusal names a value by its path in
+// that body and UnmarshalJSON is given only the attributes.
+func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	at := decoder.StackPointer()
+	raw, err := decoder.ReadValue()
+	if err != nil {
+		return err
+	}
+	options := jsonv2.JoinOptions(decoder.Options(), json.ReportErrorsWithLegacySemantics(false))
+	for _, into := range []any{(*map[string]json.RawMessage)(attributes), new(any)} {
+		if err := jsonv2.Unmarshal(raw, into, options); err != nil {
+			if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+				fault.JSONPointer = at + fault.JSONPointer
+			}
+			return err
+		}
+	}
+	return nil
 }

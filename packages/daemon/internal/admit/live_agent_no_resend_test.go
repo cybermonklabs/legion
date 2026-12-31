@@ -109,7 +109,7 @@ func TestTheRepairRunsOnThePassANamedFactOrTheListingCauses(t *testing.T) {
 						return err
 					}
 					ctx, settle := intake.OpenSettlers(ctx, admission)
-					if _, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+					if _, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true}); err != nil {
 						return err
 					}
 					return settle(ctx, tx)
