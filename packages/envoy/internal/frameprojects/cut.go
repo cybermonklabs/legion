@@ -23,6 +23,7 @@ type Reader struct {
 	SeesUnknownQuote  func() bool
 	SeesCutReferences func() bool
 	SeesResult        func(project string) bool
+	KeepsUnsourced    bool
 
 	seesListed func(session string) bool
 }
@@ -129,9 +130,9 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	}
 	resultsHidden := false
 	if kind == CheckStateEventType {
-		sees, keepsUnsourced := reader.SeesResult, reader.SeesResult == nil
-		if keepsUnsourced {
-			sees = reader.Sees
+		sees, keepsUnsourced := reader.SeesResult, reader.KeepsUnsourced
+		if sees == nil {
+			sees, keepsUnsourced = reader.Sees, true
 		}
 		if resultsHidden, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced); err != nil {
 			return nil, ErrDispatchProjectUnread
