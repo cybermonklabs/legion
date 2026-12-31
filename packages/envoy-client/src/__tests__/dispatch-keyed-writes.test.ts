@@ -19,7 +19,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { askOnceWithinDryRun } from "../dispatch-commands/context";
+import { askOnceWithin } from "../dispatch-commands/context";
 import {
   AirlockTunnelRefusedError,
   DISPATCH_ANSWER_LOST,
@@ -2263,7 +2263,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
         "http://dispatch.test",
         bearerCredential("secret"),
         fetchImpl,
-        askOnceWithinDryRun()
+        askOnceWithin()
       ).comment("DSP-1", comment)
     );
 
