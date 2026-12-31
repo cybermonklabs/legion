@@ -1,8 +1,11 @@
 package credentialform_test
 
 import (
+	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,6 +148,48 @@ func TestACutTextIsReadToItsBoundAlone(t *testing.T) {
 			if !ok || strings.Contains(rest, "No") || strings.Contains(rest, "NO") || strings.Contains(rest, "eyJ") {
 				t.Fatalf("MaskCut reads %d bytes of %s and keeps %q of it", read, planted.Name, rest)
 			}
+		}
+	}
+}
+
+func TestACutTextThatIsTheBase64OfACredentialKeepsNothing(t *testing.T) {
+	t.Parallel()
+	const limit = 256
+	rest := strings.Repeat("b", 1<<16)
+	for _, planted := range credentialformtest.Planteds(t) {
+		encoded := base64.StdEncoding.EncodeToString([]byte("before " + planted.Text + " " + rest))
+		wrapped := strings.Join(slices.Collect(func(yield func(string) bool) {
+			for line := range slices.Chunk([]byte(encoded), 76) {
+				if !yield(string(line)) {
+					return
+				}
+			}
+		}), "\r\n")
+		for name, text := range map[string]string{"in one line": encoded, "in lines of 76": wrapped, "of 16 KiB and less": encoded[:4*limit], "of 16 KiB and less in lines of 76": wrapped[:4*limit+2]} {
+			if kept, cut := credentialform.MaskCut(text, limit); kept != "" || !cut {
+				t.Errorf("MaskCut of the base64 of %s, %s, = %q, %t; want nothing, true", planted.Name, name, kept, cut)
+			}
+		}
+	}
+	ordinary := base64.StdEncoding.EncodeToString([]byte("no credential " + rest))
+	if kept, cut := credentialform.MaskCut(ordinary, limit); kept != ordinary[:limit] || !cut {
+		t.Errorf("MaskCut of base64 that holds no credential = %q, %t; want its first %d bytes, true", kept, cut, limit)
+	}
+}
+
+func TestABoundTextNamesItsLengthOnlyWhereItIsCut(t *testing.T) {
+	t.Parallel()
+	const limit = 64
+	planteds := credentialformtest.Planteds(t)
+	key := planteds[len(planteds)-1].Text
+	for _, row := range []struct{ text, want string }{
+		{strings.Repeat("a", limit), strings.Repeat("a", limit)},
+		{strings.Repeat("a", limit+1), strings.Repeat("a", limit) + "… (65 bytes)"},
+		{key, credentialform.Mark},
+		{key + strings.Repeat("a", limit), credentialform.Mark + strings.Repeat("a", limit-len(credentialform.Mark)) + fmt.Sprintf("… (%d bytes)", len(key)+limit)},
+	} {
+		if got := credentialform.MaskBound(row.text, limit); got != row.want {
+			t.Errorf("MaskBound of %d bytes = %q, want %q", len(row.text), got, row.want)
 		}
 	}
 }

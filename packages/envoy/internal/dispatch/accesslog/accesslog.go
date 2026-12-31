@@ -799,7 +799,7 @@ func NoteActingSession(ctx context.Context, session string) {
 // the one a personal or service-account token, or the shared token, acts for, as NoteActingSession
 // or a Note of KindSession put it there, and the one a broker token proved, where NoteActingSession
 // noted that the request names it as well. It is "" for a broker token's request that names no
-// session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
+// session, and for any other caller. It is cut as Shares cuts it (Clip), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
 // to a repeat whose content it has matched, sent with a personal token, a service-account token or
@@ -827,7 +827,7 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
-// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
+// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (Clip):
 // the session a broker token proved, whether or not the request names it, or for a delegated token
 // the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
 // KindSession named. It is "" for a line charged to no session, and for a context no request made.
@@ -848,7 +848,7 @@ func ChargedSession(ctx context.Context) string {
 	return Clip(id)
 }
 
-// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as the line
+// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as Shares
 // cuts it (Clip). For a delegated token it is the session the token acts for, where ChargedSession
 // is the session that sends the request. It is "" for any other caller, also once a later Note
 // replaces the broker token.
@@ -1703,13 +1703,13 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, Clip(id)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(auth.ForwardedAddress(r))),
+		slog.String(fieldCaller, ClipShown(id)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
 		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int(fieldBytesWritten, written),
@@ -1908,15 +1908,15 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
-		slog.String(fieldMethod, Clip(r.Method)),
+		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, Clip(lineID)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(address)),
+		slog.String(fieldCaller, ClipShown(lineID)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(address)),
 		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int64(fieldBytesWritten, rec.written),
@@ -1971,7 +1971,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
+		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
 	}
 	var query url.Values
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
@@ -2024,7 +2024,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if refusal != "" {
-		attrs = append(attrs, slog.String(fieldCode, Clip(refusal)))
+		attrs = append(attrs, slog.String(fieldCode, ClipShown(refusal)))
 	}
 	if aborted && !closed {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
@@ -2123,12 +2123,23 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// Clip masks each credential of a known form in caller-written text and then cuts the text to
-// fieldBytes, dropping a rune the cut splits. It is the line's cut of every field a caller wrote,
-// exported so a store that keeps such text beside the line (a search's record: its caller id and its
-// client) keeps what the line names: byte for byte for text a database column can store, and with
-// each run of bytes that are not UTF-8, and each U+0000, replaced before the cut (searchorigin).
-func Clip(text string) string {
+// Clip cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
+// callers apart takes it: the share a request is charged to, and a search's record, whose caller id
+// and session say whose search it is. It masks nothing, since a mask gives two ids that hold a
+// credential's form one text. The record keeps the id byte for byte for text a database column can
+// store, and with each run of bytes that are not UTF-8, and each U+0000, replaced before the cut
+// (searchorigin).
+func Clip(id string) string {
+	if len(id) <= fieldBytes {
+		return id
+	}
+	return strings.ToValidUTF8(id[:fieldBytes], "")
+}
+
+// ClipShown masks each credential of a known form in a text that a caller wrote and then cuts it to
+// fieldBytes, for a text that is only shown: each such field of the line, and the client of a search's
+// record.
+func ClipShown(text string) string {
 	text, _ = credentialform.MaskCut(text, fieldBytes)
 	return text
 }

@@ -1042,8 +1042,32 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 func TestAFieldThatACallerWroteIsMaskedBeforeItIsCut(t *testing.T) {
 	t.Parallel()
 	upToTheMark := strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " "
-	if got, want := Clip(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
-		t.Errorf("Clip of a credential across the cut = %q, want %q", got, want)
+	if got, want := ClipShown(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("ClipShown of a credential across the cut = %q, want %q", got, want)
+	}
+}
+
+func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		var charged, proved, acting string
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			NoteBrokerToken(r.Context(), "ada@example.com", id, id)
+			NoteActingSession(r.Context(), id)
+			charged, proved, acting = ChargedSession(r.Context()), ProvedSession(r.Context()), ActingSession(r.Context())
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		if charged != id || proved != id || acting != id {
+			t.Errorf("the request of the session %s is charged to %q, proved by %q and acts for %q, want its own id", id, charged, proved, acting)
+		}
+		carries(t, line(t, logged), `caller=`+credentialform.Mark+`@example.org`)
+		for name, caller := range map[string]callerFacts{
+			"a person": {kind: KindUser, id: id}, "a session": {kind: KindSession, id: id}, "a token": {kind: KindToken, tokenID: id},
+			"a session that a token acts for": {kind: KindToken, actingSession: id}, "an address": {},
+		} {
+			if _, key := caller.chargeKey(id); key != id {
+				t.Errorf("%s, %s, is charged under the key %q, want its own id", name, id, key)
+			}
+		}
 	}
 }
 

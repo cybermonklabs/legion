@@ -2,6 +2,8 @@ package logging
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,14 +27,34 @@ func TestALineHoldsABoundedMaskedPartOfALongValue(t *testing.T) {
 	short := strings.Repeat("t", 97)
 	listed := listBytes / (len(short) + len(`"",`))
 	type row struct{ Topic string }
-	opening, tail := `[{"Topic":"`+credentialform.Mark, " "+strings.Repeat("b", long)
+	tail := " " + strings.Repeat("b", long)
+	planteds := credentialformtest.Planteds(t)
+	longKey := strings.Replace(planteds[len(planteds)-1].Text, "NotASecret\n", strings.Repeat("NotASecret\n", 1000), 1)
+	hidden := []byte(planted + tail)
+	encoded := fmt.Sprintf("… (%d bytes)", base64.StdEncoding.EncodedLen(len(hidden)))
+	numbered := map[string]int{}
+	for i := range 10_000 {
+		numbered[fmt.Sprintf("key-%05d", i)] = i
+	}
+	numberedJSON, err := json.Marshal(numbered)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, value := range map[string]struct{ logged, want any }{
 		"a text":                {text, kept},
 		"an error":              {errors.New(text), kept},
-		"a value of a type":     {[]row{{planted + tail}}, opening + tail[:textBytes-len(opening)] + fmt.Sprintf("… (%d bytes)", len(planted+tail)+len(`[{"Topic":""}]`))},
+		"a value of a type":     {[]row{{planted + tail}}, []any{map[string]any{"Topic": credentialform.Mark + tail[:textBytes-len(credentialform.Mark)] + fmt.Sprintf("… (%d bytes)", len(planted+tail))}}},
+		"a list of numbers":     {slices.Repeat([]int{1234567}, 10_000), append(slices.Repeat([]any{1234567.0}, listBytes/len("1234567,")), fmt.Sprintf("… and %d more", 10_000-listBytes/len("1234567,")))},
+		"base64 of a token":     {base64.StdEncoding.EncodeToString(hidden), encoded},
+		"bytes of a token":      {hidden, encoded},
+		"a type's bytes":        {struct{ Body []byte }{hidden}, map[string]any{"Body": encoded}},
+		"a long private key":    {longKey, credentialform.Mark},
+		"a value of many keys":  {numbered, string(numberedJSON[:textBytes]) + fmt.Sprintf("… (%d bytes)", len(numberedJSON))},
+		"an error of JSON":      {jsonError{text}, map[string]any{"text": kept}},
+		"JSON that panics":      {panickingJSON{}, "!PANIC: no JSON"},
 		"a list of one text":    {[]string{text}, []any{kept}},
 		"a list of short texts": {slices.Repeat([]string{short}, 10_000), append(slices.Repeat([]any{short}, listed), fmt.Sprintf("… and %d more", 10_000-listed))},
-		"a list of long texts":  {slices.Repeat([]string{text}, 4), []any{kept, "… and 3 more"}},
+		"a list of long texts":  {slices.Repeat([]string{text}, 4), []any{kept, kept, kept, "… and 1 more"}},
 		"a list of nothing":     {slices.Repeat([]string{""}, 1<<20), append(slices.Repeat([]any{""}, listBytes/len(`"",`)), fmt.Sprintf("… and %d more", 1<<20-listBytes/len(`"",`)))},
 		"an empty list":         {[]string{}, []any{}},
 		"no list":               {[]string(nil), nil},
@@ -52,6 +74,18 @@ func TestALineHoldsABoundedMaskedPartOfALongValue(t *testing.T) {
 type missingError struct{ text string }
 
 func (e *missingError) Error() string { return e.text }
+
+type jsonError struct{ text string }
+
+func (e jsonError) Error() string { return e.text }
+
+func (e jsonError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{"text": e.text})
+}
+
+type panickingJSON struct{}
+
+func (panickingJSON) MarshalJSON() ([]byte, error) { panic("no JSON") }
 
 func TestALineOfTextIsReadToItsBoundAlone(t *testing.T) {
 	t.Parallel()

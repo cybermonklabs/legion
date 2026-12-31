@@ -15,11 +15,7 @@ const (
 // DiagnosticName is name for a diagnostic: its credentials masked, and at most its first 128 bytes.
 // It copies what it keeps, so a short diagnostic cannot pin a request-sized string.
 func DiagnosticName(name string) string {
-	kept, cut := credentialform.MaskCut(name, diagnosticNameBytes)
-	if !cut {
-		return kept
-	}
-	return fmt.Sprintf("%s… (%d bytes)", kept, len(name))
+	return credentialform.MaskBound(name, diagnosticNameBytes)
 }
 
 // DiagnosticNames bounds the aggregate as well as its elements: an unbounded join would retain

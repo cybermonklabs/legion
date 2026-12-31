@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -16,6 +18,8 @@ var long = strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
 const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFFD)"
 
 var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
+
+var keptLongSession = strings.Repeat("a", 254) + "b"
 
 func request(method, path, agent string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
@@ -74,7 +78,7 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 			fields{"/api/v1/search", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", searchorigin.V1SearchResults, "/api/v1/search/results",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongLatin1, keptLongLatin1}},
+			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.route.String(); got != row.path {
@@ -88,6 +92,16 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 				t.Error("FromRoute's origin is not valid")
 			}
 		})
+	}
+}
+
+func TestAnOriginMasksItsClientAndNeverWhoTheCallerIs(t *testing.T) {
+	token := credentialformtest.Planteds(t)[0].Text
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		origin := served(request(http.MethodGet, "/api/v2/search-results", "client/1 "+token), accesslog.KindSession, id, fromRoute(searchorigin.V2SearchResults))
+		if got, want := fieldsOf(origin), (fields{"/api/v2/search-results", "session", id, id, "client/1 " + credentialform.Mark}); got != want {
+			t.Errorf("the search of %s has the origin %+v, want %+v", id, got, want)
+		}
 	}
 }
 
@@ -135,7 +149,7 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 			fields{"answerer", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"answerer", "session", keptLongLatin1, keptLongLatin1, keptLongLatin1}},
+			fields{"answerer", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			origin := served(request(http.MethodPost, row.path, row.agent), row.kind, row.id, searchorigin.ForAnswerRun)

@@ -34,7 +34,7 @@ func MaskText(w io.Writer) io.Writer { return maskingWriter{w, maskTextLine} }
 func maskTextLine(line string) (masked string, held bool) {
 	text, ended := strings.CutSuffix(line, "\n")
 	if len(text) > listBytes {
-		masked, held = boundText(text, listBytes), true
+		masked, held = credentialform.MaskBound(text, listBytes), true
 	} else {
 		masked, held = credentialform.Mask(text)
 	}

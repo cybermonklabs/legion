@@ -4,6 +4,8 @@ package credentialform
 
 import (
 	"cmp"
+	"encoding/base64"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -156,12 +158,12 @@ func Replace(text string, spans []Span) string {
 
 const begunSignedToken = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
 
-var begunCredential = func() *regexp.Regexp {
-	starts := []string{begunSignedToken}
+var begunForms = func() []*regexp.Regexp {
+	begun := []*regexp.Regexp{regexp.MustCompile(begunSignedToken + `\z`)}
 	for _, token := range Tokens {
-		starts = append(starts, token.Prefix+token.Body+"*")
+		begun = append(begun, regexp.MustCompile(token.Prefix+token.Body+`*\z`))
 	}
-	return regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
+	return begun
 }()
 
 // BegunAtEnd is the span of a credential's start that runs to the end of text, and whether text ends
@@ -171,12 +173,17 @@ var begunCredential = func() *regexp.Regexp {
 // any of its parts: a header that ended before the cut has the least length of a whole one's, and one
 // that the cut ran through can have any. A PEM private key needs no rule here, since its whole form
 // runs to the text's end.
+//
+// Each form has an expression of its own, which opens with the form's first letters, so a search
+// skips to them. One expression for all of them would open with none and try every byte.
 func BegunAtEnd(text string) (Span, bool) {
-	found := begunCredential.FindStringIndex(text)
-	if found == nil {
-		return Span{}, false
+	from := len(text)
+	for _, form := range begunForms {
+		if found := form.FindStringIndex(text); found != nil {
+			from = min(from, found[0])
+		}
 	}
-	return Span{found[0], found[1]}, true
+	return Span{from, len(text)}, from < len(text)
 }
 
 const maskCutReads = 16 << 10
@@ -185,23 +192,44 @@ const maskCutReads = 16 << 10
 // character, and whether the cut left anything out. It is for a text that somebody else sent and the
 // log keeps in part: a cut before the mask leaves the start of a credential that the mask no longer
 // knows. It reads the first 16 KiB of text and no more, since a sender chooses how long the text is,
-// and it masks a credential that only begins there too. The result is a copy, so keeping it keeps no
-// other part of text in memory.
+// and it masks a credential that only begins there too. A text that is cut and is the base64 of bytes
+// that open a credential keeps nothing, since the mask of a line knows base64 by the whole of it. The
+// result is a copy, so keeping it keeps no other part of text in memory.
 func MaskCut(text string, limit int) (masked string, cut bool) {
 	read := upTo(text, maskCutReads)
-	if !MayHold(read) {
-		masked = upTo(read, limit)
-		return strings.Clone(masked), len(masked) < len(text)
-	}
-	spans := Spans(read)
-	if len(read) < len(text) {
-		if begun, ok := BegunAtEnd(read); ok {
-			spans = append(spans, begun)
+	whole := read
+	if MayHold(read) {
+		spans := Spans(read)
+		if len(read) < len(text) {
+			if begun, ok := BegunAtEnd(read); ok {
+				spans = append(spans, begun)
+			}
 		}
+		whole = Replace(read, spans)
 	}
-	whole := Replace(read, spans)
 	masked = upTo(whole, limit)
-	return strings.Clone(masked), len(read) < len(text) || len(masked) < len(whole)
+	cut = len(read) < len(text) || len(masked) < len(whole)
+	if cut && opensInBase64(read) {
+		return "", true
+	}
+	return strings.Clone(masked), cut
+}
+
+// MaskBound is MaskCut with the length of the whole text behind a text that it cut: "… (N bytes)".
+func MaskBound(text string, limit int) string {
+	masked, cut := MaskCut(text, limit)
+	if !cut {
+		return masked
+	}
+	return fmt.Sprintf("%s… (%d bytes)", masked, len(text))
+}
+
+var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
+
+func opensInBase64(text string) bool {
+	text = lineBreaks.Replace(text)
+	bytes, err := base64.StdEncoding.DecodeString(text[:len(text)/4*4])
+	return err == nil && MayHold(string(bytes))
 }
 
 func upTo(text string, limit int) string {
