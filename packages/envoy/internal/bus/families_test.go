@@ -18,10 +18,11 @@ import (
 // every form contracts.TopicForms gives a subject must land on the subject's family. The test fails
 // unless those four families were each tried in two forms.
 //
-// eventline imports no package of this module, so its table writes each prefix as a literal; each
-// one that a constant here names is that constant: a subject one token past the constant is the
-// family's, and the constant alone, with no token after it, is not. The prefixes of slack, whatsapp
-// and team have no constant, and the stream's own subjects above name them.
+// internal/bus imports eventline, so eventline cannot take a prefix from it, and its table writes
+// each one as a literal; each one that a constant here names is that constant: a subject one token
+// past the constant is the family's, and the constant alone, with no token after it, is not. The
+// prefixes of slack, whatsapp and team have no constant, and the stream's own subjects above name
+// them.
 func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	t.Parallel()
 	tails := []string{

@@ -86,7 +86,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) {
+	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
 		return body, nil
 	}
 	refused := status >= http.StatusBadRequest
@@ -148,6 +148,20 @@ func answersIssue(shape RouteShape) bool {
 		return true
 	}
 	return false
+}
+
+func refusesOverIssues(shape RouteShape, status int) bool {
+	listsIssues := func(answer RouteAnswer) bool {
+		if answer.Status != status {
+			return false
+		}
+		switch answer.Body.(type) {
+		case ParentStatusConflictBody, ForeignChildOpenError, StatusChangeConflict, StatusChangeRefusal:
+			return true
+		}
+		return false
+	}
+	return slices.ContainsFunc(shape.Refusals, listsIssues) || slices.ContainsFunc(shape.Also, listsIssues)
 }
 
 type keptIssueSight struct {

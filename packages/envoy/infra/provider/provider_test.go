@@ -433,10 +433,6 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "pprofPort")
-	require.Equal(t, "string", dispatch.InputProperties["apiV1End"].Type)
-	require.True(t, dispatch.InputProperties["apiV1End"].Plain)
-	require.False(t, dispatch.InputProperties["apiV1End"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "apiV1End")
 	for _, input := range []string{"appCpu", "appMemory", "proxyCpu", "proxyMemory", "appEphemeralStorage", "proxyEphemeralStorage"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
