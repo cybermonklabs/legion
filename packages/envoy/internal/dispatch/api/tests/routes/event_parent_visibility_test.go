@@ -257,21 +257,26 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	after := apitest.EventHead(t, rig.Database)
 	apitest.RequireTaken(t, "unlink the child", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+child,
 		map[string]any{"parent": nil}), http.StatusOK)
-	rows, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, 0, time.Time{}, apitest.EventHead(t, rig.Database), core.MaxEventReplay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var frames []core.QueuedLiveEvent
-	for _, event := range rows {
-		if event.ID <= after || event.Type != "child.removed" {
-			continue
-		}
-		encoded, err := core.EncodeLiveEvent(event)
+	queue := func(t *testing.T, kinds ...string) []core.QueuedLiveEvent {
+		t.Helper()
+		rows, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, 0, time.Time{}, apitest.EventHead(t, rig.Database), core.MaxEventReplay)
 		if err != nil {
 			t.Fatal(err)
 		}
-		frames = append(frames, api.LiveEventFrameAtForTest("events", core.RelayedEvent{Event: event, Encoded: encoded}, nil))
+		var frames []core.QueuedLiveEvent
+		for _, event := range rows {
+			if event.ID <= after || !slices.Contains(kinds, event.Type) {
+				continue
+			}
+			encoded, err := core.EncodeLiveEvent(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames = append(frames, api.LiveEventFrameAtForTest("events", core.RelayedEvent{Event: event, Encoded: encoded}, nil))
+		}
+		return frames
 	}
+	frames := queue(t, "child.removed")
 	if len(frames) != 1 || !strings.Contains(string(frames[0].Wire.Event), middle) {
 		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
 	}
@@ -316,6 +321,34 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, frames[0].Wire)
+	})
+	t.Run("reread drops a hidden child", func(t *testing.T) {
+		queued := queue(t, "child.added", "child.removed")
+		childOf := func(frame core.QueuedLiveEvent) string {
+			var event struct {
+				Payload struct {
+					Child string `json:"child_key"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Wire.Event, &event); err != nil {
+				t.Fatal(err)
+			}
+			return event.Payload.Child
+		}
+		if len(queued) != 3 || childOf(queued[0]) != child || childOf(queued[1]) != middle || childOf(queued[2]) != middle {
+			t.Fatalf("expected the queued removal of %s, then the move of %s from %s to %s, got %+v", child, middle, root, next, queued)
+		}
+		ctx := core.WithHeldViewer(t.Context(), model.Viewer{Sees: []string{apitest.BrokerTestProject}})
+		if err := api.SocketEventDeliveryRereadDiscardedForTest(rig.Served, ctx, after, queued); err != nil {
+			t.Fatal(err)
+		}
+		check(t, queued[0].Wire)
+		for _, frame := range queued[1:] {
+			if frame.Wire.Event != nil {
+				t.Errorf("the reread kept event %d, whose child %s is in %s, for a reader who sees only %s: %s",
+					frame.Position, middle, apitest.PrivateTestProject, apitest.BrokerTestProject, frame.Wire.Event)
+			}
+		}
 	})
 }
 
