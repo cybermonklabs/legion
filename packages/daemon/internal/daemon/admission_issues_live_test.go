@@ -92,7 +92,9 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 		issue.Title, issue.Rank, issue.LastDispatchSeq = row.Title, row.Rank, row.LastSeq
 		issue.Status, issue.DispatchStatus = row.Status, row.Status
 		previous.issues = append(previous.issues, issue)
-		previous.claims = append(previous.claims, previousClaim(t, cfg, key, key, claim.RoleArchitect, supervise.StateQueued))
+		architect := previousClaim(t, cfg, key, key, claim.RoleArchitect, supervise.StateQueued)
+		architect.ServingGeneration = issue.Generation
+		previous.claims = append(previous.claims, architect)
 	}
 	putPreviousRun(t, cfg, previous)
 
