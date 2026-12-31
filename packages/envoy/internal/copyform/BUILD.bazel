@@ -46,6 +46,7 @@ _CONTROLS = [
     ("public-origin-subject", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": origin_subject = notifications.dispatch.issue.PRIV.PRIV-7.updated, want private.PRIV."),
     ("project-from-the-stored-name", "TestStoredMessages/mail_of_a_role_stored_again_for_a_session", "stored message \"mail of a role stored again for a session\": origin_project = , want ACME"),
     ("publisher-from-the-private-name", "TestStoredMessages/an_event_of_a_private_project", "stored message \"an event of a private project\": publisher = agent, want dispatch"),
+    ("rate-reports-go-to-dispatch", "TestStoredMessages/a_rate_report_of_the_daemon", "stored message \"a rate report of the daemon\": publisher = dispatch, want legion-daemon"),
     ("mentions-past-their-bound-make-a-word", "TestStoredMessages/keys_of_mentions_past_their_bound", "stored message \"keys of mentions past their bound\": no copy: copyform: encode the message at 90177: native: CopyBody: mention_dedupe_keys exceeds"),
     ("github-body-kept", "TestStoredMessages/an_event_of_GitHub_whose_own_body_alone_passes_the_bound", "stored message \"an event of GitHub whose own body alone passes the bound\": kind = too_large, want message"),
     ("size-before-cut", "TestStoredMessages/a_text_shown_in_part_that_fits_where_the_whole_does_not", "stored message \"a text shown in part that fits where the whole does not\": kind = too_large, want message"),

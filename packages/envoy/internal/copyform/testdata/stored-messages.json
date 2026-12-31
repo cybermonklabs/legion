@@ -392,6 +392,69 @@
       }
     },
     {
+      "name": "a rate report of the daemon",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rate._app.5341305",
+      "first_subject": "notifications.envoy.github_rate._app.5341305",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._app.5341305\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "09ce13c797cefadb540596ca01b68cf9f7f61a1fc19e92463de79465c7cdd78a",
+        "first_at": 1798387190123,
+        "publication_digest": "0b550a18c04ef2e1f73e6efbdbb1ea7c5599773fe80e65bf159145178c044c1b",
+        "publisher": "legion-daemon",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rate._app.5341305",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._app.5341305\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a rate report of Dispatch",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rate._none.dispatch",
+      "first_subject": "notifications.envoy.github_rate._none.dispatch",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "cc81c71987d05068483c38867cafb712e8c8fb41eca1ff9b7d0c9c59ce0a4ba8",
+        "first_at": 1798387190123,
+        "publication_digest": "c34dc213c1c34c2fe6659bf130bc509f7ead7decad4fac03e829aa647e7a20e5",
+        "publisher": "legion-daemon",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rate._none.dispatch",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a topic beside the rate reports",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rates._none.dispatch",
+      "first_subject": "notifications.envoy.github_rates._none.dispatch",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rates._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "f3f84c828410621a8f8a359329ec88df5d0be04aa05dd52eb4e20a2181b44656",
+        "first_at": 1798387190123,
+        "publication_digest": "c498cbb3a46291d3d46cdd5bd6f27f0e770f25a8c0d6cf4f750d4e3382d2ec16",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rates._none.dispatch",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rates._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
       "name": "an event of a private project",
       "log_id": "lNOTIFICATIONS.0a1b",
       "log_seq": 90177,

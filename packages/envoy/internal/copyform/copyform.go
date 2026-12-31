@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -143,6 +144,8 @@ func (f Form) encode(kind, text string) (Copy, error) {
 func publisherOf(subject string) string {
 	subject = contracts.PublicForm(subject)
 	switch {
+	case strings.HasPrefix(subject, contracts.GithubRateTopicPrefix):
+		return native.CopyPublisherLegionDaemon
 	case native.PublisherSourceAllowed(native.CopyPublisherDispatch, subject):
 		return native.CopyPublisherDispatch
 	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):

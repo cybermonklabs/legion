@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -85,7 +85,7 @@
+@@ -86,7 +86,7 @@
  			PublicationDigest: digest.String(),
  			Publisher:         publisherOf(message.Subject),
  			MentionDedupeKeys: envelope.MentionDedupeKeys,
