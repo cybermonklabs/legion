@@ -1534,7 +1534,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		})
 		if err == nil && known {
 			_, err = recordLegacyWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
-				return clearChecksReasons(ctx, tx, repo, number, true)
+				return answerWindowChecks(ctx, tx, repo, number, head, true)
 			})
 			return err == nil, err
 		}
@@ -1551,7 +1551,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
 		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
-			return clearChecksReasons(ctx, tx, repo, number, false)
+			return answerWindowChecks(ctx, tx, repo, number, head, false)
 		})
 		return err == nil, err
 	}
@@ -1663,9 +1663,14 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 	return tx.Commit(ctx)
 }
 
-func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, legacy bool) error {
-	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil)
-	return err
+// answerWindowChecks finishes a read of the window's checks of repo's pull request number at head:
+// it clears the reasons the checks were left unread and drops a stored GitHub readiness
+// observation's head checks that the read shows are behind (invalidateBehindReadiness).
+func answerWindowChecks(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, head string, legacy bool) error {
+	if _, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil); err != nil {
+		return err
+	}
+	return invalidateBehindReadiness(ctx, tx, repo.full, number, head)
 }
 
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) (bool, error) {

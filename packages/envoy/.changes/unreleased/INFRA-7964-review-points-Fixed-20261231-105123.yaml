@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stored GitHub readiness observation no longer keeps its head checks after a newer run of a
+  required check arrives by the CI intake or by the merge window's own read of the CI record.
+  Before, only the listener's checks delivery removed them, so the window could judge a head by a
+  passing run that a newer run had replaced until a later readiness read.
+time: 2026-12-31T10:51:23Z
+custom:
+  Issue: INFRA-7964

@@ -383,6 +383,16 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 	})
 }
 
+// invalidateBehindReadiness drops the stored GitHub readiness head checks of repo's pull request
+// number when the window's checks of head now hold a required run newer than those head checks
+// show, as a checks delivery does (invalidateWindowReadiness's "checks" case). Each writer of the
+// window's checks calls it in the transaction of its write, so a newer record that arrives by
+// any route makes the readiness repair read the head again.
+func invalidateBehindReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, head string) error {
+	return invalidateWindowReadiness(ctx, tx, windowSource{repo: repo,
+		p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": head}})
+}
+
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	p := source.p
 	kind := p["kind"]

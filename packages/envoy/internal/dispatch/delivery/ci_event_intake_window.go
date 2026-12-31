@@ -52,7 +52,9 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 // RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
 // it, for each open pull request whose current head sha is (pull_request_heads): the view of the
 // record reader holds of the head (readWindowView's), each in its own transaction from pool
-// (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
+// (recordWindowObservation), which also drops a stored GitHub readiness observation's head checks
+// that the view shows are behind (invalidateBehindReadiness), and the journal's rows of its check
+// runs (journalWindowCheckRuns).
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
 	rows, err := pool.Query(ctx, `
 		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
@@ -74,7 +76,9 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	ctx = withWindowReadAt(ctx, readClock())
 	var errs []error
 	for _, number := range numbers {
-		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {
+		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, func(tx pgx.Tx) error {
+			return invalidateBehindReadiness(ctx, tx, repo, number, sha)
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
 		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {
