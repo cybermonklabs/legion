@@ -1,0 +1,14 @@
+# nats-lists-state-forgets-its-own-write: a state that a write returns has the end of the log from before that write
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatLandsWhileASessionIsReadIsNoLoss
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -255,7 +255,7 @@
+ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailrules.ListWrite, got stores.ListWrite, again bool) (_ bool, err error) {
+ 	why := Why(r.Copy.Writing.Why)
+ 	last := &r.Log.Info.State.LastSeq
+-	*last = max(*last, got.Revision, got.Current.Value.Seq)
++	*last = max(*last, 0)
+ 	if got.Operation == stores.Stored {
+ 		found := attempt.Entry
+ 		found.LogID, found.Number, found.Before, found.BeforeID = attempt.LogID, got.Revision, 0, ""

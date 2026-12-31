@@ -61,3 +61,13 @@ func writeOutcome(err error, own, priorUnanswered bool) WriteOutcome {
 	}
 	return WriteOutcome{Attempt: NotStored, Operation: operation}
 }
+
+const streamStoreFailed jetstream.ErrorCode = 10077
+
+// LogFull reports whether the server refused the write because the stream is full. It says so before it stores
+// anything. The code alone proves nothing, since the server gives it for each failure of a store.
+func LogFull(err error) bool {
+	var refused *jetstream.APIError
+	return errors.As(err, &refused) && refused.ErrorCode == streamStoreFailed &&
+		(refused.Description == "maximum bytes exceeded" || refused.Description == "maximum messages exceeded")
+}

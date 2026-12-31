@@ -129,7 +129,7 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 		switch sample, _, _ := strings.Cut(line, " "); {
 		case strings.HasPrefix(line, "# TYPE "):
 			served = append(served, line)
-		case strings.Contains(sample, `{outcome="`):
+		case strings.Contains(sample, `outcome="`):
 			served = append(served, sample)
 		}
 	}

@@ -1,0 +1,260 @@
+//go:build natslive
+
+package calls
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	thirdTopic = "notifications.dispatch.issue.ALPHA-8.>"
+	otherName  = "notifications.agent.ses_other"
+)
+
+func movesHere(change, start uint64, topics ...string) moveRecord {
+	record := movedHere(change, topics...)
+	record.start = mailrules.LogPosition{LogID: logIdentity, LogSeq: start}
+	return record
+}
+
+func TestOldTopicsAreNamedUntilTheHostHasTheWord(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	r.moved(session, movesHere(7, 0, ownTopic, otherTopic, publicTopic, otherName, thirdTopic))
+	word := savedWord(7, logIdentity)
+	otherSession := native.SessionTopicRefusal{Topic: otherName, Reason: native.SessionTopicReasonNameOfAnotherSession}
+
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	require.Equal(t, uint64(7), none.CameBy)
+	first := r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+	require.Equal(t, []string{ownTopic, otherTopic, thirdTopic}, first.List.Topics)
+	require.Equal(t, []string{otherTopic, thirdTopic}, first.Added, "a topic that the call names itself is not added")
+	require.Equal(t, []string{publicTopic}, first.Later.Topics)
+	require.Equal(t, []native.SessionTopicRefusal{otherSession}, first.Refused)
+	require.Equal(t, word, first.PathChangeSaved)
+	require.Equal(t, uint64(7), first.List.CameBy)
+
+	changed := r.ask(session, native.SessionListStatusChanged, startOn(nil))
+	require.Empty(t, changed.Added)
+	require.Empty(t, changed.PathChangeSaved)
+	again := r.ask(session, native.SessionListStatusStored, startOn(&changed.List.SessionListBase))
+	require.Equal(t, first.List.Topics, again.Added, "the host does not have the answer to the first list")
+	require.Equal(t, []string{publicTopic}, again.Later.Topics)
+	require.Equal(t, []native.SessionTopicRefusal{otherSession}, again.Refused)
+	require.Equal(t, first.List.Topics, again.List.Topics)
+	require.Equal(t, word, again.PathChangeSaved)
+
+	less := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &again.List.SessionListBase, Remove: []string{thirdTopic}})
+	require.Empty(t, less.Added)
+	require.Empty(t, less.Refused)
+	require.Empty(t, less.PathChangeSaved)
+	earlier := startOn(&less.List.SessionListBase)
+	earlier.PathChangeSaved = savedWord(6, logIdentity)
+	ended := r.ask(session, native.SessionListStatusStored, earlier)
+	require.Equal(t, []string{ownTopic, otherTopic}, ended.Added)
+	require.Equal(t, []native.SessionTopicRefusal{otherSession, {Topic: thirdTopic, Reason: native.SessionTopicReasonNotTakenOver}}, ended.Refused)
+	require.NotContains(t, ended.List.Topics, thirdTopic, "a topic that the agent ended does not come back")
+
+	known := startOn(&ended.List.SessionListBase)
+	known.PathChangeSaved = word
+	told := r.ask(session, native.SessionListStatusStored, known)
+	require.Empty(t, told.Added)
+	require.Empty(t, told.Refused)
+	require.Nil(t, told.Later)
+	require.Equal(t, word, told.PathChangeSaved)
+}
+
+func TestAnOldTopicThatIsTakenOffIsNamedThereAlone(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	r.listsPrivate()
+	r.moved(session, movesHere(7, 0, publicTopic))
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	require.Equal(t, []string{publicTopic}, r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic)).Added)
+	r.listsPrivate("BETA")
+	closed := r.stands(session)
+	again := r.ask(session, native.SessionListStatusStored, startOn(&native.SessionListBase{LogID: closed.LogID, ListSeq: *closed.ListSeq, Write: closed.ListWrite}))
+	require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {publicTopic}}, again.List.TakenOff)
+	require.Empty(t, again.Added)
+	require.Empty(t, again.Refused)
+}
+
+func TestAnOldTopicWithoutRoomIsRefused(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	wide := wideTopics(401)
+	old := wide[400]
+	r.moved(session, movesHere(7, 0, old))
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	first := r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, wide[:400]...))
+	require.Empty(t, first.Added)
+	require.Contains(t, first.Refused, native.SessionTopicRefusal{Topic: old, Reason: native.SessionTopicReasonListFull})
+	again := r.ask(session, native.SessionListStatusStored, startOn(&first.List.SessionListBase))
+	require.Empty(t, again.Added)
+	require.Equal(t, []native.SessionTopicRefusal{{Topic: old, Reason: native.SessionTopicReasonNotTakenOver}}, again.Refused)
+	require.Equal(t, first.List.Topics, again.List.Topics)
+}
+
+func TestOnlyTheFirstListNeedsTheRecordOfTheMove(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	unread := moveRecord{state: moveUnread, err: errors.New("no answer")}
+	readable := movesHere(7, 0, otherTopic)
+	arrives := func(base *native.SessionListBase) native.SessionListRequest {
+		request := startOn(base)
+		request.PathChange = new(uint64(7))
+		return request
+	}
+
+	r.moved(session, unread)
+	r.refuses(session, arrives(nil))
+	r.moved(session, readable)
+	none := r.ask(session, native.SessionListStatusNoList, arrives(nil))
+	whole := wholeAfter(none, nil, ownTopic)
+	whole.PathChange = new(uint64(7))
+	r.moved(session, unread)
+	r.refuses(session, whole)
+	require.False(t, r.hasEntry(session))
+	require.Zero(t, r.record(session))
+
+	r.moved(session, readable)
+	first := r.ask(session, native.SessionListStatusStored, whole)
+	require.Equal(t, []string{otherTopic}, first.Added)
+	r.moved(session, unread)
+	later := r.ask(session, native.SessionListStatusStored, arrives(&first.List.SessionListBase))
+	require.Empty(t, later.Added)
+	require.Empty(t, later.PathChangeSaved)
+	require.Equal(t, uint64(7), later.List.CameBy)
+	require.Equal(t, first.List.Topics, later.List.Topics)
+	changed := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &later.List.SessionListBase, Add: []string{thirdTopic}})
+
+	r.moved(session, readable)
+	told := r.ask(session, native.SessionListStatusStored, arrives(&changed.List.SessionListBase))
+	require.Equal(t, []string{otherTopic}, told.Added)
+	require.Equal(t, savedWord(7, logIdentity), told.PathChangeSaved)
+	require.Empty(t, r.found, "a record that could not be read is not one that is lost")
+}
+
+func TestTheFirstListAfterAMoveSetsThePlaceFirst(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	r.fill(3)
+	start := r.lastNumber()
+	moved := movesHere(7, start, otherTopic)
+	r.moved(session, moved)
+	r.putRow(session, copied(5, 3))
+	r.changeRecord(session, func(record *stores.Session) {
+		record.Place, record.PlaceSetFor = stores.CopyPosition{Seq: 2, LogSeq: 1}, 3
+	})
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	require.Equal(t, uint64(2), r.record(session).Place.Seq, "no_list sets no place")
+	whole := wholeAfter(none, nil, ownTopic)
+
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], recordsBucket+"list."+session)
+	relay.Arm(100)
+	stops := r.startReplica(relay.URL())
+	stops.moved(session, moved)
+	stops.refuses(session, whole)
+	require.False(t, r.hasEntry(session))
+	placed := r.record(session)
+	require.Equal(t, uint64(5), placed.Place.Seq, "the mail of the earlier stay went out on the old path")
+	require.Equal(t, start, placed.Place.LogSeq)
+	require.Equal(t, uint64(7), placed.PlaceSetFor)
+	require.True(t, placed.FirstListOpen)
+
+	r.putRow(session, copied(9, 7))
+	first := r.ask(session, native.SessionListStatusStored, whole)
+	require.Equal(t, []string{otherTopic}, first.Added)
+	require.Equal(t, uint64(5), r.record(session).Place.Seq, "the mail that came since the move is not passed over")
+	_, entry := r.entry(session)
+	require.NotNil(t, entry.List.From)
+	require.Equal(t, start, entry.List.From.LogSeq)
+	require.Equal(t, logIdentity, entry.List.From.LogID)
+	require.Empty(t, r.gaps(session))
+
+	less := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &first.List.SessionListBase, Remove: []string{otherTopic}})
+	next := r.ask(session, native.SessionListStatusStored, startOn(&less.List.SessionListBase))
+	require.Equal(t, []string{ownTopic}, next.List.Topics, "a later sign-in is no first list")
+	last := r.record(session)
+	require.False(t, last.FirstListOpen)
+	require.Equal(t, uint64(5), last.Place.Seq)
+	require.Empty(t, r.gaps(session))
+}
+
+func TestASessionWithoutTheListOfItsStayHearsOfTheGap(t *testing.T) {
+	r := startRig(t)
+	const byRecord, byWord, byCopy = "ses_a", "ses_b", "ses_c"
+	r.changeRecord(byRecord, func(record *stores.Session) {
+		record.Place, record.PlaceSetFor = stores.CopyPosition{Seq: 2, LogSeq: 1}, 7
+	})
+	r.putRow(byRecord, copied(5, 3))
+	r.putRow(byCopy, copied(5, 7))
+	for _, session := range []string{byRecord, byWord, byCopy} {
+		r.moved(session, movesHere(7, 0))
+		request := startOn(nil)
+		if session == byWord {
+			request.PathChangeSaved = savedWord(7, logIdentity)
+		}
+		whole := wholeAfter(r.ask(session, native.SessionListStatusNoList, request), nil, ownTopic)
+		whole.PathChangeSaved = request.PathChangeSaved
+		stored := r.ask(session, native.SessionListStatusStored, whole)
+		require.Nil(t, stored.Gap, "the page tells it")
+		require.Equal(t, uint64(7), stored.List.CameBy)
+		gaps := r.gaps(session)
+		require.Len(t, gaps, 1, session)
+		require.True(t, gaps[0].OpenStart)
+		require.False(t, r.record(session).FirstListOpen)
+	}
+	require.Equal(t, uint64(2), r.record(byRecord).Place.Seq, "the place that the session has reached stays")
+}
+
+func TestAMoveOfAnUnknownStartBringsItsGap(t *testing.T) {
+	r := startRig(t)
+	unknown, elsewhere := movesHere(7, 3), movesHere(7, 3)
+	unknown.startKnown = false
+	elsewhere.start.LogID = "log-b." + lossValue
+	for session, record := range map[string]moveRecord{"ses_a": unknown, "ses_b": elsewhere} {
+		r.moved(session, record)
+		none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+		r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+		require.Len(t, r.gaps(session), 1, session)
+		_, entry := r.entry(session)
+		require.NotNil(t, entry.List.From, session)
+		require.Equal(t, record.start, mailrules.LogPosition{LogID: entry.List.From.LogID, LogSeq: entry.List.From.LogSeq}, session)
+	}
+}
+
+func TestAStandingRecordOfAMoveStopsTheSession(t *testing.T) {
+	r := startRig(t)
+	const session, lost = "ses_a", "ses_b"
+	list := r.signIn(session, ownTopic)
+	key, err := native.TransferKey(session)
+	require.NoError(t, err)
+	body, err := native.EncodeTransfer(native.Transfer{
+		State: native.TransferPrepared, TransferID: ownWrite, SessionID: session, SourceStream: strings.Repeat("d", 64),
+		Profile: native.TransferProfile{Name: native.TransferProfileNative, Version: strings.Repeat("e", 64)},
+	})
+	require.NoError(t, err)
+	r.put("$KV."+native.TransfersBucket+"."+key, body)
+	for _, request := range []native.SessionListRequest{startOn(&list.SessionListBase), {Base: &list.SessionListBase, Add: []string{otherTopic}}, ending(list)} {
+		r.refuses(session, request)
+	}
+	seq, _ := r.entry(session)
+	require.Equal(t, list.ListSeq, seq)
+	require.Empty(t, r.found)
+
+	arrives := startOn(nil)
+	arrives.PathChange = new(uint64(7))
+	r.refuses(lost, arrives)
+	require.Equal(t, []lists.Case{MoveUnknown}, r.found)
+}

@@ -1,0 +1,13 @@
+# nats-stores-any-store-failure-is-full: each failure of the store counts as a full log, so a list that may stand counts as not stored.
+# package: ./internal/catchup/stores/
+# must fail: TestOnlyAFullLogProvesThatTheListWasNotStored
+--- a/packages/envoy/internal/catchup/stores/outcome.go
++++ b/packages/envoy/internal/catchup/stores/outcome.go
+@@ -68,6 +68,5 @@
+ // anything. The code alone proves nothing, since the server gives it for each failure of a store.
+ func LogFull(err error) bool {
+ 	var refused *jetstream.APIError
+-	return errors.As(err, &refused) && refused.ErrorCode == streamStoreFailed &&
+-		(refused.Description == "maximum bytes exceeded" || refused.Description == "maximum messages exceeded")
++	return errors.As(err, &refused) && refused.ErrorCode == streamStoreFailed
+ }

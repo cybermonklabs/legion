@@ -1,0 +1,24 @@
+# nats-stores-identity-end-before-value: a new value of fan-out can stand beside the end from before the loss.
+# package: ./internal/catchup/stores/
+# must fail: TestANewValueNeverStandsBesideTheEndThatItsLossTook
+--- a/packages/envoy/internal/catchup/stores/identity.go
++++ b/packages/envoy/internal/catchup/stores/identity.go
+@@ -51,14 +51,14 @@
+ 
+ func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, error) {
+ 	connection := s.connection()
+-	_, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
+-	if err != nil {
+-		return Identity{}, fmt.Errorf("stores: read fan-out's loss value for %s: %w", stream, err)
+-	}
+ 	info, err := s.afterInfo(ctx, stream)
+ 	if err != nil {
+ 		return Identity{}, err
+ 	}
++	_, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
++	if err != nil {
++		return Identity{}, fmt.Errorf("stores: read fan-out's loss value for %s: %w", stream, err)
++	}
+ 	if err := recoverySettled(true, info.ID, loss); err != nil {
+ 		return Identity{}, err
+ 	}

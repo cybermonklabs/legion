@@ -1,0 +1,14 @@
+# nats-catchup-return-counts-as-first: the service passes over the program's word for the move, so the list of a session that comes back after a long time counts as its first one, and a topic that it has ended is back.
+# package: ./internal/catchup/
+# must fail: TestWhichListIsTheFirstAfterAMove
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -101,7 +101,7 @@
+ 	facts := mailrules.MoveFacts{
+ 		Move: record.change, LogID: at.Log.Name, Start: record.start, StartKnown: record.startKnown, LogFirst: at.Log.Info.State.FirstSeq,
+ 		LastMove: valueOf(at.NewestList.CameBy), RecordMove: at.Record.PlaceSetFor, FirstListOpen: at.Record.FirstListOpen,
+-		Saved: readSavedWord(word),
++		Saved: nil,
+ 	}
+ 	if from := at.NewestList.From; from != nil {
+ 		facts.LastFrom = &mailrules.LogPosition{LogID: from.LogID, LogSeq: from.LogSeq}

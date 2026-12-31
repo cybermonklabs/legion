@@ -1,0 +1,14 @@
+# nats-duties-unread-presence-is-absence: a session whose presence cannot be read counts as one that has left.
+# package: ./internal/catchup/duties/
+# must fail: TestALeftSessionsListIsWrittenOnceMore
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -102,7 +102,7 @@
+ 	defer cancel()
+ 	here, err := seen(ctx, session)
+ 	if err != nil {
+-		here = lists.Attendance{Present: true}
++		here = lists.Attendance{}
+ 	}
+ 	here.Replaced = replaced
+ 	_, err = k.Renew(ctx, store, session, here)

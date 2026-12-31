@@ -251,6 +251,12 @@ func startRefusing(t *testing.T) (url string) {
 	return url
 }
 
+func startRefusingTheList(t *testing.T) (url string) {
+	t.Helper()
+	_, url = testnats.StartConfig(t, hubUsers(t, withoutTheList()), nil, true)
+	return url
+}
+
 func loseOnly(t *testing.T, url string, login *natsgo.Conn, connection connection) {
 	t.Helper()
 	before := login.Stats().Reconnects
@@ -338,6 +344,27 @@ func TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue(t *testing.T) {
 			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
 			door.notice()
 			r.awaitLine(t, "the next login to be refused the heartbeats", "envoy nats async error", "Permissions Violation for Subscription")
+			hear()
+			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "refuses the heartbeats")
+		},
+		"the next login without the calls": func(t *testing.T, _ *timedStore, door *deafDoor, r *replica) {
+			door.leadTo(startRefusingTheList(t))
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session can change what it follows")
+			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+			hear()
+			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "does not answer")
+		},
+		"the next login that comes back without the calls": func(t *testing.T, s *timedStore, door *deafDoor, r *replica) {
+			refusing := startRefusingTheList(t)
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			s.awaitNext(t, 1)
+			door.leadTo(refusing)
+			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+			door.notice()
+			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session can change what it follows")
 			hear()
 			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "refuses the heartbeats")
 		},
@@ -473,7 +500,7 @@ func TestARenewalWithASlowStoreIsNoBreak(t *testing.T) {
 		testwait.Receive(t, "the write that stays unconfirmed", s.writes)
 	}
 	r.clock.Advance(overlap)
-	r.awaitLine(t, "the old logins to leave with writes under way", "closed a login with heartbeats unanswered", "answer the heartbeats that were taken")
+	r.awaitLine(t, "the old logins to leave with writes under way", "closed a login with heartbeats unanswered", "answer the calls that were taken")
 	r.awaitClosed(t, 2)
 	require.Equal(t, attends, r.service.AttendsSince())
 	require.Equal(t, until, r.service.ApartUntil())
