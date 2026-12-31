@@ -404,9 +404,11 @@ func sendRead[T any](waiting context.Context, answers chan<- sentRead[T], over <
 					return none, context.Cause(waiting)
 				}
 			})
-			if run == nil {
-				got.value, got.err = value, err
+			if run != nil {
+				_ = run.leave(log, nil)
+				return
 			}
+			got.value, got.err = value, err
 		}
 		if run != nil {
 			select {
