@@ -7,7 +7,7 @@
 @@ -507,7 +507,7 @@
  		left = min(left, unreadEndLife)
  	}
- 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
 -		left = shortest + time.Duration(draw()*float64(left-shortest))
 +		left = min(userLife, decision.Expires.Sub(received))
  	}

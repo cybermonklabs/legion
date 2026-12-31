@@ -121,7 +121,7 @@ Only a person or the controller can resume a child after that stop or when Dispa
 Removing the `legion` label needs a person or the project's proven controller.
 With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
 The managing architect can still park its active child and move work under another issue of its own tree.
-The current managing parent can request cancellation with a recorded reason when close verification finds unfinished work and no child is open.
+A person or the current managing parent's proven architect can request cancellation with a recorded reason when close verification finds unfinished work and no direct child is open.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -250,6 +250,10 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
 Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
+
+The list opens on the issue's own priority, and each row shows its key: `0` to `3` pick P0 to P3 at
+once. [Priority and status lists](/legion/dispatch/keyboard/#priority-and-status-lists) has the
+other keys.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as

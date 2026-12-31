@@ -64,6 +64,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":acpview"],
     race = "on",
+    shards = 6,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:2"],
     deps = [

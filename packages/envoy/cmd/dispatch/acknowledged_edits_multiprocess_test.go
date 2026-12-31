@@ -352,9 +352,9 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 
 // edit with no 1, the store holds no D, Q never received D, and A's room counters show the drop - a
 // room failure in the two failure rows, and in the two closed-issue rows a room close with no
-// notification of the issue's close applied, since the row closes the issue with that notification
-// off. In the two failure rows P then reconnects to the room loaded again and sends D again: D
-// reads 1 and is stored once.
+// notification of the issue's close applied, since the row closes the issue by SQL alone, which
+// sends no signal, while A's reread is off. In the two failure rows P then reconnects to the room
+// loaded again and sends D again: D reads 1 and is stored once.
 func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1251,27 +1251,10 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 
 func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Duration) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the issue's close: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
+	closed, err := pair.database.Pool.Exec(context.Background(),
+		`update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", key, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the issue's deferred triggers before restoring its notification: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn the issue-open notification on again: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the issue's close: %v", err)
 	}
 }
 
