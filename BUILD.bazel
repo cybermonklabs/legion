@@ -367,6 +367,10 @@ _CI_REQUIRED_PARTS = [
             "ci_required_test.SelectionGuardTest",
         ],
     ),
+    (
+        "ci_required_drops_test",
+        ["ci_required_test.DroppedRequiredTest"],
+    ),
 ]
 
 # keep
