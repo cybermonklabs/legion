@@ -3,6 +3,8 @@ set -euo pipefail
 
 results=$1
 worker_drops=$2
+shift 2
+outside=("$@")
 
 mapfile -t uses < "$results/root/uses"
 mapfile -t worker_uses < "$results/worker/uses"
@@ -33,6 +35,17 @@ for dir in "${uses[@]}"; do
   if ! cmp -s -- "$dir/go.mod" "$got/go.mod"; then
     printf '%s/go.mod: go work sync changed this file. Run go work sync at the repository root and commit its changes.\n' "${dir#./}" >&2
     diff -u -- "$dir/go.mod" "$got/go.mod" >&2 || :
+    status=1
+  fi
+done
+for dir in "${outside[@]}"; do
+  got=$results/modules/$dir
+  if [[ ! -f "$got/tidy.diff" ]]; then
+    printf '%s: the graph action kept no tidy result for this module; give @go_module_proxy_graph its module_files\n' "$dir" >&2
+    status=1
+  elif ! cmp -s -- "$got/tidy.diff" /dev/null; then
+    cat -- "$got/tidy.diff" >&2
+    printf '%s: GOWORK=off go mod tidy -diff failed; see Go output above\n' "$dir" >&2
     status=1
   fi
 done

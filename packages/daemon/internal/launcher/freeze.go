@@ -131,7 +131,7 @@ func (m *manager) signalTree(active *child, sig syscall.Signal) error {
 	case active.process == nil:
 		return nil
 	case m.namespaced:
-		return signalRoleTree(active, sig)
+		return m.signalRoleTree(active, sig)
 	case m.cfg.ReapOrphans:
 		return m.guard.signalBelow(sig)
 	}
@@ -164,7 +164,7 @@ func (m *manager) stopTree(active *child) error {
 func (m *manager) unstoppedOfTree(active *child) ([]int, error) {
 	switch {
 	case m.namespaced:
-		return unstoppedRoleTree(active)
+		return m.unstoppedRoleTree(active)
 	case m.cfg.ReapOrphans:
 		return m.guard.unstoppedBelow()
 	}

@@ -29,13 +29,15 @@ func waitForGroup(cmd *exec.Cmd) error {
 	return err
 }
 
-func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+func (g *pidGuard) endNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+
+func (m *manager) endSpaces(...*roleSpace) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
 
-func signalRoleTree(*child, syscall.Signal) error { return errRoleNamespacesNeedLinux }
+func (m *manager) signalRoleTree(*child, syscall.Signal) error { return errRoleNamespacesNeedLinux }
 
-func unstoppedRoleTree(*child) ([]int, error) { return nil, errRoleNamespacesNeedLinux }
+func (m *manager) unstoppedRoleTree(*child) ([]int, error) { return nil, errRoleNamespacesNeedLinux }
 
 var errAdoptionNeedsLinux = errors.New("ending every process of an agent needs Linux, where a process can adopt the orphans of what it starts")
 

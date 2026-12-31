@@ -82,7 +82,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	})}
 
 	grants := map[string]natsgrant.Permissions{
-		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch),
+		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch, storeWords),
 		relayLiveObserver: {
 			Publish:   []string{"$JS.API.CONSUMER.LIST." + bus.Stream},
 			Subscribe: []string{"_INBOX.>"},

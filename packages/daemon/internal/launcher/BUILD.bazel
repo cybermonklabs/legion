@@ -211,6 +211,7 @@ go_test(
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "rolespace_linux_test.go",
         "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
