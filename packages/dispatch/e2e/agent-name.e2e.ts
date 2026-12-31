@@ -17,6 +17,7 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
+import { apiPath } from "./api-path";
 import { askCard } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
@@ -126,11 +127,12 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.pathname === "/api/v1/agents/states") {
+      const path = apiPath(url.pathname);
+      if (path === "agents/states") {
         statesReads.push(url);
-      } else if (url.pathname === "/api/v1/agents") {
+      } else if (path === "agents") {
         listReads.push(url.pathname);
-      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+      } else if (path?.startsWith("agents/")) {
         perAgentReads.push(url.pathname);
       }
     });

@@ -45,6 +45,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { createIssue } from "./api";
+import { isApiPath } from "./api-path";
 import { resetDatabase } from "./reset";
 import { searchPath } from "./search";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -118,9 +119,6 @@ import {
 import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
 import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
-import { INBOX } from "./wire-reads";
-
-const inboxPageRead = (path: string): boolean => path.startsWith("/api/v1/") || path === INBOX;
 
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
 test("task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection", async ({
@@ -174,7 +172,7 @@ async function blockSmallPart(browser: Browser, testInfo: TestInfo): Promise<voi
   const alice = await probedContext(browser, FIXTURE_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, inboxPageRead);
+    const answers = watchAnswers(page, isApiPath);
     await page.goto("/");
     for (const { fixture, id } of asks) {
       const body = await askCardQuestion(page, id);
@@ -215,7 +213,7 @@ async function blockSlicedPart(browser: Browser, testInfo: TestInfo): Promise<vo
   const alice = await probedContext(browser, FIXTURE_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, inboxPageRead);
+    const answers = watchAnswers(page, isApiPath);
     await page.goto("/");
     const body = await askCardQuestion(page, ask.id);
     await expect(body.getByText("Paragraph 300 of the long question.")).toBeVisible();
@@ -269,7 +267,7 @@ test("task drawing/inbox-question: the Inbox short row's question preview draws 
   const asks = await seedAsks(askFixtures());
   const evidence = new RowEvidence(testInfo, "task drawing/inbox-question");
   await probeContext(context, FIXTURE_WORDS);
-  const answers = watchAnswers(page, inboxPageRead);
+  const answers = watchAnswers(page, isApiPath);
   await page.goto("/");
   for (const { fixture, id } of asks) {
     const { preview } = await inboxQuestion(page, id);
@@ -307,7 +305,7 @@ test("task drawing/tooltip: the Inbox short row's title and control name project
   const alice = await probedContext(browser, FIXTURE_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, inboxPageRead);
+    const answers = watchAnswers(page, isApiPath);
     await page.goto("/");
     for (const { fixture, id } of asks) {
       const { preview, row } = await inboxQuestion(page, id);

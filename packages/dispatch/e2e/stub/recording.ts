@@ -79,29 +79,23 @@ const secretHeaders: Record<string, true> = {
   "set-cookie": true,
 };
 
-// The answers that carry a credential in plaintext: a minted personal token's. A recording run
-// never captures one (`capturable`), the normaliser refuses one, and the contract test refuses a
-// recorded answer whose declared schema holds a minted token and holds this list to those routes.
-const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
+const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }[] = [
+  { method: "POST", path: /^\/api\/v[12]\/me\/agent-tokens$/ },
+  { method: "POST", path: /^\/api\/v[12]\/me\/push-subscriptions$/ },
+  { method: "POST", path: /^\/api\/v1\/credential-requests\/machine-lookup$/ },
+  { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/(approve|deny)$/ },
+  { method: "POST", path: /^\/api\/v2\/machine-login-lookups$/ },
+  { method: "PUT", path: /^\/api\/v2\/credential-requests\/[^/]+\/state$/ },
+  { method: "PUT", path: /^\/api\/v2\/issues\/[^/]+\/runs\/[^/]+\/reports$/ },
+  { method: "POST", path: /^\/api\/v2\/session-moves$/ },
+  { method: "POST", path: /^\/api\/v2\/rum\/forward$/ },
+];
 
-/** The URLs a row records and replays: every `/api/v1`, `/api/v2`, `/api/github` and
- *  `/auth/whoami` request. Playwright routes by URL alone, so `recordable` and `capturable`
- *  decide by method within them. */
 export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
 
-/** Whether a row records and replays this request: every request to the routes above but a write
- *  under `/api/v2`. */
-export function recordable(method: string, url: string): boolean {
-  return method === "GET" || !new URL(url).pathname.startsWith("/api/v2/");
-}
-
-/** Whether a recording run captures this request: what `recordable` takes but a token's mint,
- *  which shares its URL with the read of the token list. */
 export function capturable(method: string, url: string): boolean {
-  return (
-    recordable(method, url) &&
-    !(method === "POST" && CREDENTIAL_ANSWERS.test(new URL(url).pathname))
-  );
+  const { pathname } = new URL(url);
+  return !SECRET_WRITES.some((secret) => secret.method === method && secret.path.test(pathname));
 }
 
 const TEXTUAL = /json|text|javascript|xml/;
@@ -124,7 +118,7 @@ export interface CapturedReads {
 /**
  * Records a row's answers while it runs against the real harness. A request `capturable` takes is
  * sent on, its answer kept in memory, and the page answered with it; every other request goes to
- * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
+ * the server and is kept nowhere, so a write that carries a secret reaches no file, raw or
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
  * takes to a raw file before `normalise` reads it. `settled` waits for the requests a row leaves
  * out as it ends, such as the reads of the page its last click opened: a replay makes them too.
@@ -200,9 +194,7 @@ export function bodyUnread({ response }: HarEntry): boolean {
   return response.status > 0 && response.content.size === -1 && response.content.text === undefined;
 }
 export function normalise(har: Har, from: string): Har {
-  const entries = har.log.entries
-    .filter(({ request }) => recordable(request.method, request.url))
-    .map((entry, index) => ({ entry, index }));
+  const entries = har.log.entries.map((entry, index) => ({ entry, index }));
   entries.sort((a, b) => {
     const method = a.entry.request.method.localeCompare(b.entry.request.method);
     if (method !== 0) return method;
@@ -282,17 +274,12 @@ function refuseACredential(har: Har): void {
         }
       }
     }
-    const { pathname } = new URL(entry.request.url);
-    if (
-      entry.request.method === "POST" &&
-      CREDENTIAL_ANSWERS.test(pathname) &&
-      entry.response.status >= 200 &&
-      entry.response.status < 300
-    ) {
+    if (!capturable(entry.request.method, entry.request.url)) {
+      const { pathname } = new URL(entry.request.url);
       throw new Error(
-        `This recording holds the answer to POST ${pathname}, which carries a minted token in ` +
-          "plaintext. A recording is committed to a public repository, so the normaliser " +
-          "refuses it: keep the row that mints a token on the real stack."
+        `This recording holds ${entry.request.method} ${pathname}, whose request or answer ` +
+          "carries a secret in plaintext. A recording is committed to a public repository, so " +
+          "the normaliser refuses it: keep the row that sends it on the real stack."
       );
     }
   }
