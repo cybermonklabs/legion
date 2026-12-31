@@ -225,7 +225,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	s := st.service
 	opened := mentions.QuestionsNamed(maps.Keys(st.reconciliation.opened))
 	deferred := len(offsets) > s.blockIndexBound
-	if opened.Len() == 0 || written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
+	if written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
 		return nil, false, nil
 	}
 	var stated []graphstore.Uncaused

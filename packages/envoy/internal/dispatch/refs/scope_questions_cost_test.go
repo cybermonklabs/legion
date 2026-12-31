@@ -3,17 +3,17 @@ package refs
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheOptionsOfOneAskStayQuickAgainstManyQuestions(t *testing.T) {
 	t.Parallel()
-	const idleTransactionLimit = 15 * time.Second
 	named := map[string]text.Ref{}
 	for i := range 20_500 {
 		name := fmt.Sprintf("1a2b3c4d-%05d", i)
@@ -33,10 +33,8 @@ func TestTheOptionsOfOneAskStayQuickAgainstManyQuestions(t *testing.T) {
 		t.Helper()
 		done := make(chan struct{})
 		go func() { defer close(done); work() }()
-		select {
-		case <-done:
-		case <-time.After(idleTransactionLimit):
-			t.Fatalf("%d options against %d questions take longer than the %s that a transaction may sit idle", len(parts), len(named), idleTransactionLimit)
+		if _, ended := testwait.Within(done, store.IdleTransactionTimeout); !ended {
+			t.Fatalf("%d options against %d questions take longer than the %s that a transaction may sit idle", len(parts), len(named), store.IdleTransactionTimeout)
 		}
 	}
 
