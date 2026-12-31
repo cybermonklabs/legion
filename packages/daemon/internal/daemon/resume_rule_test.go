@@ -280,8 +280,7 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	}
 }
 
-// retainedPerson is who moves readmissionRig's root back to todo.
-var retainedPerson = dispatch.Actor{Kind: "user", ID: "sami"}
+var retainedPerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
 // retainedBoard is Dispatch for readmissionRig's tree: the rows and event logs of the root and its
 // member, the rank of the line, and the workflow of each. The member's workflow holds its selected
@@ -729,7 +728,7 @@ func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runti
 			d.worker.reconcileOwed(ctx)
 			return false
 		}
-		if !d.registered && len(resumesOf(rt, architect)) == 1 {
+		if !d.registered && d.architectStarted(t, sup, root, architect) {
 			d.registered = true
 			d.registerSpec(t, sup, root, architect, todo)
 			return false
@@ -737,6 +736,15 @@ func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runti
 		tick()
 		return settled()
 	})
+}
+
+func (d *readmissionDaemon) architectStarted(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token) bool {
+	machine, found := sup.Machine(architect)
+	if !found || machine.Claim().Pending == nil {
+		return false
+	}
+	back := readIssue(t, d.pool, root.Key)
+	return back != nil && back.Generation > root.Generation
 }
 
 // registerSpec registers the re-admitted tree's spec step as its resumed architect does through the
@@ -747,6 +755,9 @@ func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runti
 // with no person answering.
 func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token, todo int64) {
 	t.Helper()
+	if granted := d.board.granted(); len(granted) != 0 {
+		t.Fatalf("Dispatch granted %v before the architect registered the design gate again", granted)
+	}
 	ctx := context.Background()
 	machine, _ := sup.Machine(architect)
 	start := machine.Claim().Pending
