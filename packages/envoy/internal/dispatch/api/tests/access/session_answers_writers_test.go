@@ -1246,7 +1246,7 @@ func (rig *writersRig) outboxFor(client *envoybustest.Client) outbox.Deps {
 	return outbox.Deps{
 		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
-		QueueUndelivered: api.ServerBackgroundForTest(rig.Served).QueueUndelivered,
+		Undelivered: api.ServerBackgroundForTest(rig.Served).Undelivered,
 	}
 }
 
