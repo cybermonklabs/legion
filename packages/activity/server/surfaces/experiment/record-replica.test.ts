@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../shared/contract";
-import { surfacePreparation } from "../../model/surface-steps";
+import { type RefreshStep, surfacePreparation } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
 import { createReader } from "../../sources/store";
 import {
@@ -22,10 +22,11 @@ const hour = 3_600_000;
 const cut = (n: number) => ({ from: 0, to: 3 * hour, observedAt: 4 * hour + n });
 
 /**
- * A writer whose only surface is the record, over a store that reports `github_ci` as `state.ci`
- * and every other source as ready. The record's reader factory throws while `state.mlflowFails`.
+ * A writer whose surfaces are the record and any `others`, over a store that reports
+ * `github_ci` as `state.ci` and every other source as ready. The record's reader factory throws
+ * while `state.mlflowFails`.
  */
-function recordWriter() {
+function recordWriter(others: readonly RefreshStep[] = []) {
   const state: { ci: "unknown" | "ready"; mlflowFails: boolean } = {
     ci: "unknown",
     mlflowFails: false,
@@ -54,7 +55,7 @@ function recordWriter() {
     return fakeReader({}).reader;
   });
   const writer = registerSurfaces(
-    [{ migrations, refresh: () => [step], routes: () => [] }],
+    [{ migrations, refresh: () => [step, ...others], routes: () => [] }],
     store
   ).openWriter(join(directories(), "record-replica.sqlite"));
   const empty: Sources = {
@@ -165,19 +166,30 @@ test("a record whose first refresh fails during a replica check still lets the r
 
 // Fails if a surface that needs no store replica counts its stored read as verified while its
 // history is marked unverified. The record has no history step; it stands in for such a surface.
+// A second such surface, whose history is verified, shows that the same publication verified the
+// reads of the others.
 test("a record whose history is marked unverified keeps no verified read at a publication with a replica check", async () => {
-  const writer = recordWriter();
+  const other: RefreshStep = {
+    surface: "fixture-other",
+    needsStoreReplica: false,
+    async prepare() {
+      return () => undefined;
+    },
+  };
+  const writer = recordWriter([other]);
   const verified = writer.db.query(
     "SELECT generation_id FROM surface_replica_reads WHERE surface = ?"
   );
   try {
     const first = await writer.refresh();
-    // That publication checked the replica and verified the record's read.
+    // That publication checked the replica and verified both surfaces' reads.
     expect(verified.values(recordSurface)).toEqual([[first.id]]);
+    expect(verified.values(other.surface)).toEqual([[first.id]]);
 
     writer.db.run("INSERT INTO surface_history_unverified VALUES (?)", [recordSurface]);
-    await writer.refresh();
+    const second = await writer.refresh();
     expect(verified.values(recordSurface)).toEqual([]);
+    expect(verified.values(other.surface)).toEqual([[second.id]]);
   } finally {
     await writer.close();
   }

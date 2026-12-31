@@ -33,8 +33,9 @@ import { experimentIdOf, generationMembers } from "./merges";
  * row, which is not the same as a recorded 0.
  *
  * `experiment_record_status` holds `observed_at`, the time of the last good read, which the run
- * and its readings come from; `answer_reason`, why that read's record is unknown when MLflow's
- * own answer was the cause (an `answer` failure), null when it gave the readings; and the last
+ * and its readings come from (the readings at or before that time); `answer_reason`, why that
+ * read's record is unknown when MLflow's own answer was the cause (an `answer` failure), null
+ * when it gave the readings; and the last
  * failure: `failed_at`, `reason`, `failure` and, for a `read` failure, `failed_record`, the ID the
  * failed read asked MLflow for. A `read` failure (no credential, a refusal, an
  * answer the reader cannot use, or a read the refresh's time ended) leaves the run, its readings,
@@ -42,8 +43,9 @@ import { experimentIdOf, generationMembers } from "./merges";
  * it names only where no run is stored. An `answer` failure is a good read: it replaces the
  * record, the run keeps what the search found and the readings go.
  *
- * `experiment.020` adds `failed_record` to a model whose `experiment.019` ran before that column
- * was part of it; on every other model the column is already there and it changes nothing.
+ * `experiment.record.002` adds `answer_reason`, and `experiment.record.003` adds `failed_record`,
+ * to a model whose `experiment.019` ran before that column was part of it; on every other model
+ * the column is already there and each changes nothing.
  */
 export const recordMigrations: readonly Migration[] = [
   {
@@ -68,7 +70,13 @@ export const recordMigrations: readonly Migration[] = [
     `,
   },
   {
-    id: "experiment.020",
+    id: "experiment.record.002",
+    sql: "ALTER TABLE experiment_record_status ADD COLUMN answer_reason TEXT;",
+    presentWhen:
+      "SELECT 1 FROM pragma_table_info('experiment_record_status') WHERE name = 'answer_reason'",
+  },
+  {
+    id: "experiment.record.003",
     sql: "ALTER TABLE experiment_record_status ADD COLUMN failed_record TEXT;",
     presentWhen:
       "SELECT 1 FROM pragma_table_info('experiment_record_status') WHERE name = 'failed_record'",
@@ -233,9 +241,11 @@ function writeRecords(db: Database, results: readonly Result[], observedAt: numb
       putRun.run(experiment, result.record, answer.runId, answer.runName, answer.repository);
       dropReadings.run(experiment);
       if (answer.state === "read")
-        for (const reading of answer.readings)
+        for (const reading of answer.readings) {
+          if (reading.at > observedAt) continue;
           for (const [metric, value] of Object.entries(reading.values))
             putReading.run(experiment, reading.at, reading.step, metric, value);
+        }
       putStatus.run(
         experiment,
         observedAt,
@@ -253,11 +263,12 @@ function writeRecords(db: Database, results: readonly Result[], observedAt: numb
     );
 }
 
-/** The reading rows that `writeRecords` writes for one result. */
-function rowsOf(result: Result): number {
+/** The reading rows that `writeRecords` writes for one result stamped `observedAt`. */
+function rowsOf(result: Result, observedAt: number): number {
   if (result.answer?.state !== "read") return 0;
   let rows = 0;
-  for (const reading of result.answer.readings) rows += Object.keys(reading.values).length;
+  for (const reading of result.answer.readings)
+    if (reading.at <= observedAt) rows += Object.keys(reading.values).length;
   return rows * result.experiments.length;
 }
 
@@ -281,6 +292,10 @@ export function recordRefresh(
     needsStoreReplica: false,
     async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
       const reader = readers();
+      // The refresh's own observation time stamps the record, as it stamps the surface's state.
+      // The record keeps only the readings at or before it, so it says what MLflow held then; a
+      // reading logged while the refresh reads waits for the next refresh.
+      const stamp = cut.observedAt ?? cut.to;
       const experiments = readQueue(db, generationMembers(generation));
       const left = budgetEndsAt - Date.now();
       const budget = new AbortController();
@@ -304,7 +319,7 @@ export function recordRefresh(
               if (!asked) return;
               const result = await readOne(reader, asked, signals);
               results.push(result);
-              rows += rowsOf(result);
+              rows += rowsOf(result, stamp);
             }
           })
         );
@@ -312,8 +327,7 @@ export function recordRefresh(
         clearTimeout(timer);
       }
       return (writer) => {
-        // The refresh's own observation time stamps the record, as it stamps the surface's state.
-        writeRecords(writer, results, cut.observedAt ?? cut.to);
+        writeRecords(writer, results, stamp);
         return undefined;
       };
     },

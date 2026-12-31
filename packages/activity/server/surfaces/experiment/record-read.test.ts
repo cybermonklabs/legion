@@ -94,7 +94,9 @@ test("a window that ends after the last read says what that read found and when,
   expect(shown.record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
   // Readings past the read: the run's reason names the read, so the readings do not read as the
   // whole window's, and the record is not unknown. The same readings up to the read have no reason.
-  expect(shown.record.runs[0]?.reason).toContain(readAt);
+  expect(shown.record.runs[0]?.reason).toEqual(
+    expect.stringMatching(new RegExp(`${readAt}.*not read yet`))
+  );
   expect(shown.record.reason).toBeNull();
   expect(shownToRead.record.runs[0]?.readings).toEqual(shown.record.runs[0]?.readings);
   expect(shownToRead.record.runs[0]?.reason).toBeNull();
@@ -402,4 +404,40 @@ test("an answer that names another ID gets the experiment's own name before it",
   const { record } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
 
   expect(record.reason).toContain(`${oak}: ${longer}`);
+});
+
+test("past the read, each run with readings names its own read time, and only where its window passes it", async () => {
+  const laterRead = firstRead + 120_000;
+  const oakRecord = {
+    ...wrenRecord,
+    experiment: oak,
+    runId: "8a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    runName: "Oak trial",
+  };
+  const pastReadOf = (at: number) =>
+    expect.stringMatching(new RegExp(`${new Date(at).toISOString()}.*not read yet`));
+
+  for (const selected of [
+    [oak, wren],
+    [wren, oak],
+  ]) {
+    using opened = model([oak, wren]);
+    await refresh(opened, fakeReader({ [oak]: oakRecord, "wren-one": wrenRecord }).reader);
+    const update = "UPDATE experiment_record_status SET observed_at = ? WHERE experiment = ?";
+    expect(opened.db.run(update, [laterRead, oak]).changes).toBe(1);
+    const reasons = (to: number) => {
+      const { record } = readExperimentRecord(opened.db, selected, span.from, to);
+      expect(record.reason).toBeNull();
+      for (const run of record.runs) expect(run.readings).toHaveLength(wrenRecord.readings.length);
+      return Object.fromEntries(record.runs.map((run) => [run.experiment, run.reason]));
+    };
+
+    // A window that ends after both reads: each run names its own read's time.
+    expect(reasons(secondRead)).toEqual({
+      [oak]: pastReadOf(laterRead),
+      "wren-one": pastReadOf(firstRead),
+    });
+    // A window that ends between the reads passes only the earlier one.
+    expect(reasons(firstRead + 60_000)).toEqual({ [oak]: null, "wren-one": pastReadOf(firstRead) });
+  }
 });

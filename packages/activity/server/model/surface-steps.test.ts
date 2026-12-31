@@ -5,6 +5,8 @@ import type { StoreReader } from "../sources/store";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
 import { loadSurfaceModules } from "../surface-modules";
+import { gradesSurfaceOf } from "../surfaces/experiment/grades";
+import { mergeFactsSurface } from "../surfaces/experiment/merges";
 import { recordSurface } from "../surfaces/experiment/record";
 import { withSettings } from "../surfaces/experiment/settings.fixture";
 import {
@@ -291,13 +293,19 @@ test("only a surface whose every step needs no store replica keeps its checkpoin
 // data, so this pins the reviewed answer: a surface that opts out of the replica rules changes it.
 test("of every registered surface, only the Experiment record opts out of the store's replica rules", async () => {
   const store: StoreReader = async function* <T>(): AsyncIterable<T> {};
-  // Building the steps reads only this setting of the change-effect surface; no file is opened.
+  const project = "fixture-project";
+  // Building the steps reads only these settings: the change-effect surface's path, where no file
+  // is opened, and the project that the merge-fact and grade steps are built for.
   const modules = await loadSurfaceModules();
-  const steps = withSettings({ ACTIVITY_DB_PATH: "fixture-data/activity.sqlite" }, () =>
-    modules.flatMap((surface) => surface.refresh?.(store) ?? [])
+  const steps = withSettings(
+    { ACTIVITY_DB_PATH: "fixture-data/activity.sqlite", ACTIVITY_EXPERIMENT_PROJECT: project },
+    () => modules.flatMap((surface) => surface.refresh?.(store) ?? [])
+  );
+  expect(steps.map(({ surface }) => surface)).toEqual(
+    expect.arrayContaining([mergeFactsSurface(project), gradesSurfaceOf(project)])
   );
   const optedOut = steps.filter((step) => step.needsStoreReplica === false);
-  expect([...new Set(optedOut.map(({ surface }) => surface))]).toEqual([recordSurface]);
+  expect(optedOut.map(({ surface }) => surface)).toEqual([recordSurface]);
 });
 
 test("a step that needs three refreshes fills three days in order, and a failure in the second keeps the first", async () => {

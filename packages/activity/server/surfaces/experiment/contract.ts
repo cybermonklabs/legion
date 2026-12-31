@@ -59,9 +59,9 @@ const gradeSourceSchema = versionedSourceSchema.safeExtend({
 
 /**
  * The source of the experiment's own record: `observedAt` is the time of the read the shown
- * record comes from, so a failed read keeps the last good read's time; `version` is the time of
- * the newest reading in the window, null while the record is unknown; `reason` says why the
- * record is not from the last refresh.
+ * record comes from (a failed read keeps the last good read's time), and the record holds
+ * MLflow's readings at or before it; `version` is the time of the newest reading in the window,
+ * null while the record is unknown; `reason` says why the record is not from the last refresh.
  */
 const recordSourceSchema = z.strictObject({
   observedAt: timestampSchema.nullable(),

@@ -761,7 +761,9 @@ test("a read model from before the record gains its tables in place, as a new mo
   const members = opened.db.query("SELECT * FROM experiment_memberships").all();
   // The model as it was before experiment.019: no record table, and neither migration recorded.
   for (const table of Object.keys(recordTables(opened.db))) opened.db.run(`DROP TABLE ${table}`);
-  opened.db.run("DELETE FROM schema_migrations WHERE id IN ('experiment.019', 'experiment.020')");
+  opened.db.run(
+    "DELETE FROM schema_migrations WHERE id IN ('experiment.019', 'experiment.record.002', 'experiment.record.003')"
+  );
   expect(recordTables(opened.db)).toEqual({});
 
   migrate(opened.db, migrations);
@@ -777,9 +779,9 @@ test("a read model whose experiment.019 ran before the failed read's ID was kept
   using fresh = model([]);
   using opened = model([wren]);
   await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
-  // The earlier experiment.019 made the status table without `failed_record`.
+  // That experiment.019 made the status table without `failed_record`.
   opened.db.run("ALTER TABLE experiment_record_status DROP COLUMN failed_record");
-  opened.db.run("DELETE FROM schema_migrations WHERE id = 'experiment.020'");
+  opened.db.run("DELETE FROM schema_migrations WHERE id = 'experiment.record.003'");
   const before = rows(opened);
 
   migrate(opened.db, migrations);
@@ -794,4 +796,67 @@ test("a read model whose experiment.019 ran before the failed read's ID was kept
   expect(rows(opened).status).toEqual([
     expect.objectContaining({ failure: "read", failed_record: "wren-one" }),
   ]);
+});
+
+test("a read model whose experiment.019 ran before MLflow's own reason was kept gains both later columns and keeps its record", async () => {
+  using fresh = model([]);
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  // That experiment.019 made the status table with neither `answer_reason` nor `failed_record`.
+  opened.db.run("ALTER TABLE experiment_record_status DROP COLUMN failed_record");
+  opened.db.run("ALTER TABLE experiment_record_status DROP COLUMN answer_reason");
+  opened.db.run(
+    "DELETE FROM schema_migrations WHERE id IN ('experiment.record.002', 'experiment.record.003')"
+  );
+  const before = rows(opened);
+
+  migrate(opened.db, migrations);
+
+  expect(recordTables(opened.db)).toEqual(recordTables(fresh.db));
+  expect(rows(opened)).toEqual({
+    ...before,
+    status: before.status.map((row) => ({
+      ...(row as object),
+      answer_reason: null,
+      failed_record: null,
+    })),
+  });
+  const shown = readExperimentRecord(opened.db, [wren], span.from, span.to).record.runs[0];
+  expect(shown?.readings).toHaveLength(wrenRecord.readings.length);
+  const failed = historyFailed({ runId: null, runName: null, repository: null });
+  await refresh(opened, fakeReader({ "wren-one": failed }).reader, { observedAt: secondRead });
+  expect(rows(opened).status).toEqual([
+    expect.objectContaining({ failure: "read", failed_record: "wren-one" }),
+  ]);
+});
+
+test("stores only the readings at or before the refresh's own time, and the next refresh stores the later ones", async () => {
+  using opened = model([wren]);
+  const lateReadings = [
+    { at: firstRead, step: 10, values: { "checked.points": 3 } },
+    { at: firstRead + 1, step: 11, values: { "checked.points": 4 } },
+    { at: firstRead + 60_000, step: 12, values: { "checked.points": 5 } },
+  ];
+  const answer = { ...wrenRecord, readings: [...wrenRecord.readings, ...lateReadings] };
+
+  // MLflow answers after the refresh's own time, and holds readings logged since then.
+  await refresh(opened, fakeReader({ "wren-one": answer }).reader);
+
+  const stored = () =>
+    opened.db
+      .query<{ at: number }, []>("SELECT DISTINCT at FROM experiment_record_readings ORDER BY at")
+      .all()
+      .map(({ at }) => at);
+  const early = wrenRecord.readings.map((reading) => reading.at);
+  expect(stored()).toEqual([...early, firstRead]);
+  const readAt = new Date(firstRead).toISOString();
+  const past = readExperimentRecord(opened.db, [wren], span.from, secondRead).record.runs[0];
+  expect(past?.readings.map((reading) => reading.at)).toEqual(
+    [...early, firstRead].map((at) => new Date(at).toISOString())
+  );
+  expect(past?.reason).toEqual(expect.stringMatching(new RegExp(`${readAt}.*not read yet`)));
+
+  await refresh(opened, fakeReader({ "wren-one": answer }).reader, { observedAt: secondRead });
+
+  expect(stored()).toEqual([...early, ...lateReadings.map((reading) => reading.at)]);
 });
