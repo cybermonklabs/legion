@@ -71,8 +71,7 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
 		source, err := architecture.ScanSource(row)
-		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
-		return source, err
+		return shownSource(ctx, source), err
 	})
 }
 
@@ -271,6 +270,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	}
 	repo := owner + "/" + name
 	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
+	source = shownSource(r.Context(), source)
 	switch {
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
@@ -327,9 +327,14 @@ func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 			s.WriteHandlerError(w, r, result.Err)
 			return nil, false
 		}
-		sources = append(sources, result.Source)
+		sources = append(sources, shownSource(r.Context(), result.Source))
 	}
 	return sources, true
+}
+
+func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {
+	source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+	return source
 }
 
 func ProjectSourceMissingError(key string) *apicode.Refused {

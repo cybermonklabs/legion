@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -176,6 +177,38 @@ func TestAProjectNamesItsSpecSources(t *testing.T) {
 // branch the repository does not have are each 409 SOURCE_ACCESS naming the value and the
 // repository, and so is a repository the App is not installed on. None writes a row or an event,
 // and re-pointing a saved source at one leaves it on its branch.
+func TestASpecSourceShowsNoAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app"))
+	apitest.CreateTestProject(t, handler, "CORE")
+	apitest.CreateTestProject(t, handler, "HIDDEN")
+	path, branch := specSourcePath("CORE", "acme/app"), map[string]any{"branch": "main"}
+	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, path, branch, "alice"), http.StatusOK)
+	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update spec_sources
+		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
+	require := func(when string, names bool) {
+		t.Helper()
+		for _, route := range []struct {
+			method, target string
+			body           any
+		}{
+			{http.MethodGet, "/api/v1/projects/CORE/spec-sources", nil},
+			{http.MethodPut, path, branch},
+		} {
+			answer := apitest.DispatchRequest(t, handler, route.method, route.target, route.body, "alice")
+			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "acme/app") {
+				t.Fatalf("%s, %s %s: %d %s", when, route.method, route.target, answer.Code, answer.Body.String())
+			}
+			if got := strings.Contains(answer.Body.String(), "At work in HIDDEN") || strings.Contains(answer.Body.String(), "session-of-hidden"); got != names {
+				t.Errorf("%s, %s %s names HIDDEN's agent: %t, want %t", when, route.method, route.target, got, names)
+			}
+		}
+	}
+	require("while every project is public", true)
+	apitest.SeedExec(t, database, "HIDDEN is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'HIDDEN'`)
+	require("while HIDDEN is a stranger's", false)
+}
+
 func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app"))
