@@ -90,6 +90,15 @@ func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *te
 	}
 }
 
+// On a hub that gkeCluster names, the hook asks the cluster with the kubeconfig that the component renders for
+// its providers. No API answers there.
+func TestAccountGateCompareTakesTheProofsAwayWhereGkeClusterNamesTheCluster(t *testing.T) {
+	t.Parallel()
+	withHubHooks(t, onGkeCluster(accountLayoutArgs(), "127.0.0.1", pemBase64(newGkeCA(t).cert)), func(hooks *pulumi.ResourceHookBinding) {
+		require.ErrorContains(t, hooks.BeforeUpdate[0].Callback(&pulumi.ResourceHookArgs{}), natsproof.ProofsConfigMap)
+	})
+}
+
 // Pulumi runs the hook in an update and not in a preview, and an update ends where the hook fails.
 func TestAccountGateCompareRegistersAHookThatEndsAnUpdate(t *testing.T) {
 	t.Parallel()

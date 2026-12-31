@@ -19,8 +19,9 @@ body: |-
   file. Your stack makes the ConfigMap `envoy-deny-proofs`, empty, before its first deploy with
   accounts. **`gcp:ClusteredNatsHub` now takes the keys `layout` and `apart` out of the ConfigMap
   `envoy-deny-proofs` before each write of its StatefulSet,** with a Pulumi resource hook. A hub without
-  that ConfigMap is not touched. The hook reads `kubeconfig`, so on every hub that input now holds the
-  text of the file: a path, which Pulumi's Kubernetes provider also takes, fails the write. A deploy
+  that ConfigMap is not touched. The hook asks with the kubeconfig of the component's own providers. So a
+  `kubeconfig` that a stack gives now holds the text of the file: a path, which Pulumi's Kubernetes
+  provider also takes, fails the write. With `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`. A deploy
   stops before the write where its account may not `get` that ConfigMap, also on a hub without accounts,
   where it may not `update` it while a key stands, and where the Pulumi CLI has no resource hooks. **A
   transform of your stack that returns options for the StatefulSet passes `args.Opts` on,** or it drops
