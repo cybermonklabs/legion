@@ -1301,7 +1301,7 @@ func FindMark(doc *Node, markType, id string) (Range, string, bool) {
 func HoldsUnreadNode(doc *Node, within Range) bool {
 	held := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		held = held || isInlineNodeType(node.Type) && node.Type != "text" && node.Type != "hardbreak" && overlap(Range{From: pos, To: end}, within)
+		held = held || isInlineNodeType(node.Type) && node.Type != "text" && node.Type != "hardbreak" && pos < within.To && within.From < end
 		return !held
 	})
 	return held
