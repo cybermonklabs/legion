@@ -289,7 +289,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 		searchAsOfPostWindows("message_block", cut, scope,
 			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m
+                from (select * from public.messages offset 0) m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
