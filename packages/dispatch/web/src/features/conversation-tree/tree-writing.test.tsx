@@ -109,6 +109,7 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly client: QueryClient;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
@@ -234,7 +235,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user });
+    await body({ client, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -542,6 +543,39 @@ test("of two edits of a post the second goes out only after the first is answere
     act(() => answer.resolve());
     await waitFor(() => expect(store.reworded?.map(({ words }) => words)).toEqual([first, second]));
     await waitFor(() => expect(row(id).textContent).toContain("First. Second."));
+  });
+});
+
+function pressAtAnswer(client: QueryClient, row: () => HTMLElement): void {
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "invalidate") return;
+    stop();
+    row().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "e" }));
+  });
+}
+
+test("a field opened the moment its save is answered, before the page draws that answer, holds the stored words, so the next save keeps them", async () => {
+  const id = `comment/${IDS.post}`;
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ client, row, user }) => {
+    const field = () =>
+      within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    act(() => row(id).focus());
+    await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    await user.type(await waitFor(field), " First.");
+    const first = field().value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(store.rewordTries).toBe(1));
+    pressAtAnswer(client, () => row(id));
+    act(() => answer.resolve());
+    await waitFor(() => expect(field().value).toBe(first));
+    await user.type(field(), " Second.");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(store.reworded?.map(({ words }) => words)).toEqual([first, `${first} Second.`])
+    );
   });
 });
 

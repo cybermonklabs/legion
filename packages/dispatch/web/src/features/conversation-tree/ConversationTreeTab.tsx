@@ -40,7 +40,7 @@ import {
   treeMap,
   wroteBy,
 } from "./assemble";
-import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
@@ -85,7 +85,7 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
+import { type EditSession, type NodePlace, nodeNow, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -180,14 +180,6 @@ export default function ConversationTreeTab({
     }
     return rows;
   }, [acts.unsaved, tree.rows]);
-  const { letGo, unsaved } = acts;
-  useEffect(() => {
-    for (const [id, { text, unanswered }] of unsaved) {
-      const row = tree.rows.get(id);
-      if (unanswered === undefined || row === undefined || row.node === unanswered) continue;
-      if (row.text.trim() === text.trim()) letGo(id);
-    }
-  }, [letGo, tree.rows, unsaved]);
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
@@ -583,22 +575,23 @@ export default function ConversationTreeTab({
         setEditing({ draft: words, row: row.id });
         return;
       }
+      const { revision, text } = nodeNow(client, issueKey, nodeAddress(row.node)) ?? row.node;
       sessions.current.set(row.id, {
         address,
         next: undefined,
-        original: row.text,
+        original: text,
         out: false,
         refusedWhileOpen: false,
-        revision: row.node.revision,
+        revision,
         row: row.id,
         saved: false,
-        sent: row.text,
+        sent: text,
         ...(own === undefined ? {} : { stored: own }),
       });
       setSelected(row.id);
-      setEditing({ draft: row.text, row: row.id });
+      setEditing({ draft: text, row: row.id });
     },
-    [issueKey, mayEdit]
+    [client, issueKey, mayEdit]
   );
 
   const placeFor = useCallback(

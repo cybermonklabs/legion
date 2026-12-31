@@ -1,7 +1,13 @@
-import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type InfiniteData,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
+import { untilAnswered } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -68,7 +74,6 @@ export interface EditSession {
 
 export interface UnsavedWords {
   readonly note: string;
-  readonly unanswered?: ConversationNode | undefined;
   readonly text: string;
 }
 
@@ -94,7 +99,6 @@ export interface NodeActs {
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
-  letGo(row: string): void;
   say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
@@ -102,6 +106,21 @@ export interface NodeActs {
 }
 
 type NodePatch = (node: ConversationNode) => ConversationNode;
+
+function without<T>(before: ReadonlyMap<string, T>, key: string): ReadonlyMap<string, T> {
+  const after = new Map(before);
+  after.delete(key);
+  return after;
+}
+
+export function nodeNow(
+  client: QueryClient,
+  issueKey: string,
+  address: string
+): ConversationNode | undefined {
+  const read = client.getQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(issueKey));
+  return read?.pages.flatMap((page) => page.nodes).find((node) => nodeAddress(node) === address);
+}
 
 function patchRead(
   client: QueryClient,
@@ -223,12 +242,7 @@ export function useNodeActs({
     });
   }, []);
   const letGo = useCallback((row: string) => {
-    setUnsaved((before) => {
-      if (!before.has(row)) return before;
-      const after = new Map(before);
-      after.delete(row);
-      return after;
-    });
+    setUnsaved((before) => (before.has(row) ? without(before, row) : before));
   }, []);
   const reword = useCallback((row: string, text: string) => {
     setUnsaved((before) => {
@@ -249,6 +263,18 @@ export function useNodeActs({
   const readAgain = useCallback(
     () => client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) }),
     [client, issueKey]
+  );
+
+  const endIfStored = useCallback(
+    async ({ address, row, stored }: EditSession, held: UnsavedWords) => {
+      const treeKey = conversationTreeKey(issueKey);
+      await readAgain();
+      await untilAnswered(client, hashKey(treeKey));
+      const node = nodeNow(client, issueKey, stored === undefined ? address : nodeAddress(stored));
+      if (node?.text.trim() !== held.text.trim()) return;
+      setUnsaved((before) => (before.get(row) === held ? without(before, row) : before));
+    },
+    [client, issueKey, readAgain]
   );
 
   const write = useKeyedWrite<PressAnswer, Press>({
@@ -329,10 +355,13 @@ export function useNodeActs({
                   ? TREE_WORDS.notes.noAnswer
                   : refusalWords(error, TREE_WORDS.notes.refused)
               );
-        const drawn = treeNow.current.rows.get(session.row)?.node;
-        const held = { note: said, text, unanswered: isUnanswered ? drawn : undefined };
+        const held = { note: said, text };
         setUnsaved((before) => new Map(before).set(session.row, held));
         note(acted, undefined);
+        if (isUnanswered) {
+          void endIfStored(session, held);
+          return;
+        }
       } else if (changed !== undefined) {
         note(acted, press.act === "undo" ? TREE_WORDS.notes.undoChanged : TREE_WORDS.notes.changed);
       } else if (hasChecksOf(error) !== undefined) {
@@ -587,7 +616,6 @@ export function useNodeActs({
   return {
     accept,
     drop,
-    letGo,
     move,
     notes: said,
     pending,
