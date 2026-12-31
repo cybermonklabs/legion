@@ -8,7 +8,7 @@ export const DOCUMENT_READ =
   /^\/api\/v1\/(?:artifacts\/[^/?]+|(?:issues|projects|agents)\/[^/?]+\/artifacts\/[^/?]+)\/(?:text|versions\/[^/?]+)(?:\?|$)/;
 
 const POST_READ =
-  /^\/api\/v1\/(?:issues\/[^/?]+\/(?:comments|messages\/[^/?]+)|(?:comments|messages)\/[^/?]+)(?:\?|$)/;
+  /^\/api\/v1\/(?:issues\/[^/?]+\/(?:comments|messages(?:\/[^/?]+)?)|(?:comments|messages)\/[^/?]+)(?:\?|$)/;
 
 const EVENTS_READ = /^\/api\/v1\/(?:(?:issues|artifacts)\/[^/?]+\/events|events\/log)(?:\?|$)/;
 

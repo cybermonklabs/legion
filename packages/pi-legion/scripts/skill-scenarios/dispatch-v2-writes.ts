@@ -1,11 +1,12 @@
 import {
-  type ApiAnswer,
+  answered,
   artifactV2,
   askV2,
   declaredAt,
   parsedAnswer,
-  problem,
   refusedAtV2,
+  STAND_INS,
+  undeclaredBody,
   undeclaredRequest,
 } from "./dispatch-v2";
 import { parsedJson } from "./json-text";
@@ -38,28 +39,16 @@ export type V2Write =
   | { readonly refused: Response }
   | { readonly reason: string };
 
-function answered({ status, contentType, body }: ApiAnswer): Response {
-  return new Response(body, { status, headers: { "content-type": contentType } });
-}
-
 export function v1Write(request: WriteRequest): V2Write {
   const { method, url, headers, bytes } = request;
-  const undeclared = undeclaredRequest(method, url);
+  const undeclared =
+    undeclaredRequest(method, url) ??
+    undeclaredBody(method, url, headers.get("content-type") ?? "", bytes);
   if (undeclared !== undefined) return { refused: answered(undeclared) };
   const template = declaredAt(method, url.pathname)?.route[1] ?? "";
   const v1Method = V1_METHODS[`${method} ${template}`];
   if (v1Method === undefined)
     return { reason: `${method} ${url.pathname} is not a write the stand-in answers` };
-  const type = headers.get("content-type") ?? "";
-  if (template.endsWith("/artifacts") && !/^(?:application\/(?:.*\+)?json|multipart\/)/i.test(type))
-    return {
-      refused: answered(
-        problem(415, {
-          code: "JSON_CONTENT_TYPE",
-          error: "JSON mutations require Content-Type application/json",
-        })
-      ),
-    };
   if (method === "PATCH") {
     const body = parsedJson(new TextDecoder().decode(bytes));
     const member = PATCHED_AT_V2_ONLY.find((name) => isJson(body) && name in body);
@@ -92,7 +81,13 @@ function writtenAtV2(body: Json, memory: RunMemory): Json {
       artifact: artifactV2(stored === undefined ? body.artifact : memory.artifactRow(stored)),
     };
   }
-  if (isJson(body.ask))
-    return { ...body, ask: askV2(body.ask, memory.issueAnswer(String(body.ask.issue_key))) };
+  if (isJson(body.ask)) {
+    const ask: Json = {
+      opened_event_id: STAND_INS.openedEventIdOfRunAsk,
+      last_reply: null,
+      ...body.ask,
+    };
+    return { ...body, ask: askV2(ask, memory.issueAnswer(String(ask.issue_key))) };
+  }
   return body;
 }

@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { overridesAtV1, withV1Forms } from "./captured-v2";
+import { overridesAtV1 } from "./captured-v2";
 import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
   CaseBase,
@@ -41,7 +41,7 @@ const StagedCase = z.strictObject({
   patch: nonEmpty.optional(),
   at: z.iso.datetime(),
   task: nonEmpty,
-  dispatch: z.array(RecordedRead).transform((reads) => withV1Forms(reads)),
+  dispatch: z.array(RecordedRead),
   withheld: z.array(ReadPath).default([]),
   world: z
     .strictObject({
@@ -63,7 +63,7 @@ const StagedCase = z.strictObject({
         .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
           message: "Dispatch override paths must be unique",
         })
-        .transform(overridesAtV1)
+        .superRefine(overridesAtV1)
         .optional(),
       input: CaseInput.optional(),
       evidence: CaseEvidence.optional(),

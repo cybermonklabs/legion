@@ -82,7 +82,7 @@ export async function handoffsOf(issue: string): Promise<Handoff[]> {
   const records: Handoff[] = [];
   for (;;) {
     const { items, total } = await agentGet<{ items: Handoff[]; total: number }>(
-      `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?include=body&limit=200&offset=${records.length}`
+      `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?include=body&limit=20&offset=${records.length}`
     );
     records.push(...items);
     if (items.length === 0 || records.length >= total) return records;

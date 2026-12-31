@@ -124,17 +124,19 @@ export interface OwnerWalkStage {
 
 export function planWrites(evidence: OwnerWalkEvidence): number[] {
   const own = `/api/v1/issues/${evidence.planned}/artifacts`;
-  const plan =
-    evidence.planArtifact === undefined ? undefined : `/api/v1/artifacts/${evidence.planArtifact}`;
+  const plans = [
+    `${own}/plan-md`,
+    `${own}/plan.md`,
+    ...(evidence.planArtifact === undefined ? [] : [`/api/v1/artifacts/${evidence.planArtifact}`]),
+  ];
   return evidence.proxy.flatMap((line, index) => {
     const path = atV1(line.path);
     return line.method !== "GET" &&
       line.method !== "HEAD" &&
       line.status >= 200 &&
       line.status < 300 &&
-      (path === own ||
-        path.startsWith(`${own}/`) ||
-        (plan !== undefined && (path === plan || path.startsWith(`${plan}/`))))
+      (plans.some((plan) => path === plan || path.startsWith(`${plan}/`)) ||
+        (path === own && (new URLSearchParams(line.query).get("name") ?? "plan.md") === "plan.md"))
       ? [index]
       : [];
   });

@@ -12,19 +12,37 @@ export interface ApiAnswer {
 
 interface Schema {
   readonly $ref?: string;
+  readonly type?: string | readonly string[];
+  readonly enum?: readonly string[];
+  readonly anyOf?: readonly Schema[];
+  readonly oneOf?: readonly Schema[];
   readonly properties?: Readonly<Record<string, Schema>>;
+  readonly additionalProperties?: boolean | Schema;
+  readonly required?: readonly string[];
   readonly items?: Schema;
+  readonly default?: number;
+  readonly minimum?: number;
+  readonly maximum?: number;
+}
+
+type Content = Readonly<Record<string, { readonly schema?: Schema }>>;
+
+interface Parameter {
+  readonly in: string;
+  readonly name: string;
+  readonly schema: Schema;
+  readonly "x-comma-list"?: boolean;
+}
+
+interface RequestBody {
+  readonly required?: boolean;
+  readonly content: Content;
 }
 
 interface Operation {
-  readonly parameters?: readonly {
-    readonly in: string;
-    readonly name: string;
-    readonly schema: { readonly default?: number; readonly maximum?: number };
-  }[];
-  readonly responses: Readonly<
-    Record<string, { readonly content?: Readonly<Record<string, { readonly schema?: Schema }>> }>
-  >;
+  readonly parameters?: readonly Parameter[];
+  readonly requestBody?: RequestBody;
+  readonly responses: Readonly<Record<string, { readonly content?: Content }>>;
 }
 
 interface OpenApi {
@@ -33,10 +51,11 @@ interface OpenApi {
 }
 
 export interface DeclaredRoute {
-  readonly query: readonly string[];
-  readonly limit: { readonly default?: number; readonly maximum?: number } | undefined;
+  readonly query: ReadonlyMap<string, Parameter>;
+  readonly requestBody: RequestBody | undefined;
   readonly members: readonly string[] | undefined;
   readonly itemMembers: readonly string[] | undefined;
+  readonly whole: (body: unknown) => boolean;
 }
 
 interface FoundRoute {
@@ -54,23 +73,46 @@ const declared: Partial<Record<Version, RouteMatch>> = {};
 function declaredRoutes(version: Version): RouteMatch {
   const document = new URL(`../../../contracts/schemas/${DOCUMENTS[version]}`, import.meta.url);
   const { paths, components }: OpenApi = JSON.parse(readFileSync(document, "utf8"));
-  const membersOf = (schema: Schema | undefined): readonly string[] | undefined =>
-    schema?.$ref === undefined
-      ? schema?.properties && Object.keys(schema.properties)
-      : membersOf(components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
-  const rowOf = (schema: Schema | undefined): Schema | undefined =>
-    schema?.$ref === undefined
-      ? schema?.properties?.items?.items
-      : rowOf(components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
+  const resolved = (schema: Schema = {}): Schema =>
+    schema.$ref === undefined
+      ? schema
+      : resolved(components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
+  const membersOf = (schema: Schema | undefined) => {
+    const { properties } = resolved(schema);
+    return properties && Object.keys(properties);
+  };
+  const whole = (given: Schema | undefined, value: unknown): boolean => {
+    const schema = resolved(given);
+    const branches = schema.anyOf ?? schema.oneOf;
+    if (branches !== undefined) return branches.some((branch) => whole(branch, value));
+    const kind = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    const types = schema.type === undefined ? [kind] : [schema.type].flat();
+    if (!types.includes(kind) && !(kind === "number" && types.includes("integer"))) return false;
+    if (Array.isArray(value)) return value.every((item) => whole(schema.items, item));
+    if (!isJson(value)) return value !== undefined;
+    const { properties = {}, additionalProperties: other, required = [] } = schema;
+    return (
+      required.every((member) => value[member] !== undefined) &&
+      Object.entries(value).every(
+        ([member, held]) =>
+          held === undefined ||
+          whole(properties[member] ?? (typeof other === "object" ? other : undefined), held)
+      )
+    );
+  };
   const inventory = Object.entries(paths).flatMap(([path, operations]) =>
-    Object.entries(operations).map(([method, { parameters = [], responses }]) => {
-      const query = parameters.filter((parameter) => parameter.in === "query");
+    Object.entries(operations).map(([method, { parameters = [], requestBody, responses }]) => {
+      const query = parameters
+        .filter((parameter) => parameter.in === "query")
+        .map((parameter) => [parameter.name, parameter] as const)
+        .sort(([a], [b]) => (a < b ? -1 : 1));
       const answer = responses["200"]?.content?.["application/json"]?.schema;
       const route: DeclaredRoute = {
-        query: query.map(({ name }) => name).sort(),
-        limit: query.find(({ name }) => name === "limit")?.schema,
+        query: new Map(query),
+        requestBody,
         members: membersOf(answer),
-        itemMembers: membersOf(rowOf(answer)),
+        itemMembers: membersOf(resolved(answer).properties?.items?.items),
+        whole: (body) => whole(answer, body),
       };
       return [method.toUpperCase(), path, route] as const;
     })
@@ -102,6 +144,11 @@ export function problem(status: number, body: Json): ApiAnswer {
   };
 }
 
+export function queryValues(url: URL, name: string, parameter?: Parameter): string[] {
+  const given = url.searchParams.getAll(name);
+  return parameter?.["x-comma-list"] === true ? given.flatMap((each) => each.split(",")) : given;
+}
+
 export function undeclaredRequest(method: string, url: URL): ApiAnswer | undefined {
   const route = declaredAt(method, url.pathname)?.route[2];
   if (route === undefined)
@@ -110,13 +157,42 @@ export function undeclaredRequest(method: string, url: URL): ApiAnswer | undefin
       error: `no route for ${method} ${url.pathname}`,
       hint: "GET /api/v2 lists every route",
     });
-  const key = [...url.searchParams.keys()].find((name) => !route.query.includes(name));
-  if (key === undefined) return undefined;
-  return problem(400, {
-    code: "QUERY_KEY_UNKNOWN",
-    error: `this route does not declare the query key ${goQuote(key)}; it declares ${route.query.join(", ")}`,
-    key,
-    declared: route.query,
+  const declared = [...route.query.keys()];
+  const key = [...url.searchParams.keys()].find((name) => !route.query.has(name));
+  if (key !== undefined)
+    return problem(400, {
+      code: "QUERY_KEY_UNKNOWN",
+      error: `this route does not declare the query key ${goQuote(key)}; it declares ${declared.join(", ")}`,
+      key,
+      declared,
+    });
+  for (const [name, parameter] of route.query) {
+    const values = parameter.schema.enum ?? parameter.schema.items?.enum;
+    const stray = queryValues(url, name, parameter).find((value) => !values?.includes(value));
+    if (values === undefined || stray === undefined) continue;
+    const takes =
+      name === "sort"
+        ? `one of ${values.filter((value) => !value.startsWith("-")).join(", ")}, each ascending, or descending after a -`
+        : `${values.join(", ")}; ${goQuote(stray)} is none of them`;
+    return problem(400, { code: "INVALID_QUERY", error: `${name} takes ${takes}` });
+  }
+  return undefined;
+}
+
+export function undeclaredBody(
+  method: string,
+  url: URL,
+  type: string,
+  bytes: Uint8Array
+): ApiAnswer | undefined {
+  const declared = declaredAt(method, url.pathname)?.route[2].requestBody;
+  if (declared === undefined || (declared.required !== true && bytes.length === 0))
+    return undefined;
+  const media = type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (Object.hasOwn(declared.content, media) || media.endsWith("+json")) return undefined;
+  return problem(415, {
+    code: "JSON_CONTENT_TYPE",
+    error: "JSON mutations require Content-Type application/json",
   });
 }
 
@@ -158,6 +234,10 @@ export function parsedAnswer({ body }: Pick<ApiAnswer, "body">): unknown {
   return parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
 }
 
+export function answered({ status, contentType, body }: ApiAnswer): Response {
+  return new Response(body, { status, headers: { "content-type": contentType } });
+}
+
 export function rows(value: unknown): Json[] {
   return Array.isArray(value) ? value.filter(isJson) : [];
 }
@@ -172,18 +252,31 @@ export function picked(value: Json, members: readonly string[]): Json {
   );
 }
 
+export const STAND_INS = {
+  adminOfRun: false,
+  fileBytes: 25 * 2 ** 20,
+  fileTooLarge:
+    "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue",
+  lastEventIdOfIssueRow: null,
+  openedEventIdOfRunAsk: 0,
+} as const;
+
 export function artifactV2(artifact: Json, content: Json = {}): Json {
-  const versions = rows(artifact.versions);
-  const latest = versions.reduce<Json | undefined>(
+  const versions = Array.isArray(artifact.versions) ? rows(artifact.versions) : undefined;
+  const latest = versions?.reduce<Json | undefined>(
     (newest, version) => (Number(newest?.number ?? 0) > Number(version.number) ? newest : version),
     undefined
   );
   return {
     ...without(artifact, ["versions"]),
-    latest_version: latest?.number ?? null,
-    latest_version_at: latest?.created_at ?? null,
-    latest_version_size: latest?.size ?? null,
-    version_count: latest?.number ?? 0,
+    ...(versions === undefined
+      ? {}
+      : {
+          latest_version: latest?.number ?? null,
+          latest_version_at: latest?.created_at ?? null,
+          latest_version_size: latest?.size ?? null,
+          version_count: artifact.version_count ?? versions.length,
+        }),
     unsettled: null,
     ...content,
   };
@@ -191,15 +284,14 @@ export function artifactV2(artifact: Json, content: Json = {}): Json {
 
 export function askV2(ask: Json, issue: Json | undefined, document?: Json): Json {
   const ofIssue = typeof ask.issue_key === "string";
+  const place = ofIssue
+    ? ask.issue_key
+    : document && `${document.project}/artifact/${document.slug}`;
   return {
     ...ask,
-    opened_event_id: ask.opened_event_id ?? 0,
-    ref: ask.ref ?? (ofIssue ? `dispatch://${ask.issue_key}/ask/${ask.id}` : ""),
-    issue: ofIssue
-      ? { key: ask.issue_key, ...picked(issue ?? {}, ["title", "status", "assignee"]) }
-      : null,
-    document: document === undefined ? null : picked(document, ["name", "project", "slug"]),
-    priority: issue?.resolved_priority ?? null,
-    last_reply: ask.last_reply ?? null,
+    ref: ask.ref ?? (place === undefined ? undefined : `dispatch://${place}/ask/${ask.id}`),
+    issue: ofIssue ? issue && picked(issue, ["key", "title", "status", "assignee"]) : null,
+    document: ofIssue ? null : document && picked(document, ["name", "project", "slug"]),
+    priority: ofIssue ? issue?.priority : null,
   };
 }

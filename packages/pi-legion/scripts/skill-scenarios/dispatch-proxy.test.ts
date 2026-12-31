@@ -54,7 +54,11 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
         version: null,
         tasks: [
           {
+            attesters: null,
+            guidance: { docs: "", skills: "" },
             id: "default",
+            needs: [],
+            role_prompt: null,
             steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
           },
         ],
@@ -70,7 +74,11 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
       started_at: "2026-11-24T12:03:44.68222Z",
       ended_at: "2026-11-24T12:03:46.63200078Z",
       duration_seconds: 1,
+      experiment: null,
       failed_steps: n === 1 ? 1 : 0,
+      fixes: 0,
+      set_model_steps: { off: 0, on: 0, unknown: 0 },
+      variant: null,
     })),
   };
 }
@@ -80,9 +88,9 @@ interface Recording {
   readonly sourceFile: string;
 }
 
-function plantRecording(dir: string): Recording {
+function plantRecording(dir: string, recorded = (raw: string) => raw): Recording {
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
-  const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
+  const raw = recorded(goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds)));
   const answerFile = path.join(dir, "plans-answer.json");
   writeFileSync(answerFile, raw);
   const source: PlansAnswerSource = {
@@ -237,6 +245,37 @@ test("with --plans, the recorded plans are the answer at /api/v1 and, a page at 
           [plans("v2"), 400],
           ["/api/v2/projects/OTHER/plans", 200],
         ]);
+      }
+    );
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("with --plans, a recording that /api/v2 cannot be answered whole from is not captured, and the run's Dispatch is not asked", async () => {
+  const dir = freshDir();
+  const recording = plantRecording(dir, (raw) => raw.replaceAll(/"failed_steps":\d+,/g, ""));
+  const asked: string[] = [];
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      asked.push(new URL(request.url).pathname);
+      return Response.json({ live: true });
+    },
+  });
+  try {
+    await withProxy(
+      dir,
+      upstream.url.origin,
+      ["--plans", recording.answerFile, RUN_PROJECT],
+      async (url) => {
+        const answer = await fetch(`${url}/api/v2/projects/${RUN_PROJECT}/plans`);
+        expect([answer.status, await answer.json()]).toMatchObject([
+          404,
+          { status: 404, code: "REBUILD_NOT_CAPTURED" },
+        ]);
+        expect(asked).toEqual([]);
       }
     );
   } finally {

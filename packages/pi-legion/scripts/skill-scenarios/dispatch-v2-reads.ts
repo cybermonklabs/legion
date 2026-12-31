@@ -9,8 +9,10 @@ import {
   parsedAnswer,
   picked,
   problem,
+  queryValues,
   refusalAtV2,
   rows,
+  STAND_INS,
   undeclaredRequest,
   without,
 } from "./dispatch-v2";
@@ -21,6 +23,7 @@ export interface V1Reads {
   readonly read: (route: string) => ApiAnswer | undefined;
   readonly known: (route: string) => ApiAnswer | undefined;
   readonly artifact: (id: string) => Json | undefined;
+  readonly opened: (ask: unknown) => boolean;
   readonly routes: readonly string[];
 }
 
@@ -97,7 +100,7 @@ export const NO_V1_FORM: ReadonlySet<string> = new Set([
   "/projects/{key}/near-copy-checks",
 ]);
 
-export const THREAD_MEMBERS = [
+const THREAD_MEMBERS = [
   "answers",
   "claimant",
   "edits",
@@ -108,18 +111,7 @@ export const THREAD_MEMBERS = [
   "route_status",
   "route_status_reason",
 ];
-export const ISSUE_INCLUDES = [
-  "blocker_evidence",
-  "blocks",
-  "children",
-  "comment_count",
-  "design_gates",
-  "open_asks",
-  "plan_needs",
-  "progress",
-  "referenced_by_count",
-];
-export const REACH_MEMBERS = [
+const REACH_MEMBERS = [
   "holder_state",
   "last_seen",
   "route_holder",
@@ -127,10 +119,23 @@ export const REACH_MEMBERS = [
   "route_status_reason",
   "takeable_at",
 ];
-export const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
+const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
 const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
-const V1_PAGE: Readonly<Partial<Record<string, number>>> = { events: 200, log: 1000 };
-const THREAD_PAGE = 20;
+const V1_PAGE: Readonly<Partial<Record<string, number>>> = {
+  "/agents/{session_id}/artifacts": 100,
+  "/artifacts/{id}/events": 200,
+  "/broadcasts": 50,
+  "/comments/{id}/history": 200,
+  "/events/log": 1000,
+  "/issues/{key}/events": 200,
+  "/messages/{id}/history": 200,
+};
+const RENDERING_INCLUDES = ["text", "blocks", "body", "steps", "thread"];
+const RENDERED_PAGE = 20;
+const INCLUDED_AT: Readonly<Partial<Record<string, readonly string[]>>> = {
+  fault_issues: ["priority_work_parked.issues", "work_under_no_priority.issues"],
+  text: ["markdown"],
+};
 const LOSSLESS_V1_FORMS: ReadonlySet<string> = new Set([
   "referenced_by_count=none",
   "versions=latest",
@@ -141,6 +146,10 @@ class Ended extends Error {
   constructor(readonly answer: ApiAnswer | undefined) {
     super("the read has its answer");
   }
+}
+
+function refused(code: string, error: string): Ended {
+  return new Ended(problem(400, { code, error }));
 }
 
 export function renamed(
@@ -155,8 +164,12 @@ export function renamed(
   );
 }
 
-export function included(query: URLSearchParams): ReadonlySet<string> {
-  return new Set(query.getAll("include").flatMap((names) => names.split(",")));
+export function included(url: URL, { query }: DeclaredRoute): ReadonlySet<string> {
+  return new Set(queryValues(url, "include", query.get("include")));
+}
+
+export function includedAt(include: string): readonly (readonly string[])[] {
+  return (INCLUDED_AT[include] ?? [include]).map((path) => path.split("."));
 }
 
 export function v1At(
@@ -188,6 +201,7 @@ function wholeNumber(given: readonly string[], least: number, most: number): num
 class Read {
   readonly query: URLSearchParams;
   readonly include: ReadonlySet<string>;
+  readonly parts: ReadonlySet<string>;
   readonly limit: number;
   readonly offset: number;
 
@@ -198,33 +212,35 @@ class Read {
     readonly v1: V1Reads
   ) {
     const asked = url.searchParams;
-    this.include = included(asked);
+    this.include = included(url, declared);
+    const exclude = declared.query.get("exclude");
+    const excluded = queryValues(url, "exclude", exclude);
+    this.parts = new Set([
+      ...this.include,
+      ...(exclude?.schema.items?.enum ?? []).filter((part) => !excluded.includes(part)),
+    ]);
     this.query = new URLSearchParams(asked);
     for (const name of ["include", "limit", "offset"]) this.query.delete(name);
-    const bounds = this.include.has("thread")
-      ? { default: THREAD_PAGE, maximum: THREAD_PAGE }
-      : declared.limit;
+    const bounds = declared.query.get("limit")?.schema;
+    const rendering = RENDERING_INCLUDES.filter((name) => bounds && this.include.has(name));
+    const least = bounds?.minimum ?? 1;
     const most = bounds?.maximum ?? Number.MAX_SAFE_INTEGER;
+    const page = rendering.length === 0 ? most : RENDERED_PAGE;
     this.limit = asked.has("limit")
-      ? wholeNumber(asked.getAll("limit"), 1, most)
-      : (bounds?.default ?? most);
+      ? wholeNumber(asked.getAll("limit"), least, most)
+      : Math.min(bounds?.default ?? most, page);
     this.offset = asked.has("offset")
       ? wholeNumber(asked.getAll("offset"), 0, Number.MAX_SAFE_INTEGER)
       : 0;
     if (Number.isNaN(this.limit))
-      throw new Ended(
-        problem(400, {
-          code: "INVALID_LIMIT",
-          error: `limit must be one integer from 1 to ${most}`,
-        })
+      throw refused("INVALID_LIMIT", `limit must be one integer from ${least} to ${most}`);
+    if (this.limit > page)
+      throw refused(
+        "INVALID_LIMIT",
+        `limit must be one integer from 1 to ${page} with ${rendering.map((name) => `include=${name}`).join(" and ")}, which render${rendering.length === 1 ? "s" : ""} each listed row`
       );
     if (Number.isNaN(this.offset))
-      throw new Ended(
-        problem(400, {
-          code: "INVALID_OFFSET",
-          error: "offset must be one integer of 0 or more",
-        })
-      );
+      throw refused("INVALID_OFFSET", "offset must be one integer of 0 or more");
   }
 
   at(template: string, query?: URLSearchParams): string {
@@ -244,19 +260,22 @@ class Read {
     return body;
   }
 
-  issue(key: unknown): Json | undefined {
-    if (typeof key !== "string") return undefined;
-    const answer = this.v1.known(v1At("/issues/{key}", { key }));
+  held(route: string): Json | undefined {
+    const answer = this.v1.known(route);
     const body = answer?.status === 200 ? parsedAnswer(answer) : undefined;
     return isJson(body) ? body : undefined;
   }
 
-  page(listed: readonly unknown[], extra: Json = {}, total: unknown = listed.length): Json {
+  issue(key: unknown): Json | undefined {
+    return typeof key === "string" ? this.held(v1At("/issues/{key}", { key })) : undefined;
+  }
+
+  page(listed: readonly unknown[], members: Json = {}): Json {
     const { itemMembers } = this.declared;
     const items = listed
       .slice(this.offset, this.offset + this.limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
-    return { ...extra, items, total, limit: this.limit, offset: this.offset };
+    return { total: listed.length, ...members, items, limit: this.limit, offset: this.offset };
   }
 
   list(template: string, query: URLSearchParams, under = "items") {
@@ -270,23 +289,21 @@ class Read {
     });
     for (const route of new Set([whole, ...windows])) {
       const body = this.answer(route);
-      const listed = Array.isArray(body) ? body : isJson(body) ? (body[under] ?? []) : undefined;
+      const held = isJson(body) ? body[under] : body;
+      const listed = held === null ? [] : held;
       if (!Array.isArray(listed)) continue;
       const given = new URL(route, "http://localhost").searchParams;
       const from = Number(given.get("offset") ?? 0);
       const end = from + listed.length;
-      const most = Number(
-        given.get("limit") ?? V1_PAGE[template.split("/").at(-1) ?? ""] ?? Infinity
-      );
+      const most = Number(given.get("limit") ?? V1_PAGE[template] ?? Infinity);
       const counted = isJson(body) && typeof body.total === "number" ? body.total : undefined;
       const total = counted ?? (listed.length < most ? end : undefined);
-      const asAsked = from === this.offset && Number(given.get("limit")) === this.limit;
-      if (from > this.offset || (this.offset + this.limit > end && total !== end && !asAsked))
+      if (from > this.offset || (this.offset + this.limit > end && end < (total ?? Infinity)))
         continue;
       return {
         listed: [...Array.from({ length: from }), ...listed],
         extra: isJson(body) ? without(body, [under, ...PAGE_MEMBERS]) : {},
-        total: total ?? end,
+        total,
       };
     }
     throw new Ended(undefined);
@@ -308,10 +325,14 @@ function documentBases(id: string, artifact: Json | undefined): string[] {
   return [own];
 }
 
-function contentOf(read: Read, bases: readonly string[], kind: unknown): Json {
+function textless({ kind, deleted_at: deleted }: Json): boolean {
+  return (typeof kind === "string" && kind !== "doc") || typeof deleted === "string";
+}
+
+function contentOf(read: Read, bases: readonly string[], artifact: Json): Json {
   const texts = read.include.has("text");
   const blocked = read.include.has("blocks");
-  if ((!texts && !blocked) || (kind !== undefined && kind !== "doc")) return {};
+  if ((!texts && !blocked) || textless(artifact)) return {};
   const first = (...suffixes: string[]) => {
     for (const suffix of suffixes) {
       for (const base of bases) {
@@ -326,10 +347,7 @@ function contentOf(read: Read, bases: readonly string[], kind: unknown): Json {
     : first("/text", "/text?blocks=true");
   const blocks = blocked ? ((isJson(live) ? live.blocks : undefined) ?? first("/blocks")) : [];
   if ((texts && !isJson(live)) || !Array.isArray(blocks)) throw new Ended(undefined);
-  const { version, ...held } = picked(
-    isJson(live) ? live : {},
-    texts ? TEXT_MEMBERS : ["unsettled"]
-  );
+  const { version, ...held } = texts && isJson(live) ? picked(live, TEXT_MEMBERS) : {};
   return {
     ...held,
     ...(typeof version === "number" ? { version } : {}),
@@ -339,16 +357,15 @@ function contentOf(read: Read, bases: readonly string[], kind: unknown): Json {
 
 function artifactRow(read: Read, artifact: Json, named: readonly string[] = []): Json {
   const bases = [...new Set([...named, ...documentBases(String(artifact.id), artifact)])];
-  return artifactV2(artifact, contentOf(read, bases, artifact.kind));
+  return artifactV2(artifact, contentOf(read, bases, artifact));
 }
 
 function artifactRead(read: Read): Json {
   const id = read.params.id ?? "";
   const own = read.answer(read.at("/artifacts/{id}"));
   const artifact = own ?? (read.include.size === 0 ? undefined : read.v1.artifact(id));
-  if (isJson(artifact)) return artifactRow(read, artifact);
-  if (read.include.size === 0) throw new Ended(undefined);
-  return { id, ...contentOf(read, documentBases(id, undefined), undefined) };
+  if (!isJson(artifact)) throw new Ended(undefined);
+  return artifactRow(read, artifact);
 }
 
 function artifactList(read: Read, template: string): Json {
@@ -373,20 +390,23 @@ function artifactList(read: Read, template: string): Json {
   );
   return read.page(
     kept.map((artifact) => artifactRow(read, artifact)),
-    {},
-    slug === null ? total : kept.length
+    { total: slug === null || total === undefined ? total : kept.length }
   );
 }
 
-function versionRead(read: Read): never {
+function versionRead(read: Read): Json {
   const query = new URLSearchParams(read.query);
   if (read.include.has("blocks")) query.set("blocks", "true");
   const id = read.params.id ?? "";
-  for (const base of documentBases(id, read.v1.artifact(id))) {
+  const artifact = read.v1.artifact(id);
+  for (const base of documentBases(id, artifact)) {
     const number = encodeURIComponent(read.params.number ?? "");
     const answer = read.v1.read(`${base}/versions/${number}${query.size === 0 ? "" : `?${query}`}`);
-    if (answer !== undefined)
-      throw new Ended(answer.status < 300 ? answer : refusalAtV2(read.url.pathname, answer));
+    if (answer === undefined) continue;
+    if (answer.status >= 300) throw new Ended(refusalAtV2(read.url.pathname, answer));
+    const body = parsedAnswer(answer);
+    if (isJson(body) && (artifact?.kind ?? "doc") === "doc") return body;
+    throw new Ended(artifact?.kind === "doc" ? undefined : answer);
   }
   throw new Ended(undefined);
 }
@@ -394,83 +414,76 @@ function versionRead(read: Read): never {
 function versionList(read: Read): Json {
   const artifact = read.object(read.at("/artifacts/{id}"));
   const versions = rows(artifact.versions).sort((a, b) => Number(a.number) - Number(b.number));
-  if (Number(artifact.version_count ?? versions.length) > versions.length)
+  if (
+    !Array.isArray(artifact.versions) ||
+    Number(artifact.version_count ?? versions.length) > versions.length
+  )
     throw new Ended(undefined);
   return read.page(read.query.get("sort") === "-number" ? versions.reverse() : versions);
 }
 
-function issueMembers(query: URLSearchParams): string[] {
-  return [...included(query), ...(query.get("exclude") === "artifacts" ? [] : ["artifacts"])];
-}
-
-export function leftOutAtV2(routes: readonly string[], key: string, issue: Json): string[] {
-  const reads = routes
-    .map((route) => new URL(route, "http://localhost"))
-    .filter(({ pathname }) => pathname === `/api/v2/issues/${encodeURIComponent(key)}`);
-  const held = reads.flatMap(({ searchParams }) => issueMembers(searchParams));
-  return [...ISSUE_INCLUDES, "artifacts", "legion", "reach"].filter(
-    (member) =>
-      reads.length > 0 &&
-      !held.includes(member) &&
-      !((member === "reach" ? "route_holder" : member) in issue)
-  );
+function eligibility(read: Read, { blocked_by: blockers }: Json): Json {
+  const unmet = (Array.isArray(blockers) ? blockers : []).filter((key) => {
+    const blocker = read.issue(key);
+    if (blocker === undefined) throw new Ended(undefined);
+    return blocker.status !== "done";
+  });
+  return { eligible: unmet.length === 0, unmet_blockers: unmet.sort() };
 }
 
 function issueRead(read: Read): Json {
-  const { include } = read;
-  const issue = read.object(read.at("/issues/{key}"));
-  const legion = include.has("legion") ? read.answer(read.at("/issues/{key}/legion")) : undefined;
-  const asked = issueMembers(read.url.searchParams);
-  if (
-    leftOutAtV2(read.v1.routes, read.params.key ?? "", issue).some(
-      (member) => asked.includes(member) && (member !== "legion" || legion === undefined)
-    )
-  )
-    throw new Ended(undefined);
-  const listed = ["artifacts", "blocks", "children", "design_gates", "open_asks"];
-  const members = (read.declared.members ?? []).filter(
-    (member) =>
-      !listed.includes(member) &&
-      (member !== "plan_needed_by" || include.has("blocks")) &&
-      (!ISSUE_INCLUDES.includes(member) || (include.has(member) && issue[member] !== null))
+  const { parts, declared } = read;
+  const { artifacts, open_asks: asks, ...issue } = read.object(read.at("/issues/{key}"));
+  const optional = ["include", "exclude"].flatMap(
+    (name) => declared.query.get(name)?.schema.items?.enum ?? []
   );
-  return {
-    ...picked(issue, members),
-    ...(read.query.get("exclude") === "artifacts" || issue.artifacts === undefined
-      ? {}
-      : { artifacts: rows(issue.artifacts).map((artifact) => artifactV2(artifact)) }),
-    ...(include.has("blocks") ? { blocks: issue.blocks ?? [] } : {}),
-    ...(include.has("children") && "children" in issue ? { children: issue.children ?? [] } : {}),
-    ...(include.has("design_gates") && "design_gates" in issue
-      ? { design_gates: issue.design_gates ?? [] }
-      : {}),
-    ...(include.has("open_asks") && "open_asks" in issue
-      ? {
-          open_asks: rows(issue.open_asks).map((ask) =>
-            askV2({ issue_key: issue.key, ...ask }, issue)
-          ),
-        }
-      : {}),
-    ...(include.has("reach") ? { reach: picked(issue, REACH_MEMBERS) } : {}),
-    ...(legion === undefined ? {} : { legion }),
-  };
+  const members = (declared.members ?? []).filter(
+    (member) =>
+      (!optional.includes(member) || parts.has(member)) &&
+      (member !== "plan_needed_by" || parts.has("blocks"))
+  );
+  return picked(
+    {
+      comment_count: 0,
+      ...issue,
+      ...eligibility(read, issue),
+      artifacts:
+        artifacts === undefined ? undefined : rows(artifacts).map((each) => artifactV2(each)),
+      open_asks: Array.isArray(asks)
+        ? rows(asks).map((ask) => askRow(read, { issue_key: issue.key, ...ask }))
+        : undefined,
+      reach: picked(issue, REACH_MEMBERS),
+    },
+    members
+  );
+}
+
+function lastReply(read: Read, ask: Json): unknown {
+  if (ask.last_reply !== undefined) return ask.last_reply;
+  const replies = read.held(v1At("/asks/{id}", { id: String(ask.id) }))?.replies;
+  if (!Array.isArray(replies)) return undefined;
+  const [last] = rows(replies).slice(-1);
+  return last === undefined ? null : picked(last, ["author", "created_at"]);
 }
 
 function askRow(read: Read, ask: Json): Json {
   const document =
     typeof ask.issue_key !== "string" && typeof ask.artifact_id === "string"
-      ? read.v1.artifact(ask.artifact_id)
+      ? read.held(v1At("/artifacts/{id}", { id: ask.artifact_id }))
       : undefined;
-  return askV2(ask, read.issue(ask.issue_key), document);
+  const opened = read.v1.opened(ask.id) ? STAND_INS.openedEventIdOfRunAsk : undefined;
+  return {
+    ...askV2(ask, read.issue(ask.issue_key), document),
+    opened_event_id: ask.opened_event_id ?? opened,
+    last_reply: lastReply(read, ask),
+  };
 }
 
 function askRead(read: Read): Json {
   const { ask, ...thread } = read.object(read.at("/asks/{id}"));
   if (!isJson(ask)) throw new Ended(undefined);
-  const last = rows(thread.replies).at(-1);
-  const lastReply = last === undefined ? null : picked(last, ["author", "created_at"]);
   return {
-    ...without(askRow(read, { last_reply: lastReply, ...ask }), ["write_recipients"]),
+    ...without(askRow(read, ask), ["write_recipients"]),
     ...(read.include.has("thread") ? { thread: picked(thread, THREAD_MEMBERS) } : {}),
   };
 }
@@ -481,8 +494,7 @@ function askList(read: Read, template: string): Json {
   const { listed, total } = read.list(template, query);
   return read.page(
     listed.map((ask) => (isJson(ask) ? askRow(read, ask) : ask)),
-    {},
-    total
+    { total }
   );
 }
 
@@ -490,30 +502,25 @@ function openAsks(read: Read): Json {
   const query = renamed(read.query, { from: "since" });
   if ((query.get("state") ?? "open") !== "open") throw new Ended(undefined);
   query.delete("state");
-  const { listed, extra } = read.list("/asks/open", query, "asks");
+  const { listed, extra, total } = read.list("/asks/open", query, "asks");
   return read.page(
     rows(listed).map((listedAsk) => {
       const { ask } = read.object(v1At("/asks/{id}", { id: String(listedAsk.id) }));
       return askRow(read, isJson(ask) ? { ...ask, ...listedAsk } : listedAsk);
     }),
-    picked(extra, ["as_of", "count", "waiting_on_agent", "waiting_on_human"])
+    { ...picked(extra, ["as_of", "count", "waiting_on_agent", "waiting_on_human"]), total }
   );
 }
 
-function sessionAnswers(read: Read): Json {
-  const query = renamed(read.query, { from: "since" });
-  const answer = read.object(read.at("/agents/{session_id}/answers", query));
-  return read.page(
-    rows(answer.items),
-    { session_id: answer.session_id, from: answer.since, to: null },
-    answer.total
-  );
+function sessionAnswers(read: Read, template: string): Json {
+  const { listed, extra, total } = read.list(template, renamed(read.query, { from: "since" }));
+  return read.page(listed, { session_id: extra.session_id, from: extra.since, to: null, total });
 }
 
 function threadV2(item: unknown, member: "comment" | "message"): Json {
   const post = isJson(item) ? item[member] : undefined;
   if (!isJson(item) || !isJson(post)) throw new Ended(undefined);
-  return { ...without(post, ["write_recipients"]), replies: item.replies ?? [] };
+  return { ...without(post, ["write_recipients"]), replies: item.replies };
 }
 
 function postRead(read: Read, member: "comment" | "message"): Json {
@@ -525,8 +532,11 @@ function postRead(read: Read, member: "comment" | "message"): Json {
       route.endsWith(own.slice("/api/v1".length))
   );
   const item = read.answer(own) ?? (ofIssue === undefined ? undefined : read.answer(ofIssue));
+  const post = threadV2(item, member);
+  const decided = isJson(post.suggestion) && typeof post.suggestion.accepted === "boolean";
+  if (decided && post.deleted_at === null) throw new Ended(undefined);
   return {
-    ...threadV2(item, member),
+    ...post,
     ...(read.include.has("blocks") ? { blocks: read.object(`${own}/blocks`) } : {}),
   };
 }
@@ -542,7 +552,7 @@ function handoffList(read: Read): Json {
     const latest = read.object(
       v1At("/issues/{key}/handoffs/{phase}/latest", { ...read.params, phase })
     );
-    return read.page([body ? latest : without(latest, ["body"])], {}, latest.version);
+    return read.page([body ? latest : without(latest, ["body"])], { total: latest.version });
   }
   const oldestFirst = rows(listed)
     .filter((handoff) => phase === null || handoff.phase === phase)
@@ -572,14 +582,14 @@ function eventList(read: Read, template: string): Json {
   const ids = read.query.getAll("ids").flatMap((each) => each.split(","));
   const newestFirst =
     (read.query.get("sort") ?? (after === null && before !== null ? "-seq" : "seq")) === "-seq";
-  const whole =
-    read.v1.known(read.at(template)) === undefined ? [] : read.answer(read.at(template));
-  if (!Array.isArray(whole) || whole.length === 0 || whole.length >= Number(V1_PAGE.events)) {
+  const plain = read.at(template);
+  const whole = read.v1.known(plain) === undefined ? undefined : read.answer(plain);
+  if (!Array.isArray(whole) || whole.length >= Number(V1_PAGE[template])) {
     const query = new URLSearchParams(read.query);
     query.delete("sort");
     if (newestFirst !== (before !== null)) throw new Ended(undefined);
     const { listed, total } = read.list(template, query);
-    return read.page(listed, {}, total);
+    return read.page(listed, { total });
   }
   const kept = rows(whole)
     .filter(
@@ -601,7 +611,23 @@ function me(read: Read): Json {
     ...Object.fromEntries(nullable.map((member) => [member, who[member] ?? null])),
     scopes: who.scopes,
     sign_in_required: who.sign_in_required ?? false,
-    admin: false,
+    admin: STAND_INS.adminOfRun,
+  };
+}
+
+function limitSet(read: Read, template: string): Json {
+  return {
+    ...movedRead(read, template),
+    file_bytes: STAND_INS.fileBytes,
+    file_too_large: STAND_INS.fileTooLarge,
+  };
+}
+
+function issueRow(read: Read, issue: Json): Json {
+  return {
+    last_event_id: STAND_INS.lastEventIdOfIssueRow,
+    ...issue,
+    ...eligibility(read, issue),
   };
 }
 
@@ -609,17 +635,15 @@ function issueList(read: Read): Json {
   const reference = read.query.get("ref");
   if (reference === null) {
     const page = movedRead(read, "/issues");
-    return {
-      ...page,
-      items: rows(page.items).map((issue) => ({ last_event_id: null, ...issue })),
-    };
+    return { ...page, items: rows(page.items).map((issue) => issueRow(read, issue)) };
   }
   const answer = read.v1.read(v1At("/issues/resolve", {}, new URLSearchParams({ ref: reference })));
   if (answer?.status === 404) return read.page([]);
   const found = answer === undefined ? undefined : parsedAnswer(answer);
   const issue = isJson(found) ? read.issue(found.key) : undefined;
   if (issue === undefined || read.query.size > 1) throw new Ended(undefined);
-  return read.page([{ last_event_id: null, ...issue }]);
+  const asks = Array.isArray(issue.open_asks) ? issue.open_asks.length : undefined;
+  return read.page([{ ...issueRow(read, issue), open_asks: asks }]);
 }
 
 function projectList(read: Read): Json {
@@ -636,21 +660,26 @@ function projectList(read: Read): Json {
         ...(assigned === undefined ? {} : { default_assignee: assigned.assignee }),
       };
     }),
-    {},
-    total
+    { total }
   );
 }
 
 function artifactReferences(read: Read): Json {
   const references = read.object(read.at("/artifacts/{id}/references"));
+  const { outgoing, referenced_by: incoming } = references;
+  const out = read.query.get("direction") === "out";
+  const listed = out ? outgoing : incoming;
+  if (listed === undefined) throw new Ended(undefined);
   return read.page(
-    read.query.get("direction") === "out"
-      ? rows(references.outgoing).map((row) => ({
-          ...row,
-          ...(isJson(row.artifact) ? { artifact: artifactV2(row.artifact) } : {}),
-        }))
-      : rows(references.referenced_by)
+    rows(listed).map((row) => ({
+      ...without(row, row.issue_key === null ? ["issue_key"] : []),
+      ...(out && isJson(row.artifact) ? { artifact: artifactV2(row.artifact) } : {}),
+    }))
   );
+}
+
+function eventLog(read: Read, template: string): Json {
+  return { ...movedRead(read, template), total: null };
 }
 
 function threads(read: Read, template: string): Json {
@@ -661,15 +690,19 @@ function threads(read: Read, template: string): Json {
         ? item
         : { ...threadV2(item, "message"), unread: isJson(item) && item.unread === true }
     ),
-    {},
-    total
+    { total }
   );
 }
 
 function decisionList(read: Read, template: string): Json {
   const { open_questions: questions, ...page } = movedRead(read, template);
   return read.include.has("open_questions")
-    ? { ...page, open_questions: rows(questions).map((ask) => askRow(read, ask)) }
+    ? {
+        ...page,
+        open_questions: Array.isArray(questions)
+          ? rows(questions).map((ask) => askRow(read, ask))
+          : undefined,
+      }
     : page;
 }
 
@@ -705,12 +738,12 @@ function relatedCheckStats(read: Read, template: string): Json {
 function movedRead(read: Read, template: string): Json {
   const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
-  if (read.declared.limit === undefined) {
+  if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, picked(extra, read.declared.members ?? []), total);
+  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {
@@ -726,6 +759,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/asks": openAsks,
   "/asks/{id}": askRead,
   "/comments/{id}": (read) => postRead(read, "comment"),
+  "/events": eventLog,
   "/issues": issueList,
   "/issues/{key}": issueRead,
   "/issues/{key}/artifacts": artifactList,
@@ -734,6 +768,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
   "/issues/{key}/messages": threads,
+  "/limit-set": limitSet,
   "/me": me,
   "/me/answers": personHistory,
   "/me/reviews": personHistory,
@@ -744,6 +779,18 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/search-results": searchResults,
 };
 
+function holdsParts({ parts, declared }: Read, body: Json): boolean {
+  return [...parts].every((part) =>
+    includedAt(part).every(([first = "", ...rest]) => {
+      const holders = declared.members?.includes(first) === true ? [body] : rows(body.items);
+      return holders.every((holder) => {
+        const held = rest.reduce((at, name) => (isJson(at) ? at[name] : undefined), holder[first]);
+        return held !== undefined || (["text", "blocks"].includes(part) && textless(holder));
+      });
+    })
+  );
+}
+
 export function v2Read(url: URL, v1: V1Reads): ApiAnswer | undefined {
   const undeclared = undeclaredRequest("GET", url);
   if (undeclared !== undefined) return undeclared;
@@ -753,7 +800,9 @@ export function v2Read(url: URL, v1: V1Reads): ApiAnswer | undefined {
   const convert = CONVERTED[template] ?? (NO_V1_FORM.has(template) ? undefined : movedRead);
   if (convert === undefined) return undefined;
   try {
-    const body = convert(new Read(url, found.params, found.route[2], v1), template);
+    const read = new Read(url, found.params, found.route[2], v1);
+    const body = convert(read, template);
+    if (!read.declared.whole(body) || !holdsParts(read, body)) return undefined;
     return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
   } catch (error) {
     if (error instanceof Ended) return error.answer;

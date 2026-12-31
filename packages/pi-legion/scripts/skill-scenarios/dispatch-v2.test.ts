@@ -5,10 +5,11 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { answerErrors, routeOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { bet992Refusal } from "./bet-992";
-import { v1Routes, withV1Forms } from "./captured-v2";
+import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { declaredAt } from "./dispatch-v2";
+import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { isJson, type Json } from "./replay-values";
@@ -118,7 +119,7 @@ const issue = {
   last_seq: 3,
   needs: [],
   number: 1,
-  open_asks: [ask],
+  open_asks: [{ ...ask, last_reply: null }],
   parent: null,
   plan_artifact_id: "",
   primary_artifact_id: "art-1",
@@ -178,7 +179,7 @@ const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-1", issue),
   capturedAnswer("/api/v1/issues/DEMO-1/artifacts", [spec]),
   capturedAnswer("/api/v1/issues/DEMO-1/artifacts/spec-md", spec),
-  capturedAnswer("/api/v1/issues/DEMO-1/asks", [ask]),
+  capturedAnswer("/api/v1/issues/DEMO-1/asks", [{ ...ask, last_reply: null }]),
   capturedAnswer("/api/v1/asks/ask-1", {
     answers: [],
     ask,
@@ -275,7 +276,9 @@ const askV2 = {
   ...ask,
   document: null,
   issue: { key: "DEMO-1", title: issue.title, status: "todo", assignee: null },
-  priority: 2,
+  last_reply: null,
+  priority: null,
+  ref: "dispatch://DEMO-1/ask/ask-1",
 };
 const {
   artifacts: _artifacts,
@@ -297,7 +300,7 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
   [
     "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include=text",
     "/api/v1/issues/DEMO-1/artifacts/spec-md",
-    page([{ ...specV2, markdown: "# Spec\n", token }]),
+    page([{ ...specV2, markdown: "# Spec\n", token }], 20),
   ],
   ["/api/v2/issues/DEMO-1/asks", "/api/v1/issues/DEMO-1/asks", page([askV2])],
   [
@@ -320,10 +323,13 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
   [
     "/api/v2/issues/DEMO-1/handoffs?include=body",
     "/api/v1/issues/DEMO-1/handoffs",
-    page([
-      { ...handoff(2), body: "handoff 2" },
-      { ...handoff(1), body: "handoff 1" },
-    ]),
+    page(
+      [
+        { ...handoff(2), body: "handoff 2" },
+        { ...handoff(1), body: "handoff 1" },
+      ],
+      20
+    ),
   ],
   [
     "/api/v2/artifacts/art-1?include=text,blocks",
@@ -381,8 +387,32 @@ test("the block schema and an issue's comments, oldest first, are answered at bo
 });
 
 test("the reads the skills name are answered from the addresses a recording holds, once the document declares them", async () => {
-  const review = { id: "rev-2", artifact_id: "art-1", state: "approved", created_at: at };
-  const answered = { ask_id: "ask-1", kind: "answer", at };
+  const review = {
+    actor: alice,
+    artifact_id: "art-1",
+    ask_id: null,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: at,
+    id: "rev-2",
+    kind: "person",
+    reason: null,
+    state: "approved",
+    version: 1,
+  };
+  const answered = {
+    ask_id: "ask-1",
+    ask_kind: "decision",
+    ask_state: "answered",
+    at,
+    current: true,
+    edited_at: null,
+    kind: "answer",
+    owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
+    question: "Ship it?",
+    ref: "dispatch://DEMO-1/ask/ask-1",
+  };
   const cut = "2026-01-02T00:00:00Z";
   const recorded = (rows: readonly unknown[]) => ({
     rows,
@@ -416,7 +446,7 @@ test("the reads the skills name are answered from the addresses a recording hold
     expect(await body(asked(cut))).toMatchObject(
       declared === undefined
         ? { code: "NO_ROUTE" }
-        : declared.includes("to")
+        : declared.has("to")
           ? page([row])
           : { code: "QUERY_KEY_UNKNOWN" }
     );
@@ -452,71 +482,396 @@ test("a page, a sort and a filter of /api/v2 are answered from the whole list th
 
 test("a recorded query form that leaves nothing out answers the whole /api/v2 read, and a filter does not", async () => {
   const issueRoute = "/api/v1/issues/DEMO-1";
+  const check = {
+    artifact_id: "art-1",
+    block_id: "build",
+    compared_with: [],
+    issue_key: "DEMO-1",
+    negative_control: "",
+    pass_stands: { answer: "no", reason: "no_result" },
+    ref: "dispatch://DEMO-1/artifact/spec-md#build",
+    results: [],
+    run: "bun test",
+    sha256: "",
+    surface: "cli",
+    text: "It builds.",
+    version: 1,
+    when: "",
+  };
   await using server = await standIn([
     capturedAnswer(`${issueRoute}?versions=latest`, issue),
-    capturedAnswer(`${issueRoute}/results?view=full`, { checks: [{ block_id: "build" }] }),
+    capturedAnswer(`${issueRoute}/results?view=full`, {
+      issue: "DEMO-1",
+      verification_artifact_id: "art-1",
+      checks: [check],
+    }),
     capturedAnswer(`${issueRoute}/comments?author=ana`, [comment]),
   ]);
   const got = async (route: string) => (await server.get(`/api/v2/issues/DEMO-1${route}`)).body;
   expect(await got("")).toMatchObject({ key: "DEMO-1", artifacts: [specV2] });
-  expect(await got("/checks")).toMatchObject({ items: [{ block_id: "build" }], total: 1 });
+  expect(await got("/checks")).toMatchObject({ issue: "DEMO-1", items: [check], total: 1 });
   expect(await got("/comments")).toMatchObject({ code: "REBUILD_NOT_CAPTURED" });
 });
 
-test("a recording of /api/v2 reads answers them at both addresses", async () => {
-  await using recorded = await standIn(recording);
-  const reads: CapturedRead[] = [];
-  for (const [v2] of READS) reads.push(capturedAnswer(v2, (await recorded.get(v2)).body));
-  const longer = { ...specV2, id: "art-9", latest_version: 5, version_count: 5 };
-  reads.push(capturedAnswer("/api/v2/artifacts/art-9", longer));
-  const formed = withV1Forms(reads);
-  expect(withV1Forms(formed)).toEqual(formed);
-  await using server = await standIn(formed);
-  for (const [v2, v1] of READS) {
-    expect({ v2, body: (await server.get(v2)).body }).toEqual({
-      v2,
-      body: (await recorded.get(v2)).body,
-    });
-    const want = (await recorded.get(v1)).body;
-    const got = (await server.get(v1)).body;
-    expect({ v1, status: 200, body: got }).toMatchObject({
-      v1,
-      body:
-        v1 === "/api/v1/issues/DEMO-1/artifacts/spec-md" ? { id: "art-1" } : withoutVersions(want),
-    });
-  }
-  for (const route of [
-    "/api/v2/issues/DEMO-1?include=progress",
-    "/api/v2/artifacts/art-9/versions",
-  ])
-    expect((await server.get(route)).body).toMatchObject({ code: "REBUILD_NOT_CAPTURED" });
+test("a read recorded at /api/v2 is served as it was recorded, and gives no /api/v1 read", async () => {
+  const recorded = { ...specV2, latest_version: 5, version_count: 5 };
+  await using server = await standIn([
+    capturedAnswer("/api/v2/artifacts/art-1", recorded),
+    capturedAnswer("/api/v2/me/inbox", { items: [] }),
+  ]);
+  expect((await server.get("/api/v2/artifacts/art-1")).body).toEqual(recorded);
+  expect((await server.get("/api/v2/me/inbox")).body).toEqual({ items: [] });
+  expect((await server.get("/api/v1/artifacts/art-1")).body).toMatchObject({
+    code: "REBUILD_NOT_CAPTURED",
+  });
 });
 
-function withoutVersions(value: unknown): Json {
-  return JSON.parse(
-    JSON.stringify(value, (member, held) =>
-      member === "versions" || member === "sha256" ? undefined : held
+const replaced = (route: string, body?: unknown): CapturedRead[] => [
+  ...recording.filter((read) => read.path !== route),
+  ...(body === undefined ? [] : [capturedAnswer(route, body)]),
+];
+const issueRoute = "/api/v1/issues/DEMO-1";
+const askThread = {
+  answers: [],
+  ask,
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+const documentAsks = "/api/v1/artifacts/art-1/asks";
+const need = { issue: "DEMO-2", reference: "dispatch://DEMO-2/artifact/plan-md#b-1", task: "one" };
+const counted = {
+  ...issue,
+  design_gates: [],
+  plan_needs: [need],
+  progress: { children: null, tasks: null },
+  referenced_by_count: 3,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+const events = (count: number) => Array.from({ length: count }, (_, seq) => event(seq + 1));
+const priorities = {
+  priorities: [],
+  priority_work_parked: { count: 0, by_priority: {} },
+  work_under_no_priority: { count: 0, by_project: {} },
+};
+const suggested = (accepted: boolean | null) => ({
+  comment: { ...comment, suggestion: { accepted, replace_with: "Second." } },
+  replies: [],
+});
+const issueRow = { ...counted, open_asks: 1 };
+const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
+const project = {
+  created_at: at,
+  gated_steps: [],
+  key: "DEMO",
+  name: "Demo",
+  open_asks: 1,
+  proven_sessions: false,
+};
+
+const GAPS: readonly {
+  readonly read: string;
+  readonly partial: readonly CapturedRead[];
+  readonly whole?: readonly CapturedRead[];
+  readonly answer?: Json;
+}[] = [
+  {
+    read: "/api/v2/asks/ask-1",
+    partial: replaced(issueRoute),
+    whole: recording,
+    answer: { issue: { key: "DEMO-1", title: "Issue DEMO-1", status: "todo", assignee: null } },
+  },
+  {
+    read: "/api/v2/artifacts/art-1/asks",
+    partial: [...replaced("/api/v1/asks/ask-1"), capturedAnswer(documentAsks, [ask])],
+    whole: [
+      ...replaced("/api/v1/asks/ask-1", {
+        ...askThread,
+        replies: [{ ...comment, ask_id: "ask-1", created_at: "2026-01-01T00:05:00Z" }],
+      }),
+      capturedAnswer(documentAsks, [ask]),
+    ],
+    answer: { items: [{ last_reply: { author: alice, created_at: "2026-01-01T00:05:00Z" } }] },
+  },
+  {
+    read: "/api/v2/issues/DEMO-1/asks",
+    partial: replaced(`${issueRoute}/asks`, [
+      { ...ask, last_reply: null, opened_event_id: undefined },
+    ]),
+    whole: recording,
+  },
+  ...["design_gates", "plan_needs", "referenced_by_count"].map((include) => ({
+    read: `/api/v2/issues/DEMO-1?include=${include}`,
+    partial: recording,
+    whole: replaced(issueRoute, counted),
+    answer: { [include]: Object.entries(counted).find(([member]) => member === include)?.[1] },
+  })),
+  {
+    read: "/api/v2/issues/DEMO-1?include=referenced_by_count",
+    partial: replaced(issueRoute, { ...counted, referenced_by_count: null }),
+  },
+  {
+    read: "/api/v2/issues/DEMO-1?include=blocks",
+    partial: replaced(issueRoute, { ...issue, blocks: undefined }),
+    whole: replaced(issueRoute, { ...issue, blocks: [] }),
+    answer: { blocks: [] },
+  },
+  {
+    read: "/api/v2/issues/DEMO-1",
+    partial: replaced(issueRoute, { ...issue, artifacts: undefined }),
+    whole: recording,
+  },
+  { read: "/api/v2/issues/DEMO-1?include=blocker_evidence", partial: recording },
+  {
+    read: "/api/v2/issues/DEMO-1",
+    partial: replaced(issueRoute, { ...issue, blocked_by: ["DEMO-6", "DEMO-7"] }),
+    whole: [
+      ...replaced(issueRoute, { ...issue, blocked_by: ["DEMO-6", "DEMO-7"] }),
+      capturedAnswer("/api/v1/issues/DEMO-6", { ...issue, key: "DEMO-6", status: "done" }),
+      capturedAnswer("/api/v1/issues/DEMO-7", { ...issue, key: "DEMO-7" }),
+    ],
+    answer: { eligible: false, unmet_blockers: ["DEMO-7"] },
+  },
+  {
+    read: "/api/v2/issues/DEMO-1?include=legion",
+    partial: [
+      ...recording,
+      capturedAnswer(`${issueRoute}/legion`, { issue: "DEMO-1", configured: true, state: null }),
+    ],
+  },
+  { read: "/api/v2/asks/ask-1?include=thread,mark", partial: recording },
+  {
+    read: "/api/v2/issues?include=steps",
+    partial: [...recording, capturedAnswer("/api/v1/issues?limit=20&offset=0", listed)],
+  },
+  {
+    read: "/api/v2/issues/DEMO-1/events",
+    partial: replaced(`${issueRoute}/events`, events(200)),
+    whole: replaced(`${issueRoute}/events`, events(199)),
+    answer: { total: 199, limit: 200 },
+  },
+  {
+    read: "/api/v2/comments/cmt-1/corrections",
+    partial: [
+      capturedAnswer("/api/v1/comments/cmt-1/history", {
+        deleted_at: null,
+        deleted_by: null,
+        entries: [{ body: "Frist.", edited_at: at, edited_by: alice }],
+      }),
+    ],
+    whole: [
+      capturedAnswer("/api/v1/comments/cmt-1/history", {
+        deleted_at: null,
+        deleted_by: null,
+        entries: [],
+      }),
+    ],
+    answer: { items: [], total: 0 },
+  },
+  {
+    read: "/api/v2/comments/cmt-1",
+    partial: [capturedAnswer("/api/v1/comments/cmt-1", suggested(true))],
+    whole: [capturedAnswer("/api/v1/comments/cmt-1", suggested(null))],
+  },
+  {
+    read: "/api/v2/priorities?include=fault_issues",
+    partial: [capturedAnswer("/api/v1/priorities", priorities)],
+    whole: [
+      capturedAnswer("/api/v1/priorities", {
+        ...priorities,
+        priority_work_parked: { ...priorities.priority_work_parked, issues: [] },
+        work_under_no_priority: { ...priorities.work_under_no_priority, issues: [] },
+      }),
+    ],
+    answer: { priority_work_parked: { issues: [] }, work_under_no_priority: { issues: [] } },
+  },
+  {
+    read: "/api/v2/projects?include=default_assignee",
+    partial: [
+      capturedAnswer("/api/v1/projects", [project]),
+      capturedAnswer("/api/v1/settings/project-default-assignees", []),
+    ],
+    whole: [
+      capturedAnswer("/api/v1/projects", [project]),
+      capturedAnswer("/api/v1/settings/project-default-assignees", [
+        { project: "DEMO", assignee: "alice" },
+      ]),
+    ],
+    answer: { items: [{ default_assignee: "alice" }] },
+  },
+  {
+    read: "/api/v2/artifacts/art-1?include=text",
+    partial: recording.filter(({ path }) => path.startsWith("/api/v1/artifacts/art-1/text")),
+    whole: recording,
+    answer: { name: "spec.md", markdown: "# Spec\n", unsettled: false },
+  },
+  {
+    read: "/api/v2/artifacts/art-1/versions/1?include=blocks",
+    partial: replaced("/api/v1/artifacts/art-1/versions/1?blocks=true", {
+      ...spec.versions[0],
+      markdown: "# Spec\n",
+    }),
+    whole: recording,
+  },
+];
+
+test.each(GAPS.map((gap) => [gap.read, gap] as const))(
+  "%s of which the capture holds a part is not captured, and the whole capture answers it",
+  async (read, { partial, whole, answer }) => {
+    await using lacking = await standIn(partial);
+    expect((await lacking.get(read)).body).toMatchObject({
+      code: "REBUILD_NOT_CAPTURED",
+      status: 404,
+    });
+    if (whole === undefined) return;
+    await using held = await standIn(whole);
+    const { status, body } = await held.get(read);
+    expect({ status, body }).toMatchObject({ status: 200, body: answer ?? {} });
+    expect(answerErrors(routeOf("GET", read.split("?")[0] ?? "") ?? read, 200, body)).toEqual([]);
+  }
+);
+
+test("each include value the document declares names a member of the route's answer", () => {
+  interface Declared {
+    readonly $ref?: string;
+    readonly items?: Declared & { readonly enum?: readonly string[] };
+    readonly properties?: Readonly<Record<string, Declared>>;
+  }
+  const { paths, components } = JSON.parse(
+    readFileSync(
+      new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+      "utf8"
     )
   );
-}
+  const members = (schema: Declared | undefined): Readonly<Record<string, Declared>> =>
+    schema?.$ref === undefined
+      ? (schema?.properties ?? {})
+      : members(components.schemas[schema.$ref.split("/").at(-1) ?? ""]);
+  const named: string[] = [];
+  for (const [route, { get }] of Object.entries<Json>(paths)) {
+    if (!isJson(get) || !Array.isArray(get.parameters)) continue;
+    const includes = get.parameters.find(({ name }) => name === "include")?.schema.items.enum ?? [];
+    if (includes.length === 0) continue;
+    const body = members(
+      Object(get.responses)["200"].content["application/json"].schema as Declared
+    );
+    for (const include of includes)
+      for (const at of includedAt(include)) {
+        const [first = "", ...rest] = at;
+        const from = first in body ? body : members(body.items?.items);
+        const held = rest.reduce<Declared | undefined>(
+          (schema, member) => members(schema)[member],
+          from[first]
+        );
+        named.push(`${route}?include=${include}`);
+        expect({ route, include, declared: held !== undefined }).toEqual({
+          route,
+          include,
+          declared: true,
+        });
+      }
+  }
+  expect(named).toContain("/api/v2/priorities?include=fault_issues");
+});
 
-test("a recorded /api/v2 list with a missing page gives no /api/v1 list", () => {
-  const comments = "/api/v2/issues/DEMO-1/comments";
-  const pages = [0, 1].map((offset) =>
-    capturedAnswer(`${comments}?limit=1&offset=${offset}`, {
-      items: [{ ...comment, id: `cmt-${offset}` }],
-      total: 2,
-      limit: 1,
-      offset,
-    })
-  );
-  expect(withV1Forms(pages.slice(1))).toEqual(pages.slice(1));
-  expect(withV1Forms(pages).at(-1)).toEqual(
-    capturedAnswer("/api/v1/issues/DEMO-1/comments", [
-      { ...comment, id: "cmt-0" },
-      { ...comment, id: "cmt-1" },
-    ])
-  );
+test("a member that no /api/v1 answer holds is derived from the capture, or stands in and keeps the answer whole", async () => {
+  const who = {
+    cut: null,
+    kind: "agent",
+    owner: "alice",
+    project: null,
+    scopes: ["read"],
+    service: null,
+    session: "ses-run",
+    sign_in_required: false,
+  };
+  const limits = {
+    approval_summary_units: 1,
+    ask_options: 2,
+    ask_question_units: 3,
+    ask_units: 4,
+    block_units: 5,
+    document_bytes: 6,
+    event_body_units: 7,
+    handoff_bytes: 8,
+    item_blocks: 9,
+    request_bytes: 10,
+  };
+  const deleted = { ...spec, versions: [{ ...spec.versions[0], number: 4 }] };
+  const ofDocument = {
+    ...ask,
+    artifact_id: "art-2",
+    issue_key: null,
+    last_reply: null,
+  };
+  await using server = await standIn([
+    capturedAnswer("/api/v1/issues?limit=50&offset=0", listed),
+    capturedAnswer("/api/v1/issues/resolve?ref=DEMO-1", { key: "DEMO-1" }),
+    capturedAnswer("/api/v1/events/log", [event(1)]),
+    capturedAnswer(issueRoute, counted),
+    capturedAnswer("/api/v1/whoami", who),
+    capturedAnswer("/api/v1/limits", limits),
+    capturedAnswer("/api/v1/artifacts/art-1", deleted),
+    capturedAnswer("/api/v1/artifacts/art-1/references", {
+      outgoing: [],
+      referenced_by: [
+        { kind: "artifact", id: "art-2", issue_key: null, project: "DEMO", excerpt: "See it." },
+      ],
+    }),
+    capturedAnswer("/api/v1/artifacts/art-2", {
+      ...spec,
+      id: "art-2",
+      issue_key: null,
+      name: "notes.md",
+      project: "DEMO",
+      slug: "notes-md",
+    }),
+    capturedAnswer("/api/v1/artifacts/art-2/asks", [ofDocument]),
+    capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
+  ]);
+  const wanted: readonly (readonly [string, Json])[] = [
+    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1 }],
+    [
+      "/api/v2/issues?ref=DEMO-1",
+      { items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }], total: 1 },
+    ],
+    ["/api/v2/events", { items: [{ seq: 1 }], total: null }],
+    ["/api/v2/me", { person: "alice", session: "ses-run", admin: false }],
+    ["/api/v2/limit-set", { ...limits, file_bytes: 25 * 2 ** 20 }],
+    ["/api/v2/artifacts/art-1", { latest_version: 4, version_count: 1, unsettled: null }],
+    ["/api/v2/artifacts/art-3?include=text,blocks", { id: "art-3", kind: "image" }],
+    ["/api/v2/artifacts/art-1/references", { items: [{ id: "art-2" }], total: 1 }],
+    [
+      "/api/v2/artifacts/art-2/asks",
+      {
+        items: [
+          {
+            document: { name: "notes.md", project: "DEMO", slug: "notes-md" },
+            issue: null,
+            ref: "dispatch://DEMO/artifact/notes-md/ask/ask-1",
+          },
+        ],
+      },
+    ],
+  ];
+  for (const [read, answer] of wanted) {
+    const { status, body } = await server.get(read);
+    expect({ read, status, body }).toMatchObject({ read, status: 200, body: answer });
+    expect({
+      read,
+      errors: answerErrors(routeOf("GET", read.split("?")[0] ?? "") ?? read, 200, body),
+    }).toEqual({
+      read,
+      errors: [],
+    });
+  }
 });
 
 test("a read /api/v2 refuses is refused in its form, and one the recording lacks is not captured", async () => {
@@ -536,6 +891,14 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v2/artifacts/art-1/text", 404, "NO_ROUTE", true],
     ["/api/v2/issues/DEMO-1/comments?limit=0", 400, "INVALID_LIMIT", true],
     ["/api/v2/issues/DEMO-1/comments?offset=-1", 400, "INVALID_OFFSET", true],
+    ["/api/v2/issues/DEMO-1?include=bogus", 400, "INVALID_QUERY", true],
+    ["/api/v2/asks/ask-1?include=thread,bogus", 400, "INVALID_QUERY", true],
+    ["/api/v2/issues/DEMO-1/asks?state=closed", 400, "INVALID_QUERY", true],
+    ["/api/v2/issues/DEMO-1/events?sort=id", 400, "INVALID_QUERY", true],
+    ["/api/v2/issues/DEMO-1/handoffs?include=body&limit=21", 400, "INVALID_LIMIT", true],
+    ["/api/v2/issues/DEMO-1/artifacts?include=text,blocks&limit=21", 400, "INVALID_LIMIT", true],
+    ["/api/v2/issues?include=steps&limit=21", 400, "INVALID_LIMIT", true],
+    ["/api/v2/issues/DEMO-1/asks?include=thread&limit=21", 400, "INVALID_LIMIT", true],
     ["/api/v2/issues/DEMO-9", 404, "ISSUE_NOT_FOUND", true],
     ["/api/v2/issues/DEMO-2", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/issues/DEMO-3/comments", 404, "REBUILD_NOT_CAPTURED", false],
@@ -550,13 +913,34 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
       body: { status, code, title: expect.any(String), detail: expect.any(String) },
     });
   }
+  const detail = async (route: string) => (await server.get(route)).body;
+  expect(await detail("/api/v2/issues/DEMO-1/asks?state=closed")).toMatchObject({
+    detail: 'state takes all, open, answered, resolved; "closed" is none of them',
+  });
+  expect(await detail("/api/v2/issues/DEMO-1/events?sort=id")).toMatchObject({
+    detail: "sort takes one of seq, each ascending, or descending after a -",
+  });
+  expect(
+    await detail("/api/v2/issues/DEMO-1/artifacts?include=blocks,text&limit=21")
+  ).toMatchObject({
+    detail:
+      "limit must be one integer from 1 to 20 with include=text and include=blocks, which render each listed row",
+  });
   const write = { method: "POST", body: JSON.stringify({ body: "Noted." }) };
   expect(await server.get("/api/v2/issues/DEMO-1/comments", write)).toMatchObject({
     status: 403,
     type: "application/problem+json",
     body: { status: 403, code: "REBUILD_WRITE_RECORDED", detail: expect.any(String) },
   });
-  expect(server.lines().map(({ path, captured, withheld }) => [path, captured, withheld])).toEqual(
+  const trip = {
+    body: JSON.stringify({ markdown: "# Plan" }),
+    headers: { "content-type": "text/plain" },
+  };
+  expect(
+    await server.get("/api/v2/markdown-round-trips", { method: "POST", ...trip })
+  ).toMatchObject({ status: 415, body: { status: 415, code: "JSON_CONTENT_TYPE" } });
+  const lines = server.lines().slice(0, refused.length);
+  expect(lines.map(({ path, captured, withheld }) => [path, captured, withheld])).toEqual(
     refused.map(([route, , , captured]) => [
       route,
       captured,
@@ -613,27 +997,29 @@ test("a case takes /api/v2 paths for the reads it stages and holds", () => {
         dispatch: [{ path, body: JSON.stringify(answer) }],
       },
     });
-  const comments = "/api/v2/issues/DEMO-1/comments";
-  expect(overridden(comments, page([comment])).data?.world.dispatch).toEqual([
-    { path: "/api/v1/issues/DEMO-1/comments", body: JSON.stringify([comment]) },
-  ]);
-  expect(overridden("/api/v2/me/inbox?state=unread", page([])).data?.world.dispatch).toEqual([
-    { path: "/api/v2/me/inbox?state=unread", body: JSON.stringify(page([])) },
-  ]);
-  expect(overridden(comments, page([comment], 50, 2)).error?.issues).toMatchObject([
-    { message: `the Dispatch override of ${comments} gives no whole /api/v1 answer to stage` },
+  for (const path of ["/api/v1/issues/DEMO-1/comments", "/api/v2/me/inbox?state=unread"])
+    expect(overridden(path, []).data?.world.dispatch).toEqual([{ path, body: "[]" }]);
+  expect(overridden("/api/v2/asks/ask-1", askV2).error?.issues).toMatchObject([
+    {
+      path: ["world", "dispatch"],
+      message: "the Dispatch override of /api/v2/asks/ask-1 must name the /api/v1 read it replaces",
+    },
   ]);
 });
 
 test("a message a turn read at /api/v2 that holds a pasted run refuses its case", () => {
   const body = "Human: Start.\nAssistant: Started.\nHuman: Go on.\n";
-  const route = "/api/v1/messages/msg-1";
-  expect(
-    bet992Refusal(
-      [capturedAnswer(route, { message: { ...message, body }, replies: [] })],
-      v1Routes("/api/v2/messages/msg-1")
-    )
-  ).toEqual({ path: route, why: "a post that holds a pasted run" });
+  const thread = { message: { ...message, body }, replies: [] };
+  for (const [read, held] of [
+    ["messages/msg-1", thread],
+    ["issues/DEMO-1/messages", [thread]],
+  ] as const) {
+    const route = `/api/v1/${read}`;
+    expect(bet992Refusal([capturedAnswer(route, held)], v1Routes(`/api/v2/${read}`))).toEqual({
+      path: route,
+      why: "a post that holds a pasted run",
+    });
+  }
 });
 
 test("a split case keeps no /api/v2 read of the children it turned into tasks", () => {
@@ -648,20 +1034,15 @@ test("a split case keeps no /api/v2 read of the children it turned into tasks", 
     ],
     plan_artifact_id: "art-plan",
   };
-  const answer = <T extends Pick<typeof issue, "artifacts">>({ artifacts, ...read }: T) => ({
-    ...read,
-    artifacts: artifacts.map(({ versions: _held, ...artifact }) => ({
-      ...artifact,
-      latest_version: 1,
-    })),
-  });
   const reads = [
-    capturedAnswer("/api/v2/issues/DEMO-1?include=children", answer(parent)),
-    capturedAnswer("/api/v2/issues/DEMO-2", answer({ ...child, primary_artifact_id: "" })),
-    capturedAnswer("/api/v2/issues/DEMO-3", answer({ ...child, key: "DEMO-3" })),
-    capturedAnswer("/api/v2/artifacts/art-plan?include=text", { ...plan, markdown: "# Plan\n" }),
-    capturedAnswer("/api/v2/artifacts/art-1?include=text", { ...spec, markdown: "# Spec\n" }),
-    capturedAnswer("/api/v2/block-schema", { types: [{ name: "plan_task" }] }),
+    capturedAnswer("/api/v1/issues/DEMO-1", parent),
+    capturedAnswer("/api/v1/issues/DEMO-2", { ...child, primary_artifact_id: "" }),
+    capturedAnswer("/api/v1/issues/DEMO-3", { ...child, key: "DEMO-3" }),
+    capturedAnswer("/api/v1/artifacts/art-plan", plan),
+    capturedAnswer("/api/v1/artifacts/art-plan/text", { markdown: "# Plan\n" }),
+    capturedAnswer("/api/v1/artifacts/art-1/text", { markdown: "# Spec\n" }),
+    capturedAnswer("/api/v1/schema/blocks", { types: [{ name: "plan_task" }] }),
+    capturedAnswer("/api/v2/issues/DEMO-2", { key: "DEMO-2" }),
   ];
   const { staged, tasks } = splitWorld(
     {
@@ -680,7 +1061,7 @@ test("a split case keeps no /api/v2 read of the children it turned into tasks", 
       issue: { key: "DEMO-1", repository: "sample/public-demo" },
       commit: "a".repeat(40),
       at,
-      dispatch: withV1Forms(reads),
+      dispatch: reads,
       withheld: [],
       world: { moment: "planning", role: "architect", steps: ["architect"], github: [] },
     }

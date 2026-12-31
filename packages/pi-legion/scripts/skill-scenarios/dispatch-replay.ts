@@ -6,7 +6,14 @@ import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { readPaths } from "./approval-paths";
 import { capturedArtifact } from "./captured-lookups";
-import { type ApiAnswer, isV2, parsedAnswer, refusedAtV2 } from "./dispatch-v2";
+import {
+  type ApiAnswer,
+  answered,
+  isV2,
+  parsedAnswer,
+  refusedAtV2,
+  undeclaredBody,
+} from "./dispatch-v2";
 import { canonicalRoute, v2Read } from "./dispatch-v2-reads";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -256,6 +263,7 @@ function v2Replay(replay: DispatchReplay) {
     };
     const converted = v2Read(asked, {
       routes,
+      opened: (ask) => replay.writes?.memory.openedAsks().has(ask) === true,
       artifact: (id) =>
         capturedArtifact(routes, captured, (artifact) => artifact.id === id)?.artifact,
       known: (v1) => {
@@ -435,6 +443,14 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     if (call.kind === "round trip") {
+      const type = request.headers.get("content-type") ?? "";
+      const undeclared = isV2(pathname)
+        ? undeclaredBody(request.method, new URL(request.url), type, body.bytes)
+        : undefined;
+      if (undeclared !== undefined) {
+        await recordRead(undeclared.status, true);
+        return answered(undeclared);
+      }
       if ("writes" in call) {
         const answer = call.writes.roundTrip(call.route, body.text);
         await recordRead(answer.status, true);

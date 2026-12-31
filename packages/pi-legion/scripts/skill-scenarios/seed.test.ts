@@ -495,6 +495,12 @@ class FakeDispatch {
       [
         /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
         (issue) => {
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (url.searchParams.get("include") === "body" && limit > 20)
+            return json(
+              { code: "INVALID_LIMIT", detail: "limit must be one integer from 1 to 20" },
+              400
+            );
           const held = this.handoffs.filter((h) => h.issue_key === issue).reverse();
           const offset = Number(url.searchParams.get("offset"));
           return json({

@@ -3,7 +3,7 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import { atV1, isDispatchDocumentEdit } from "./dispatch-routes";
-import { type ApiAnswer, isV2 } from "./dispatch-v2";
+import { type ApiAnswer, answered, isV2, refusedAtV2 } from "./dispatch-v2";
 import { v2Read } from "./dispatch-v2-reads";
 import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
 import {
@@ -12,6 +12,7 @@ import {
   type DispatchWriteLine,
   JSON_MEMBER_NAME_BUDGET,
 } from "./scored-runs-contracts";
+import { notCapturedAnswer } from "./stand-in-answers";
 
 const USAGE =
   "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";
@@ -51,7 +52,10 @@ async function writeLog(tokenFile: string, file: string) {
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
-function recordedPlans(answerFile: string, project: string): (url: URL) => Response | undefined {
+function recordedPlans(
+  answerFile: string,
+  project: string
+): (url: URL) => Response | Promise<Response> | undefined {
   let recording: RecordedPlansFiles;
   try {
     recording = readRecordedPlans(answerFile, project);
@@ -73,16 +77,13 @@ function recordedPlans(answerFile: string, project: string): (url: URL) => Respo
           read: recorded,
           known: recorded,
           artifact: () => undefined,
+          opened: () => false,
           routes: [],
         })
       : answer;
-    return (
-      served &&
-      new Response(served.body, {
-        status: served.status,
-        headers: { "Content-Type": served.contentType },
-      })
-    );
+    if (served === undefined)
+      return refusedAtV2(url.pathname, notCapturedAnswer("dispatch", "for this route"));
+    return answered(served);
   };
 }
 
@@ -375,7 +376,8 @@ const server = Bun.serve({
         ? undefined
         : await request.arrayBuffer();
     const response =
-      (request.method === "GET" ? plans?.(url) : undefined) ?? (await forward(request, url, body));
+      (request.method === "GET" ? await plans?.(url) : undefined) ??
+      (await forward(request, url, body));
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,

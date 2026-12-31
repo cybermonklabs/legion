@@ -1,7 +1,7 @@
 import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
-import { capturedAtV1, overridesAtV1, withheldPaths, withV1Forms } from "./captured-v2";
+import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
@@ -77,7 +77,7 @@ const WORLD_MEMBERS = {
     .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
       message: "Dispatch override paths must be unique",
     })
-    .transform(overridesAtV1)
+    .superRefine(overridesAtV1)
     .optional(),
   input: z
     .discriminatedUnion("kind", [
@@ -483,7 +483,7 @@ export const StagedCase = z
     at: RebuildCase.shape.at,
     task: z.string().min(1).optional(),
     catchUp: CatchUpRecord.optional(),
-    dispatch: z.array(CapturedRead).transform((reads) => withV1Forms(reads)),
+    dispatch: z.array(CapturedRead),
     withheld: z.array(ReadPath).default([]).transform(withheldPaths),
     world: CaseWorld,
   })

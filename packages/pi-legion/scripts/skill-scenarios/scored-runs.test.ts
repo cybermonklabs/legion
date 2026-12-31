@@ -56,7 +56,7 @@ interface Planted {
   label?: string;
   n?: number;
   plan?: string;
-  proxy?: { method: string; path: string; status?: number }[];
+  proxy?: { method: string; path: string; query?: string; status?: number }[];
   answer?: string;
   read?: string;
   calls?: [string, object][];
@@ -236,7 +236,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
             at: new Date(Date.parse("2026-11-24T12:00:00.000Z") + index * 1000).toISOString(),
             method: line.method,
             path: line.path,
-            query: "",
+            query: line.query ?? "",
             status: line.status ?? 200,
           })}\n`
       )
@@ -381,6 +381,23 @@ describe("what is reported beside the clauses", () => {
         counts: { ...want, readsBeforeWrite: 0 },
       });
     }
+    const others = [
+      {
+        method: "POST",
+        path: `/api/v1/issues/${G}/artifacts`,
+        query: "name=notes.md",
+        status: 201,
+      },
+      { method: "PATCH", path: `/api/v1/issues/${G}/artifacts/spec-md` },
+    ];
+    const plans = [
+      { method: "POST", path: `/api/v1/issues/${G}/artifacts`, query: "name=plan.md", status: 201 },
+      { method: "PATCH", path: `/api/v1/issues/${G}/artifacts/plan-md` },
+    ];
+    expect(scoreOf([...others, ...readFirst, ...plans]).read).toMatchObject({
+      pass: true,
+      counts: { reads: 1, readsBeforeWrite: 1, writes: 3 },
+    });
     const command = `curl "$DISPATCH_URL${plansRoute}"`;
     expect(scoreOf(atV2, [["bash", { command }]]).judged).toContain(command);
     expect(scoreOf(edited).read).toMatchObject({

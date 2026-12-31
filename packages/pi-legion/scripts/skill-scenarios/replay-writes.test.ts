@@ -7,7 +7,6 @@ import { answerErrors, leastAnswerFor, routeOf } from "@legion/envoy-client/test
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { withV1Forms } from "./captured-v2";
 import { isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
@@ -40,11 +39,11 @@ function capturedIssue() {
   const least = leastAnswerFor("GET", "/api/v2/issues/DEMO-21")?.body;
   return {
     ...z.record(z.string(), z.unknown()).parse(least),
-    children: null,
-    design_gates: null,
-    open_asks: null,
+    children: [],
+    design_gates: [],
+    open_asks: [],
     progress: { children: null, tasks: null },
-    referenced_by_count: null,
+    referenced_by_count: 0,
     key: "DEMO-21",
     number: 21,
     project: "DEMO",
@@ -493,28 +492,6 @@ const ListedBlocks = z.array(
   })
 );
 
-async function recordedAtV2(reads: readonly CapturedRead[], routes: readonly string[]) {
-  const server = await dispatchReplayStandIn(fresh(), {
-    issueReadCounts: true,
-    reads,
-    withheld: [],
-    at,
-    session: "ses-owner",
-    onFault: unexpectedFault,
-  });
-  try {
-    const recorded: CapturedRead[] = [];
-    for (const route of routes) {
-      const answer = await fetch(new URL(route, server.url));
-      expect({ route, status: answer.status }).toEqual({ route, status: 200 });
-      recorded.push(capturedAnswer(route, await answer.json()));
-    }
-    return withV1Forms(recorded);
-  } finally {
-    await server.stop(true);
-  }
-}
-
 test("the same writes are answered, stored and logged alike at /api/v1 and /api/v2, each in its own form", async () => {
   const issue = { ...capturedIssue(), status: "todo", assignee: null };
   const reads = capture.map((read) =>
@@ -563,7 +540,10 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
       await ask("DELETE", `${issueRoute}/claim`, {});
       await ask("POST", "/issues", { project: "DEMO", title: "A child", parent: "DEMO-21" });
       await ask("POST", "/artifacts/art-21/approval-requests", { summary: "Reworded." });
-      await ask("GET", api === "v1" ? issueRoute : `${issueRoute}?include=children,open_asks`);
+      await ask(
+        "GET",
+        api === "v1" ? issueRoute : `${issueRoute}?include=children,comment_count,open_asks`
+      );
       await ask("GET", "/artifacts/art-21");
       await ask("POST", api === "v1" ? "/markdown/round-trip" : "/markdown-round-trips", {
         markdown: "# Plan",
@@ -604,36 +584,30 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
   };
   const v1 = await written("v1", reads);
   const v2 = await written("v2", reads);
-  const recorded = await written(
-    "v2",
-    await recordedAtV2(reads, [
-      "/api/v2/issues/DEMO-21?include=children,open_asks,progress",
-      "/api/v2/issues/DEMO-21/comments",
-      "/api/v2/issues/DEMO-21/artifacts",
-      "/api/v2/artifacts/art-21?include=text",
-      "/api/v2/block-schema",
-    ])
-  );
   expect(errors).toEqual([]);
   expect(v1.comments).toMatchObject([{ body: "Noted." }]);
-  for (const run of [v2, recorded]) {
-    expect(run.comments).toMatchObject({
-      items: [{ body: "Noted." }],
-      total: 1,
-      limit: 50,
-      offset: 0,
-    });
-    expect(run.writes).toEqual(v1.writes);
-    expect(run.reads).toEqual(v1.reads);
-    expect(run.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
-    expect(run.answers.slice(11)).toEqual(v1.answers.slice(11));
-  }
+  expect(v2.comments).toMatchObject({
+    items: [{ body: "Noted." }],
+    total: 1,
+    limit: 50,
+    offset: 0,
+  });
+  expect(v2.writes).toEqual(v1.writes);
+  expect(v2.reads).toEqual(v1.reads);
+  expect(v2.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
+  expect(v2.answers.slice(11)).toEqual(v1.answers.slice(11));
   expect(v2.reads[0]).toMatchObject({ from: "writes", approvalPaths: ["option-ids"] });
   expect(v1.answers[2]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
   expect(v2.answers[2]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
   expect(v2.answers[2]?.artifact).not.toHaveProperty("versions");
-  expect(v2.answers[8]?.ask).toMatchObject({ issue: { key: "DEMO-21", title: "Renamed" } });
-  for (const { answers } of [v1, v2, recorded]) {
+  const ofRun = {
+    issue: { key: "DEMO-21", title: "Renamed" },
+    last_reply: null,
+    opened_event_id: 0,
+  };
+  expect(v2.answers[8]?.ask).toMatchObject(ofRun);
+  expect(v2.answers[9]).toMatchObject({ comment_count: 1, open_asks: [ofRun] });
+  for (const { answers } of [v1, v2]) {
     expect(answers[9]).toMatchObject({
       title: "Renamed",
       claim: null,
@@ -665,7 +639,18 @@ test("the followers, deploys and limits that a capture holds are answered at the
     recorded_at: at,
     recorded_by: actor,
   };
-  const limits = { block_units: 1, item_blocks: 2, ask_units: 3, ask_options: 4, handoff_bytes: 5 };
+  const limits = {
+    approval_summary_units: 1,
+    ask_options: 2,
+    ask_question_units: 3,
+    ask_units: 4,
+    block_units: 5,
+    document_bytes: 6,
+    event_body_units: 7,
+    handoff_bytes: 8,
+    item_blocks: 9,
+    request_bytes: 10,
+  };
   const reads = [
     ...capture,
     capturedAnswer("/api/v1/issues/DEMO-21/subscribers", [follower]),
@@ -694,20 +679,12 @@ test("the followers, deploys and limits that a capture holds are answered at the
     const answers = await Promise.all(
       sent.map(async (path) => (await fetch(new URL(path, server.url))).json())
     );
-    expect(answers).toEqual([page(follower), page(deploy), limits]);
+    expect(answers).toEqual([
+      page(follower),
+      page(deploy),
+      { ...limits, file_bytes: 25 * 2 ** 20, file_too_large: expect.any(String) },
+    ]);
   }
-});
-
-test("a child filed under an issue read at /api/v2 without its children is answered, and the issue names no part of them", async () => {
-  const issue = "/api/v2/issues/DEMO-21";
-  const reads = await recordedAtV2(capture, [`${issue}?include=open_asks`, "/api/v2/block-schema"]);
-  const writes = replay(reads, { at, filed: ["DEMO-30"] });
-  const child = { project: "DEMO", title: "A child", parent: "DEMO-21", actor };
-  expect((await send(writes, "POST", "/api/v2/issues", child)).status).toBe(201);
-  const { body } = served(writes, "/api/v1/issues/DEMO-21");
-  expect(body).toMatchObject({ key: "DEMO-21", open_asks: [] });
-  expect(body).not.toHaveProperty("children");
-  expect(body).not.toHaveProperty("progress");
 });
 
 test("a write /api/v2 refuses is refused in its form, and one the stand-in does not answer is told apart from it", async () => {
@@ -717,6 +694,8 @@ test("a write /api/v2 refuses is refused in its form, and one the stand-in does 
   const sent = [
     await send(writes, "POST", `${issue}/artifacts?name=plan.md`, file, "text/markdown"),
     await send(writes, "POST", `${issue}/artifacts`, file, "text/markdown"),
+    await send(writes, "POST", "/api/v2/issues", encoder.encode("{}"), "text/plain"),
+    await send(writes, "POST", `${issue}/asks`, encoder.encode("{}"), "text/plain"),
     await send(writes, "POST", `${issue}/claim`, { actor }),
     await send(writes, "PATCH", issue, { title: " ", actor }),
     await send(writes, "POST", "/api/v2/issues/DEMO-99/comments", { body: "Noted.", actor }),
@@ -733,6 +712,8 @@ test("a write /api/v2 refuses is refused in its form, and one the stand-in does 
     ])
   ).toEqual([
     [400, "QUERY_KEY_UNKNOWN", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
     [415, "JSON_CONTENT_TYPE", true, true, undefined],
     [404, "NO_ROUTE", true, true, undefined],
     [400, "INVALID_ISSUE", true, true, undefined],
