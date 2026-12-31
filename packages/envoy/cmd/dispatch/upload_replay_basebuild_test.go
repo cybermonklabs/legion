@@ -173,7 +173,7 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	owes := func() bool {
-		owed, err := readSettlementOwed(ctx, database, artifactID)
+		owed, err := trySettlementOwed(ctx, database, artifactID)
 		if err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}

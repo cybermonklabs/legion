@@ -168,7 +168,7 @@ func (run *defectsRun) awaitSpecSettled(when string) {
 	run.t.Helper()
 	reading := testwait.ReadingContext(run.t)
 	testwait.Until(run.t, "the spec "+run.specID+" to settle its seeded text "+when, func() (withOutput[string], bool) {
-		owed, err := readSettlementOwed(reading, run.database, run.specID)
+		owed, err := trySettlementOwed(reading, run.database, run.specID)
 		if err != nil {
 			return readWith(err.Error(), run.process.Output), false
 		}
@@ -309,7 +309,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	}
 	run.issue, run.specID = created.Key, created.PrimaryArtifactID
 	t.Logf("seeding: waiting for the settlement of %s's spec to open the ask of block a1", run.issue)
-	askID := awaitBlockAsk(t, process, run.issue, "a1")
+	askID := blockAskOf(t, process, run.issue, "a1")
 	ask := "ask:" + askID
 	run.seed("bob's answer to the ask", http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob"), http.StatusOK)

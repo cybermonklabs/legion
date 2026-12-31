@@ -115,7 +115,7 @@ func editAsBrowser(t *testing.T, p *dispatchProcess, artifactID, holding string,
 func settledDocument(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	owed := func() bool {
-		owed, err := readSettlementOwed(ctx, database, artifactID)
+		owed, err := trySettlementOwed(ctx, database, artifactID)
 		if err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}

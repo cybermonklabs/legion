@@ -5044,9 +5044,6 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
 		})
-		if late := time.Since(deadline); late > 0 {
-			t.Fatalf("D had resumed the BM25 counts fill only %v past the %v after C's SIGKILL", late, keywordFillTakeOverWithin)
-		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}

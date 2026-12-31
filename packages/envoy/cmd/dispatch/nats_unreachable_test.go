@@ -452,7 +452,11 @@ func (p *dispatchProcess) startedJobs(t *testing.T) []string {
 	t.Helper()
 	started := logLine("dispatch: jobs")
 	p.awaitLoggedLine(t, started)
-	names, _ := p.linesMatching(started)[0].Field("jobs")
+	line := p.linesMatching(started)[0]
+	names, ok := line.Field("jobs")
+	if !ok {
+		t.Fatalf("the line of the started jobs names none: %s", line.Raw)
+	}
 	return strings.Split(names, ", ")
 }
 

@@ -189,9 +189,9 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 			defer close(ended)
 			api.RunSuggestionOutcomeSweepForTest(ctx, counted, events.NewHorizon(sweep.database.Pool), wake, schedule)
 		}()
-		booted := testwait.Next(t, "the boot pass to end in a rest", waits, atRest).Pages
+		booted := testwait.Next(t, "the boot pass to end in a rest", waits, atRest).Count
 		wake <- struct{}{}
-		woken := testwait.Next(t, "the woken pass to end in a rest", waits, atRest).Pages
+		woken := testwait.Next(t, "the woken pass to end in a rest", waits, atRest).Count
 		if booted == before || woken == booted {
 			t.Fatalf("the sweep made %d statements at its boot and %d on a wake, want both passes counted", booted-before, woken-booted)
 		}

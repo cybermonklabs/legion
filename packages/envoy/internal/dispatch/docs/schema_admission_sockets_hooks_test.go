@@ -121,7 +121,7 @@ func waitForTheRevokedCloseToQueue(t *testing.T, socket *serverSocket, inFlight 
 		if writes, closedAt := socket.record(); !closedAt.IsZero() || len(writes) > inFlight+1 {
 			t.Fatalf("with write %d still in flight, the server made %d writes to the revoked page's socket and closed it at %v, want neither a later write nor a close", inFlight+1, len(writes), closedAt)
 		}
-		return goroutinetest.AnyWaitsIn("websocket.(*peer).closeForCause(", "select", "websocket.(*Conn).WriteControl")
+		return goroutinetest.AnyWaitsAt("websocket.(*peer).closeForCause(", "select", "websocket.(*Conn).WriteControl(")
 	})
 }
 

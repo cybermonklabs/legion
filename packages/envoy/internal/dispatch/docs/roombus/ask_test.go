@@ -232,7 +232,7 @@ func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 			reader = readUnderTheLock()
 		default:
 		}
-		_, held.Writing = goroutinetest.AnyWaitsIn(".(*natsWriter).flush(", "IO wait", ".(*natsWriter).flush")
+		_, held.Writing = goroutinetest.AnyWaitsAt(".(*natsWriter).flush(", "IO wait", ".(*natsWriter).flush(")
 		_, held.Waiting = goroutinetest.WaitsIn(reader, "sync.RWMutex.RLock", ".(*Conn).MaxPayload")
 		return held, held.Writing && held.Waiting
 	})

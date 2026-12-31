@@ -13,13 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + 5*time.Second
-}
 
 const (
 	transitionSeed   = "before"
@@ -88,9 +83,9 @@ func awaitAdmissionRecheck(t *testing.T, servers ...*dispatchProcess) {
 		before[i] = passes(server)
 	}
 	for i, server := range servers {
-		testwait.Until(t, fmt.Sprintf("server %d to check its document sockets against the live fleet again, past pass %d", i+1, before[i]), func() (int64, bool) {
+		testwait.Until(t, fmt.Sprintf("server %d to end a check of its document sockets against the live fleet that began after its pass %d", i+1, before[i]), func() (int64, bool) {
 			now := passes(server)
-			return now, now > before[i]
+			return now, now > before[i]+1
 		})
 	}
 }

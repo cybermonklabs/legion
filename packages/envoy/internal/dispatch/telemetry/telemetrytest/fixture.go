@@ -162,21 +162,21 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 const heldViewsWithin = 10 * time.Second
 
 func awaitHeldViews(ctx context.Context, admin *telemetry.Client) error {
+	within, cancel := context.WithTimeout(ctx, heldViewsWithin)
+	defer cancel()
 	again := time.NewTicker(10 * time.Millisecond)
 	defer again.Stop()
-	limit := time.NewTimer(heldViewsWithin)
-	defer limit.Stop()
 	for {
-		running, err := admin.Query(ctx, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
+		running, err := admin.Query(within, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
 		if err != nil {
-			return err
+			return fmt.Errorf("read whether the restored store's refreshable views are held, for at most %s: %w", heldViewsWithin, err)
 		}
 		if running = strings.TrimSpace(running); running == "" {
 			return nil
 		}
 		select {
 		case <-again.C:
-		case <-limit.C:
+		case <-within.Done():
 			return fmt.Errorf("%s after their stop the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", heldViewsWithin, running)
 		}
 	}

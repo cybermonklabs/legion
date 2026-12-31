@@ -5112,7 +5112,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 		burst := time.Now()
 		reading := testwait.ReadingContext(t)
 		testwait.Until(t, "the burst to settle: no settlement owed and a version written since the keystrokes", func() (string, bool) {
-			owed, err := trySettlementOwed(reading, pair.database, artifactID)
+			owed, err := trySettlementOwed(reading, pair.database.Pool, artifactID)
 			if err != nil {
 				return err.Error(), false
 			}
