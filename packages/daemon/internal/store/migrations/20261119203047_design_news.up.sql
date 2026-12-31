@@ -149,7 +149,7 @@
 -- nothing). The outbox and pending_task_deliveries hold the rows of every project that shares the
 -- database, so every daemon of one database moves to this release, and back, together.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- Before the runbook's step 2
 -- stops the daemons, while this release still runs, take one step where it applies. It applies only
 -- where gates.design gates spec and not criteria: the key is unset, root-issues, or a list such as
 -- [spec]. Under such a setting, this release holds a tree on a criteria row too, once its root

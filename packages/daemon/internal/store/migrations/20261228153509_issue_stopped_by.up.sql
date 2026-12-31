@@ -68,8 +68,8 @@
 -- back leave it, which is how the release before reads it.
 -- Those ways back run before this one and drop and rewrite what this release added since, such as the
 -- table issue_stops_seen, so a refusal after they committed would leave the store changed. So the
--- lock and the read run in one grouped transaction with each way back printed before it ("The ways
--- back a rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md): put every printed way back
+-- lock and the read run in one grouped transaction with each way back printed before it:
+-- put every printed way back
 -- from the first through this one, or through a later printed one whose header asks the same, in a
 -- temporary SQL file, in the printed order, each block's own begin; and commit; lines taken off, with
 -- BEGIN; before the first block and COMMIT; after the last, and run it once with ON_ERROR_STOP. A

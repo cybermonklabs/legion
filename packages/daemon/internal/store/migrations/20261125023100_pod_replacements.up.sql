@@ -33,7 +33,7 @@
 -- migration, drops it. Run the way back below with every daemon of the database stopped, before
 -- the earlier image is pinned. Each row it drops is a notice the architect is not sent: read
 -- those rows and tell each architect first.
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. With every daemon stopped,
+-- With every daemon stopped,
 -- before the runbook's step 5 runs the ways back, read those rows with select issue, pod_uid,
 -- record from pod_replacements and tell each issue's architect, through Dispatch, what the row's
 -- read found: the daemon writes a row until it stops, and the read and the Dispatch message need no

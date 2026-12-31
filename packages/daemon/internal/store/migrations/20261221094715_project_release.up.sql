@@ -23,7 +23,7 @@
 -- and every row the check validates holds one of the values the old check took, 'controller'
 -- among them.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- Before the runbook's step 2
 -- stops the daemons, with this release still running, let this release boot once after a project
 -- release, before the earlier image is pinned. A project release stores each claim it stopped as
 -- suspended by project_release, and only this release's boot starts those claims again. An earlier
