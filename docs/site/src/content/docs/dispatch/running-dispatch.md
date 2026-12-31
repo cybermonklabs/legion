@@ -1561,12 +1561,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
+| `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 137 | 47 |
-| `api,worker` or `all` | 142 | 50 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 141 | 49 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-seven with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are forty-nine, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -2041,7 +2041,7 @@ whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: i
 owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
 timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
 The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
-while either drop is still pending in the run, the run builds them whatever their table's size.
+while either drop is still pending in the run, the run builds them whatever their table's size, and with no budget.
 The build of `20261229000827_pull_request_heads_one_row` is a third exception, always and with no budget:
 the writes of its own release name the index as their conflict target, so the release waits for the build.
 That build fails with SQLSTATE `23505`, and names the key, where two rows of `pull_request_heads` have the
@@ -2050,11 +2050,12 @@ So count such keys right before that release, and remove one row of each first:
 `select lower(repo), number from pull_request_heads group by 1, 2 having count(*) > 1`.
 The header of the migration's file holds the statements that remove a row with its former heads.
 After a failed build, remove the row and run `migrate` again: it drops the INVALID index and builds a new one.
-A run builds an index on a smaller table within one 30-second budget that the run's builds share, and
+A run builds any other index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
-Every server reads the owed index builds as soon as its database is open, a step-on server while it
-waits for its release prerequisites too, and then each hour, and logs
+Every server reads the owed index builds at its start and then each hour, and logs
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
+With the migrate step on, the first read comes as soon as the server's database is open, also while the server waits for its release prerequisites.
+With the step off, it comes once the server's migrations have run.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 To undo it, run its `.down.sql` by hand, as the same role in the same database.
