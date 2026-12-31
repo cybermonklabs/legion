@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -243,7 +244,7 @@ func TestSessionUseBookkeepingDoesNotCommitAKeyedContentWrite(t *testing.T) {
 			return
 		}
 		if run == 1 {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBody{Code: "BEFORE_CONTENT", Error: "the content write did not run"})
+			core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "BEFORE_CONTENT", Error: "the content write did not run"})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
