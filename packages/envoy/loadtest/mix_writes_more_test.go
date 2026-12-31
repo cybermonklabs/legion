@@ -40,7 +40,6 @@ const (
 	releaseMount      = "DELETE /api/v1/issues/{key}/claim"
 	claimMount        = "POST /api/v1/issues/{key}/claim"
 	rankMount         = "POST /api/v1/projects/{key}/delivery-rank"
-	editAskMount      = "PATCH /api/v1/asks/{id}"
 	resolveAskMount   = "POST /api/v1/asks/{id}/resolve"
 	answerAskMount    = "POST /api/v1/asks/{id}/answer"
 	rumMount          = "POST /api/v2/rum/forward"
