@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,13 +113,6 @@ func (g GitHubReader) pullRequestsAt(ctx context.Context, repository, commit str
 
 func (g GitHubReader) hidesRepository(ctx context.Context, repository string) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	var hides bool
-	if err := g.database.Pool.QueryRow(ctx, `select coalesce(bool_and(not `+access.ProjectClause("user_of.key", "$2")+`), false) from (
-			select key from projects where default_repo = lower($1)
-			union
-			select project_key from issues where repo = lower($1) and project_key is not null
-		) user_of`, repository, access.VisibilityArgument(g.viewer)).Scan(&hides); err != nil {
-		return false, fmt.Errorf("read whether the caller sees a project of a repository: %w", err)
-	}
-	return hides, nil
+	projects, err := events.RepositoryProjects(ctx, g.database.Pool, repository)
+	return len(projects) > 0 && !slices.ContainsFunc(projects, g.viewer.Reads), err
 }

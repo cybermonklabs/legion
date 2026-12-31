@@ -109,12 +109,24 @@ type kind struct {
 	// which GitHub reads case-insensitively. A head's check runs and workflow runs keep their
 	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
 	sharesSpellings bool
+	// sight is reader's Sight of what a path of the kind names, and missing GitHub's answer where that
+	// does not exist.
+	sight   func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
+	missing func(match []string) proxyResponse
 }
 
 var headPermissions = []string{"checks", "actions"}
 
 var kinds = []kind{
-	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }, stored: storedPullRequest, permissions: []string{"pull_requests"}, sharesSpellings: true},
+	{
+		group:           referenceGroup,
+		query:           func(rawQuery string) bool { return rawQuery == "" },
+		stored:          storedPullRequest,
+		permissions:     []string{"pull_requests"},
+		sharesSpellings: true,
+		sight:           sightOfNumber,
+		missing:         missingNumber,
+	},
 	{
 		group:       checksGroup,
 		query:       func(rawQuery string) bool { return queryHolds(rawQuery, pageQuery, "") },
@@ -122,6 +134,12 @@ var kinds = []kind{
 		stales:      workflowRunsOfCommit,
 		stored:      storedCheckRuns,
 		permissions: headPermissions,
+		sight: func(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
+			return reader.Commit(r.Context(), repository, match[checksGroup])
+		},
+		missing: func(match []string) proxyResponse {
+			return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+match[checksGroup], "checks/runs#list-check-runs-for-a-git-reference")
+		},
 	},
 	{
 		group:       runsGroup,
@@ -129,6 +147,12 @@ var kinds = []kind{
 		trim:        trimmedTo[workflowRuns]("workflow runs"),
 		stored:      storedWorkflowRuns,
 		permissions: headPermissions,
+		sight: func(r *http.Request, reader Reader, repository string, _ []string) (Sight, error) {
+			return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
+		},
+		missing: func([]string) proxyResponse {
+			return proxyResponse{status: http.StatusOK, contentType: "application/json", body: []byte(`{"total_count":0,"workflow_runs":[]}` + "\n")}
+		},
 	},
 }
 
@@ -235,7 +259,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		refusePath(w, r)
 		return
 	}
-	if reader != nil && answeredHidden(w, r, reader, name, match) {
+	if reader != nil && answeredHidden(w, r, reader, read, name, match) {
 		return
 	}
 	target := "/" + path
@@ -329,21 +353,26 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	if reader != nil && answer.status == http.StatusOK && match[referenceGroup] != "" {
-		judged := answer
+		unseen := func(answer proxyResponse) bool {
+			sight, err := answeredSight(r.Context(), reader, name, answer)
+			return answeredUnseen(w, r, read, name, match, sight, err)
+		}
+		if unseen(answer.proxyResponse) {
+			return
+		}
 		if answersPullAsIssue(answer.proxyResponse) {
 			target := "/repos/" + name + "/pulls/" + numberNamed(match)
-			judged, err = ask(target)
-			if answeredFailure(w, r, target, judged, err) {
+			pull, err := ask(target)
+			if answeredFailure(w, r, target, pull, err) {
 				return
 			}
-			if judged.status != http.StatusOK {
-				judged.write(w)
+			if pull.status != http.StatusOK {
+				pull.write(w)
 				return
 			}
-		}
-		sight, err := answeredSight(r.Context(), reader, name, judged.proxyResponse)
-		if answeredUnseen(w, r, name, match, sight, err) {
-			return
+			if unseen(pull.proxyResponse) {
+				return
+			}
 		}
 	}
 	answer.write(w)

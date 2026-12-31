@@ -22,7 +22,7 @@ import (
 // members. The other one is answered, byte for byte, what GitHub answers for what it does not have: for
 // an issue of GitHub's or a pull request that an issue of VAULT's links, or that names a key of VAULT's
 // in its title or branch, whichever issue it is stored under, and also where GitHub alone knows it and
-// the listed member's read is kept; for the checks and the workflow runs of a commit that is, or was,
+// the listed member's read is kept, or where only the answer as an issue still names VAULT's key; for the checks and the workflow runs of a commit that is, or was,
 // the head of such pull requests alone; for a repository that only VAULT names, by an issue or as its
 // default; and, as GitHub's own 404, for any of these numbers under the name that its repository had
 // before. Beside each stands what both members go on reading: a number that an issue of HUB's holds or
@@ -113,6 +113,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		missing[proxyRead{number(burrow, kind, 901), ""}] = number(none, kind, 901)
 	}
 	missing[proxyRead{number(oldWeb, "issues", proxyTransferred), ""}] = number(oldWeb, "issues", 888)
+	missing[proxyRead{number(web, "issues", 823), ""}] = number(web, "issues", 888)
 	for _, commit := range []string{hiddenHead, hiddenFormer, hiddenHead[:9], strings.ToUpper(hiddenHead[:9])} {
 		missing[proxyRead{checks(web, commit), ""}] = checks(web, proxyNoCommit[:len(commit)])
 	}
@@ -131,7 +132,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	}
 	hidden := slices.Collect(maps.Keys(missing))
 	open := []proxyRead{
-		{number(web, "issues", 809), ""}, {number(web, "issues", 805), ""}, {number(web, "pulls", 812), ""}, {number(web, "pulls", 819), ""}, {number(web, "issues", 819), ""},
+		{number(web, "issues", 809), ""}, {number(web, "issues", 805), ""}, {number(web, "pulls", 812), ""}, {number(web, "pulls", 819), ""}, {number(web, "issues", 819), ""}, {number(web, "pulls", 823), ""},
 		{checks(web, sharedHead), ""}, {checks(web, sharedFormer), ""}, {checks(web, noHead), ""}, {checks(web, looseHead), ""}, {runs(web, looseHead), ""}, {runs(web, sharedHead), ""}, {runs(web, noHead), ""},
 		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
 		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""},

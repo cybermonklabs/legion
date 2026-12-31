@@ -35,9 +35,9 @@ type Reader interface {
 	Titled(ctx context.Context, title, branch string) (Sight, error)
 }
 
-func answeredHidden(w http.ResponseWriter, r *http.Request, reader Reader, repository string, match []string) bool {
-	sight, err := sightOf(r, reader, repository, match)
-	return answeredUnseen(w, r, repository, match, sight, err)
+func answeredHidden(w http.ResponseWriter, r *http.Request, reader Reader, read kind, repository string, match []string) bool {
+	sight, err := read.sight(r, reader, repository, match)
+	return answeredUnseen(w, r, read, repository, match, sight, err)
 }
 
 // answersPullAsIssue reports whether GitHub answered a pull request as an issue, which leaves its branch out.
@@ -80,7 +80,7 @@ func answeredSight(ctx context.Context, reader Reader, repository string, answer
 	return reader.Titled(ctx, named.Title, named.Head.Ref)
 }
 
-func answeredUnseen(w http.ResponseWriter, r *http.Request, repository string, match []string, sight Sight, err error) bool {
+func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: the GitHub proxy could not read whether its caller sees what a path names",
@@ -91,20 +91,14 @@ func answeredUnseen(w http.ResponseWriter, r *http.Request, repository string, m
 	}
 	switch sight {
 	case Hidden:
-		missing(match).write(w)
+		read.missing(match).write(w)
 	case HiddenRepository:
 		appNotInstalled(w, r, repository, false)
 	}
 	return sight != Seen
 }
 
-func sightOf(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
-	switch {
-	case match[checksGroup] != "":
-		return reader.Commit(r.Context(), repository, match[checksGroup])
-	case match[runsGroup] != "":
-		return reader.Commit(r.Context(), repository, r.URL.Query().Get(workflowRunsCommit))
-	}
+func sightOfNumber(r *http.Request, reader Reader, repository string, match []string) (Sight, error) {
 	number, err := strconv.ParseInt(numberNamed(match), 10, 32)
 	if err != nil {
 		number = 0
@@ -116,13 +110,8 @@ func numberNamed(match []string) string {
 	return match[0][strings.LastIndexByte(match[0], '/')+1:]
 }
 
-func missing(match []string) proxyResponse {
-	switch {
-	case match[runsGroup] != "":
-		return proxyResponse{status: http.StatusOK, contentType: "application/json", body: []byte(`{"total_count":0,"workflow_runs":[]}` + "\n")}
-	case match[checksGroup] != "":
-		return gitHubRefusal(http.StatusUnprocessableEntity, "No commit found for SHA: "+match[checksGroup], "checks/runs#list-check-runs-for-a-git-reference")
-	case match[referenceGroup] == "pulls":
+func missingNumber(match []string) proxyResponse {
+	if match[referenceGroup] == "pulls" {
 		return gitHubRefusal(http.StatusNotFound, "Not Found", "pulls/pulls#get-a-pull-request")
 	}
 	return gitHubRefusal(http.StatusNotFound, "Not Found", "issues/issues#get-an-issue")

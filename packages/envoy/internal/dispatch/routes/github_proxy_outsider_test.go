@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -37,9 +38,13 @@ var proxyPullTitles = map[int]string{
 	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
-	822: "okapi report",
+	822: "okapi report", 823: "tanager draft",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
 }
+
+// proxyIssueTitles are the titles that GitHub answers for pull requests read as issues, where the
+// title changed between that read and the one as a pull request.
+var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}
 
 // proxyPullBranches are the branches of pull requests that GitHub alone knows.
 var proxyPullBranches = map[int]string{818: "vault-1-gharial", 819: "hub-1-quince"}
@@ -91,6 +96,7 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 			kind = fmt.Sprintf(`"head":{"ref":%q},"base":{"repo":{"full_name":%q}}`, proxyPullBranches[number], repository)
 		} else if number != proxyIssueAlone {
 			kind += `,"pull_request":{}`
+			title = cmp.Or(proxyIssueTitles[number], title)
 		}
 		answer(w, http.StatusOK, fmt.Sprintf(`{"number":%d,"state":"open","title":"GitHub's %s",%s}`, number, title, kind))
 	}
