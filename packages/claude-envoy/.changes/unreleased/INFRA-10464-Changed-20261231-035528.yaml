@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command writes documents through Dispatch's `/api/v2`: `artifact`,
+  `artifact-rename`, `artifact-delete`, `artifact-restore`, `review`, `plan-approve`, `lens`, and
+  `ask`, `comment` and `suggest` on a document. What the commands print does not change, except
+  that a message that names one of these routes names the new one. A broker's `approve` allow list
+  must hold `POST /api/v2/artifacts/` before `dispatch review` can record a review through it.
+time: 2026-12-31T03:55:28Z
+custom:
+  Issue: INFRA-10464

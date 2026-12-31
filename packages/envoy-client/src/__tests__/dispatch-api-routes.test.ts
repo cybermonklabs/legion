@@ -12,11 +12,26 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
-  nameArtifactVersion: "no caller outside DispatchClient's own tests",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
+
+const OLDER_FORMS: ReadonlySet<string> = new Set([
+  "POST /api/v1/artifacts/{id}/asks",
+  "POST /api/v1/artifacts/{id}/comments",
+  "POST /api/v1/agents/{session}/artifacts",
+  "PATCH /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/plan-reviews",
+  "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+  "POST /api/v1/issues/{key}/lenses",
+  "POST /api/v1/issues/{key}/artifacts",
+  "POST /api/v1/projects/{key}/artifacts",
+  "DELETE /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/restores",
+  "POST /api/v1/markdown/round-trip",
+  "POST /api/v1/markdown/file-round-trip",
+]);
 
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
 
@@ -68,8 +83,31 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
   expect([...reached].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
+      .filter((row) => !OLDER_FORMS.has(row))
       .sort()
   );
+});
+
+test("a write of a document names one command under /api/v1 and /api/v2", () => {
+  for (const [method, old, moved] of [
+    ["POST", "/api/v1/artifacts/doc-1/asks", "/api/v2/artifacts/doc-1/asks"],
+    ["POST", "/api/v1/artifacts/doc-1/comments", "/api/v2/artifacts/doc-1/comments"],
+    ["POST", "/api/v1/agents/ses-1/artifacts", "/api/v2/agents/ses-1/artifacts"],
+    ["PATCH", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/plan-reviews", "/api/v2/artifacts/doc-1/plan-reviews"],
+    ["POST", "/api/v1/artifacts/doc-1/versions/2/reviews", "/api/v2/artifacts/doc-1/reviews"],
+    ["POST", "/api/v1/issues/CORE-1/lenses", "/api/v2/issues/CORE-1/lenses"],
+    ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],
+    ["POST", "/api/v1/projects/CORE/artifacts", "/api/v2/projects/CORE/artifacts"],
+    ["DELETE", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/restores", "/api/v2/artifacts/doc-1/restores"],
+    ["POST", "/api/v1/markdown/round-trip", "/api/v2/markdown-round-trips"],
+    ["POST", "/api/v1/markdown/file-round-trip", "/api/v2/markdown-file-round-trips"],
+  ] as const) {
+    const commands = writeRoute(method, old)?.commands;
+    expect(commands).toBeDefined();
+    expect(writeRoute(method, moved)?.commands).toEqual(commands);
+  }
 });
 
 test("the shared conversation write route offers both authoring commands", () => {

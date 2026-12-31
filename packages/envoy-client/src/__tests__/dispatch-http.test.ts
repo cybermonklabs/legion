@@ -595,14 +595,14 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+        routeAnswer("POST /api/v2/projects/{key}/artifacts", {
           artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
         })
       ),
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/asks", {
+        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
           artifact_id: "artifact-1",
           question: "The runbook is ready for readers. How should we publish it?",
           urgency: "med",
@@ -610,15 +610,15 @@ describe("DispatchClient", () => {
       ),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/comments", {
+        routeAnswer("POST /api/v2/artifacts/{id}/comments", {
           artifact_id: "artifact-1",
           body: "Looks good.",
         })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/comments", { artifact_id: "artifact-1" })
+        routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 6 }, read),
+      ...Array.from({ length: 5 }, read),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -643,7 +643,6 @@ describe("DispatchClient", () => {
     });
     await client.getArtifactEvents("artifact-1");
     await client.getIssueReferences("CORE-1");
-    await client.getArtifactReferences("artifact-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
@@ -656,16 +655,15 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/projects/CORE/artifacts?unlinked=true",
-      "/api/v1/projects/CORE/artifacts",
+      "/api/v2/projects/CORE/artifacts",
       "/api/v1/projects/CORE/artifacts/runbook-md",
       "/api/v1/artifacts/artifact-1/asks",
-      "/api/v1/artifacts/artifact-1/asks",
+      "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/artifacts/artifact-1/references",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
       "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
@@ -823,7 +821,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+        routeAnswer("POST /api/v2/issues/{key}/artifacts", {
           artifact: { issue_key: "DSP-1", name: "spec.md", slug: "spec-md" },
         })
       ),
@@ -831,7 +829,6 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/versions", {})),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -865,7 +862,6 @@ describe("DispatchClient", () => {
     await client.docRead("artifact-1");
     await client.docRead("artifact-1", 2);
     await client.docEdit("artifact-1", { ops: [], actor });
-    await client.nameArtifactVersion("artifact-1", { summary: "Named", actor });
     await client.getAsk("ask-1");
     await client.getComments("DSP-1");
     await client.read("DSP-1");
@@ -880,12 +876,11 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/messages",
-      "/api/v1/issues/DSP-1/artifacts",
+      "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
       "/api/v1/artifacts/artifact-1/edits",
-      "/api/v1/artifacts/artifact-1/versions",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1?referenced_by_count=none",
@@ -903,7 +898,6 @@ describe("DispatchClient", () => {
       "GET",
       "GET",
       "GET",
-      "POST",
       "POST",
       "GET",
       "GET",
@@ -938,7 +932,6 @@ describe("DispatchClient", () => {
     });
     expect(requestBody(requests[6] as RecordedRequest)).toEqual({ body: "Update", actor });
     expect(requestBody(requests[11] as RecordedRequest)).toEqual({ ops: [], actor });
-    expect(requestBody(requests[12] as RecordedRequest)).toEqual({ summary: "Named", actor });
 
     const upload = requests[7] as RecordedRequest;
     const artifactBody = await new Response(upload.init.body, {
@@ -1578,7 +1571,7 @@ describe("DispatchClient", () => {
         jsonResponse(
           {
             code: "NOT_FOUND",
-            error: "no route for POST /api/v1/artifacts/a-1/versions/2/reviews",
+            error: "no route for POST /api/v2/artifacts/a-1/reviews",
           },
           404
         ),
@@ -1623,7 +1616,7 @@ describe("DispatchClient", () => {
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
       `${configured}/api/v1/issues/DSP-1/messages`,
-      `${configured}/api/v1/artifacts/a-1/versions/2/reviews`,
+      `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
@@ -1635,7 +1628,7 @@ describe("DispatchClient", () => {
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
-        "POST /api/v1/artifacts/a-1/versions/2/reviews each time the review was sent"
+        "POST /api/v2/artifacts/a-1/reviews each time the review was sent"
     );
     expect(messages[4]).toContain("GET /healthz on that server names the commit");
     expect(messages[5]).toBe(
@@ -2534,7 +2527,7 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test("repeats a write under the key its caller named", async () => {
-    const uploaded = routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+    const uploaded = routeAnswer("POST /api/v2/projects/{key}/artifacts", {
       artifact: { id: "doc-1" },
     });
     const { fetchImpl, requests } = fakeFetch([

@@ -235,6 +235,8 @@ export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
+  "/api/v2/markdown-round-trips",
+  "/api/v2/markdown-file-round-trips",
 ] as const;
 export const DispatchReadLine = z
   .strictObject({

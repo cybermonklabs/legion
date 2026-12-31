@@ -81,8 +81,8 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/artifacts/artifact-1/blocks" && request.method === "GET") {
-      return Response.json([{ id: "p-1", type: "paragraph", from: 0, to: 12 }]);
+    if (pathname === "/api/v2/artifacts/artifact-1" && request.method === "GET") {
+      return Response.json({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
     }
     if (
       pathname === "/api/v1/artifacts/artifact-1/approval-requests" &&

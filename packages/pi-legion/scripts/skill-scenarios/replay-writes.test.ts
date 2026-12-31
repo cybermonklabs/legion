@@ -355,6 +355,77 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   ]);
 });
 
+test("the stand-in answers a Markdown round trip, an upload and a document's blocks under /api/v2 as under /api/v1", async () => {
+  const repliesTo = async (paths: { trip: string; upload: string; blocks: string }) => {
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads: capture,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(capture, { at }),
+      onFault: unexpectedFault,
+    });
+    const post = async (path: string, body: unknown) => {
+      const answer = await fetch(new URL(path, server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: answer.status, body: z.looseObject({}).parse(await answer.json()) };
+    };
+    try {
+      const trip = await post(paths.trip, { markdown: "*  one\n*  two\n", new_document: true });
+      const upload = await post(paths.upload, { name: "plan.md", content: "# Plan\n", actor });
+      const refused = await post(paths.upload, { name: "plan.md", actor });
+      const blocks = await fetch(new URL(paths.blocks, server.url));
+      const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8");
+      return {
+        trip,
+        upload,
+        refused,
+        blocks: { status: blocks.status, body: await blocks.json() },
+        written: lines
+          .trim()
+          .split("\n")
+          .map((line) => AnsweredWriteLine.parse(JSON.parse(line)).path),
+      };
+    } finally {
+      await server.stop(true);
+    }
+  };
+  const old = await repliesTo({
+    trip: "/api/v1/markdown/round-trip",
+    upload: uploadRoute,
+    blocks: "/api/v1/artifacts/art-21/blocks",
+  });
+  const uploads = "/api/v2/issues/DEMO-21/artifacts";
+  const moved = await repliesTo({
+    trip: "/api/v2/markdown-round-trips",
+    upload: uploads,
+    blocks: "/api/v2/artifacts/art-21?include=blocks",
+  });
+  expect([old.trip.status, old.upload.status, old.refused.status]).toEqual([200, 201, 400]);
+  expect(moved.trip).toEqual(old.trip);
+  expect(moved.refused).toEqual(old.refused);
+  const Block = z.looseObject({ id: z.string() });
+  const withoutIds = (blocks: z.infer<typeof Block>[]) =>
+    blocks.map(({ id: _id, ...block }) => block);
+  expect([old.blocks.status, moved.blocks.status]).toEqual([200, 200]);
+  const document = z.strictObject({ id: z.string(), blocks: z.array(Block) });
+  const { id, blocks } = document.parse(moved.blocks.body);
+  expect(id).toBe("art-21");
+  expect(blocks).not.toEqual([]);
+  expect(withoutIds(blocks)).toEqual(withoutIds(z.array(Block).parse(old.blocks.body)));
+  expect(moved.upload.status).toBe(201);
+  const uploadedOf = (answer: unknown) => Uploaded.parse(answer).artifact;
+  expect(uploadedOf(old.upload.body)).toHaveProperty("versions");
+  expect(uploadedOf(moved.upload.body)).not.toHaveProperty("versions");
+  expect(uploadedOf(moved.upload.body)).toMatchObject({ name: "plan.md", issue_key: "DEMO-21" });
+  expect(moved.written).toEqual([uploads, uploads]);
+});
+
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {

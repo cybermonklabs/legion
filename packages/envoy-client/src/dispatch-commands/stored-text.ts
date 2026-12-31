@@ -20,8 +20,8 @@ import { dispatchAnswered } from "./failures";
 import { storedUpload } from "./stored-spelling";
 import { uploadIsDocument } from "./upload-checks";
 
-const MARKDOWN_ROUND_TRIP = "POST /api/v1/markdown/round-trip";
-const FILE_ROUND_TRIP = "POST /api/v1/markdown/file-round-trip";
+const MARKDOWN_ROUND_TRIP = "POST /api/v2/markdown-round-trips";
+const FILE_ROUND_TRIP = "POST /api/v2/markdown-file-round-trips";
 
 export function storedTextCheckFailed(failed: Extract<StoredTextCheck, { kind: "failed" }>): Error {
   const again =
