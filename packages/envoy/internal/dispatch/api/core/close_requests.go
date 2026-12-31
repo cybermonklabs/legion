@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,17 +25,23 @@ type closeRequest struct {
 }
 
 type closeAnswers struct {
-	runs       map[ciHeadKey]ciListing
-	merges     map[mergeRow]mergeRefresh
-	pulls      map[[2]string]commitPullsAnswer
-	holds      map[[3]string]delivery.HoldAnswer
-	carried    delivery.BranchCarry
-	branches   map[[3]string]*delivery.BranchComparison
-	wholeReads []delivery.CIWholeRead
-	flushed    int
-	fenced     map[string]bool
-	applied    map[mergeRow]bool
-	unread     map[string]bool
+	schema       pmdoc.Schema
+	runs         map[ciHeadKey]ciListing
+	merges       map[mergeRow]mergeRefresh
+	pulls        map[[2]string]commitPullsAnswer
+	messages     delivery.CommitMessageReads
+	holds        map[[3]string]delivery.HoldAnswer
+	carried      delivery.BranchCarry
+	defaults     map[string]defaultBranchAnswer
+	branches     map[[3]string]*delivery.BranchComparison
+	exact        map[[3]string]delivery.BranchAnswer
+	confirmed    map[[3]string]bool
+	wholeReads   []delivery.CIWholeRead
+	flushed      int
+	fenced       map[string]bool
+	applied      map[mergeRow]bool
+	storedShared bool
+	unread       map[string]bool
 }
 
 type ciEventsRead struct {
@@ -70,6 +77,8 @@ type mergeRefresh struct {
 	pulls   delivery.CommitPulls
 }
 
+// WithCloseRequest gives every check read under ctx one set of GitHub answers, so that a close
+// repeated after a schema install asks GitHub again only for what failed.
 func WithCloseRequest(ctx context.Context, issues ...string) context.Context {
 	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
 	if !held {
@@ -100,22 +109,59 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 
 // ForgetFailedCloseLookups drops each GitHub lookup of the request that failed and each merged pull
 // request that the request read and stored, so that the attempt after a stale one asks again for
-// what storage does not hold. Every other answer GitHub gave stays.
+// what storage does not hold. It also drops what startAttempt drops. Every other answer GitHub gave
+// stays.
 func ForgetFailedCloseLookups(ctx context.Context) {
 	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
+		answers.startAttempt()
 		answers.forgetFailures()
+		maps.DeleteFunc(answers.merges, func(_ mergeRow, refresh mergeRefresh) bool { return refresh.outcome == mergeStored })
 	}
 }
 
+// ForgetCloseLookups drops every answer of the request, so that the attempt of a dry run after a
+// stale one asks GitHub again for all of it: a dry run stores none of its answers, and an older one
+// would hide what storage learned since.
+func ForgetCloseLookups(ctx context.Context) {
+	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
+		*answers = closeAnswers{}
+	}
+}
+
+// startAttempt drops the answers that a confirmation compares with a newer one, which would make
+// each later attempt stale again, and the commit lists, which hold failed reads too.
+func (a *closeAnswers) startAttempt() {
+	a.defaults, a.exact, a.confirmed = nil, nil, nil
+	a.messages = delivery.CommitMessageReads{}
+}
+
+// readUnder starts a check read of the request under schema. A read that repeats one that a schema
+// install overtook asks GitHub again for what failed, and for nothing else.
+func (a *closeAnswers) readUnder(schema pmdoc.Schema) {
+	if a.schema != schema {
+		a.forgetFailures()
+	}
+	a.schema = schema
+}
+
 func (a *closeAnswers) forgetFailures() {
+	a.messages = delivery.CommitMessageReads{}
 	a.carried.ForgetUnread()
-	maps.DeleteFunc(a.pulls, func(_ [2]string, answer commitPullsAnswer) bool { return answer.err != nil })
+	maps.DeleteFunc(a.defaults, func(_ string, answer defaultBranchAnswer) bool { return answer.read != delivery.RepositoryReadable })
+	maps.DeleteFunc(a.exact, func(_ [3]string, answer delivery.BranchAnswer) bool { return answer == delivery.BranchUnknown })
+	maps.DeleteFunc(a.pulls, func(_ [2]string, answer commitPullsAnswer) bool {
+		return answer.err != nil || lacksACommitList(answer.pulls)
+	})
 	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool {
-		return refresh.outcome == mergeLookupFailed || refresh.outcome == mergeStored
+		return refresh.outcome == mergeLookupFailed || refresh.outcome == mergeUnstored && lacksACommitList(refresh.pulls)
 	})
 	maps.DeleteFunc(a.holds, func(_ [3]string, answer delivery.HoldAnswer) bool { return answer == delivery.HoldUnknown })
 	maps.DeleteFunc(a.branches, func(_ [3]string, compared *delivery.BranchComparison) bool { return compared.Failed() })
 	maps.DeleteFunc(a.runs, func(_ ciHeadKey, listing ciListing) bool { return listing.err != nil })
+}
+
+func lacksACommitList(pulls delivery.CommitPulls) bool {
+	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool { return !head.AttributionComplete })
 }
 
 func (r *closeRequest) keepPulls(repo, sha string, answer commitPullsAnswer) {

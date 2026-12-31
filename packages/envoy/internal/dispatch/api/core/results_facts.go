@@ -229,12 +229,10 @@ type liveFacts struct {
 	trace             *factTrace
 	readOnly          bool
 	answers           delivery.HeadAnswers
-	messages          delivery.CommitMessageReads
 	askedPulls        map[[2]string]bool
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
-	storedShared      bool
 	Observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	branchRows        map[delivery.CloseBranchQuery]bool
 	holdRows          map[[3]string]delivery.HoldAnswer
@@ -387,7 +385,7 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 		keepAnswer(&f.branchRows, delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}, observed.Found)
 	}
 	if observed.Stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	f.unreadBranch(ctx, answer, observed, key)
 	return answer
@@ -404,7 +402,7 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 		keepAnswer(&request.branches, key, asked)
 	}
 	if observed.Stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 		query := delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}
 		keepAnswer(&f.Observed, query, observed.Answer)
 		keepAnswer(&f.branchRows, query, true)
@@ -421,15 +419,16 @@ func (f *liveFacts) unreadBranch(ctx context.Context, answer delivery.BranchAnsw
 }
 
 func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	contains, err := f.server.ExactResultCommitOnBranch(ctx, repo, branch, sha)
-	f.unread(ctx, "whether a commit is on the current head of a branch", err, "repo", strings.ToLower(repo), "branch", branch, "commit", sha)
-	switch {
-	case err != nil:
-		return delivery.BranchUnknown
-	case contains:
-		return delivery.BranchCarries
+	request, key := f.requestOf(ctx), [3]string{repo, branch, sha}
+	if answer, held := request.exact[key]; held {
+		return answer
 	}
-	return delivery.BranchDoesNotCarry
+	answer, err := f.server.exactBranchAnswer(ctx, repo, branch, sha)
+	f.unread(ctx, "whether a commit is on the current head of a branch", err, "repo", strings.ToLower(repo), "branch", branch, "commit", sha)
+	if ctx.Err() == nil {
+		keepAnswer(&request.exact, key, answer)
+	}
+	return answer
 }
 
 func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -570,7 +569,7 @@ func (f *liveFacts) storesMergeForClose(ctx context.Context, row mergeRow, pulls
 func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mergeRefresh {
 	s := f.server
 	if f.readOnly {
-		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, repo, number, s.ResultsNow(), f.answers)
+		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.requestOf(ctx).messages, repo, number, s.ResultsNow(), f.answers)
 		switch {
 		case err != nil:
 			f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
@@ -580,7 +579,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 		}
 		return mergeRefresh{outcome: mergeUnstored, pulls: pulls}
 	}
-	err := s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, &f.messages, repo, number, s.ResultsNow())
+	err := s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, &f.requestOf(ctx).messages, repo, number, s.ResultsNow())
 	var unstored *delivery.UnstoredHead
 	switch {
 	case errors.As(err, &unstored):
@@ -590,7 +589,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 		f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
 		return mergeRefresh{outcome: mergeLookupFailed}
 	}
-	f.storedShared = true
+	f.requestOf(ctx).storedShared = true
 	return mergeRefresh{outcome: mergeStored}
 }
 
@@ -603,7 +602,7 @@ func (f *liveFacts) storeFetched(ctx context.Context, pulls delivery.CommitPulls
 		written, err = delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	}
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	return err == nil && written == len(pulls.Heads), err
 }
@@ -676,7 +675,7 @@ func (f *liveFacts) storePullForClose(ctx context.Context, issue string, pulls d
 	pulls.Heads = []delivery.PullRequestHead{head}
 	written, err := delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	if err == nil && written == 1 {
 		err = s.Deps.Store.Pool.QueryRow(ctx, `
@@ -788,7 +787,7 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 	f.unread(ctx, commitHoldFact, err, "repo", key[0], "commit", commit, "merge", merge)
 	keepAnswer(&f.holdRows, key, before)
 	if stored {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	return keepAnswer(&request.holds, key, answer)
 }
@@ -802,15 +801,22 @@ func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string,
 }
 
 func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
-	s, key := f.server, strings.ToLower(repo)
-	if f.readOnly {
-		branch, read, err := s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
-		f.unread(ctx, defaultBranchFact, err, "repo", key)
-		return branch, read
+	s, request, key := f.server, f.requestOf(ctx), strings.ToLower(repo)
+	if answer, held := request.defaults[key]; held {
+		return answer.branch, answer.read
 	}
-	branch, read, err := s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	var answer defaultBranchAnswer
+	var err error
+	if f.readOnly {
+		answer.branch, answer.read, err = s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
+	} else {
+		answer.branch, answer.read, err = s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	}
 	f.unread(ctx, defaultBranchFact, err, "repo", key)
-	return branch, read
+	if ctx.Err() == nil {
+		keepAnswer(&request.defaults, key, answer)
+	}
+	return answer.branch, answer.read
 }
 
 func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) ciSource {
@@ -967,7 +973,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 			return
 		}
 		read.pulls, read.err = s.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, read.repo, read.sha, s.ResultsNow())
+			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, read.repo, read.sha, s.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	for _, index := range fetch {
@@ -1051,7 +1057,7 @@ func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time
 		if !answered {
 			s := f.server
 			held.pulls, held.err = s.Deps.Attributor.ReadCommitPulls(
-				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, repo, sha, now)
+				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, repo, sha, now)
 			request.keepPulls(repo, sha, held)
 		}
 		read.pulls, read.err = held.pulls, held.err
@@ -1069,7 +1075,7 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
-		f.storedShared = true
+		f.requestOf(ctx).storedShared = true
 	}
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -290,13 +291,13 @@ type CloseAuthority func(ctx context.Context) error
 type CloseCheckRead struct {
 	Inputs       closeCheckInputs `json:"-" dispatch:"private"`
 	edit         *delivery.CloseBasisEdit
-	storedShared bool
 	basisRefused bool
 	Verified     bool                                                `json:"-" dispatch:"private"`
 	Refusal      error                                               `json:"-" dispatch:"private"`
 	Deploys      closeDeployReads                                    `json:"-" dispatch:"private"`
 	Branches     map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	Containing   map[[2]string][]workflowstore.ContainingMerge       `json:"-" dispatch:"private"`
+	Schema       pmdoc.Schema                                        `json:"-" dispatch:"private"`
 	copies       closeCopies
 	run          *closeRun
 	authorize    CloseAuthority
@@ -383,6 +384,21 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 func (s *Server) ReadProjectedCloseChecks(
 	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority, projection *IssueStateVerification,
 ) (*CloseCheckRead, error) {
+	ctx = WithCloseRequest(ctx)
+	read, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (*CloseCheckRead, error) {
+		closeRequestOf(ctx).readUnder(schema)
+		return s.readCloseChecksUnderSchema(ctx, key, edit, authorize, projection)
+	})
+	if err != nil || read == nil {
+		return nil, err
+	}
+	read.Schema = schema
+	return read, nil
+}
+
+func (s *Server) readCloseChecksUnderSchema(
+	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority, projection *IssueStateVerification,
+) (*CloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -421,7 +437,6 @@ func (s *Server) ReadProjectedCloseChecks(
 	}
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
-		read.storedShared = reader.Live().storedShared
 		request := reader.Live().requestOf(ctx)
 		if err := read.authorizeWholeReads(ctx, request); err != nil {
 			return nil, err
@@ -504,7 +519,6 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		return nil, err
 	}
 	flushed = request.flushWholeReads(ctx, pool)
-	read.storedShared = read.run.live.storedShared
 	return flushed, nil
 }
 
@@ -1032,6 +1046,8 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 		at := counts.Confirmed[key]
 		return at == 0 || at < counts.shared
 	}
+	ctx = WithCloseRequest(ctx)
+	request := closeRequestOf(ctx)
 	for slices.ContainsFunc(keys, due) {
 		for _, key := range keys {
 			if !due(key) {
@@ -1044,9 +1060,9 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 				return CloseChecksChanged(key, counts.last[key])
 			}
 			counts.tried++
-			given := reads[key]
-			err := attempt(ctx, key, given)
-			if read := reads[key]; given == nil && read != nil && read.storedShared {
+			request.storedShared = false
+			err := attempt(ctx, key, reads[key])
+			if request.storedShared {
 				counts.shared = counts.tried
 			}
 			switch {

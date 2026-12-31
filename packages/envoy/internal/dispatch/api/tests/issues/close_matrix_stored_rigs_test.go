@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -583,7 +585,49 @@ func closeRefusedUnstoredCases() []closeCase {
 		{name: "another_request_stores_the_branch_answer", want: map[closePath]closeWant{
 			closeByPatch: closeTaken.confirmedIn(2), closeByStatusChange: closeTaken, closeByState: closeTaken,
 		}, build: closeRefusedBranchStoredByAnotherRig},
+		{name: "a_credit_is_cleared_and_a_branch_turns", want: map[closePath]closeWant{closeByPatch: closeTaken.confirmedIn(2)},
+			build: closeRefusedCreditClearedRig},
 	}
+}
+
+func closeRefusedCreditClearedRig(t *testing.T, _ closePath) closeRig {
+	const (
+		head       = "7c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+		merge      = "7c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+		earlier    = "7c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+		deployed   = "7c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+		otherMerge = "7c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
+	)
+	var other string
+	rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true}, closeBehind(), closeCommitList,
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+			pulls := []any{}
+			if r.PathValue("sha") == earlier {
+				pulls = append(pulls, apitest.AfterMergePull(other, 91, earlier, "legion/x", "main", otherMerge, "2026-11-21T12:00:00Z"))
+			}
+			if err := json.NewEncoder(w).Encode(pulls); err != nil {
+				t.Error(err)
+			}
+		}})
+	rig.open(t, "A refused close whose branch answer turns while a stored credit is cleared",
+		apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary+` when="after_merge"`))
+	other = apitest.CreateOutcomeIssue(t, rig.handler, "CLOSE", "Another issue owns the pull request whose credit is cleared")
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, head, rig.issue, "main", merge)
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 91, earlier, other, "main", otherMerge)
+	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", merge, true)
+	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, false)
+	closeHolds(t, rig.database, apitest.CloseCheckRepo, deployed, merge, true)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", earlier)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", deployed)
+	rig.expect(t, map[string]string{"k1": model.PassStandsYes, "k9": model.PassStandsNo})
+	rig.atFirstConfirmation(func() {
+		apitest.SeedExec(t, rig.database, "clear the credit of pull request 91", `
+			update pull_request_heads set attribution_complete = false, attribution_rule = 0, event_at = null where repo = $1 and number = 91
+		`, apitest.CloseCheckRepo)
+		apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, true)
+	})
+	return rig
 }
 
 func closeRefusedBranchStoredByAnotherRig(t *testing.T, _ closePath) closeRig {
@@ -728,83 +772,93 @@ func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresABranchAnswer(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const (
-				childHead   = "9b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
-				childMerge  = "9a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
-				childPass   = "9a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
-				readerHead  = "9b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
-				readerMerge = "9a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
-				readerPass  = "9a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
-				landed      = "9a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
-			)
-			var onMain atomic.Bool
-			var landedAsks atomic.Int32
-			merges := map[string]bool{childMerge: true, readerMerge: true}
-			passes := map[string]bool{childPass: true, readerPass: true, landed: true}
-			handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", func(base, head string) (int, string) {
-				switch {
-				case base == "main" && head == landed:
-					landedAsks.Add(1)
-					if onMain.Load() {
-						return http.StatusOK, "behind"
-					}
-				case base == "main" && (merges[head] || passes[head]), passes[base] && merges[head]:
-					return http.StatusOK, "behind"
-				}
-				return http.StatusOK, "diverged"
-			})
-			parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose issues read one branch answer").Key
-			child := closeGroupMember(t, handler, parent, "The child that fails once its failing commit is on main")
-			grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
-			members := []string{grandchild, child, parent}
-			reader := members[row.reader]
-			apitest.CloseCheckDocument(t, handler, child, apitest.CiCheckBlock("c9", `when="after_merge"`))
-			apitest.CloseCheckDocument(t, handler, reader, apitest.CiCheckBlock("r9", `when="after_merge"`))
-			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 31, childHead, child, "main", childMerge)
-			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 32, readerHead, reader, "main", readerMerge)
-			apitest.WriteBranchAnswer(t, database, apitest.CloseCheckRepo, "main", landed, false)
-			closeHolds(t, database, apitest.CloseCheckRepo, landed, childMerge, true)
-			closeHolds(t, database, apitest.CloseCheckRepo, landed, readerMerge, true)
-			testserver.CloseCheckResult(t, handler, child, "c9", "pass", childPass)
-			testserver.CloseCheckResult(t, handler, child, "c9", "fail", landed)
-			retracted := testserver.RecordAfterMerge(t, handler, reader, "r9", "tester", "pass", readerPass)
-			testserver.CloseCheckResult(t, handler, reader, "r9", "pass", readerPass)
-			testserver.CloseCheckResult(t, handler, reader, "r9", "pass", landed)
-			for key, check := range map[string]string{child: "c9", reader: "r9"} {
-				if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), check).PassStands; stands.Answer != model.PassStandsYes {
-					t.Fatalf("before the close %s of %s stands %+v, want yes", check, key, stands)
-				}
-			}
-			var mu sync.Mutex
-			confirmed := map[string]int{}
-			(*api.ServerCloseConfirmingForTest(served)) = func(_ context.Context, key string) func() {
-				mu.Lock()
-				confirmed[key]++
-				change := key == reader && confirmed[key] == row.changeAt
-				mu.Unlock()
-				if change {
-					apitest.SeedExec(t, database, "another request retracts one of the reading issue's passes", `
-						insert into check_result_retractions (result_id, reason, actor)
-						select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}' from check_results where id::text = $1
-					`, retracted)
-					apitest.SeedExec(t, database, "the answer that the landed commit is off main expires", `
-						update branch_commits set checked_at = now() - interval '1 hour' where repo = $1 and branch = 'main' and sha = $2
-					`, apitest.CloseCheckRepo, landed)
-					onMain.Store(true)
-				}
-				return nil
-			}
-			answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
-				map[string]any{"status": "done", "include_children": true}, "alice")
-			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, child, "c9 (no, fail)")
-			closeCheckNoChanges(t, answer)
-			if landedAsks.Load() == 0 {
-				t.Error("no read again asked GitHub whether the landed commit is on main")
-			}
-			for _, key := range members {
-				apitest.CloseCheckStatus(t, database, key, "triage", false)
-			}
+			closeGroupReadsAgain(t, row.reader, row.changeAt, 0)
 		})
+	}
+}
+
+func closeGroupReadsAgain(t *testing.T, readAgain, changeAt, installAt int) {
+	t.Helper()
+	const (
+		childHead   = "9b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+		childMerge  = "9a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+		childPass   = "9a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+		readerHead  = "9b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+		readerMerge = "9a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+		readerPass  = "9a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+		landed      = "9a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+	)
+	var onMain atomic.Bool
+	var landedAsks atomic.Int32
+	merges := map[string]bool{childMerge: true, readerMerge: true}
+	passes := map[string]bool{childPass: true, readerPass: true, landed: true}
+	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", func(base, head string) (int, string) {
+		switch {
+		case base == "main" && head == landed:
+			landedAsks.Add(1)
+			if onMain.Load() {
+				return http.StatusOK, "behind"
+			}
+		case base == "main" && (merges[head] || passes[head]), passes[base] && merges[head]:
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose issues read one branch answer").Key
+	child := closeGroupMember(t, handler, parent, "The child that fails once its failing commit is on main")
+	grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
+	members := []string{grandchild, child, parent}
+	reader := members[readAgain]
+	apitest.CloseCheckDocument(t, handler, child, apitest.CiCheckBlock("c9", `when="after_merge"`))
+	apitest.CloseCheckDocument(t, handler, reader, apitest.CiCheckBlock("r9", `when="after_merge"`))
+	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 31, childHead, child, "main", childMerge)
+	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 32, readerHead, reader, "main", readerMerge)
+	apitest.WriteBranchAnswer(t, database, apitest.CloseCheckRepo, "main", landed, false)
+	closeHolds(t, database, apitest.CloseCheckRepo, landed, childMerge, true)
+	closeHolds(t, database, apitest.CloseCheckRepo, landed, readerMerge, true)
+	testserver.CloseCheckResult(t, handler, child, "c9", "pass", childPass)
+	testserver.CloseCheckResult(t, handler, child, "c9", "fail", landed)
+	retracted := testserver.RecordAfterMerge(t, handler, reader, "r9", "tester", "pass", readerPass)
+	testserver.CloseCheckResult(t, handler, reader, "r9", "pass", readerPass)
+	testserver.CloseCheckResult(t, handler, reader, "r9", "pass", landed)
+	for key, check := range map[string]string{child: "c9", reader: "r9"} {
+		if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), check).PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s of %s stands %+v, want yes", check, key, stands)
+		}
+	}
+	var mu sync.Mutex
+	confirmed := map[string]int{}
+	(*api.ServerCloseConfirmingForTest(served)) = func(_ context.Context, key string) func() {
+		mu.Lock()
+		confirmed[key]++
+		change, install := key == reader && confirmed[key] == changeAt, key == reader && confirmed[key] == installAt
+		mu.Unlock()
+		if change {
+			apitest.SeedExec(t, database, "another request retracts one of the reading issue's passes", `
+				insert into check_result_retractions (result_id, reason, actor)
+				select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}' from check_results where id::text = $1
+			`, retracted)
+			apitest.SeedExec(t, database, "the answer that the landed commit is off main expires", `
+				update branch_commits set checked_at = now() - interval '1 hour' where repo = $1 and branch = 'main' and sha = $2
+			`, apitest.CloseCheckRepo, landed)
+			onMain.Store(true)
+		}
+		if install {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install a schema while the group confirms the issue it read again: %v", err)
+			}
+		}
+		return nil
+	}
+	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, child, "c9 (no, fail)")
+	closeCheckNoChanges(t, answer)
+	if landedAsks.Load() == 0 {
+		t.Error("no read again asked GitHub whether the landed commit is on main")
+	}
+	for _, key := range members {
+		apitest.CloseCheckStatus(t, database, key, "triage", false)
 	}
 }
 

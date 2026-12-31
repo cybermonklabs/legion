@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -781,6 +782,7 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	if err != nil {
 		return nil, err
 	}
+	closeRequestOf(ctx).readUnder(pmdoc.ServedSchema())
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}
@@ -858,15 +860,15 @@ func (read *VerifiedCloseCheckRead) readsExactBranches() bool {
 	return read != nil && len(read.ExactCommits) != 0
 }
 
-func (s *Server) exactBranchAnswer(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+func (s *Server) exactBranchAnswer(ctx context.Context, repo, branch, sha string) (delivery.BranchAnswer, error) {
 	contains, err := s.ExactResultCommitOnBranch(ctx, repo, branch, sha)
 	switch {
 	case err != nil:
-		return delivery.BranchUnknown
+		return delivery.BranchUnknown, err
 	case contains:
-		return delivery.BranchCarries
+		return delivery.BranchCarries, nil
 	}
-	return delivery.BranchDoesNotCarry
+	return delivery.BranchDoesNotCarry, nil
 }
 
 func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *VerifiedCloseCheckRead) error {
@@ -875,10 +877,15 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *Ve
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
+	request := closeRequestOf(ctx)
 	for key, before := range read.ExactCommits {
-		if s.exactBranchAnswer(ctx, key[0], key[1], key[2]) != before {
+		if request.confirmed[key] {
+			continue
+		}
+		if now, _ := s.exactBranchAnswer(ctx, key[0], key[1], key[2]); now != before {
 			return ErrStaleCloseChecks
 		}
+		keepAnswer(&request.confirmed, key, true)
 	}
 	return nil
 }
