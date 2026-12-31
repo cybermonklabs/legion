@@ -267,25 +267,28 @@ func TestSourceRuleUnsetKeepsExistingOutcomesOnEveryReader(t *testing.T) {
 
 func TestSourceRulePendingHandoverFindsNoRefusedMail(t *testing.T) {
 	t.Parallel()
+	const previous, role = "ses_source_pending", "PP.source-pending"
 	for _, on := range []bool{false, true} {
-		t.Run(fmt.Sprint(on), func(t *testing.T) {
-			t.Parallel()
-			harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
-			const previous, role = "ses_source_pending", "PP.source-pending"
-			record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
-			for _, row := range []struct {
-				source string
-				unread bool
-			}{{"dispatch", !on}, {"agent", true}} {
-				item := listenerTestEnvelope("notifications.agent.PP."+previous, "pending-"+id.New())
+		for _, row := range []struct {
+			name, subject, topic, source, origin string
+			unread                               bool
+		}{
+			{"a forged source", contracts.AgentSubject("PP", previous), contracts.AgentSubject("PP", previous), "dispatch", "", !on},
+			{"a session's message", contracts.AgentSubject("PP", previous), contracts.AgentSubject("PP", previous), "agent", "", true},
+			{"Dispatch's hand-over", contracts.LegacyAgentSubject(previous), contracts.RoleTopicPrefix + role, "dispatch", passDispatchSends, true},
+		} {
+			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
+				t.Parallel()
+				harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), on))
+				item := listenerTestEnvelope(row.topic, "pending-"+id.New())
 				item.Source = row.source
-				sourceRuleStore(t, harness.client, item.Topic, item, "")
-				unread, err := handoverUnread(sourceRuleContext(t), harness.config, record)
+				sourceRuleStore(t, harness.client, row.subject, item, row.origin)
+				unread, err := handoverUnread(sourceRuleContext(t), harness.config, bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()})
 				if err != nil || unread != row.unread {
-					t.Errorf("after mail from source %s the check answered %t, %v; want %t", row.source, unread, err, row.unread)
+					t.Errorf("the check for unread mail answered %t, %v; want %t", unread, err, row.unread)
 				}
-			}
-		})
+			})
+		}
 	}
 }
 

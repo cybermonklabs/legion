@@ -171,7 +171,9 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		{"a session of the caller's project", facts(heldBy(), seen(minute)), session("s2", "ACME"), holder},
 		{"its own session", facts(works("CORE"), seen(minute)), session("s1", "ACME"), holder},
 		{"one that handed the role back", facts(heldBy(handedBack(minute)), seen(minute)), session("s2", "ACME"), &back},
-		{"a session of another project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
+		{"a session of a private project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
+		{"a session of a private project and one of the caller's", facts(works("CORE", "ACME"), seen(minute)), session("s2", "ACME"), holder},
+		{"a session that names no project", facts(works(), seen(minute)), session("s2", "ACME"), holder},
 		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
 		{"a suspended one whose state nobody knows", facts(heldBy(), suspended, noPresenceAnswer), session("s2", "ACME"), nil},
 	} {
@@ -179,6 +181,12 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		if d.Answer.Reason != native.RoleClaimRefusalHeldByOther || !reflect.DeepEqual(d.Answer.Holder, row.want) {
 			t.Errorf("%s: %+v with holder %+v", row.what, d.Answer, d.Answer.Holder)
 		}
+	}
+	d := rolelease.Claim(rolelease.ClaimInput{Facts: facts(works("CORE"), seen(minute)), By: session("s2", "ACME"), Public: nobodyKnows, Ask: native.RoleClaimRequest{
+		Role: architect.Name, Project: architect.Project, ClientInstanceID: "p2", Mode: soft,
+	}})
+	if d.Answer.Reason != native.RoleClaimRefusalHeldByOther || d.Answer.Holder != nil {
+		t.Errorf("while nobody can say of the holder's project: %+v with holder %+v", d.Answer, d.Answer.Holder)
 	}
 }
 

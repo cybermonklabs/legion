@@ -16,8 +16,12 @@ const (
 // MayAct says whether a session may read the role's mail, confirm, refuse or release under epoch. The
 // lease has to name both. A role without a lease is answered with StandingClaimAgain, so that no agent
 // takes a lost lease for a lost role. It looks at the mark only if a key names another session, and
-// never at the presence.
+// never at the presence. A call that came through a listener whose ceiling leaves the role's project out
+// gets StandingUnknown: that listener learns nothing, and the session keeps its role.
 func MayAct(f Facts, by Caller, epoch uint64) Standing {
+	if !by.Reaches(f.Lease.Role.Project) {
+		return StandingUnknown
+	}
 	if h := f.Lease.Holder; !f.Lease.None() {
 		if h != nil && h.Session == by.Session && f.Lease.Epoch == epoch {
 			return StandingHeld
@@ -42,10 +46,15 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 // A daemon and Dispatch take "no lease" as "nobody has claimed the role". So no holder is hidden from
 // them, a daemon asks about the projects of its own token alone, and until the agents at work have
 // claimed again after a loss of the leases, a role without one is unavailable.
+//
+// A listener that names nobody is answered as a session that sees the public projects alone.
 func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	later := native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: retryAfterMs}
-	if by.Kind == CallerDaemon {
+	switch by.Kind {
+	case CallerDaemon:
 		public = func(string) Answer { return No }
+	case CallerListener:
+		by = Caller{Kind: CallerSession, Ceiling: by.Ceiling}
 	}
 	switch by.Sees(f.Lease.Role.Project, public) {
 	case No:
@@ -58,18 +67,20 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 		none = later
 	}
 	by = by.hearsHolders()
-	switch h := f.Held(); {
+	h := f.Held()
+	switch {
 	case h.Holds == No && f.Lease.None(), h.ByKey && h.Holder.Session == by.Session:
 		return none
 	case h.Holds == No:
 		return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: f.Lease.Epoch}
 	case h.Holds == Unknown:
 		return later
-	case !by.seesSession(*h.Holder):
-		return none
-	case h.shown() == "":
-		return later
-	default:
-		return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: f.tell(h, by), HolderEpoch: h.Epoch}
 	}
+	switch sight := by.seesSession(*h.Holder, public); {
+	case sight == No:
+		return none
+	case sight == Unknown, h.shown() == "":
+		return later
+	}
+	return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: f.tell(h, by, public), HolderEpoch: h.Epoch}
 }

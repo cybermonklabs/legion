@@ -122,7 +122,7 @@ func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller 
 		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: unproven.Error()})
 	}
 	if unproven == nil {
-		caller.Verified, unproven = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
+		caller.Verified, caller.Ceiling, unproven = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
 	}
 	stated, fault := checkMessageOf(caller, request)
 	if fault != nil {
@@ -131,7 +131,7 @@ func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller 
 	if unproven != nil {
 		return caller, request, e.end(caller, request, refused(request, native.RoleSendRefusalForbiddenCaller), slog.String("error", unproven.Error()))
 	}
-	if reason := refusalOf(caller.Verified, stated); reason != "" {
+	if reason := refusalOf(caller, stated); reason != "" {
 		return caller, request, e.end(caller, request, refused(request, reason))
 	}
 	return caller, request, nil
