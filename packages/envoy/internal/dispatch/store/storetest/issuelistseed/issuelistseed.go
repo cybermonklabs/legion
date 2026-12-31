@@ -26,9 +26,11 @@
 // these that no issue list reads are left out: no issue has a document, an ask or a comment, or
 // the graph node its create writes (graphstore), no project has its project.created event, no
 // architecture import appends its events, and no priority's write appends its ownerless
-// `priority.updated` (the store's own write appends none either). Seed vacuums nothing: a caller
-// that reads plans over the corpus runs `vacuum (analyze)` once it is written, as listseed's
-// callers do.
+// `priority.updated` (the store's own write appends none either). No project has a controller, so
+// the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
+// profile that fills its tables in batches turns them off too, which saves their query for each
+// create and close. Seed vacuums nothing: a caller that reads plans over the corpus runs
+// `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (
@@ -331,6 +333,8 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
 	{"events", "events_session_title"},
+	{"events", "events_controller_feed_lock"},
+	{"events", "events_controller_feed"},
 }
 
 const sessionTitlesStatement = `
