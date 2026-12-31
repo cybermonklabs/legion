@@ -55,6 +55,26 @@ func TaskRootReopened(ctx context.Context, issue string, revision int64) bool {
 	return ok && revision > 0 && reopen.issue == issue && reopen.revision == revision
 }
 
+type heldCloseKey struct{}
+
+type heldClose struct {
+	issue    string
+	revision int64
+}
+
+// WithHeldCloseJudged marks the agent's close of issue at revision as one applied again because Dispatch
+// shows a delivery the first judgment of that close lacked.
+func WithHeldCloseJudged(ctx context.Context, issue string, revision int64) context.Context {
+	return context.WithValue(ctx, heldCloseKey{}, heldClose{issue: issue, revision: revision})
+}
+
+// HeldCloseJudged reports whether this fact is the agent's close of issue at revision applied again by
+// WithHeldCloseJudged.
+func HeldCloseJudged(ctx context.Context, issue string, revision int64) bool {
+	held, ok := ctx.Value(heldCloseKey{}).(heldClose)
+	return ok && revision > 0 && held.issue == issue && held.revision == revision
+}
+
 type TaskIssueLifecycle struct {
 	ParentChanged bool
 	RemovedLabel  bool
@@ -116,6 +136,10 @@ func (p taskLifecyclePayload) changesPriority() bool {
 
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
 
+func (hint IssueHint) namesEvent(event dispatchEvent) bool {
+	return hint.Issue == event.IssueKey && hint.Event == event.ID && hint.Revision == event.Seq && hint.Kind == event.Type
+}
+
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
 	raw, found, err := read(ctx, hint.Issue, hint.Event)
 	if err != nil || !found {
@@ -125,7 +149,7 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
-	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+	if !hint.namesEvent(event) {
 		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
 	}
 	return event, true, nil
@@ -470,7 +494,16 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged) {
+	if !hint.Lifecycle && !hint.ParentChanged {
+		return TaskIssueLifecycle{}, DispatchIssue{}, nil
+	}
+	return ReadTaskIssueChange(ctx, read, hint)
+}
+
+// ReadTaskIssueChange reads what ReadTaskIssueLifecycle reads from any issue.updated or issue.closed
+// event, a title edit included: the transition and the issue fact Dispatch committed with it.
+func ReadTaskIssueChange(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
+	if hint.Kind != "issue.updated" && hint.Kind != "issue.closed" {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -557,8 +590,10 @@ type TaskMissedEvent struct {
 // it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
 // stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
 // does (settleStopReached).
-func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
+// It also reports whether the history confirms the parent change named by parentNotice.
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, parentNotice IssueHint) ([]TaskMissedEvent, bool, error) {
 	var missed []TaskMissedEvent
+	var parentChanged bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case StopReachedEventType:
@@ -572,6 +607,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
+			parentChanged = parentChanged || change.ParentChanged && parentNotice.ParentChanged && parentNotice.namesEvent(event)
 			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
@@ -579,7 +615,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 		}
 		return nil
 	})
-	return missed, err
+	return missed, parentChanged, err
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -622,31 +658,45 @@ var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is
 // ErrTaskRootMembershipChanged means the closed root's stored membership changed before recovery.
 var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
 
+// ErrTaskReopenNotAdmitted means the history after the verified close holds its authorized reopen but
+// no person's todo after it that admits the root yet: the recovery waits for that todo.
+var ErrTaskReopenNotAdmitted = errors.New("has no authorized admission after reopen")
+
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
+// A change of the root's parent in it means the admission it would prove has moved (ErrTaskRootMembershipChanged).
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
-	recovered, err := ReadTaskReopenProgress(ctx, read, issue, cursor, through, closedAt)
+	recovered, err := readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, true)
 	if err != nil {
 		return TaskReopenRecovery{}, err
 	}
 	if recovered.Hint.Event == 0 {
-		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d has no authorized admission after reopen", issue, through)
+		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d %w", issue, through, ErrTaskReopenNotAdmitted)
 	}
 	return recovered, nil
 }
 
-// ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked.
+// ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked, for the
+// root's stop. A change of its parent in that history is part of it: the stop admits nothing.
 func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
+	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, false)
+}
+
+func readTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64,
+	closedAt time.Time, admission bool,
+) (TaskReopenRecovery, error) {
 	if cursor <= 0 || through <= cursor || closedAt.IsZero() {
 		return TaskReopenRecovery{}, fmt.Errorf("no readable verified close and reopen interval for %s at revisions %d–%d", issue, cursor, through)
 	}
-	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt)
+	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt, admission)
 	if cursor > 1 && errors.Is(err, errVerifiedTaskCloseUnavailable) {
-		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt)
+		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt, admission)
 	}
 	return recovered, err
 }
 
-func readTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
+func readTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	closedAt time.Time, admission bool,
+) (TaskReopenRecovery, error) {
 	var recovered TaskReopenRecovery
 	for after < through {
 		start := after
@@ -693,7 +743,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
-				if change.ParentChanged || fact.Parent != "" {
+				if admission && (change.ParentChanged || fact.Parent != "") {
 					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
 				}
 				if change.Parked || change.RemovedLabel {
@@ -715,9 +765,14 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					}
 					recovered.Reopen = hint
 				}
-				if change.Resumed && fact.HandedOver {
+				switch {
+				case change.Resumed && fact.HandedOver:
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
-				} else if !change.Parked && !change.RemovedLabel {
+				case change.OwnTodo:
+					// The daemon's own todo is no person's admission (only the custody write settles who
+					// asked for it), so it neither admits the root here nor ends the authorized reopen: a
+					// person's later todo still admits it.
+				case !change.Parked && !change.RemovedLabel:
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
 			case event.Type == "result.retracted":
@@ -827,7 +882,20 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 }
 
 // ReadUnobservedTaskClose checks every revision between local verification and the current todo fact.
+// A change of the root's parent among them means the admission has moved (ErrTaskRootMembershipChanged).
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	return readUnobservedTaskClose(ctx, read, issue, after, through, true)
+}
+
+// ReadUnobservedTaskCloseBeforeStop checks every revision between the root's record and its stop for a
+// verified close of the root. A change of its parent among them is part of that history: the stop admits nothing.
+func ReadUnobservedTaskCloseBeforeStop(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	return readUnobservedTaskClose(ctx, read, issue, after, through, false)
+}
+
+func readUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	admission bool,
+) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
@@ -836,7 +904,7 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 			if err != nil {
 				return err
 			}
-			if slices.Contains(payload.Changed, "parent") {
+			if admission && slices.Contains(payload.Changed, "parent") {
 				return ErrTaskRootMembershipChanged
 			}
 		case "issue.closed":
@@ -884,6 +952,28 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
 			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
+		}
+		return nil
+	})
+	return superseded, err
+}
+
+// TaskParentSuperseded reports whether a stored event after a parent change, through the revision
+// read, changed the parent again, added or removed the legion label, or closed the issue: each of
+// those applies on its own notification. A later status move does not supersede the parent change,
+// since on the native route a status move that neither parks nor resumes the issue applies no fact.
+func TaskParentSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var superseded bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.closed":
+			superseded = true
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			superseded = superseded || slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
 		return nil
 	})
@@ -1061,7 +1151,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	return hint, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1075,9 +1165,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		return true
 	}
 	complete := func(err error) {
@@ -1088,9 +1176,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
-			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
+			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
 		}
 		if readErr != nil {
@@ -1102,9 +1188,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
 		c.returnDispatchMessage(message, metadata)

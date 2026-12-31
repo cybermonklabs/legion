@@ -1174,13 +1174,8 @@ func (scope meaningProjectScope) joined() bool {
 }
 
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
-}
-
-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
-	arms := kinds | searchMeaningUnindexedKinds
-	return searchMeaningArms(seen, scope, window, arms) +
-		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen, 0, searchKindLists), "kinds")
+	return searchMeaningArms(seen, scope, searchSince, searchMeaningUnindexedKinds) +
+		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, searchKindLists), "kinds")
 }
 
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
@@ -1746,9 +1741,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	if s.KeepLosingKeywordRead {
-		keywordRead = context.WithoutCancel(keywordRead)
-	}
+	keywordRead = s.Hooks.beforeHedgedKeywordRead(keywordRead)
 	clock := s.Clock()
 	started := clock.Now()
 	deadline := started.Add(cmp.Or(s.SearchFallbackBudget, s.StatementBound()))
@@ -1779,7 +1772,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			if parameters.LogKey != "" {
 				accesslog.NoteSearchFallback(ctx, searchFallbackKeywordCancelled)
 			}
-			if !s.KeepLosingKeywordRead {
+			if !s.Hooks.keepsLosingKeywordRead() {
 				cancelKeyword()
 			}
 		}
@@ -2137,10 +2130,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
 	response.Query.Broadened = read.broadened
-	if s.SearchScanned != nil {
-		s.SearchScanned(response)
-	}
+	s.Hooks.afterSearchScan(response)
 	if meaning && queue != nil {
+		queue.markMoved(ctx, tx)
 		for _, cause := range queue.degraded() {
 			degraded = contracts.SearchDegradedMeaningPartial
 			SearchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, cause)
@@ -2461,7 +2453,7 @@ func (e *queryEmbedding) finish() {
 	<-e.done
 	e.record()
 	if e.reason != "" && (ended || e.search.Err() != nil) {
-		e.trace.noteEmbedding(e.us, e.reason)
+		e.trace.noteUncollectedEmbedding(e.us, e.reason)
 	}
 }
 
