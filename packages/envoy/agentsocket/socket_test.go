@@ -144,7 +144,7 @@ func TestTurnOverAndGrant(t *testing.T) {
 	}
 	for range 2 {
 		allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
-		if err != nil || allowed.Key != g.Key || !allowed.NoRetry || allowed.Session.Session != "A" {
+		if err != nil || allowed.Key != g.Key || allowed.Session.Session != "A" {
 			t.Fatalf("prepared write = %+v, %v", allowed, err)
 		}
 		g.Server.Stop()

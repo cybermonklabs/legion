@@ -129,12 +129,11 @@ type Write struct {
 type PreparedWrite struct {
 	Key     string
 	Session Session
-	NoRetry bool
 }
 
 // CheckWrite applies the Go harness policy to one observed session answer.
 func CheckWrite(session Session, write Write) (PreparedWrite, error) {
-	prepared := PreparedWrite{Key: write.Key, Session: session, NoRetry: true}
+	prepared := PreparedWrite{Key: write.Key, Session: session}
 	switch session.TurnMode {
 	case "assigned":
 		return prepared, nil
