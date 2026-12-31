@@ -1,7 +1,7 @@
 /** @stack real Measure the built scripts and the server's indexed questions in a fresh browser. */
 import { createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
-import { askCard, backToList, inboxRow } from "./inbox-pane";
+import { askCard, backToList, inboxPane, inboxRow } from "./inbox-pane";
 import { compactInboxLink, sidebarInbox } from "./inbox-threads";
 import { expect, type Page, test } from "./test";
 import {
@@ -137,7 +137,9 @@ async function checkQuestions(page: Page, data: Seed, watch: Watch, label: strin
   const card = hosted(page, data);
   await expectQueriesSettled(page, watch.traffic, async () => {
     await expect(card).toBeVisible();
-    await expect(card).toContainText(question);
+    await expect(documentEditor(page).locator('[data-dispatch-ask-block="decide"]')).toContainText(
+      question
+    );
     await expect(card.getByRole("radio", { name: "Left" })).toBeVisible();
   });
   const visible = await page.evaluate(() => performance.now());
@@ -189,17 +191,16 @@ test("spec loads the indexed question @phone", async ({ page }) => {
   await checkQuestions(page, data, watch, "issue");
 });
 
-test("spec questions while the issue script is in flight @phone", async ({ page }) => {
+test("spec questions while issue and margin scripts are in flight @phone", async ({ page }) => {
   const data = await seed();
   const watch = await observe(page);
   const gate = Promise.withResolvers<void>();
-  let held = 0;
-  await page.route(pageScript, async (route) => {
-    held++;
+  const held: string[] = [];
+  await page.route(/\/assets\/(?:IssuePage|Margin)-[^/]+\.js$/u, async (route) => {
+    held.push(scriptName(route.request().url()));
     await gate.promise;
     await route.continue();
   });
-  const issue = page.waitForResponse((r) => pathOf(r.url()) === `/api/v1/issues/${data.issue.key}`);
   const match = issueAskReads(data.issue.key).document(data.issue.primary_artifact_id);
   const beforeRelease = page
     .waitForRequest((r) => match(new URL(r.url())), { timeout: 1800 })
@@ -209,10 +210,9 @@ test("spec questions while the issue script is in flight @phone", async ({ page 
     );
   try {
     await page.goto(data.path, { waitUntil: "commit" });
-    await (await issue).finished();
     const early = await beforeRelease;
-    log(`held IssuePage=${held} questionsBeforeRelease=${early}`);
-    expect.soft(held).toBe(1);
+    log(`held=${held.join(",")} questionsBeforeRelease=${early}`);
+    expect.soft(held.some((name) => name.startsWith("IssuePage-"))).toBe(true);
   } finally {
     gate.resolve();
   }
@@ -243,10 +243,19 @@ test.describe("signed out", () => {
   test("sign-in scripts @phone", async ({ page }) => {
     const watch = await observe(page);
     const who = page.waitForResponse((r) => pathOf(r.url()) === "/auth/whoami");
+    const shared = page.waitForResponse((r) =>
+      /\/(?:useSessionSends|PendingSendTurn)-[^/]+\.js$/u.test(r.url())
+    );
     await page.goto("/");
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     log(`signIn link=visible whoami=${(await who).status()}`);
     await report(page, "signIn", watch, "inbox-surface", true);
+    const response = await shared;
+    const script = await response.text();
+    log(
+      `signIn shared=${scriptName(response.url())} bytes=${Buffer.byteLength(script)} template=${script.includes("agent-send-held")} send=${script.includes("sendKey")} retry=${script.includes("Retry")} stop=${script.includes("onStop")}`
+    );
+    log(`sharedBody=${script.trim()}`);
   });
 });
 
@@ -307,7 +316,9 @@ test("click all issue tabs and open an Inbox question @phone", async ({ page }, 
     await (info.project.name === "iphone" ? compactInboxLink(page) : sidebarInbox(page)).click();
     await expect(inboxRow(page, data.ask.id)).toBeVisible();
     const card = await askCard(page, data.ask.id);
-    await expect(card).toContainText(question);
+    await expect(inboxPane(page).locator('[data-dispatch-ask-block="decide"]')).toContainText(
+      question
+    );
     await expect(card).toBeVisible();
     visited.push("Inbox", "question");
     await backToList(page);
