@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tag } from "./host-records-claude-handled";
 import type { Host } from "./host-records-host";
-import { type Json, Refusal, record } from "./host-records-runtime";
+import { type Json, matching, Refusal, record } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 import { addSecondPlugin } from "./host-records-second-plugin";
 
@@ -10,7 +10,8 @@ const REACHED_MS = 30_000;
 const TAKEN_MS = 1_500;
 /** Long enough for a turn that a prompt starts by itself. */
 const TURN_MS = 10_000;
-const ROUNDS = 3;
+/** Whether another plugin keeps the typed prompt, so that it is surely ahead of the quote, or Claude Code orders both by itself. */
+const ROUNDS = ["kept", "kept", "by-itself", "by-itself", "by-itself"] as const;
 
 const isOfTheAgent = ({ input }: Json): boolean => (input.tools ?? []).length > 0;
 const reads = (request: Json, words: string): boolean =>
@@ -28,7 +29,7 @@ async function orRefuse(what: string, read: () => boolean): Promise<void> {
  * prompt that quotes the message waits behind it. The typed prompt's request has the message. The late prompt then shows
  * nothing and starts no turn.
  */
-async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: number): Promise<Json> {
+async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: number, order: (typeof ROUNDS)[number]): Promise<Json> {
   const { model, relay } = scenarios;
   const [busy, words, typed] = ["busy", "words", "typed"].map((name) => tag(`late-quote-${round}-${name}`));
   const since = model.toldByThePlugin.length;
@@ -42,7 +43,8 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     model.hold(typed!);
     await host.prompt(busy!);
     await orRefuse("The first turn did not begin", () => isRead(busy!));
-    for (const each of [typed!, words!]) model.keepsPrompts.add(each);
+    const isKept = order === "kept";
+    if (isKept) for (const each of [typed!, words!]) model.keepsPrompts.add(each);
     await orRefuse("The second plugin does not know the hold", () => model.isPluginReady());
     await relay.publish(host.id, words!);
     await relay.delivery(host.id, words!);
@@ -55,11 +57,16 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     await Bun.sleep(TAKEN_MS);
     const wasTypedKeptInTheTurn = told("kept", typed!).length > 0;
     model.release(busy!);
-    await orRefuse("The second plugin did not check the typed prompt", () => told("kept", typed!).length > 0);
-    await Bun.sleep(TAKEN_MS);
-    if (isRead(words!)) throw new Refusal("The agent had the message before the typed prompt");
+    if (isKept) {
+      await orRefuse("The second plugin did not check the typed prompt", () => told("kept", typed!).length > 0);
+      await Bun.sleep(TAKEN_MS);
+      if (isRead(words!)) throw new Refusal("The agent had the message before the typed prompt");
+    }
     model.keepsPrompts.delete(typed!);
     await orRefuse("The typed prompt started no turn", () => isRead(typed!));
+    const first = model.requests.findIndex((each) => reads(each, typed!));
+    const isTypedFirst = !model.requests.slice(0, first).some((each) => reads(each, words!));
+    if (!isTypedFirst) return { round, order, isTypedFirst };
     const asked = model.requests.length;
     await Bun.sleep(TAKEN_MS);
     if (told("line", words!).some(({ door }) => door === "prompt"))
@@ -74,6 +81,9 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     const last = model.requests.filter(isOfTheAgent).at(-1)!;
     return {
       round,
+      order,
+      isTypedFirst,
+      inTheTranscript: matching(await host.stored("transcript"), host.id, words!).length,
       wasTypedKeptInTheTurn,
       wasQuoteKept,
       wasCarried,
@@ -111,9 +121,9 @@ export async function claudeLateQuote(
     await host.start();
     await orRefuse("The second plugin does not run", () => scenarios.model.isPluginReady());
     await Bun.sleep(TAKEN_MS);
-    for (let round = 0; round < ROUNDS; round += 1)
+    for (const [round, order] of ROUNDS.entries())
       try {
-        rounds.push(await lateQuote(scenarios, host, dir, round));
+        rounds.push(await lateQuote(scenarios, host, dir, round, order));
       } catch (error) {
         refused.push(error instanceof Error ? error.message : String(error));
       }
@@ -121,7 +131,8 @@ export async function claudeLateQuote(
     record(join(dir, "end.json"), { rounds, refused });
     await host.kill();
   }
-  const carried = rounds.filter(({ wasCarried }) => wasCarried === true);
+  const late = rounds.filter(({ isTypedFirst }) => isTypedFirst === true);
+  const carried = late.filter(({ wasCarried }) => wasCarried === true);
   assert(
     carried.every(
       ({ turnsOfTheLatePrompt, latePromptLines }) =>
@@ -130,8 +141,8 @@ export async function claudeLateQuote(
     `A prompt that quotes what the agent has read started a turn or showed: ${JSON.stringify(rounds)}`
   );
   if (refused.length > 0) throw new Refusal(refused.join("; "));
-  if (rounds.some(({ latePrompt }) => latePrompt.length === 0))
+  if (late.some(({ latePrompt }) => latePrompt.length === 0))
     throw new Refusal(`The plugin sent no quote beside the typed prompt: ${JSON.stringify(rounds)}`);
-  if (carried.length < rounds.length)
+  if (late.length === 0 || carried.length < late.length)
     throw new Refusal(`The typed prompt's request did not have the message: ${JSON.stringify(rounds)}`);
 }
