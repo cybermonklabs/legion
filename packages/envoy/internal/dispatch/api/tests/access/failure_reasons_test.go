@@ -44,6 +44,7 @@ const (
 type reasonListener struct {
 	mu       sync.Mutex
 	titles   map[string]string
+	steers   string
 	down     bool
 	onLookup func()
 }
@@ -56,15 +57,19 @@ func (l *reasonListener) set(change func(*reasonListener)) {
 
 func (l *reasonListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
-	titles, down, onLookup := maps.Clone(l.titles), l.down, l.onLookup
+	titles, steers, down, onLookup := maps.Clone(l.titles), l.steers, l.down, l.onLookup
 	l.mu.Unlock()
 	answer := func(status int, body any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
 	}
 	record := func(session string) map[string]any {
+		modes := []string{"btw"}
+		if session == steers {
+			modes = append(modes, "steer")
+		}
 		return map[string]any{"session_id": session, "title": titles[session], "dir": "/srv", "machine_id": "a-machine",
-			"roles": []string{}, "capabilities": []string{"btw"}, "state": "live", "last_seen": time.Now().UnixMilli()}
+			"roles": []string{}, "capabilities": modes, "state": "live", "last_seen": time.Now().UnixMilli()}
 	}
 	session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 	if lookup && onLookup != nil {

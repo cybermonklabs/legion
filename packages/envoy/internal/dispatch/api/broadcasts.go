@@ -132,7 +132,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if len(recipients) == 0 {
 		core.WriteError(w, r, apicode.BroadcastEmpty,
-			"no selected session can receive this message: "+excludedSummary(excluded))
+			"no selected session can receive this message: "+excludedSummary(s.WithoutHiddenTitles(r, excluded)))
 		return
 	}
 
@@ -143,7 +143,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
+	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: s.WithoutHiddenTitles(r, excluded)})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -198,7 +198,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := point.Excluded
+	excluded := s.WithoutHiddenTitles(r, point.Excluded)
 	if excluded == nil {
 		excluded = []core.BroadcastExclusion{}
 	}

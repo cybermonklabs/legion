@@ -392,7 +392,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
 		if err == nil && *held.Status >= http.StatusBadRequest {
-			body, err = s.withoutHiddenHolder(r, body)
+			body, err = s.withoutHiddenAgent(r, body)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -59,6 +60,11 @@ func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
 	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, session)
 }
 
+func (s *Server) callerSeesEveryRow(r *http.Request) bool {
+	_, viewer, resolved, err := s.RequestViewerOf(r)
+	return err == nil && (!resolved || access.SeesEveryRow(viewer))
+}
+
 func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
 	seen, err := s.ProjectVisibleSessions(ctx, q, []string{session}, viewer)
 	if err != nil {
@@ -74,14 +80,22 @@ func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
 
 var holderRefusals = []apicode.Code{apicode.IssueClaimed, apicode.ClaimContended}
 
-func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, error) {
+func (s *Server) withoutHiddenAgent(r *http.Request, body []byte) ([]byte, error) {
 	var refused struct {
 		Code  string            `json:"code"`
 		Claim *model.IssueClaim `json:"claim"`
 	}
-	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil || refused.Claim.Actor.Kind != "session" ||
-		!slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
-		s.callerSeesHolder(r, refused.Claim.Actor.ID) {
+	if json.Unmarshal(body, &refused) != nil {
+		return body, nil
+	}
+	hidden := false
+	switch {
+	case refused.Code == apicode.BroadcastEmpty.Name():
+		hidden = !s.callerSeesEveryRow(r)
+	case slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }):
+		hidden = refused.Claim != nil && refused.Claim.Actor.Kind == "session" && !s.callerSeesHolder(r, refused.Claim.Actor.ID)
+	}
+	if !hidden {
 		return body, nil
 	}
 	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })

@@ -6,12 +6,15 @@ import (
 
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 
 	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -32,6 +35,39 @@ type BroadcastExclusion struct {
 type BroadcastRecovery struct {
 	BroadcastID string               `json:"broadcast_id"`
 	Excluded    []BroadcastExclusion `json:"excluded"`
+}
+
+// WithoutHiddenTitles leaves out the title of each excluded session that r's caller may not see. A recovery keeps the
+// titles as they were, since the caller of a repeat may see other sessions.
+func (s *Server) WithoutHiddenTitles(r *http.Request, excluded []BroadcastExclusion) []BroadcastExclusion {
+	var titled []string
+	for _, item := range excluded {
+		if item.Title != "" {
+			titled = append(titled, item.SessionID)
+		}
+	}
+	if len(titled) == 0 {
+		return excluded
+	}
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err == nil && !resolved {
+		return excluded
+	}
+	var seen map[string]bool
+	if err == nil {
+		seen, err = s.ProjectVisibleSessions(r.Context(), s.Database(), titled, viewer)
+	}
+	if err != nil {
+		s.Log().WarnContext(r.Context(), "dispatch: a broadcast's answer leaves without the titles of its excluded sessions, since it could not be read which agents its caller sees",
+			append([]any{"operation", RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+	}
+	shown := slices.Clone(excluded)
+	for index := range shown {
+		if !seen[shown[index].SessionID] {
+			shown[index].Title = ""
+		}
+	}
+	return shown
 }
 
 func (s *Server) ResolveBroadcastSessions(
