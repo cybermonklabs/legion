@@ -574,7 +574,7 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 			!ownedBy(pod, running.UID) || pod.UID == latePod.UID {
 			return false
 		}
-		_, ready := g.r.launchers.state(spec.Claim, string(pod.UID))
+		_, ready := g.r.launchers.State(spec.Claim, string(pod.UID))
 		return ready
 	})
 	fc.Advance(recheckInterval)
