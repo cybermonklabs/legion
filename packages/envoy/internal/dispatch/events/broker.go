@@ -741,7 +741,7 @@ func Quiet(e model.Event) bool {
 		}
 	case model.NodeChangedEventType:
 		changed, err := model.NodeChanged.Payload(e)
-		return err == nil && !changed.ByPerson
+		return err == nil && (!changed.ByPerson || movesPostsAlone(changed.Nodes))
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
 		return err == nil && !added.Version.Named
@@ -776,6 +776,12 @@ func targetedMessage(payload any) bool {
 func quietCheckState(e model.Event) bool {
 	state, err := model.CheckStateChanged.Payload(e)
 	return err == nil && state.Quiet
+}
+
+// movesPostsAlone reports whether nodes, the nodes of one node.changed, are all asks and comments
+// the write moved (model.ChangedNode.MovesPost): a move of a question or a post wakes nobody.
+func movesPostsAlone(nodes []model.ChangedNode) bool {
+	return len(nodes) > 0 && !slices.ContainsFunc(nodes, func(node model.ChangedNode) bool { return !node.MovesPost() })
 }
 
 func resolvedPriorityOnly(update model.IssueEventPayload) bool {
