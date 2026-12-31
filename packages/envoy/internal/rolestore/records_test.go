@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -37,6 +39,9 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("groups", func(t *testing.T) { groupRecords(t, r, client) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
 	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
+	t.Run("a list of several pages", func(t *testing.T) { projectsOfEachPage(t, r) })
+	t.Run("a project that nobody can judge", func(t *testing.T) { projectThatNobodyCanJudge(t, r) })
+	t.Run("the requests for the projects", func(t *testing.T) { requestsForTheProjects(t, r) })
 	t.Run("a list that counts less than its stream", func(t *testing.T) { listOfAPart(t, r) })
 	t.Run("a private project behind an empty answer", func(t *testing.T) { privateBehindAnEmptyAnswer(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
@@ -187,8 +192,8 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 					t.Errorf("without a whole list %s is read as %d", project, got)
 				}
 			}
-			if named, err := projects.Named(t.Context()); err == nil {
-				t.Errorf("a list that is not whole is given as %v", named)
+			if private, err := projects.Private(t.Context()); err == nil {
+				t.Errorf("a list that is not whole is given as %v", private)
 			}
 		})
 	}
@@ -208,19 +213,172 @@ func projectsWithoutTheirMark(t *testing.T, r *rig) {
 		return json.Marshal(ask)
 	})
 	projects := r.open(t, r.client(t, relay.URL())).Projects
-	named, err := projects.Named(t.Context())
-	if slices.Sort(named); err != nil || !slices.Equal(named, []string{"ACME", "CORE"}) {
-		t.Fatalf("the private projects are read as %v (%v)", named, err)
+	private, err := projects.Private(t.Context())
+	if slices.Sort(private); err != nil || !slices.Equal(private, []string{"ACME", "CORE"}) {
+		t.Fatalf("the private projects are read as %v (%v)", private, err)
 	}
 	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY", "a list with its mark alone": bus.PrivateProjectsSyncedKey} {
 		only.Store(&key)
-		if named, err := projects.Named(t.Context()); err == nil {
-			t.Errorf("%s, while the stream holds two projects and the mark, is given as %v", what, named)
+		if private, err := projects.Private(t.Context()); err == nil {
+			t.Errorf("%s, while the stream holds two projects and the mark, is given as %v", what, private)
 		}
 	}
 	only.Store(nil)
-	if named, err := projects.Named(t.Context()); err != nil || len(named) != 2 {
-		t.Errorf("the whole list is read as %v (%v) again", named, err)
+	if private, err := projects.Private(t.Context()); err != nil || len(private) != 2 {
+		t.Errorf("the whole list is read as %v (%v) again", private, err)
+	}
+
+	_, url := testnats.Start(t)
+	elsewhere := testnats.Connect(t, url)
+	t.Cleanup(elsewhere.Close)
+	other := rolestoretest.Configs()[projectsStream]
+	other.Replicas = 1
+	js, err := elsewhere.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&other); err != nil {
+		t.Fatal(err)
+	}
+	rolestoretest.Put(t, elsewhere, bus.PrivateProjectsBucket, "ACME", []byte("private"))
+	if private, err := r.listedBy(t, elsewhere, func(answer []byte, _ int) []byte { return answer }).Private(t.Context()); err == nil {
+		t.Errorf("a whole list of another stream, which has no mark, is given as %v", private)
+	}
+	rolestoretest.Private(t, elsewhere, "ACME", "OTHER")
+	if private, err := r.listedBy(t, elsewhere, func(answer []byte, _ int) []byte { return answer }).Private(t.Context()); err == nil {
+		t.Errorf("a whole list of another stream, with a project that the stream does not hold, is given as %v", private)
+	}
+}
+
+func (r *rig) listedBy(t *testing.T, conn *nats.Conn, answer func(whole []byte, offset int) []byte) roleservice.Projects {
+	t.Helper()
+	asked := "lists." + nats.NewInbox()
+	if _, err := r.conn.Subscribe(asked, func(request *nats.Msg) {
+		var ask struct {
+			Filter string `json:"subjects_filter"`
+			Offset int    `json:"offset"`
+		}
+		if err := json.Unmarshal(request.Data, &ask); err != nil {
+			t.Errorf("read the request for a list: %v", err)
+			return
+		}
+		whole, err := conn.Request("$JS.API.STREAM.INFO."+projectsStream, []byte(`{"subjects_filter":"`+ask.Filter+`"}`), 5*time.Second)
+		if err != nil {
+			t.Errorf("read the list: %v", err)
+			return
+		}
+		_ = request.Respond(answer(whole.Data, ask.Offset))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitInterest(t, asked)
+	relay := testnats.StartUnansweredSubjectInfoRelayOn(t, r.cluster.Servers[0].URL(), projectsStream, "$KV."+bus.PrivateProjectsBucket+".>")
+	relay.Misdirect(0, math.MaxInt, asked)
+	return r.open(t, askedByAnybody(t, relay.URL())).Projects
+}
+
+func projectsOfEachPage(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	want := []string{"ACME", "CORE", "INFRA", "OPS"}
+	rolestoretest.Private(t, r.conn, want...)
+	const page = 2
+	private, err := r.listedBy(t, r.conn, func(whole []byte, offset int) []byte {
+		var answer map[string]any
+		if err := json.Unmarshal(whole, &answer); err != nil {
+			t.Errorf("read the whole list: %v", err)
+			return nil
+		}
+		state := answer["state"].(map[string]any)
+		subjects := state["subjects"].(map[string]any)
+		listed := slices.Sorted(maps.Keys(subjects))
+		for i, subject := range listed {
+			if i < offset || i >= offset+page {
+				delete(subjects, subject)
+			}
+		}
+		cut, err := json.Marshal(answer)
+		if err != nil {
+			t.Errorf("write a page of the list: %v", err)
+		}
+		return cut
+	}).Private(t.Context())
+	if slices.Sort(private); err != nil || !slices.Equal(private, want) {
+		t.Errorf("the private projects of a list in pages of %d are read as %v (%v), want %v", page, private, err, want)
+	}
+}
+
+func projectThatNobodyCanJudge(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, "ACME", "CORE")
+	unread := bustest.StartUnreadableKeys(t, r.cluster.Servers[0].URL(), bus.PrivateProjectsBucket)
+	unread.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.LastRead && read.Subject == "$KV."+bus.PrivateProjectsBucket+".CORE"
+	})
+	projects := r.open(t, r.client(t, unread.URL())).Projects
+	if private, err := projects.Private(t.Context()); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("while nobody can judge one project the list is %v (%v), want %v", private, err, bus.ErrUnreadableSubject)
+	}
+	unread.Heal()
+	if private, err := projects.Private(t.Context()); err != nil || len(private) != 2 {
+		t.Errorf("once each project can be judged the list is %v (%v), want both", private, err)
+	}
+}
+
+// The first answer reads each name once, and none is read again while its verdict is kept.
+func requestsForTheProjects(t *testing.T, r *rig) {
+	const again = 20
+	want := []string{"ACME", "CORE", "INFRA"}
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, append([]string{"OPEN", "PUBLIC"}, want...)...)
+	rolestoretest.Private(t, r.conn, want...)
+	const names = 5
+	client := r.client(t, r.cluster.Servers[0].URL())
+	projects := r.open(t, client).Projects
+	beside := testnats.Connect(t, client.ConnectedUrl())
+	t.Cleanup(beside.Close)
+	var asked []*nats.Subscription
+	for _, api := range []string{"$JS.API.STREAM.INFO.", "$JS.API.STREAM.MSG.GET."} {
+		sub, err := beside.SubscribeSync(api + projectsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked = append(asked, sub)
+	}
+	flush := func(conn *nats.Conn) {
+		t.Helper()
+		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := func() (sent int) {
+		t.Helper()
+		flush(client)
+		flush(beside)
+		for _, sub := range asked {
+			n, _, err := sub.Pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent += n
+		}
+		return sent
+	}
+	flush(beside)
+	private, err := projects.Private(t.Context())
+	if slices.Sort(private); err != nil || !slices.Equal(private, want) {
+		t.Errorf("the private projects are read as %v (%v), want %v and none that is public again", private, err, want)
+	}
+	first := requests()
+	if first != 5+names {
+		t.Errorf("the first list of %d names took %d requests, want %d", names, first, 5+names)
+	}
+	for range again {
+		if _, err := projects.Private(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if more := requests() - first; more >= again*(5+names) {
+		t.Errorf("%d more lists took %d requests, want fewer than %d", again, more, again*(5+names))
 	}
 }
 
