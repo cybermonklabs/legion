@@ -321,13 +321,11 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
 function useThreadRead(
   thread: MyReplyThreadRow,
   owner: RepliesOwner | undefined,
-  newestDrawnAt: string | undefined
+  _newestDrawnAt: string | undefined
 ): DwellRef {
-  const drawnUnread =
-    newestDrawnAt !== undefined && compareTimestamps(newestDrawnAt, thread.read_through) > 0;
   return useMarkThreadRead({
-    enabled: thread.unread && drawnUnread,
-    newestShownAt: newestDrawnAt,
+    enabled: thread.unread,
+    newestShownAt: thread.reply.created_at,
     owner,
     threadId: thread.thread_id,
   }).ref;
