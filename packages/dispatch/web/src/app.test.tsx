@@ -1351,7 +1351,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
       machine_code_page: false,
     }),
     spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] }),
-    spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    spyOn(api, "getSignIns").mockResolvedValue([]),
     spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
