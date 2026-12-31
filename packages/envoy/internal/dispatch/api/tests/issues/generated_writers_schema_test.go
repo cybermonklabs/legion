@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -83,7 +84,7 @@ func TestAskRepairTwoInstallsOvertakeWithdrawsTheAskOnceInThatPass(t *testing.T)
 	if after := apitest.AskEventCount(t, fixture.Database, ask, "ask.resolved"); after != resolved+1 {
 		t.Fatalf("the repair left %d resolution events, want %d", after, resolved+1)
 	}
-	closed, _, err := api.IssueAsksOwed(t.Context(), fixture.Database)
+	closed, _, err := usecases.IssueAsksOwed(t.Context(), fixture.Database)
 	if err != nil || closed != 0 {
 		t.Fatalf("closed issues owing repair=%d error=%v, want none", closed, err)
 	}
