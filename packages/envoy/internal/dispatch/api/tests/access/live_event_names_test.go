@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"encoding/json"
 	"math"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -115,7 +117,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 
 // TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut fails one of the questions that a page asks about what its events name. The
 // member on the list, who may read all of it, gets every planted event, without what the failed question asked about and with what
-// another question did.
+// another question did, and the server's log warns of it.
 func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 	t.Parallel()
 	const follower, result, words = "a new follower", "a result of a hidden issue", "an answer to a message to a hidden agent"
@@ -130,7 +132,8 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			failing := &apitest.FailingStatement{Marker: tc.statement, Passes: math.MaxInt32}
-			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: failing}), nil)
+			logged, logger := apitest.ServerLog()
+			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: failing, Logger: logger}), nil)
 			planted, after := plantNamingEvents(t, f)
 			server := httptest.NewServer(f.Rig.Handler)
 			testcleanup.Add(t, server.Close)
@@ -145,6 +148,44 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			}
 			if failing.Failed.Load() == 0 {
 				t.Errorf("no question %s failed", name)
+			}
+			if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "live events leave out agents, check results or answered messages") {
+				t.Errorf("the server's log does not warn that the question %s failed: %s", name, lines)
+			}
+		})
+	}
+}
+
+// TestAnAnswerInADirectConversationHidesTheTextThatItRepeats cuts an event of each form that a direct conversation's answer takes for
+// a reader who may read one message. The text of any other post goes, also where the answered post is no message. Controls: the answer to
+// that message keeps it, and so does a comment of a document.
+func TestAnAnswerInADirectConversationHidesTheTextThatItRepeats(t *testing.T) {
+	t.Parallel()
+	const readable, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	const comment = "00000000-0000-4000-8000-000000000003"
+	document := "00000000-0000-4000-8000-000000000004"
+	names := core.EventNames{Answered: map[string]bool{readable: true}}
+	for name, tc := range map[string]struct {
+		kind, answers string
+		artifact      *string
+		keeps         bool
+	}{
+		"a message that answers a readable one":        {"message.answered", readable, nil, true},
+		"a message that answers another":               {"message.answered", other, nil, false},
+		"a direct comment that answers a readable one": {"comment.created", readable, nil, true},
+		"a direct comment that answers another":        {"comment.created", other, nil, false},
+		"a direct comment that answers a comment":      {"comment.edited", comment, nil, false},
+		"a comment of a document":                      {"comment.created", other, &document, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			event := model.Event{Type: tc.kind, ArtifactID: tc.artifact, Payload: json.RawMessage(
+				`{"body":"An answer","in_reply_to":"` + tc.answers + `","reply_body":"The words","reply_block":{"text":"The words"}}`)}
+			if _, err := (&core.Server{}).ProjectEventRelationships(t.Context(), &event, model.Viewer{Open: true, AnyPrivate: true}, func() bool { return false }, names); err != nil {
+				t.Fatal(err)
+			}
+			if payload := string(event.Payload.(json.RawMessage)); strings.Contains(payload, "The words") != tc.keeps || !strings.Contains(payload, "An answer") {
+				t.Errorf("the event holds %s, want the repeated text in it: %t", payload, tc.keeps)
 			}
 		})
 	}

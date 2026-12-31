@@ -173,8 +173,14 @@ func (cut eventCut) hideResults(sees func(project string) bool, results map[stri
 	return hidden && contracts.HideDispatchResult(cut.payload), nil
 }
 
+// DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no
+// issue and no document, which is how a build that keeps a direct message as a comment writes one.
+func DirectConversationEvent(event model.Event) bool {
+	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
+}
+
 func (cut eventCut) answered() (message string, repeated bool) {
-	if cut.event.IssueKey != nil || !strings.HasPrefix(cut.event.Type, "message.") {
+	if !DirectConversationEvent(*cut.event) {
 		return "", false
 	}
 	_, body := cut.payload["reply_body"]

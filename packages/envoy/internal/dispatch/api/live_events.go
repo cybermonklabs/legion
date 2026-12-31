@@ -235,13 +235,11 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 type pageNames struct {
 	core.EventNames
 	hides                  func(contracts.DispatchWorkflowActor) bool
-	viewer                 model.Viewer
 	seesUnknownReplySource func() bool
-	resolved               bool
 }
 
 func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
-	names := pageNames{viewer: d.viewer}
+	var names pageNames
 	if access.SeesEveryRow(d.viewer) {
 		return names, nil
 	}
@@ -263,7 +261,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	}
 	hides, unasked := d.server.hiddenAgents(d.ctx, d.viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		slog.WarnContext(d.ctx, "dispatch: live events leave out agents, check results or answered messages, since it could not be read which of them the reader sees",
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results or answered messages, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, d.viewer)
@@ -273,27 +271,20 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	return names, nil
 }
 
-func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) (err error) {
-	if !names.resolved && contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() {
-		if names.viewer, names.seesUnknownReplySource, err = d.eventProjection(); err != nil {
-			return fmt.Errorf("read the event viewer: %w", err)
-		}
-		names.resolved = true
+func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) error {
+	if access.SeesEveryRow(d.viewer) {
+		return nil
 	}
-	if names.seesUnknownReplySource != nil {
-		changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, names.viewer, names.seesUnknownReplySource, names.EventNames)
-		if err != nil {
+	changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, d.viewer, names.seesUnknownReplySource, names.EventNames)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
 			return err
 		}
-		if changed {
-			if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
-				return err
-			}
-		}
 	}
-	if names.hides != nil {
-		event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
-	}
+	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
 	return err
 }
 
@@ -331,7 +322,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		switch {
 		case sight == eventHidden:
 			hidden = append(hidden, event.ID)
-		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && directConversationEvent(event):
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && core.DirectConversationEvent(event):
 			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
 		}
 	}
@@ -441,20 +432,6 @@ func storedPayload[T any](event model.Event) (T, bool) {
 		return none, false
 	}
 	return payload, true
-}
-
-func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
-	viewer := d.viewer
-	if caller, _ := model.SocketReader(d.ctx); caller.Credential != nil && !viewer.All {
-		var err error
-		if viewer, err = d.server.ViewerOf(d.ctx, caller); err != nil {
-			return model.Viewer{}, nil, err
-		}
-	}
-	if access.SeesEveryRow(viewer) {
-		return viewer, nil, nil
-	}
-	return viewer, d.server.EventSeesUnknownReplySource(d.ctx, viewer), nil
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {

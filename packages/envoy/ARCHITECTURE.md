@@ -1509,7 +1509,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So an issue's list keeps the event of a check result that a hidden issue recorded, with the results' ids and without the rest of it, and gives the row `event.withheld` in place of an event of a hidden child.
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
 
-- A page's live socket cuts its events by the same function (`namesOf` and `cut`, `internal/dispatch/api/live_events.go`).
+- A page's live socket cuts its events by the same function as the lists (`eventCut.apply`, `internal/dispatch/api/core/event_names.go`).
   It asks one question about agents for all the events that it sends together, since an open page gets an event for each delivery.
   Where such a question fails, the event goes out without what the question asked about, and the server logs it.
   It leaves out an event of a hidden child whole, where a list gives `event.withheld`: a page takes an event as a sign to read again, and counts no numbers.
