@@ -273,10 +273,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const unknownPulls =
     [
       sources.pullsUnknown
-        ? `${count(sources.pullsUnknown)} pull requests linked to the selection have no known state at ${time(to)}, so these lists can miss some of them.`
+        ? `${count(sources.pullsUnknown)} ${sources.pullsUnknown === 1 ? "pull request linked to the selection has" : "pull requests linked to the selection have"} no known state at ${time(to)}, so these lists can miss some of them.`
         : null,
       sources.pullsBehind
-        ? `${count(sources.pullsBehind.count)} pull requests changed after ${time(Date.parse(sources.pullsBehind.since))} and are shown as last read.`
+        ? `${count(sources.pullsBehind.count)} ${sources.pullsBehind.count === 1 ? "pull request" : "pull requests"} changed after ${time(Date.parse(sources.pullsBehind.since))} and ${sources.pullsBehind.count === 1 ? "is" : "are"} shown as last read.`
         : null,
     ]
       .filter((text) => text !== null)

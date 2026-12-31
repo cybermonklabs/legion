@@ -154,7 +154,7 @@ export function decideForecast(
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)
-    reason = `${noDate}only ${count(finished)} past issues finished in the test${overdue ? `, and ${count(overdue)} more are still open after the predicted range` : ""}; it needs ${minimumSample}.`;
+    reason = `${noDate}only ${count(finished)} ${finished === 1 ? "past issue" : "past issues"} finished in the test${overdue ? `, and ${count(overdue)} more ${overdue === 1 ? "is" : "are"} still open after the predicted range` : ""}; it needs ${minimumSample}.`;
   else if (!forecastGatePassed(validation))
     reason = `${noDate}in the test, ${count(covered)} of ${count(sample)} past issues (${Math.floor((100 * covered) / sample)}%) finished inside the predicted range; it needs ${minimumCoverage * 100}%.`;
   else if (dated === 0)

@@ -1100,3 +1100,26 @@ test("C2: the production claim keeps its not-placed gap, and states the reasons 
   expect(detail).not.toContain("the mirror does not hold the merge commit");
   expect(detail).not.toContain("a changed path lies outside every program folder");
 });
+
+// Fails if a pull request gap counts one pull request in the plural.
+test("the pull request gaps count one pull request in the singular and more in the plural", () => {
+  const details = (count: number) =>
+    Object.values(
+      claimsFor(
+        {
+          ...base,
+          pullsUnknown: count,
+          pullsBehind: { count, since: new Date(to - 60_000).toISOString() },
+        },
+        ctx
+      )
+    )
+      .map(({ detail }) => detail ?? "")
+      .join(" ");
+  const one = details(1);
+  expect(one).toContain("1 pull request linked to the selection has no known state at");
+  expect(one).toMatch(/1 pull request changed after .* and is shown as last read\./);
+  const two = details(2);
+  expect(two).toContain("2 pull requests linked to the selection have no known state at");
+  expect(two).toMatch(/2 pull requests changed after .* and are shown as last read\./);
+});

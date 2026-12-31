@@ -206,6 +206,16 @@ test("the forecast says why there is no date in one line that starts with it, an
   });
 });
 
+// Fails if the forecast's reason counts one past issue, or one more open issue, in the plural.
+test("the forecast's reason counts one past issue in the singular and more in the plural", () => {
+  expect(decideForecast(validation(1, 1, 1), 3).reason).toContain(
+    "only 1 past issue finished in the test, and 1 more is still open after the predicted range;"
+  );
+  expect(decideForecast(validation(2, 1, 2), 3).reason).toContain(
+    "only 2 past issues finished in the test, and 2 more are still open after the predicted range;"
+  );
+});
+
 test("the whole list's size stands on the first page of a known list, on no later page, and on no unknown one", async () => {
   using model = await openWork([
     ...Array.from({ length: pageSize + 1 }, (_, i) => snapshot(`TEST-${i + 1}`, "todo")),

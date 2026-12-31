@@ -163,6 +163,30 @@ test("the production card is unknown and the merge row dates its recorded build 
   expect(times(row)).toContain(iso(fixtureCut.observedAt));
 });
 
+// Fails if a merge row counts one affected program in the plural.
+test("a merge row counts one affected program in the singular", () => {
+  const { checkin } = pages.ready;
+  const doneByIssue = checkin.doneByIssue ?? expect.unreachable();
+  const container = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: {
+        ...doneByIssue,
+        rows: doneByIssue.rows.map((issue) => ({
+          ...issue,
+          pulls: issue.pulls.map((pull) => ({
+            ...pull,
+            production: pull.production && { ...pull.production, deployed: 1, affected: 1 },
+          })),
+        })),
+      },
+    },
+  });
+  const row = container.querySelector("[data-merged-pull]") ?? expect.unreachable();
+  expect(row.textContent).toContain("contain this merge for 1 of 1 affected program in that read");
+});
+
 test("the state cards come first, whole, then the issue rows, then Done beside Not merged, Open work and the changes", () => {
   const container = show(pages.ready);
   expect(

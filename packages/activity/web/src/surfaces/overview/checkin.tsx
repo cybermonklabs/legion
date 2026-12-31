@@ -112,7 +112,8 @@ function MergedRow({ row }: { row: CheckinMerged }) {
       {production?.observedAt && production.deployed !== null && production.affected !== null && (
         <p className="overview-muted">
           Builds read at <Timestamp at={production.observedAt} /> contain this merge for{" "}
-          {production.deployed} of {production.affected} affected programs in that read.
+          {production.deployed} of{" "}
+          {countOf(production.affected, "affected program", "affected programs")} in that read.
         </p>
       )}
     </li>
