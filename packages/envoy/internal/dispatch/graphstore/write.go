@@ -345,7 +345,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 				offset 0
 			) document
 		)
-		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
+		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
 		order by kind, id
