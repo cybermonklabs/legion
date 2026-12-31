@@ -22,7 +22,7 @@ Use the complete-ledger steps when `whoami` acts for the person. Otherwise follo
 ## Provenance and historical cuts
 
 - **Use the answer's actor.** Use `answer.act` (or `actor.act` for a review), not the question's author or a mention of a token.
-- **Distinguish direct and token answers.** No `answer.act`, and no `through_token` in the row, means direct; otherwise identify the acting token in `context`, not as a new direct statement by the person.
+- **Distinguish direct and token answers.** An answer is direct when its row has no `through_token` and no `answer.act`; a review is direct when it has no `actor.act`. A reply's row names no token: `through_token=true` lists the replies made through one. Identify an acting token in `context`, not as a new direct statement by the person.
 - **Keep conflicting words.** Keep selected option labels and written words as recorded. If they point to different choices, show both and note the conflict; do not pick one for the person.
 - **Keep conflicting answers.** List conflicting earlier answers rather than choosing by recency. If the person's own words name an earlier answer and say the later one replaces it, note that explicit replacement without deleting the earlier evidence.
 - **Respect historical cuts.** For a historical question, every source must precede its first creation, not its answer or a later edit. Use the supplied dated packet or historical reads, not today's documents or search results.
