@@ -7,7 +7,20 @@ import { join } from "node:path";
 const LINUX_BUILDER_ARCHIVE = "codegraph-linux-x64.tar.gz";
 const SHA256 = /^[a-f0-9]{64}$/;
 
-export const codegraphReleaseTag = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+export const codegraphReleaseTag =
+  /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+
+/**
+ * The settings an engine row may hold: Go's EngineSettings() in
+ * packages/envoy/internal/codegraphbases/engine_settings.go, in its order. Dispatch's admin path,
+ * its API and the builder accept these names and no other. codegraph-engine-settings.test.ts
+ * fails when this list and EngineSettings() differ.
+ */
+export const codegraphEngineSettings = [
+  "CODEGRAPH_AMBIGUOUS_NAME_CEILING",
+  "CODEGRAPH_PARSE_TIMEOUT_MS",
+  "CODEGRAPH_VALUE_REFS",
+] as const;
 
 interface ReleaseEngine {
   readonly hash: string;
@@ -43,7 +56,9 @@ async function releaseAsset(
   const response = await fetchImpl(url, { signal });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`CodeGraph release ${release} did not serve ${asset} (HTTP ${response.status})`);
+    throw new Error(
+      `CodeGraph release ${release} did not serve ${asset} (HTTP ${response.status})`
+    );
   }
   return response;
 }
@@ -56,7 +71,8 @@ async function run(
 ): Promise<string> {
   const child = Bun.spawn(argv, { cwd: directory, env, signal, stdout: "pipe", stderr: "ignore" });
   const [status, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-  if (status !== 0) throw new Error(`CodeGraph release step ${argv[0]?.split("/").at(-1)} exited ${status}`);
+  if (status !== 0)
+    throw new Error(`CodeGraph release step ${argv[0]?.split("/").at(-1)} exited ${status}`);
   return stdout;
 }
 
@@ -74,10 +90,14 @@ function checkedEngine(text: string, release: string): Pick<ReleaseEngine, "engi
     throw new Error("CodeGraph base engine-id did not return an engine object and SHA-256");
   }
   if (!("cli" in engine) || engine.cli !== release.slice(1)) {
-    throw new Error("CodeGraph base engine-id returned a CLI version that does not match the release tag");
+    throw new Error(
+      "CodeGraph base engine-id returned a CLI version that does not match the release tag"
+    );
   }
   if (createHash("sha256").update(JSON.stringify(engine)).digest("hex") !== hash) {
-    throw new Error("CodeGraph base engine-id returned a SHA-256 that does not match its engine JSON");
+    throw new Error(
+      "CodeGraph base engine-id returned a SHA-256 that does not match its engine JSON"
+    );
   }
   return { engine: engine as Record<string, unknown>, hash };
 }
@@ -87,7 +107,18 @@ export async function resolveCodegraphRelease(
   settings: Record<string, string>,
   fetchImpl: typeof fetch
 ): Promise<ReleaseEngine> {
-  if (!codegraphReleaseTag.test(release)) throw new Error("use a CodeGraph release tag such as v1.2.3-fork.1");
+  if (!codegraphReleaseTag.test(release))
+    throw new Error("use a CodeGraph release tag such as v1.2.3-fork.1");
+  // The engine-id run takes the settings into its environment, where a name such as PATH or HOME
+  // would replace the run's own. Refuse any other name before anything is fetched or run.
+  const refused = Object.keys(settings).find(
+    (name) => !(codegraphEngineSettings as readonly string[]).includes(name)
+  );
+  if (refused !== undefined) {
+    throw new Error(
+      `unsupported engine setting ${JSON.stringify(refused)}: use ${codegraphEngineSettings.join(", ")}`
+    );
+  }
   const { platform, arch } = process;
   if ((platform !== "linux" && platform !== "darwin") || (arch !== "x64" && arch !== "arm64")) {
     throw new Error("CodeGraph release resolution requires Linux or macOS on x64 or arm64");

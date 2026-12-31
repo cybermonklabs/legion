@@ -130,6 +130,9 @@ _DISPATCH_PROXY_PROCESS = ["src/__tests__/dispatch-proxy-process.test.ts"]
 
 _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
+# Reads engine_settings.go, so only its target holds the CodeGraph bases package's Go files.
+_ENGINE_SETTINGS = ["src/__tests__/codegraph-engine-settings.test.ts"]
+
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
     exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
@@ -228,7 +231,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS + _ENGINE_SETTINGS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -376,6 +379,18 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_codegraph_engine_settings",
+    size = "small",
+    srcs = _ENGINE_SETTINGS,
+    bun_args = ["./" + file for file in _ENGINE_SETTINGS],
+    candidates = _TEST_SUPPORT,
+    data = _SETTINGS + _WORKSPACE_DATA + ["//packages/envoy/internal/codegraphbases:engine_settings_source"],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
 )
 
 bun_script_test(

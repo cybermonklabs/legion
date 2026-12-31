@@ -18,6 +18,14 @@ filegroup(
     visibility = ["//packages/envoy/internal/codegraphbases/builder:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "engine_settings_source",
+    testonly = True,
+    srcs = ["engine_settings.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
 go_library(
     name = "codegraphbases",
     srcs = [
