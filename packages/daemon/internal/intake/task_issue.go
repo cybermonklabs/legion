@@ -55,6 +55,26 @@ func TaskRootReopened(ctx context.Context, issue string, revision int64) bool {
 	return ok && revision > 0 && reopen.issue == issue && reopen.revision == revision
 }
 
+type heldCloseKey struct{}
+
+type heldClose struct {
+	issue    string
+	revision int64
+}
+
+// WithHeldCloseJudged marks the agent's close of issue at revision as one applied again because Dispatch
+// shows a delivery the first judgment of that close lacked.
+func WithHeldCloseJudged(ctx context.Context, issue string, revision int64) context.Context {
+	return context.WithValue(ctx, heldCloseKey{}, heldClose{issue: issue, revision: revision})
+}
+
+// HeldCloseJudged reports whether this fact is the agent's close of issue at revision applied again by
+// WithHeldCloseJudged.
+func HeldCloseJudged(ctx context.Context, issue string, revision int64) bool {
+	held, ok := ctx.Value(heldCloseKey{}).(heldClose)
+	return ok && revision > 0 && held.issue == issue && held.revision == revision
+}
+
 type TaskIssueLifecycle struct {
 	ParentChanged bool
 	RemovedLabel  bool

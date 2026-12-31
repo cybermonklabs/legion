@@ -259,6 +259,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if hint.Reload && !snapshot.Open && snapshot.Status == record.DoneStatus {
+			if err := q.judgeHeldCloseAgain(ctx, snapshot, readEvent); err != nil {
+				return err
+			}
+		}
+		closesAsRoot := snapshot.Parent == nil
+		if !closesAsRoot && (hint.Kind == "result.retracted" || hint.Kind == "issue.closed" || hint.Kind == "result.recorded") {
+			if closesAsRoot, err = q.recordedTreeRoot(ctx, snapshot.Issue); err != nil {
+				return err
+			}
+		}
 		switch {
 		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
@@ -267,10 +278,10 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyStopReached(ctx, hint, readEvent)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
-		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
+		case closesAsRoot && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
-		case snapshot.Parent != nil && (hint.Kind == "result.retracted" || !snapshot.Open &&
+		case !closesAsRoot && (hint.Kind == "result.retracted" || !snapshot.Open &&
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
@@ -380,6 +391,9 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 			return err
 		}
 	}
+	if fact, err = q.work.withCurrentAncestors(ctx, *recorded, fact); err != nil {
+		return err
+	}
 	if change.ParentChanged && !fact.StatusChanged {
 		if !snapshot.PositionalPlan() {
 			fact.Blockers = nil
@@ -412,9 +426,48 @@ func (q *taskIssueQueue) eventShowsLeft(ctx context.Context, member record.Issue
 	if q.work.engine == nil {
 		return true, nil
 	}
-	return store.ReadOnly(ctx, q.work.pool, "read whether a Dispatch event puts "+member.Key+" outside its tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return q.work.engine.LeftTree(ctx, tx, member, fact.Parent, fact.Ancestors)
+	return q.work.leftTree(ctx, member, fact.Parent, fact.Ancestors)
+}
+
+func (w *workflowRuntime) leftTree(ctx context.Context, member record.Issue, parent string, ancestors []string) (bool, error) {
+	return store.ReadOnly(ctx, w.pool, "read whether a Dispatch event puts "+member.Key+" outside its tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return w.engine.LeftTree(ctx, tx, member, parent, ancestors)
 	})
+}
+
+func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member record.Issue, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	if w.engine == nil || !issue.HandedOver || !issue.AncestorsKnown || issue.Parent == "" && !issue.ParentKnown || !mayLeaveItsTree(member) {
+		return issue, nil
+	}
+	if left, err := w.leftTree(ctx, member, issue.Parent, issue.Ancestors); err != nil || !left {
+		return issue, err
+	}
+	shown, err := w.dispatch.IssueRow(ctx, member.Key)
+	if err != nil {
+		return issue, fmt.Errorf("read %s from Dispatch before its event %d moves it out of its tree: %w", member.Key, issue.Seq, err)
+	}
+	parent := intake.ParentKey(shown.Parent)
+	var chain []string
+	for ancestor := parent; ancestor != "" && ancestor != member.Key && !slices.Contains(chain, ancestor); {
+		chain = append(chain, ancestor)
+		row, err := w.dispatch.IssueRow(ctx, ancestor)
+		if err != nil {
+			return issue, fmt.Errorf("read %s from Dispatch, an ancestor of %s, before its event %d moves it out of its tree: %w", ancestor, member.Key, issue.Seq, err)
+		}
+		ancestor = intake.ParentKey(row.Parent)
+	}
+	still := parent == issue.Parent
+	if still {
+		if still, err = w.leftTree(ctx, member, parent, chain); err != nil {
+			return issue, err
+		}
+	}
+	if !still {
+		w.log.Info("workflow: a Dispatch event's ancestors put a member outside its tree and Dispatch's current chain does not, so the event does not move it",
+			"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "ancestors", issue.Ancestors, "current_parent", parent, "current_chain", chain)
+		issue.Ancestors, issue.AncestorsKnown = nil, false
+	}
+	return issue, nil
 }
 
 const (
@@ -872,6 +925,47 @@ func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint int
 		return q.applyTaskCloseFact(ctx, snapshot, hint.Event, f)
 	}
 	return nil
+}
+
+func (q *taskIssueQueue) recordedTreeRoot(ctx context.Context, key string) (bool, error) {
+	if q.work.records == nil {
+		return false, nil
+	}
+	recorded, err := q.work.recordOf(ctx, key)
+	if err != nil || recorded == nil {
+		return false, err
+	}
+	return claim.IsTreeRoot(recorded.Key, recorded.Tree), nil
+}
+
+func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispatch.WorkflowSnapshot, readEvent taskIssueEventRead) error {
+	if q.work.records == nil || len(q.lifecycleHandlers) == 0 || snapshot.People == nil || snapshot.People.Status.Value != record.DoneStatus ||
+		snapshot.People.Status.Changed == nil {
+		return nil
+	}
+	delivered := taskDeliveredCommits(snapshot)
+	closed := snapshot.People.Status.Changed
+	if len(delivered) == 0 || closed.EventID <= 0 || closed.Sequence <= 0 {
+		return nil
+	}
+	recorded, err := q.work.recordOf(ctx, snapshot.Issue)
+	if err != nil || recorded == nil || !workflow.HeldAgentClose(*recorded, closed.Sequence) {
+		return err
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.closed", Event: closed.EventID, Revision: closed.Sequence})
+	if err != nil {
+		return err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok || issue.Key != snapshot.Issue || issue.Seq != closed.Sequence {
+		return nil
+	}
+	issue.DeliveredCommits = delivered
+	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
+		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
+	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
+	_, err = intake.ApplyFact(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), q.work.pool, "dispatch", id, issue, q.lifecycleHandlers...)
+	return err
 }
 
 func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {

@@ -533,13 +533,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			parent = *parentKey
 		}
 		parentKnown := parent != "" || issue.Parent != nil && slices.Contains(issue.Changed, "parent")
-		var ancestors []string
-		ancestorsKnown := issue.Ancestors != nil && string(issue.Ancestors) != "null"
-		if ancestorsKnown {
-			if err := json.Unmarshal(issue.Ancestors, &ancestors); err != nil {
-				return nil, fmt.Errorf("decode Dispatch issue payload ancestors: %w", err)
-			}
-		}
+		ancestors, ancestorsKnown := issueEventAncestors(issue.Ancestors, unread)
 		actorSession := ""
 		daemonActor := event.daemonActor()
 		if event.Actor.Kind == "session" && !daemonActor {
@@ -962,6 +956,26 @@ func issueEventResolved(raw json.RawMessage, from *string, unread *[]string) rec
 		*unread = append(*unread, fmt.Sprintf("priority_from %q is no issue key", key))
 	}
 	return resolved
+}
+
+func issueEventAncestors(raw json.RawMessage, unread *[]string) ([]string, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, false
+	}
+	var keys []*string
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		*unread = append(*unread, fmt.Sprintf("ancestors %s is no list of issue keys: %v", raw, err))
+		return nil, false
+	}
+	ancestors := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key == nil || !claim.IsIssueKey(*key) {
+			*unread = append(*unread, fmt.Sprintf("ancestors %s holds an entry that is no issue key", raw))
+			return nil, false
+		}
+		ancestors = append(ancestors, *key)
+	}
+	return ancestors, true
 }
 
 func resolvedOnly(changed []string) bool {

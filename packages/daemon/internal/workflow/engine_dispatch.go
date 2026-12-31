@@ -43,6 +43,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, nil
 	}
 	listedTodo := listedTodoTaken(ctx, *issue, fact)
+	judgedAgain := intake.HeldCloseJudged(ctx, fact.Key, fact.Seq) && HeldAgentClose(*issue, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		markFirstEvent(ctx, issue.Key, fact.Seq)
 		previousParent := ""
@@ -66,7 +67,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) {
+	if issue.Outdates(record.EventSeq, fact.Seq) && !judgedAgain {
 		if !listedTodo {
 			return intake.Result{}, nil
 		}
@@ -76,7 +77,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
-	if !fact.DaemonActor && !fact.ResolvedOnly {
+	if !fact.DaemonActor && !fact.ResolvedOnly && !judgedAgain {
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
 		}
@@ -173,7 +174,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// and a root is left to admission, which re-admits it on that move. Kept status would record the
 	// move's sequence, and admission would read the fact as outdated.
 	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack && !untakenPark {
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack && !untakenPark && !judgedAgain {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
@@ -254,6 +255,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+// HeldAgentClose reports whether issue stands in verifying on the close at seq that the check of its
+// carried heads kept there: Dispatch shows it done, the record does not, and that close is the last
+// event the record took. Such a close is judged again once Dispatch shows a delivery it lacked.
+func HeldAgentClose(issue record.Issue, seq int64) bool {
+	return seq > 0 && issue.LastDispatchSeq == seq && issue.Phase == phase.Verifying &&
+		issue.DispatchStatus == record.DoneStatus && issue.Status != record.DoneStatus
 }
 
 func endedClose(fact intake.DispatchIssue) bool {
