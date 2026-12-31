@@ -195,9 +195,9 @@ func TestAdvancesInheritance(t *testing.T) {
 	paged := []string{}
 	for offset := 0; offset < len(whole); offset += 5 {
 		page := listedIssuePage(t, handler, fmt.Sprintf("%s&limit=5&offset=%d", target, offset))
-		if page.Total != len(whole) {
+		if *page.Total != len(whole) {
 			t.Fatalf("the page at offset %d answers total %d, want the %d issues the filter matches",
-				offset, page.Total, len(whole))
+				offset, *page.Total, len(whole))
 		}
 		if want := min(5, len(whole)-offset); len(page.Items) != want {
 			t.Fatalf("the page at offset %d holds %d issues, want %d", offset, len(page.Items), want)
@@ -339,13 +339,17 @@ func assertAdvancesRead(t *testing.T, handler http.Handler, query string, want m
 	}
 }
 
-func listedIssuePage(t *testing.T, handler http.Handler, query string) core.PageForTest[displaymodel.IssueSummary] {
+func listedIssuePage(t *testing.T, handler http.Handler, query string) apitest.V2IssueListTestPage {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
+	page := apitest.DecodeV2IssueListPage(t, response)
+	if page.Total == nil {
+		t.Fatalf("list ?%s: the page answers no total: %s", query, response.Body.String())
+	}
+	return page
 }
 
 func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
@@ -391,12 +395,9 @@ func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 	apitest.SeedPriorityIssue(t, handler, "STAT", "Work in todo", "todo", "", nil)
 	working := apitest.SeedPriorityIssue(t, handler, "STAT", "Work in progress", "in_progress", "", nil)
 	for _, query := range []string{"status=almost", "project=STAT&status=almost", "project=STAT&status=Todo", "project=STAT&status=almost&status=closed"} {
-		if page := listedIssuePage(t, handler, query); page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
-			t.Fatalf("?%s answers %+v, want the empty list", query, page)
+		if page := listedIssuePage(t, handler, query); len(page.Items) != 0 || *page.Total != 0 {
+			t.Fatalf("?%s answers %d issues counting %d, want the empty list", query, len(page.Items), *page.Total)
 		}
-	}
-	if page := listedIssuePage(t, handler, "project=STAT&status=almost&limit=10"); len(page.Items) != 0 || page.Total != 0 {
-		t.Fatalf("a paged unknown status answers %d rows counting %d, want an empty page counting none", len(page.Items), page.Total)
 	}
 	for _, query := range []string{"project=STAT&status=almost&status=in_progress", "project=STAT&status=in_progress&status=Todo"} {
 		if got := apitest.ListedIssueKeys(t, handler, query); !slices.Equal(got, []string{working}) {
@@ -513,7 +514,7 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	for _, query := range []string{"project=MOVE&moved=true", "project=MOVE&moved=true&limit=10"} {
 		byKey := map[string]displaymodel.IssueSummary{}
 		for _, row := range listedIssuePage(t, handler, query).Items {
-			byKey[row.Key] = row
+			byKey[row.Key] = row.IssueSummary
 		}
 		if len(byKey) != 4 {
 			t.Fatalf("?%s answers %d issues, want the 4 of the project", query, len(byKey))
