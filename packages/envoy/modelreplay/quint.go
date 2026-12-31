@@ -240,21 +240,11 @@ func readQuintRow(env, name string) (string, error) {
 	return fields[1], nil
 }
 
-type RunOptions struct {
-	Main            string
-	Module          string
-	Seed            string
-	Traces, Samples int
-	Steps           int
-}
-
-func (o RunOptions) run() quintrun.Options {
-	return quintrun.Options{Main: o.Main, Module: o.Module, Seed: o.Seed, Traces: o.Traces, Samples: o.Samples, Steps: o.Steps}
-}
+type RunOptions = quintrun.Options
 
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
-	if err := opts.run().Check(); err != nil {
+	if err := opts.Check(); err != nil {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
 	if q.traceArchives != nil {
@@ -301,7 +291,7 @@ func loadTraces(t testing.TB, main, dir string) []Trace {
 
 func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
 	t.Helper()
-	out, err := quintrun.Run(t.Context(), q.binary, q.environment(), q.root, opts.run(), dir)
+	out, err := quintrun.Run(t.Context(), q.binary, q.environment(), q.root, opts, dir)
 	if errors.Is(err, quintrun.ErrDownload) {
 		t.Fatalf("model replay unavailable: %v; %s\n%s", err, toolHint, out)
 	}

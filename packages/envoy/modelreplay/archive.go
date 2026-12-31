@@ -24,7 +24,7 @@ const archiveDir = "/model-traces/"
 var archiveBase = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*\.tar$`)
 
 func archiveOptions(opts RunOptions, version, evaluator string) string {
-	return fmt.Sprintf("%s\nquint %s\nquint-evaluator %s\n", quintrun.Record(opts.run()), version, evaluator)
+	return fmt.Sprintf("%s\nquint %s\nquint-evaluator %s\n", quintrun.Record(opts), version, evaluator)
 }
 
 func archivedQuint() (QuintRunner, error) {

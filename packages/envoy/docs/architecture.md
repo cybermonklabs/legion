@@ -781,9 +781,10 @@ optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `hol
 (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals`
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
 `SubscribeResponse` and `UnsubscribeResponse`.
-`modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`.
+`modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHolds`.
+`TestEachPlantedFaultBreaksTheOneHolderModel` checks that a trace of each patched model violates the patch's named property.
 `TestTheRoleEpochCodeFollowsTheOneHolderModel` replays its traces against `internal/store` on an in-process NATS server.
-The `role-epoch` entry in `tests/models/manifest.json` names both Go tests and the three fault patches that `models run` applies separately.
+The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests and the three fault patches that `models run` applies separately.
 
 ## Send and publish answers
 
