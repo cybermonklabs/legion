@@ -1850,19 +1850,12 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
-func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
-	if task.Repository != "" {
-		return task.Repository
-	}
-	if w.Repository != nil {
-		return *w.Repository
-	}
-	return ""
-}
-
 func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
-	return strings.EqualFold(w.TaskSourceRepository(task), repo)
+	repository := task.Repository
+	if repository == "" && w.Repository != nil {
+		repository = *w.Repository
+	}
+	return strings.EqualFold(repository, repo)
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {

@@ -33,6 +33,16 @@ func taskTakeOwners(issue, teamIssue string) []store.Owner {
 	return owners
 }
 
+func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) string {
+	if task.Repository != "" {
+		return task.Repository
+	}
+	if workflow.Repository != nil {
+		return *workflow.Repository
+	}
+	return ""
+}
+
 func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
@@ -64,7 +74,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	if err != nil {
 		return authority, err
 	}
-	repository := workflow.TaskSourceRepository(task)
+	repository := taskSourceRepository(workflow, task)
 	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 	}

@@ -82,9 +82,6 @@
         "string"
       ]
     },
-    "take_repository": {
-      "type": "string"
-    },
     "team_run": {
       "type": "string"
     }
