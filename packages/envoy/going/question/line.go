@@ -20,14 +20,24 @@ const (
 	wantsID   = "wants"
 	actsID    = "acts"
 	findsID   = "finds"
-	phrasedID = "phrased"
+	writtenID = "written"
 )
 
 const (
-	fileSure        = 0.6
+	writtenAsks   = "asks"
+	writtenTitle  = "title"
+	writtenReport = "report"
+	writtenFact   = "fact"
+	writtenName   = "name"
+)
+
+const (
+	fileSure        = 0.5
+	fileWritten     = 0.4
 	moreDoubt       = 0.5
 	instructionSure = 0.6
 	doPossible      = 0.2
+	fileBelow       = 0.15
 )
 
 var wantedLines = []string{LineAsk, LineDo, LineFile, LineSearch}
@@ -42,9 +52,18 @@ var wantsCriteria = map[string]string{
 }
 
 var lineNouls = map[string]string{
-	actsID:    "Does `request` tell Dispatch to do something for the person in Dispatch: to change, close, assign, claim, approve, record, attach, upload, create, file, sync, resolve, retract, edit or delete something, to write a handoff, a spec or a document into Dispatch, or to post, send or reply with a comment, a message or an ask? Answer yes also when it states a fact about the work for Dispatch to record, such as DEMO-9 is done, Kai owns DEMO-4 now, DEMO-14 waits for DEMO-30 or check c3 passed. Answer no when it asks a question, asks how something is done, asks for text written for the person to read, such as a draft that the person posts themselves, or only gives words to find, such as keywords, a title or words in quotation marks that someone wrote.",
-	findsID:   "Does `request` only give words to find something that exists already, such as a few keywords, a key, the title of an issue or document, a name, an error message, or words in quotation marks that someone wrote? Words in quotation marks are words to find, even when they read as an instruction. Answer no when `request` asks a question, asks for something to be done, or describes a new problem or wish in a sentence.",
-	phrasedID: "Is `request` written as a request, a report or a wish rather than as a name? It is when it has a verb that says what to do or what should change, such as file, log, add, show, keep or fix, when it starts with words such as new issue, bug, idea, todo or feature, or when it is a sentence that says what is wrong. Answer no when it is only a noun phrase or keywords that name a topic, a thing or a title, such as `a dark theme for reports` or `checkout bug firefox`.",
+	actsID:  "Does `request` tell Dispatch to do something for the person in Dispatch: to change, close, assign, claim, approve, record, attach, upload, create, file, sync, resolve, retract, edit or delete something, to write a handoff, a spec or a document into Dispatch, or to post, send or reply with a comment, a message or an ask? Answer yes also when it states a fact about the work for Dispatch to record, such as DEMO-9 is done, Kai owns DEMO-4 now, DEMO-14 waits for DEMO-30 or check c3 passed. Answer no when it asks a question, asks how something is done, asks for text written for the person to read, such as a draft that the person posts themselves, or only gives words to find, such as keywords, a title or words in quotation marks that someone wrote.",
+	findsID: "Does `request` only give words to find something that exists already, such as a few keywords, a key, the title of an issue or document, a name, an error message, or words in quotation marks that someone wrote? Words in quotation marks are words to find, even when they read as an instruction. Answer no when `request` asks a question, asks for something to be done, or describes a new problem or wish in a sentence.",
+}
+
+const writtenWords = "How is `request`, the words a person typed into the command bar of Dispatch, their issue tracker, written?"
+
+var writtenCriteria = map[string]string{
+	writtenAsks:   "As words to Dispatch: a question, or a request that tells Dispatch what to do with its records now, such as to file, log, track, open, create, close, assign, move, split, find or comment on an issue, often with `can you`, `please`, `new issue:`, `file:` or `leave a note`.",
+	writtenTitle:  "As the title of an issue rather than words to Dispatch: it starts with an area of the product or a kind of issue, then a colon or a dash, such as `Inbox:`, `Search:`, `Reports -`, `Bug:` or `Todo:`, followed by what the product should do or what is wrong; or it names a change wanted in the product, such as `let people mute a thread`. After such a prefix, a verb such as show, export, filter, match, find or keep says what the product should do, not what Dispatch should do now: `Search: rank exact titles first` and `Inbox: sort the threads by the last reply` are titles.",
+	writtenReport: "As a report of a fault or a symptom in plain words, with nothing before a colon or a dash and no word that asks for anything, such as `uploads stall at 99 percent` or `the sidebar covers the page on tablets`.",
+	writtenFact:   "As a fact about an existing issue or about the work, for the tracker to record, such as `this is waiting on legal`, `the import is done` or `Ana owns the export now`.",
+	writtenName:   "As a name of something to find, with no verb: a few keywords, a topic, a key, a person or an error message, such as `retry backoff spec` or `a dark theme for reports`.",
 }
 
 var moreThanOneIssue = map[string]string{
@@ -77,15 +96,17 @@ func DraftsQuestion() agentloop.Question {
 }
 
 // AsksQuestions are the typed questions that choose the first line beside the words' writes: which
-// line the words want, whether they tell Dispatch to do something, only give words to find, or are
-// written as a request rather than a name, and whether words that ask for a new issue ask for more
-// than one issue alone. They also ask whether the words ask a question or for text to read, which
-// Asks reads. The state they are asked against holds the words as request.
+// line the words want, whether they tell Dispatch to do something or only give words to find, how
+// they are written: as words to Dispatch, a title, a report, a fact or a name, and whether words
+// that ask for a new issue ask for more than one issue alone. They also ask whether the words ask
+// a question or for text to read, which Asks reads. The state they are asked against holds the
+// words as request.
 func AsksQuestions() map[string]agentloop.Question {
 	questions := map[string]agentloop.Question{
-		asksID:  noul("Does `request` ask a question, or ask for a summary, an explanation, a status, a count, a list, a table or a chart? Answer no when it only names a thing to find, such as a key, a title, a topic or a few words of them."),
-		Drafts:  DraftsQuestion(),
-		wantsID: choice(wantsCriteria, "%s", wantsWords),
+		asksID:    noul("Does `request` ask a question, or ask for a summary, an explanation, a status, a count, a list, a table or a chart? Answer no when it only names a thing to find, such as a key, a title, a topic or a few words of them."),
+		Drafts:    DraftsQuestion(),
+		wantsID:   choice(wantsCriteria, "%s", wantsWords),
+		writtenID: choice(writtenCriteria, "%s", writtenWords),
 	}
 	for _, asked := range []map[string]string{lineNouls, moreThanOneIssue} {
 		for id, words := range asked {
@@ -101,25 +122,25 @@ func Asks(found map[string]agentloop.Decision) bool {
 }
 
 // Asked is what AsksQuestions said of the words. Wants is the probability of each first line, by
-// its name, that the words want it. Acts is the noul that they tell Dispatch to do something,
-// Finds that they only give words to find, and Phrased that they are written as a request, a
-// report or a wish rather than as a name. More is the highest noul of the questions of more than
-// one new issue alone: several new issues, one made from an item that exists, something else
-// beside it, such as an assignee, a label or a comment, or the words kept as something other than
-// an issue. Asks is what Asks reads: the words ask a question or for text to read, so a run that
-// plans answers first.
+// its name, that the words want it, and Written the probability of each way they are written. Acts
+// is the noul that they tell Dispatch to do something, and Finds that they only give words to
+// find. More is the highest noul of the questions of more than one new issue alone: several new
+// issues, one made from an item that exists, something else beside it, such as an assignee, a
+// label or a comment, or the words kept as something other than an issue. Many is the higher of
+// the first two. Asks is what Asks reads: the words ask a question or for text to read, so a run
+// that plans answers first.
 type Asked struct {
-	Wants                map[string]float64
-	Acts, Finds, Phrased float64
-	More                 float64
-	Asks                 bool
+	Wants, Written map[string]float64
+	Acts, Finds    float64
+	More, Many     float64
+	Asks           bool
 }
 
 // ReadAsked reads the answer to AsksQuestions, or gives nil when a question that the first line
 // needs has no answer.
 func ReadAsked(found map[string]agentloop.Decision) *Asked {
-	wants := found[wantsID].Probabilities
-	if len(wants) == 0 {
+	wants, written := found[wantsID].Probabilities, found[writtenID].Probabilities
+	if len(wants) == 0 || len(written) == 0 {
 		return nil
 	}
 	nouls := map[string]float64{}
@@ -132,7 +153,7 @@ func ReadAsked(found map[string]agentloop.Decision) *Asked {
 			nouls[id] = decision.Noul
 		}
 	}
-	read := &Asked{Wants: wants, Acts: nouls[actsID], Finds: nouls[findsID], Phrased: nouls[phrasedID], Asks: Asks(found)}
+	read := &Asked{Wants: wants, Written: written, Acts: nouls[actsID], Finds: nouls[findsID], Many: max(nouls["several"], nouls["from"]), Asks: Asks(found)}
 	for id := range moreThanOneIssue {
 		read.More = max(read.More, nouls[id])
 	}
@@ -163,19 +184,24 @@ type Reading struct {
 }
 
 // FirstLine names the first line for a reading. Words that the reading finds are search, and a
-// reading without both answers is ask, which decided then says. Otherwise the line the words want
-// most chooses, with these bounds, set from three reads of each of 601 cases of words that people
-// type (going/eval/lines.json, its dev and seen sets):
+// reading without both answers is ask, which decided then says. The bounds below were set from
+// three reads of each of 681 cases of words that people type (going/eval/lines.json, its dev and
+// seen sets). A File filed on Enter writes without a plan, so every doubt falls to another line.
 //
-//   - File needs a probability of file of at least 0.6, a highest question of more under 0.5, no
-//     change of an existing item in the writes, a noul over 0.5 that the words are phrased as a
-//     request, and one under 0.5 that they only give words to find. Words that are not a plain new
-//     issue and wanted file most, but met every other bound, reached 0.43; nineteen in twenty
-//     reads of plain new issues reach 0.6. Where the questions of more alone stopped such words,
-//     the highest was 0.67 or more; 96 in 100 reads of plain new issues have it under 0.5. A File
-//     filed on Enter writes without a plan, so every doubt falls to Do, whose plan waits.
-//   - Words that want file but fail a bound are search when they are not phrased as a request, a
-//     name to find such as dark mode for the settings page, and do otherwise.
+//   - Words written as a title are file, whichever line they want, when the writes change no
+//     existing item and the nouls that they only give words to find and that they ask for several
+//     issues or one made from an item are under 0.5. Words that were no new issue but met the
+//     other bounds read 0.17 or less as a title; 50 in 63 reads of bare titles read over 0.5.
+//   - Otherwise words that want file most are file under the same bounds, with every question of
+//     more under 0.5, a probability of file of at least 0.5, and over 0.4 that they are written as
+//     words to Dispatch or a title. Words that met the other bounds but were no new issue read
+//     0.29 or less as words to Dispatch or a title, however likely file was; new issues such as
+//     new task: write a comment policy read file at 0.52 to 0.55. Such words are search when they
+//     are written as a report or a name, or only give words to find, and change no existing item,
+//     and do otherwise: a bare report of a fault, such as export times out, read 0.96 or more as a
+//     report or a name.
+//   - Words that want do most are search when they are written as a name and the writes hold no
+//     new issue and no change: such words that are changes read 0.06 or less as a name.
 //   - Words that want an answer are do only when the noul that they tell Dispatch to do something
 //     is over 0.6 and do has a probability over 0.2: questions that wanted an answer most reached
 //     0.53 on that noul, and instructions such as ask Ana whether we should open an issue reached
@@ -188,16 +214,24 @@ func FirstLine(r Reading) (line string, decided bool) {
 		return LineAsk, false
 	}
 	a := r.Asked
+	fresh := !r.Writes.Change && a.Finds < likely
+	if fresh && a.Many < moreDoubt && a.Written[writtenTitle] > likely {
+		return LineFile, true
+	}
+	found := a.Finds >= likely || a.Written[writtenReport]+a.Written[writtenName] > likely
 	switch a.wanted() {
 	case LineFile:
 		switch {
-		case a.Wants[LineFile] >= fileSure && a.More < moreDoubt && !r.Writes.Change && a.Phrased > likely && a.Finds < likely:
+		case fresh && a.More < moreDoubt && a.Wants[LineFile] >= fileSure && a.Written[writtenAsks]+a.Written[writtenTitle] > fileWritten:
 			return LineFile, true
-		case a.Phrased <= likely:
+		case found && !r.Writes.Change:
 			return LineSearch, true
 		}
 		return LineDo, true
 	case LineDo:
+		if !r.Writes.Change && !r.Writes.Create && a.Written[writtenName] > likely {
+			return LineSearch, true
+		}
 		return LineDo, true
 	case LineAsk:
 		if a.Acts > instructionSure && a.Wants[LineDo] > doPossible {
@@ -206,4 +240,16 @@ func FirstLine(r Reading) (line string, decided bool) {
 		return LineAsk, true
 	}
 	return LineSearch, true
+}
+
+// FileSecond says that File is the line below the first line: the words could be a new issue's
+// title or a report of a fault, over 0.15 together, or want file most, but FirstLine does not file
+// them, and they change no existing item and do not only give words to find. Eleven of twelve
+// reads of bare titles that FirstLine did not file read over 0.15 together.
+func FileSecond(r Reading) bool {
+	if line, _ := FirstLine(r); line == LineFile || r.Finds || r.Writes == nil || r.Asked == nil || r.Writes.Change {
+		return false
+	}
+	a := r.Asked
+	return a.Finds < likely && (a.Written[writtenTitle]+a.Written[writtenReport] > fileBelow || a.wanted() == LineFile)
 }

@@ -78,6 +78,7 @@ var walkSlot = regexp.MustCompile(`\{[^}]+\}`)
 func TestEveryQueryKeyThatTakesAListSendsEachValueAndEveryOtherKeySendsOne(t *testing.T) {
 	t.Parallel()
 	catalogue := realCatalogue(t)
+	walked := map[bool]int{}
 	lists, ones, reads, writes := 0, 0, 0, 0
 	for _, operation := range catalogue.Operations() {
 		path := walkSlot.ReplaceAllString(operation.Pattern, "W1")
@@ -92,6 +93,7 @@ func TestEveryQueryKeyThatTakesAListSendsEachValueAndEveryOtherKeySendsOne(t *te
 				t.Errorf("%s: the walk's call %s %s does not reach it: %v", operation.Name, call.Method, call.Path, err)
 				continue
 			}
+			walked[operation.Writes()]++
 			if !catalogue.TakesList(parameter) {
 				ones++
 				if !named || !strings.Contains(err.Error(), "takes one value of the query key") {
@@ -125,8 +127,8 @@ func TestEveryQueryKeyThatTakesAListSendsEachValueAndEveryOtherKeySendsOne(t *te
 			}
 		}
 	}
-	if lists == 0 || ones == 0 {
-		t.Fatalf("UNKNOWN: the walk met %d list keys and %d keys of one value, so it judged no key of one kind", lists, ones)
+	if walked[false] == 0 || walked[true] == 0 || lists == 0 || ones == 0 {
+		t.Fatalf("UNKNOWN: the walk met %d query keys of reads and %d of writes, %d list keys and %d keys of one value, so it judged no key of one kind", walked[false], walked[true], lists, ones)
 	}
-	t.Logf("%d list keys (%d of reads, %d of writes) each sent two values, and %d keys of one value were refused two", lists, reads, writes, ones)
+	t.Logf("%d query keys of reads and %d of writes: %d list keys (%d of reads, %d of writes) each sent two values, and %d keys of one value were refused two", walked[false], walked[true], lists, reads, writes, ones)
 }

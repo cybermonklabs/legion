@@ -920,7 +920,6 @@ var hiddenSourcesSQL = `
 		select from messages m where m.id = ` + store.CastableUUID("wanted.id") + ` and m.deleted_at is null
 			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)
 	union all
-	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not exists (
-		select from issues i where i.key = wanted.key and ($3 or ` + access.ProjectClause("i.project_key", "$1") + `))
+	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not $3 and ` + access.IssueKeyHiddenClause("wanted.key", "$1") + `
 	union all
 	select 'person', wanted.id from unnest($10::text[]) wanted(id) where not ($3 or ` + access.PersonClause("wanted.id", "$1") + `)`
