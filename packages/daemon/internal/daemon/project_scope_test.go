@@ -652,6 +652,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	t.Parallel()
 	const (
 		revision     = 9
+		readiness    = 40
 		production   = "generated/production/1/implement"
 		implemented  = "5d1f4c7e-8b2a-4e61-9c3d-0a7b6e2f1c48"
 		checking     = "c2a6e9d4-1f3b-4a8c-b5e7-3d9f0a1c6b25"
@@ -721,7 +722,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: []string{}, Repository: liveRepo, PullRequest: 1}
 	workflow := func(granted bool) dispatch.WorkflowSnapshot {
 		check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
-			ReadinessRevision: revision, Ready: true}
+			ReadinessRevision: readiness, Ready: true}
 		snapshot := dispatch.WorkflowSnapshot{
 			Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
 			Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
@@ -730,7 +731,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		if granted {
 			snapshot.Revision = revision + 1
 			check.Ready, check.LaunchReady, check.Attempt, check.TeamRun = false, true, checking, team
-			check.ReadinessRevision = revision + 1
+			check.ReadinessRevision = readiness + 1
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: checking, Task: production, TaskKey: production,
 				TeamRun: team, TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: tester, Current: true,
 				Inputs: []dispatch.WorkflowInput{{Attempt: implemented}}})
@@ -785,9 +786,9 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			mu.Lock()
 			bindings = append(bindings, binding)
 			mu.Unlock()
-			if binding.TeamRun != team || binding.ReadinessRevision != revision+1 {
+			if binding.TeamRun != team || binding.ReadinessRevision != readiness+1 {
 				t.Errorf("the launch binding of %s's production attempt = %+v, want team run %s at readiness revision %d, the slot's after the take",
-					own, binding, team, revision+1)
+					own, binding, team, readiness+1)
 				answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
 				return true
 			}
@@ -817,20 +818,24 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		t.Fatalf("the boot's first task roster pass ended (%v failed reconciles) and took no production task of %s, want %s taken: "+
 			"Dispatch's workflow shows the merge that happened while the daemon was down and its production check ready", pass["failedReconciles"], own, production)
 	}
-	if take := taken[0]; take.TeamRun != team || take.ReadinessRevision != revision || take.RequestID == "" {
-		t.Errorf("the take of %s's production task = %+v, want team run %s at readiness revision %d, the workflow's", own, take, team, revision)
+	if take := taken[0]; take.TeamRun != team || take.ReadinessRevision != readiness || take.RequestID == "" {
+		t.Errorf("the take of %s's production task = %+v, want team run %s at readiness revision %d, the slot's", own, take, team, readiness)
 	}
 	testers := func() []fake.Call {
 		return slices.DeleteFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool {
 			return call.Spec.Issue != own || call.Spec.Role != claim.RoleTester
 		})
 	}
-	spawn := testwait.Until(t, "the daemon to start the tester of "+own+"'s production attempt "+checking, func() (fake.Call, bool) {
+	spawn := testwait.Until(t, "the daemon to start the tester of "+own+"'s production attempt "+checking+" and record where it runs", func() (fake.Call, bool) {
 		started := testers()
 		if len(started) == 0 {
 			return fake.Call{}, false
 		}
-		return started[0], true
+		stored, found, err := r.st.ReadClaim(ctx, started[0].Spec.Claim)
+		if err != nil {
+			t.Fatalf("read the claim of %s's tester %s: %v", own, started[0].Spec.Claim, err)
+		}
+		return started[0], found && stored.Locator != nil
 	})
 	launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking)
 	if err != nil || !found || launch.Claim != spawn.Spec.Claim || launch.TeamRun != team {
