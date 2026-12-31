@@ -51,6 +51,7 @@ type liveDispatch struct {
 	idReads           []liveDispatchIDRead
 	numbered          int64
 	filled            map[string]map[int64]liveFilledEvent
+	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
 	rankInputs        dispatch.RankReadSet
@@ -480,6 +481,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.serveLog(key, req, w)
+		return
+	}
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("ids") {
+		b.readEvent(key, req, w)
 		return
 	}
 	if b.approvals.serve(w, req) {
@@ -1006,6 +1012,9 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
 	stored := fed || b.keptLogs[key]
+	if !stored {
+		b.unloggedLocked(key, issue.listedSeq, "the board's "+kind+" write")
+	}
 	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
@@ -1026,6 +1035,16 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 		b.putEvent(key, id, raw)
 	}
 	return kept
+}
+
+func (b *liveDispatch) unloggedLocked(key string, seq int64, write string) {
+	if b.unlogged == nil {
+		b.unlogged = map[string]map[int64]string{}
+	}
+	if b.unlogged[key] == nil {
+		b.unlogged[key] = map[int64]string{}
+	}
+	b.unlogged[key][seq] = write
 }
 
 func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
@@ -1510,6 +1529,9 @@ type liveFilledEvent struct {
 func (b *liveDispatch) fillLocked(key string, seq int64, build func(id int64) (json.RawMessage, error)) (json.RawMessage, error) {
 	if kept, ok := b.filled[key][seq]; ok {
 		return kept.raw, nil
+	}
+	if write, took := b.unlogged[key][seq]; took {
+		b.t.Errorf("the idle rig's fake would fill sequence %d of %s, which %s took without logging an event there: Dispatch answers that write's event at its sequence", seq, key, write)
 	}
 	id := b.nextEventIDLocked()
 	raw, err := build(id)

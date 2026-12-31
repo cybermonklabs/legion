@@ -658,10 +658,9 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 	for _, tc := range []struct {
 		issue string
 		kept  bool
-		want  string
 	}{
-		{issue: "T-1", kept: true, want: "comment.created"},
-		{issue: "T-2", kept: false, want: "issue.updated"},
+		{issue: "T-1", kept: true},
+		{issue: "T-2", kept: false},
 	} {
 		board.show(tc.issue, "in_progress")
 		board.sequence(tc.issue, "a", 2)
@@ -677,15 +676,23 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 		if wrote.Code != http.StatusOK {
 			t.Fatalf("the comment on %s answered %d %s, want 200", tc.issue, wrote.Code, wrote.Body.String())
 		}
+		if !tc.kept {
+			board.mu.Lock()
+			write, took := board.unlogged[tc.issue][3]
+			stored := len(board.events[tc.issue])
+			board.mu.Unlock()
+			if !took || stored != 0 {
+				t.Errorf("control: the comment on %s, whose log the rig does not keep, left %d stored events and the unlogged write %q at 3, want no event and the comment's write held as unlogged so a page that fills 3 fails",
+					tc.issue, stored, write)
+			}
+			continue
+		}
 		after := page(tc.issue)
-		if len(after) != 3 || after[2].Seq != 3 || after[2].Type != tc.want {
-			t.Fatalf("the page of %s after the comment holds %+v, want a third event at 3 of type %s", tc.issue, after, tc.want)
+		if len(after) != 3 || after[2].Seq != 3 || after[2].Type != "comment.created" {
+			t.Fatalf("the page of %s after the comment holds %+v, want a third event at 3 of type comment.created", tc.issue, after)
 		}
-		if tc.kept && after[2].Payload["body"] != "a note" {
+		if after[2].Payload["body"] != "a note" {
 			t.Errorf("the event of the comment on %s holds %+v, want the comment it wrote", tc.issue, after[2].Payload)
-		}
-		if !tc.kept && after[2].Payload["body"] != nil {
-			t.Errorf("control: the event at 3 of %s, whose log the rig does not keep, holds %+v, want a filler with no comment", tc.issue, after[2].Payload)
 		}
 	}
 }
