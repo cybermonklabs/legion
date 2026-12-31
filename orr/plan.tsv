@@ -1,0 +1,4 @@
+main-new-issue-settings	none	green	./internal/dispatch/api/tests/issues	TestNewIssueSettingsName|TestASaveKeepsTheNewIssue|TestNewIssueSettingsReach
+main-with-the-tests-of-18310	none	green	./internal/dispatch/api/tests/search	TestAPlainNumberOf|TestARunIDA|TestAnIssueKeyOf|TestAnAskOfNoProject|TestARelatedCheckAnswers|TestASearchRecordOf|TestNoSearchAnswers|TestPastTimeSearchUses|TestHiddenNumericIssue|TestAnAuthorWhoWroteOnly
+main-probe-access	probe	green	./internal/dispatch/api/tests/access	TestOrrProbe
+main-probe-search	probe	green	./internal/dispatch/api/tests/search	TestOrrProbe
