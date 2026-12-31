@@ -50,10 +50,6 @@ const (
 	// MeaningReachMissing is a larger slice with no valid, ready and live graph: none is built, or
 	// the project has no partition and its copies sit in the default one.
 	MeaningReachMissing
-	// MeaningReachMoving is a slice of a project whose copies are on their way into or out of its
-	// partition (EnsureMeaningVectorPartitions), or whose partition was attached, detached or dropped
-	// after q's snapshot: no read of meaning_vectors on q finds all of them.
-	MeaningReachMoving
 )
 
 // MeaningReach is one slice's state and its copies: the partition's statistics' estimate, uncapped,
@@ -62,6 +58,11 @@ const (
 type MeaningReach struct {
 	State  MeaningReachState
 	Copies int64
+	// Moving is a slice of a project whose copies are on their way into or out of its partition
+	// (EnsureMeaningVectorPartitions), or whose partition was attached, detached or dropped after q's
+	// snapshot: no read of meaning_vectors on q finds all of them, and no graph is walked, so its
+	// State is Exact or Missing.
+	Moving bool
 }
 
 const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_residency r
@@ -119,10 +120,23 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 	return indexes, nil
 }
 
-const meaningPartitionMoving = `(select n.oid is distinct from c.oid or (n.oid is not null and pg_partition_root(n.oid) is null)
+// MeaningVectorPartitionAttachedSQL is the condition that the table whose OID the SQL expression oid
+// gives is attached as a partition. PostgreSQL answers it from the catalog of now, also in a
+// transaction whose snapshot is older.
+func MeaningVectorPartitionAttachedSQL(oid string) string {
+	return "(pg_partition_root(" + oid + ") is not null)"
+}
+
+const meaningPartitionOfNow = `(select to_regclass('public.' || public.meaning_vectors_partition_name(p.key))::oid as oid) n`
+
+var meaningPartitionDetachedOfNow = `(n.oid is not null and not ` + MeaningVectorPartitionAttachedSQL("n.oid") + `)`
+
+var meaningVectorPartitionDetached = `(select ` + meaningPartitionDetachedOfNow + ` from ` + meaningPartitionOfNow + `)`
+
+var meaningPartitionMoving = `(select n.oid is distinct from c.oid or ` + meaningPartitionDetachedOfNow + `
             or (select s.oid from pg_class s where s.relnamespace = 'public'::regnamespace
                    and s.relname = public.meaning_vectors_partition_name(p.key)) is distinct from c.oid
-          from (select to_regclass('public.' || public.meaning_vectors_partition_name(p.key))::oid as oid) n)`
+          from ` + meaningPartitionOfNow + `)`
 
 const meaningAttachedPartition = `left join lateral (select c.oid, c.relname, c.relnamespace, c.reltuples
                        from pg_inherits h
@@ -136,7 +150,7 @@ const meaningAttachedPartition = `left join lateral (select c.oid, c.relname, c.
 // read since the snapshot can then have found none of the project's copies. It is run once
 // meaning_vectors is locked, since PostgreSQL takes in the catalog changes of other sessions as it
 // takes a lock.
-const MeaningVectorsMovedSQL = `select coalesce(bool_or(` + meaningPartitionMoving + `), false)
+var MeaningVectorsMovedSQL = `select coalesce(bool_or(` + meaningPartitionMoving + `), false)
   from unnest(coalesce($1::text[], array(select p.key from public.projects p))) as p(key)
   ` + meaningAttachedPartition
 
@@ -166,8 +180,8 @@ var meaningReachSQL = `select p.key, k.key,
 // (every project where projects is nil), by kind key and project, with each slice's copies
 // (meaningReachSQL): exactly where the slice is small enough for its kind (meaningSliceExact),
 // walked where it is larger and its graph is recorded warm, cold where its graph is built and not
-// recorded, missing where it has none, and moving, whatever its size, where part of the project's
-// copies stands outside meaning_vectors. Each kind's ExactBound is its bound, so a caller that
+// recorded, missing where it has none, and beside that whether part of the project's copies stands
+// outside meaning_vectors (Moving). Each kind's ExactBound is its bound, so a caller that
 // lowers one passes a copy. A search reads it in its own transaction, so the graphs it walks are
 // the ones its snapshot's catalog names. The answer holds every project and kind asked for.
 func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds []MeaningGraphKind) (map[string]map[string]MeaningReach, error) {
@@ -189,16 +203,15 @@ func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds [
 	_, err = pgx.ForEachRow(rows, []any{&project, &key, &copies, &built, &warm, &moving}, func() error {
 		state := MeaningReachMissing
 		switch {
-		case moving:
-			state = MeaningReachMoving
 		case meaningSliceExact(byKey[key], copies):
 			state = MeaningReachExact
+		case moving:
 		case warm:
 			state = MeaningReachWalked
 		case built:
 			state = MeaningReachCold
 		}
-		reach[key][project] = MeaningReach{State: state, Copies: copies}
+		reach[key][project] = MeaningReach{State: state, Copies: copies, Moving: moving}
 		return nil
 	})
 	if err != nil {

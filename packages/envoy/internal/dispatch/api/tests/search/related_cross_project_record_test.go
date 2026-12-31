@@ -114,11 +114,12 @@ type crossProjectLegRecord struct {
 	ms      *int
 	dropped *bool
 	reason  *string
+	leftOut *int
 }
 
 func (r crossProjectLegRecord) String() string {
-	return fmt.Sprintf("cross_project_ms %s, cross_project_dropped %s, cross_project_drop_reason %s",
-		nullOr(r.ms), nullOr(r.dropped), nullOr(r.reason))
+	return fmt.Sprintf("cross_project_ms %s, cross_project_dropped %s, cross_project_drop_reason %s, cross_project_left_out %s",
+		nullOr(r.ms), nullOr(r.dropped), nullOr(r.reason), nullOr(r.leftOut))
 }
 
 func nullOr[T any](value *T) string {
@@ -135,7 +136,7 @@ func samePointee[T comparable](a, b *T) bool {
 func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecord) {
 	t.Helper()
 	rows, err := c.database.Pool.Query(context.Background(), `
-		select cross_project_ms, cross_project_dropped, cross_project_drop_reason
+		select cross_project_ms, cross_project_dropped, cross_project_drop_reason, cross_project_left_out
 		  from related_checks where source_issue_key = $1`, c.source)
 	if err != nil {
 		t.Fatalf("read the check's related_checks row: %v", err)
@@ -144,7 +145,7 @@ func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecor
 	var got []crossProjectLegRecord
 	for rows.Next() {
 		var row crossProjectLegRecord
-		if err := rows.Scan(&row.ms, &row.dropped, &row.reason); err != nil {
+		if err := rows.Scan(&row.ms, &row.dropped, &row.reason, &row.leftOut); err != nil {
 			t.Fatalf("scan the check's related_checks row: %v", err)
 		}
 		got = append(got, row)
@@ -155,7 +156,7 @@ func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecor
 	if len(got) != 1 {
 		t.Fatalf("the check of %s left %d related_checks rows (%v), want one", c.source, len(got), got)
 	}
-	if row := got[0]; !samePointee(row.ms, want.ms) || !samePointee(row.dropped, want.dropped) || !samePointee(row.reason, want.reason) {
+	if row := got[0]; !samePointee(row.ms, want.ms) || !samePointee(row.dropped, want.dropped) || !samePointee(row.reason, want.reason) || !samePointee(row.leftOut, want.leftOut) {
 		t.Fatalf("the check's related_checks row records %s, want %s", row, want)
 	}
 }
@@ -168,7 +169,7 @@ func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecor
 // read_failed; a leg the grace ends while it reads, or while it still waits for a meaning-search
 // slot, at the whole grace, grace_ended or slot_wait. A check whose write is not a question runs
 // no leg, and a question's check whose meaning stage falls back to keywords waits for none, so
-// each records null in all three.
+// each records null in all four. A leg that answers also records that it left out 0 projects.
 //
 // The leg starts once the embedding answers, legStart after the check's start, so a time read
 // from the check's start would read legStart more. The leg's read is held where it holds its slot
@@ -197,7 +198,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{c.offered}) {
 			t.Fatalf("the check offered %v of the other project, want %s, what its leg answered", ids, c.offered)
 		}
-		c.requireLeg(t, crossProjectLegRecord{ms: new(int(answeredAfter.Milliseconds())), dropped: new(false)})
+		c.requireLeg(t, crossProjectLegRecord{ms: new(int(answeredAfter.Milliseconds())), dropped: new(false), leftOut: new(0)})
 	})
 
 	t.Run("a leg whose read fails", func(t *testing.T) {

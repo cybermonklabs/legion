@@ -234,18 +234,20 @@ type meaningItemAnswer struct {
 }
 
 type meaningQueue struct {
-	s            *Server
-	parameters   SearchParameters
-	arms         []*meaningVectorArmKind
-	window       searchWindow
-	form         searchProjectScope
-	cutItems     map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
-	readProjects []string
-	fillUnread   bool
-	onePro       bool
-	deadline     time.Time
-	clock        clock.Clock
-	identity     string
+	s               *Server
+	parameters      SearchParameters
+	arms            []*meaningVectorArmKind
+	window          searchWindow
+	form            searchProjectScope
+	cutItems        map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
+	readProjects    []string
+	fillUnread      bool
+	leavesOutMoving bool
+	leftOut         []string
+	onePro          bool
+	deadline        time.Time
+	clock           clock.Clock
+	identity        string
 
 	cancels []context.CancelFunc
 	wait    sync.WaitGroup
@@ -641,7 +643,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
+		if slice.reach.Moving && q.cutItems == nil {
+			if q.leavesOutMoving {
+				q.leftOut = append(q.leftOut, slice.project)
+				continue
+			}
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -667,14 +673,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 				continue
 			}
 			item.kind, item.cold = meaningWalkItem, true
-		case store.MeaningReachMoving:
-			if !slice.arm.exactWhenUnwalkable && slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound) {
-				continue
-			}
-			item.kind = meaningExactItem
 		default:
 			if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
-				q.causes = append(q.causes, SearchCauseGraphMissing)
+				if !slice.reach.Moving {
+					q.causes = append(q.causes, SearchCauseGraphMissing)
+				}
 				continue
 			}
 			item.kind = meaningExactItem

@@ -45,7 +45,7 @@ func (s *Server) RelatedOtherProjects(
 		return nil, err
 	}
 	if fill != fillNotDone {
-		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
+		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer, leg)
 	}
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
 }
@@ -114,7 +114,7 @@ func relatedOtherProjectsOf(ctx context.Context, q store.Queryer, project string
 }
 
 func (s *Server) relatedOtherProjectsQueued(
-	ctx context.Context, tx pgx.Tx, fill fillState, vector []float32, project, identity string, viewer model.Viewer,
+	ctx context.Context, tx pgx.Tx, fill fillState, vector []float32, project, identity string, viewer model.Viewer, leg *crossProjectLeg,
 ) ([]displaymodel.SearchResult, error) {
 	others, err := relatedOtherProjectsOf(ctx, tx, project, viewer)
 	if err != nil {
@@ -129,6 +129,12 @@ func (s *Server) relatedOtherProjectsQueued(
 	queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, parameters, arms, others, vector, identity)
 	if err != nil {
 		return nil, err
+	}
+	if len(queue.leftOut) > 0 {
+		if leg != nil {
+			leg.leftOut = len(queue.leftOut)
+		}
+		s.Log().Warn("dispatch: the related-item check leaves out the projects whose vectors are moving", "projects", queue.leftOut)
 	}
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsBoundSQL, append(queue.answers(arms), contracts.SearchKindDepth))
 }

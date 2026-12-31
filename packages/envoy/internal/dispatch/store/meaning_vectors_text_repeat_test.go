@@ -168,7 +168,11 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 		{"embed each window's text to the vector that stood", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = content_hash
 			where project_key = 'LABL'`,
 			[]string{"LABL comment_block " + textRepeatComment, "LABL document_block " + textRepeatDocument}},
-		{"embed the same text again", `update embeddings set embedding = ` + readableCopiesVector + `, model = 'model', embedded_hash = content_hash
+		{"change the windows' text once more", `update embeddings set content_hash = 'h3' where project_key = 'LABL' and kind in ('comment_block', 'document_block')`,
+			[]string{"LABL comment_block " + textRepeatComment, "LABL document_block " + textRepeatDocument}},
+		{"embed each window's text to another vector, whose copy queues the owner where the window has one", `update embeddings set embedding = (` + signedVector + `)::vector, embedded_hash = content_hash
+			where project_key = 'LABL'`, nil},
+		{"embed the same text again", `update embeddings set embedding = (` + signedVector + `)::vector, model = 'model', embedded_hash = content_hash
 			where project_key = 'LABL'`, nil},
 	} {
 		execFixture(t, ctx, db, "clear the queue", `delete from meaning_vectors_repeat_queue`)

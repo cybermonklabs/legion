@@ -19,18 +19,18 @@ func TestAProjectIsReachedAsMovingWhileItsVectorsMove(t *testing.T) {
 	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	p, beside := seedPartitionedProject(t, db, "MVREACH", 5), seedPartitionedProject(t, db, "MVBESIDE", 2)
 	p.attach(t)
-	reached := func(stage string, want MeaningReachState) {
+	reached := func(stage string, moving bool) {
 		t.Helper()
 		reach, err := ReadMeaningReach(t.Context(), db.Pool, []string{p.key, beside.key}, MeaningGraphKinds)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, kind := range MeaningGraphKinds {
-			if got := reach[kind.Key][p.key]; got.State != want {
-				t.Errorf("%s: the %s slice of %s is reached as %d, want %d", stage, kind.Key, p.key, got.State, want)
+			if got := reach[kind.Key][p.key]; got.State != MeaningReachExact || got.Moving != moving {
+				t.Errorf("%s: the %s slice of %s is reached as %+v, want Exact and moving %t", stage, kind.Key, p.key, got, moving)
 			}
-			if got := reach[kind.Key][beside.key]; got.State != MeaningReachExact {
-				t.Errorf("%s: the %s slice of %s is reached as %d, want %d", stage, kind.Key, beside.key, got.State, MeaningReachExact)
+			if got := reach[kind.Key][beside.key]; got.State != MeaningReachExact || got.Moving {
+				t.Errorf("%s: the %s slice of %s is reached as %+v, want Exact and not moving", stage, kind.Key, beside.key, got)
 			}
 		}
 	}
@@ -45,28 +45,27 @@ func TestAProjectIsReachedAsMovingWhileItsVectorsMove(t *testing.T) {
 		for range steps {
 			step()
 			if ended() {
-				reached(way+", ended", MeaningReachExact)
+				reached(way+", ended", false)
 				if halfway < 2 {
 					t.Errorf("%s: %d steps committed a halfway state, want 2 or more", way, halfway)
 				}
 				return
 			}
-			want := MeaningReachExact
-			if stands() && !p.attached(t) {
-				want = MeaningReachMoving
+			moving := stands() && !p.attached(t)
+			if moving {
 				halfway++
 			}
-			reached(way+", halfway", want)
+			reached(way+", halfway", moving)
 		}
 		t.Fatalf("%s: the move did not end in %d steps", way, steps)
 	}
 
-	reached("attached", MeaningReachExact)
+	reached("attached", false)
 	p.record(t, "private", 1, "committed")
-	reached("private, before the move", MeaningReachExact)
+	reached("private, before the move", false)
 	move("out", func() { p.step(t) }, func() bool { return !stands() })
 	p.record(t, "public", 2, "cancelled")
-	reached("public again, before the move", MeaningReachExact)
+	reached("public again, before the move", false)
 	move("back", func() { p.takeSlice(t, 2) }, func() bool { return p.attached(t) })
 }
 
