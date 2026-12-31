@@ -2477,6 +2477,22 @@ func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error 
 	return nil
 }
 
+var errTaskStartAsked = wait.Errorf("the claim's start waits for the task roster's answer to the start it asked for")
+
+// TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the
+// task roster for a start (askTaskStart) that is still the machine's to make (taskStartStands). The caller keeps its
+// row open, as a routine wait, until the start is made or no longer stands. The ask lives in the machine's memory, so
+// a daemon restart or a rebuild of the machine drops it, but not the row: the row runs again, and its retry starts
+// the claim, which then holds the row's task (launchGated).
+func (m *Machine) TaskStartWait() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.taskStartAsked != nil && taskStartStands(m.claim) {
+		return wait.Routine(errTaskStartAsked)
+	}
+	return nil
+}
+
 // AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): started
 // says that the roster's pass asked this machine to start the claim's task process (StartTaskProcess). The machine
 // makes a start it was asked for that the pass did not make, as it did before the roster owned task process starts: a
@@ -2489,7 +2505,8 @@ func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error 
 // machine: a start the pass asked for that has not launched (the wake pacing holds it, say) waits for the pass that
 // makes it, and a launch of the machine's own that fails first (its launch check, say) and that nothing retries is
 // tried again at the next pass, as the outbox once retried such a start row. The ask lives in the machine's memory,
-// so a daemon restart or a rebuild of the machine drops it.
+// so a daemon restart or a rebuild of the machine drops it; the start row that asked stays open while the ask stands
+// (TaskStartWait), and its next run makes the start.
 func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()

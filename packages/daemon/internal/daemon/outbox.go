@@ -3432,6 +3432,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
+			if machine.TaskStartWait() != nil {
+				// An earlier run of this row, or another start, has asked the task roster for this claim's start, and the
+				// start still stands: the row waits for it below, and asks nothing again.
+				break
+			}
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
@@ -3552,6 +3557,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
+		}
+		if err := machine.TaskStartWait(); err != nil {
+			return fmt.Errorf("start claim %s: %w", token, err)
 		}
 		if byCommand && carriesTask {
 			r.logger().Warn("outbox start words were not sent because the task comes from Dispatch",
