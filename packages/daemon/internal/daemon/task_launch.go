@@ -616,6 +616,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c = m.View().Claim
 	}
+	w.log.Info("PROBE-LAUNCH claim", "issue", issue, "claim", c.Token, "state", c.State, "session", c.Session, "locator", c.Locator != nil, "ended", c.ProcessEndedAt(), "pending", c.Pending != nil, "launch", launch.Launch, "procgen", launch.ProcessGeneration, "lsession", launch.Session, "byCommand", byCommand, "processByCommand", processByCommand)
 	if c.State == supervise.StateWorking {
 		return nil
 	}
@@ -627,6 +628,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	sessionOwed := readyProcess && launch.Session == ""
+	w.log.Info("PROBE-LAUNCH ready", "issue", issue, "running", running, "readyProcess", readyProcess, "sessionOwed", sessionOwed, "adoptQueued", adoptQueued)
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
 			switch {
@@ -706,6 +708,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
+	if readyProcess {
+		heldGens := []string{}
+		for _, h := range held {
+			heldGens = append(heldGens, fmt.Sprintf("%s/%d gen=%d binding=%s", h.Issue, h.Launch, h.ProcessGeneration, h.BindingID))
+		}
+		launches := []string{}
+		for _, l := range attempt.Launches {
+			launches = append(launches, fmt.Sprintf("%d retired=%t placement=%+v", l.Number, l.Retired, l.Placement))
+		}
+		w.log.Info("PROBE-LAUNCH placement", "issue", issue, "workingRepository", fmt.Sprintf("%+v", c.WorkingRepository), "bindingRepository", binding.Repository, "want", fmt.Sprintf("%+v", taskBindingPlace(snapshot, launch.TaskLaunch)), "held", heldGens, "attemptLaunches", launches, "cgen", c.Generation, "neverPlaced", issueSessionNeverPlaced(snapshot, c, launch), "workspace", fmt.Sprintf("%v", attempt.Definition.Workspace))
+	}
 	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
 		if outside {
 			return nil
@@ -732,6 +745,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
+	w.log.Info("PROBE-LAUNCH binding", "issue", issue, "bsession", binding.Session, "heldSession", heldSession, "replace", replaceSession, "restartReview", restartReview, "outside", outside, "recover", recoverNotice != nil)
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
@@ -746,6 +760,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
+	w.log.Info("PROBE-LAUNCH confirm", "issue", issue, "awaiting", awaitingProcessSession, "reportRoute", confirmedReportRoute)
 	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
@@ -774,6 +789,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
+	w.log.Info("PROBE-LAUNCH render", "issue", issue, "byCommand", byCommand, "noDelivery", noDelivery, "bsession", binding.Session)
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
 		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
 	if err != nil {
@@ -814,7 +830,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+		bindErr := w.bootStore.BindTaskProcess(ctx, launch, c.Generation)
+		w.log.Info("PROBE-LAUNCH bind", "issue", issue, "generation", c.Generation, "err", bindErr)
+		if err := bindErr; err != nil {
 			return err
 		}
 		if adopted != "" {
@@ -823,11 +841,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 		}
-		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
+		sessionErr := w.bootStore.RecordTaskSession(ctx, launch, binding.Session)
+		w.log.Info("PROBE-LAUNCH session", "issue", issue, "session", binding.Session, "err", sessionErr)
+		if err := sessionErr; err != nil {
 			return err
 		}
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
-			return err
+		allowed, allowErr := w.taskLaunchAllowed(ctx, issue)
+		w.log.Info("PROBE-LAUNCH deliver", "issue", issue, "allowed", allowed, "err", allowErr, "adopted", adopted, "noDelivery", noDelivery)
+		if !allowed || allowErr != nil {
+			return allowErr
 		}
 		if adopted != "" {
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
@@ -835,9 +857,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if noDelivery {
 			return nil
 		}
-		return m.Handle(ctx, delivery)
+		handleErr := m.Handle(ctx, delivery)
+		w.log.Info("PROBE-LAUNCH handled", "issue", issue, "err", handleErr, "state", m.View().Claim.State, "pending", m.View().Claim.Pending != nil)
+		return handleErr
 	}
 	if awaitingProcessSession {
+		w.log.Info("PROBE-LAUNCH awaiting-return", "issue", issue)
 		return nil
 	}
 	if !modelChecked {

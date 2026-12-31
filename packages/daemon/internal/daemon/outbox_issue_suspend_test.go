@@ -876,11 +876,22 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementer.Wait)
+	if b := implementer.Claim(); true {
+		t.Logf("PROBE booted: state=%s session=%q file=%q gen=%d locator=%t ended=%v pending=%+v", b.State, b.Session, b.SessionFile, b.Generation, b.Locator != nil, b.ProcessEndedAt(), b.Pending)
+	}
+	probeCalls := 0
 	daemon.settle(t, sup, rt, root, architect, todo, "the resumed implementer to be given the brief of "+member.Key+"'s task", func() bool {
+		probeCalls++
 		held := implementer.Claim()
-		return held.Pending != nil && held.Pending.TaskLaunch != nil && !held.Pending.DeliveredAt.IsZero() && daemon.idle()
+		return probeCalls > 60 || held.Pending != nil && held.Pending.TaskLaunch != nil && !held.Pending.DeliveredAt.IsZero() && daemon.idle()
 	}, tick)
 	held := implementer.Claim()
+	if l, ok, lerr := trees.LatestTaskLaunch(ctx, member.Key, importedTaskKey(definition), granted[0]); true {
+		t.Logf("PROBE after %d settle checks: state=%s session=%q gen=%d pending=%+v launch=%+v found=%t err=%v", probeCalls, held.State, held.Session, held.Generation, held.Pending, l, ok, lerr)
+	}
+	if held.Pending == nil || held.Pending.DeliveredAt.IsZero() {
+		t.Fatalf("PROBE no delivery given")
+	}
 	launch, found, err := trees.LatestTaskLaunch(ctx, member.Key, importedTaskKey(definition), granted[0])
 	if err != nil || !found || launch.Claim != worker || launch.EndedAt != nil || launch.ProcessGeneration != resumed || launch.Session != held.Session ||
 		held.Pending.ID != launch.BindingID || *held.Pending.TaskLaunch != launch.TaskLaunch {
