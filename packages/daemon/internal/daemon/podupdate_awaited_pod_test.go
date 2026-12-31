@@ -147,6 +147,7 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 		t.Fatalf("after the round's end started the claim %d relaunch timers are still armed, want the refused launch's retry disarmed", live)
 	}
 	rig.registerInto(claim.RoleImplementer, podUpdateReplacementPod)
+	rig.drifts(podUpdateExchangeDrift)
 	rig.tick()
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
