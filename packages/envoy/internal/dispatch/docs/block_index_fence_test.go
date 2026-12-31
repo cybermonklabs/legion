@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -303,7 +304,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 
 	const staleVersion = 1
 	before := highestTuple(t, database)
-	_, won, write, err := refs.IndexBlocks(ctx, staleTx, versions.HeadForm, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err := refsindex.IndexBlocks(ctx, staleTx, versions.HeadForm, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the stale pass: %v", err)
 	}
@@ -340,7 +341,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("begin the control pass: %v", err)
 	}
 	defer controlTx.Rollback(ctx)
-	_, won, write, err = refs.IndexBlocks(ctx, controlTx, versions.HeadForm, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err = refsindex.IndexBlocks(ctx, controlTx, versions.HeadForm, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the control pass: %v", err)
 	}
@@ -531,7 +532,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored.Markdown))
+			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil)
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}

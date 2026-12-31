@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -695,7 +696,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
+		if reason, keepable := roleKeptReason(role, resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -1000,7 +1001,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 		verdict = followedTopicEcho
 	case modeErr != nil:
 		verdict, err = followedTopicModeUnreadable, modeErr
-	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
+	case target != nil && mode != "" && !slices.Contains(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
 	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
@@ -1079,7 +1080,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var deadDeliveries int

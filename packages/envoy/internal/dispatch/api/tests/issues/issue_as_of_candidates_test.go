@@ -180,8 +180,8 @@ func (w cutWorld) Keys() []string {
 func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, settle func()) cutWorld {
 	t.Helper()
 	const project, otherProject = "AOSM", "AOSX"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "An issue read at three cuts"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": otherProject, "name": "Another project's tree"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "An issue read at three cuts"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": otherProject, "name": "Another project's tree"}, "alice")
 	patch := func(key string, body map[string]any) {
 		t.Helper()
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
@@ -623,7 +623,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 	t.Helper()
 	const project, otherProject = "AOBD", "AOBX"
 	for _, key := range []string{project, otherProject, "AOBU", "AOBN"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Blocks at a cut " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "Blocks at a cut " + key}, "alice")
 	}
 	rig := &boundedRig{t: t, database: database}
 	rig.subject = apitest.CreateAtCutIssue(t, handler, project, "The subject", nil)

@@ -25,15 +25,18 @@ const (
 	BasisLearnedUpdatedAt = "updated_at"
 )
 
-// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed and ReasonNotMerged
-// are why a check names nothing to compare its results with (displaymodel.CheckBlock.ComparedNothing), and the
-// middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
-// apart because each is a different thing for a reader to do: there is no pull request and no
-// branch to compare with, the App cannot read the repository, a read Dispatch makes did not
-// answer, or no merge of the issue's work into a repository's default branch is known.
+// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed
+// and ReasonNotMerged are why a check names nothing to compare its results with
+// (displaymodel.CheckBlock.ComparedNothing), and ReasonRepositoryUnreadable, ReasonNoGitHubReader
+// and ReasonReadFailed why a result's commit cannot be placed (ResultCommitStands.Reason). They
+// are kept apart because each is a different thing for a reader to do: there is no pull request
+// and no branch to compare with, the reader Dispatch holds cannot read the repository, Dispatch
+// holds no GitHub reader at all (no App key and no broker-backed reader), a read Dispatch makes
+// did not answer, or no merge of the issue's work into a repository's default branch is known.
 const (
 	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
 	ReasonRepositoryUnreadable  = "repository_unreadable"
+	ReasonNoGitHubReader        = "no_github_reader"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
 	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
@@ -152,7 +155,8 @@ const (
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonReadFailed). It says nothing about the check's words,
+// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). A commit that is the head of
+// an open and of a merged pull request matches the open one. It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
 // be of (displaymodel.CheckResult.CommitRepo), one the check's issue links a pull request in and does not
@@ -163,7 +167,7 @@ const (
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
-	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed"`
+	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,no_github_reader,read_failed"`
 	Repo   string      `json:"repo,omitempty"`
 }
 
