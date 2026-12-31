@@ -136,7 +136,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
-		ctx, removed = WithTaskStopMarks(ctx, func(string) bool { return false }), true
+		removed = true
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
