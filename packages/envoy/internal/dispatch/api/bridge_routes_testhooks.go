@@ -131,7 +131,7 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
@@ -178,7 +178,9 @@ var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
 
 var ServerReportsContextEndForTest = (*server).reportsContextEnd
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
 
 var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)

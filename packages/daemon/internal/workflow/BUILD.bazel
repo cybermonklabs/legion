@@ -4,7 +4,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 _SOURCE_WALK = [
     "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
-    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
 ]
 
 go_library(
@@ -120,6 +119,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/typedsource",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow/workflowtest",
@@ -129,7 +129,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
-        "@org_golang_x_tools//go/packages",
     ],
 )
 
@@ -159,7 +158,7 @@ go_test_part(
     ],
     data = [":workflow_source_exports"],
     deadline = 60,
-    env = {"WORKFLOW_SOURCE_EXPORTS": "$(rlocationpath :workflow_source_exports)"},
+    env = {"GO_EXPORT_DATA": "$(rlocationpath :workflow_source_exports)"},
     services = [],
     shared = True,
     tags = [],

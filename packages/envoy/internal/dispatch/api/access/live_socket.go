@@ -153,7 +153,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.Deps.LiveSocketClock)
 	socket.Caller = actor
 	socket.Read, _ = r.Context().Value(LiveSocketReadKey{}).(core.LiveSocketRead)
-	socket.BeforePick = s.LiveWriterBeforePick
+	socket.Hooks = s.LiveSocketHooks
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
 	if retired {
 		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))

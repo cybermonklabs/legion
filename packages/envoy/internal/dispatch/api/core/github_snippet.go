@@ -42,8 +42,7 @@ type GitHubSnippetFiles struct {
 	reads       singleflight.Group
 	generations map[string]int64
 	now         func() time.Time
-
-	snippetTestHooks
+	hooks       snippetTestHooks
 }
 
 func (c *GitHubSnippetFiles) init() {
