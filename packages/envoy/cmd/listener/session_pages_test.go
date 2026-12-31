@@ -149,18 +149,18 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 	if err := d.sessions.Delete(testwait.Context(t), "s2"); err != nil {
 		t.Fatalf("delete s2: %v", err)
 	}
-	register(t, d, "s0", session.SessionEntry{MachineID: "test-machine", Title: "worker s0"})
-	awaitSessionCopy(t, d, "s0", "s1", "s3")
+	register(t, d, "s4", session.SessionEntry{MachineID: "test-machine", Title: "worker s4"})
+	awaitSessionCopy(t, d, "s1", "s3", "s4")
 	release()
-	inFlight := testwait.Receive(t, "the list read before s2 left and s0 came to answer", answered)
+	inFlight := testwait.Receive(t, "the list read before s2 left and s4 came to answer", answered)
 	if inFlight.err != nil {
 		t.Fatalf("GET /v1/sessions: %v", inFlight.err)
 	}
 	if page := sessionPageOf(t, inFlight.response, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s2", "s3"}) || page.total != noTotal {
-		t.Errorf("GET /v1/sessions, which read the copy before s2 left and s0 came, lists %v with total %d; want s1, s2 and s3 and no total", page.ids, page.total)
+		t.Errorf("GET /v1/sessions, which read the copy before s2 left and s4 came, lists %v with total %d; want s1, s2 and s3 and no total", page.ids, page.total)
 	}
-	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s0", "s1", "s3"}) || page.total != noTotal {
-		t.Errorf("GET /v1/sessions after the change lists %v with total %d; want s0, s1 and s3 and no total", page.ids, page.total)
+	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s3", "s4"}) || page.total != noTotal {
+		t.Errorf("GET /v1/sessions after the change lists %v with total %d; want s1, s3 and s4 and no total", page.ids, page.total)
 	}
 }
 
