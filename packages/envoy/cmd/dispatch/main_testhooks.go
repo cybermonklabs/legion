@@ -1,0 +1,190 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+var testHooksOff bool
+
+func testHookAgentStream() agentstream.Source {
+	if testHooksOff {
+		return nil
+	}
+	slog.Info("dispatch: agent conversation relay served from the test hook")
+	return agentstream.NewMemory()
+}
+
+func testHookAgentPublisher() core.AgentPublisher {
+	if testHooksOff {
+		return nil
+	}
+	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
+	return api.NewAgentPublishRecorder()
+}
+
+const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
+
+func applyStagedSetting(boot bootConfig) {
+	if boot.CreateStaged {
+		pmdoc.CreateStagedForTest()
+		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
+	}
+}
+
+func applyCoverageSettings(boot bootConfig) {
+	if boot.CoverageStatementTimeout > 0 {
+		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
+	}
+}
+
+func documentTestHooks(boot bootConfig, built *docs.Deps) {
+	if testHooksOff {
+		return
+	}
+	built.TestHooks = true
+	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.RoomFaults = boot.RoomFaults
+}
+
+func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
+	built.TestHooks.Enabled = true
+	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
+	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
+	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+}
+
+const deliveryHoldMessage = "test hold: delivery write held before commit"
+
+func beforeDeliveryCommit(mode string) func(context.Context, string, string) error {
+	switch mode {
+	case deliveryCommitHold:
+		return func(ctx context.Context, postKind, postID string) error {
+			slog.Info(deliveryHoldMessage, "post_kind", postKind, "post_id", postID)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	case deliveryCommitRollback:
+		return func(_ context.Context, postKind, postID string) error {
+			return fmt.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the %s write of %s rolls back",
+				deliveryCommitRollback, postKind, postID)
+		}
+	default:
+		return nil
+	}
+}
+
+func recordRequestStarts(handler http.Handler) http.Handler {
+	if testHooksOff {
+		return handler
+	}
+	return accesslog.RecordRequestStart(handler)
+}
+
+func repairTestHooks(deps *core.Deps) {
+	if testHooksOff {
+		return
+	}
+	deps.TestHooks.Enabled = true
+}
+
+func logOutsideTurns() {
+	if testHooksOff {
+		return
+	}
+	var logged sync.Map
+	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if seen.InTurn {
+			return
+		}
+		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
+			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		}
+	})
+}
+
+func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
+	}
+}
+
+func testHookIntakeOptions(boot bootConfig) []delivery.IntakeOption {
+	return []delivery.IntakeOption{
+		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+	}
+}
+
+func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {
+	if boot.ExtraLeaseCaller == "" {
+		return
+	}
+	if _, err := leaseCallers.For(boot.ExtraLeaseCaller); err != nil {
+		slog.Error("dispatch: reserve the extra test lease caller", "error", err)
+		os.Exit(1)
+	}
+}
+
+func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
+	if boot.OIDCGiveUp.IsZero() {
+		return nil
+	}
+	return []oidc.LazyOption{oidc.WithWaitArm(giveUpTimeouts{at: boot.OIDCGiveUp}.WithTimeout)}
+}
+
+func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
+	if boot.OIDCGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+type giveUpTimeouts struct{ at clock.Deadline }
+
+func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return g.at.WithTimeout(clock.Real(), ctx, bound)
+}
+
+const blockIndexTestWakeChannel = "dispatch_test_block_index"
+
+type blockIndexTestWake struct{ wake <-chan struct{} }
+
+func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, string) <-chan struct{}) blockIndexTestWake {
+	if !boot.BlockIndexTestWake {
+		return blockIndexTestWake{}
+	}
+	return blockIndexTestWake{wake: wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)}
+}
+
+func (w blockIndexTestWake) run(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
+	if w.wake == nil {
+		return false
+	}
+	documents.RunBlockIndexReconciliationOnWake(ctx, leases, w.wake)
+	return true
+}

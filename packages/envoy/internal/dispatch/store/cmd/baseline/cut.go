@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -27,6 +30,7 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	guards        []guard
+	dumped        []guard
 }
 
 func runCut(args []string, stdout, stderr io.Writer) int {
@@ -54,7 +58,7 @@ func runCut(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
 		return exitNoAnswer
 	}
-	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards})
+	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards, dumped: dumpedBlocks})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
 		return exitNoAnswer
@@ -90,11 +94,6 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// cutBaseline replays the files of in.from through in.cut twice, each on a database copied from
-// template0, which holds no object a file did not make, and dumps the first, whose varying cells
-// it freezes and whose keyed tables it rewrites in key order. The replay is one deterministic run,
-// the literals stand in for every value that varies, and the rewrite fixes each keyed table's row
-// order, so identical inputs give identical bytes on the same pg_dump and server major versions.
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
 	if err != nil {
@@ -128,8 +127,24 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	guarded, err := guardStatements(source, in.cut, in.guards)
+	makers, others, last, roles := byPlace(source, in.cut, in.guards)
+	making, err := guardStatements(source, in.cut, makers)
 	if err != nil {
+		return "", err
+	}
+	guarded, err := guardStatements(source, in.cut, others)
+	if err != nil {
+		return "", err
+	}
+	judging, err := guardStatements(source, in.cut, last)
+	if err != nil {
+		return "", err
+	}
+	dumped, err := guardStatements(source, in.cut, in.dumped)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, judging, dumped), roles); err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -180,20 +195,38 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := clusterInKeyOrder(ctx, first.URL()); err != nil {
 		return "", err
 	}
-	if err := refuseWhatTheDumpDrops(ctx, first.URL(), public); err != nil {
+	noFiles := filepath.Join(scratch, "no-files")
+	if err := copyFiles(files, nil, noFiles); err != nil {
+		return "", err
+	}
+	lost, err := lostWithRunnerTables(ctx, in.server, first.URL(), noFiles)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles, lost); err != nil {
+		return "", err
+	}
+	if err := refuseUndeclaredDefaults(ctx, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
 		return "", err
 	}
 	updates, err := recomputeVarying(ctx, first.URL(), varying, found)
 	if err != nil {
 		return "", err
 	}
-	var sections [3]string
-	for i, section := range []string{"pre-data", "data"} {
-		if sections[i], err = dumpSection(ctx, first.URL(), section); err != nil {
-			return "", err
-		}
+	preData, err := dumpSection(ctx, first.URL(), "pre-data")
+	if err != nil {
+		return "", err
 	}
-	if sections[2], err = dumpPostData(ctx, first.URL(), updates); err != nil {
+	objects, rights, err := splitRights(preData)
+	if err != nil {
+		return "", err
+	}
+	data, err := dumpSection(ctx, first.URL(), "data")
+	if err != nil {
+		return "", err
+	}
+	laterObjects, laterRights, err := dumpPostData(ctx, first.URL(), updates)
+	if err != nil {
 		return "", err
 	}
 
@@ -201,12 +234,20 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(pgmigrate.Baseline{From: from, Release: release, Covers: expectedCovers(source, in.cut)}.Header())
 	// LANGUAGE sql bodies are checked at creation, but pg_dump puts functions before tables.
 	text.WriteString("SET LOCAL check_function_bodies = false;\n")
-	text.WriteString(sections[0])
+	for _, statement := range making {
+		text.WriteString(statement + ";\n")
+	}
+	text.WriteString(objects)
+	text.WriteString(data)
+	text.WriteString(laterObjects)
 	for _, statement := range guarded {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(sections[1])
-	text.WriteString(sections[2])
+	text.WriteString(rights)
+	text.WriteString(laterRights)
+	for _, statement := range judging {
+		text.WriteString(statement + ";\n")
+	}
 	baseline := text.String()
 	if strings.Contains(pgmigrate.WithoutComments(baseline), "CONCURRENTLY") {
 		return "", errors.New("the baseline holds CONCURRENTLY, which no statement of its one transaction may run")
@@ -353,9 +394,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
 		where c.relkind = 'r' and `+userSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
+			and not (n.nspname = 'public' and c.relname = any($1))
 			and `+noExtensionMember("'pg_class'::regclass", "c.oid")+`
-		order by 1`)
+		order by 1`, runnerTables)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
 	}
@@ -388,10 +429,8 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-// publicSchema is what a cut reads of schema public, which the dump writes nothing of unless it
-// changed: its owner, its privileges and its comment.
 type publicSchema struct {
-	owner, privileges, comment string
+	owner, comment string
 }
 
 func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, error) {
@@ -401,26 +440,17 @@ func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, er
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var public publicSchema
-	if err := conn.QueryRow(ctx, `select n.nspowner::regrole::text, coalesce(n.nspacl::text, 'null'), coalesce(obj_description(n.oid, 'pg_namespace'), 'null')
-		from pg_namespace n where n.nspname = 'public'`).Scan(&public.owner, &public.privileges, &public.comment); err != nil {
+	if err := conn.QueryRow(ctx, `select n.nspowner::regrole::text, coalesce(obj_description(n.oid, 'pg_namespace'), 'null')
+		from pg_namespace n where n.nspname = 'public'`).Scan(&public.owner, &public.comment); err != nil {
 		return publicSchema{}, fmt.Errorf("read schema public: %w", err)
 	}
 	return public, nil
 }
 
-// madeObjects is the condition, over the object of the catalog class, an oid expression, and the
-// oid object, in the schema schema names, that picks an object the replay made and pg_dump writes:
-// an oid of at least 16384 (FirstNormalObjectId: the built-in objects, schema public among them,
-// carry their own comments and privileges), in a schema userSchema admits, which leaves
-// out those only Postgres makes (the temporary schemas among them), and no extension's member,
-// whose comments and privileges its extension's script writes.
 func madeObjects(class, object, schema string) string {
 	return object + " >= 16384 and " + userSchema(schema) + " and " + noExtensionMember(class, object)
 }
 
-// userSchema is the condition that schema, an SQL expression of a schema's name, names a schema
-// that is no system schema: every schema but information_schema and those named pg_*, which
-// Postgres reserves for its own (pg_catalog, pg_toast and the temporary schemas).
 func userSchema(schema string) string {
 	return schema + " <> 'information_schema' and " + schema + " !~ '^pg_'"
 }
@@ -429,43 +459,43 @@ func noExtensionMember(class, object string) string {
 	return "not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
 }
 
-// privilegesDiffer is the condition that acl, a non-null ACL, is not acldefault(kind, owner) as a
-// set of items, as pg_dump compares them to decide whether to write a grant; kind is an expression
-// of type "char".
-func privilegesDiffer(acl, kind, owner string) string {
-	return acl + " is not null and array(select a::text from unnest(" + acl + ") a order by 1) <> " +
-		"array(select a::text from unnest(acldefault(" + kind + ", " + owner + ")) a order by 1)"
-}
+var rightsNoBaselineCarries = `with o as (
+		select 'pg_class'::regclass::oid as class, c.oid, 0 as sub, c.relacl as acl, c.relowner as owner,
+			(case when c.relkind = 'S' then 's' else 'r' end)::"char" as kind, n.nspname as schema
+			from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		union all select 'pg_class'::regclass, c.oid, a.attnum, a.attacl, c.relowner, 'c', n.nspname
+			from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+			where a.attnum > 0 and not a.attisdropped
+		union all select 'pg_proc'::regclass, p.oid, 0, p.proacl, p.proowner, 'f', n.nspname
+			from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		union all select 'pg_type'::regclass, t.oid, 0, t.typacl, t.typowner, 'T', n.nspname
+			from pg_type t join pg_namespace n on n.oid = t.typnamespace
+		union all select 'pg_namespace'::regclass, n.oid, 0, n.nspacl, n.nspowner, 'n', n.nspname
+			from pg_namespace n
+	), made as (
+		select o.*, pg_describe_object(o.class, o.oid, o.sub) as name from o where o.acl is not null
+			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.schema_migrations')::oid)
+			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.` + declarationsTable + `')::oid)
+			and (o.class = 'pg_namespace'::regclass and o.schema = 'public' or ` + madeObjects("o.class", "o.oid", "o.schema") + `)
+	)
+	select 'a right on ' || m.name || ' names the role ' || x.grantee::regrole::text
+		from made m cross join lateral aclexplode(m.acl) x
+		where x.grantee not in (0, m.owner) and pg_get_userbyid(x.grantee) <> all (coalesce($1::text[], '{}'))
+	union
+	select 'the rights of ' || m.owner::regrole::text || ', the owner of ' || m.name || ', are not the default: ' || m.acl::text from made m
+		where array(select x.privilege_type || x.is_grantable from aclexplode(m.acl) x where x.grantee = m.owner order by 1)
+			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)
+	union
+	select pg_describe_object('pg_policy'::regclass, p.oid, 0) || ' names the role ' || pg_get_userbyid(r.oid)
+		from pg_policy p cross join lateral unnest(p.polroles) r (oid)
+		where r.oid <> 0 and pg_get_userbyid(r.oid) <> all (coalesce($1::text[], '{}'))`
 
-// whatTheDumpDrops reads each object the replay made that the dump's flags (dumpFlags) would drop
-// a part of, with no finding in the proof, whose round trip takes the same flags: a comment,
-// privileges other than the object's default, a default privilege, and an owner other than the
-// replay's login. They read relations, columns, functions, types and schemas, the kinds of object
-// a set makes.
 var whatTheDumpDrops = []string{
 	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
 		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i
 		where d.classoid <> 'pg_extension'::regclass and ` +
 		madeObjects("d.classoid", "d.objoid", "coalesce(i.schema, case when d.classoid = 'pg_namespace'::regclass then i.name end, '')"),
-	`select 'privileges of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' are ' || c.relacl::text
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and ` +
-		privilegesDiffer("c.relacl", `(case when c.relkind = 'S' then 's' else 'r' end)::"char"`, "c.relowner"),
-	`select 'privileges of ' || pg_describe_object('pg_class'::regclass, c.oid, a.attnum) || ' are ' || a.attacl::text
-		from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
-		where a.attnum > 0 and not a.attisdropped and ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and ` +
-		privilegesDiffer("a.attacl", `'c'::"char"`, "c.relowner"),
-	`select 'privileges of ' || pg_describe_object('pg_proc'::regclass, p.oid, 0) || ' are ' || p.proacl::text
-		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where ` + madeObjects("'pg_proc'::regclass", "p.oid", "n.nspname") + ` and ` + privilegesDiffer("p.proacl", `'f'::"char"`, "p.proowner"),
-	`select 'privileges of ' || pg_describe_object('pg_type'::regclass, t.oid, 0) || ' are ' || t.typacl::text
-		from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		where ` + madeObjects("'pg_type'::regclass", "t.oid", "n.nspname") + ` and ` + privilegesDiffer("t.typacl", `'T'::"char"`, "t.typowner"),
-	`select 'privileges of schema ' || n.nspname || ' are ' || n.nspacl::text
-		from pg_namespace n
-		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and ` + privilegesDiffer("n.nspacl", `'n'::"char"`, "n.nspowner"),
-	`select 'default privileges for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || d.defaclnamespace::regnamespace::text, '') || ': ' || d.defaclacl::text
-		from pg_default_acl d`,
+	`select 'rights on the database: ' || d.datacl::text from pg_database d where d.datname = current_database() and d.datacl is not null`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and c.relowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
@@ -480,34 +510,129 @@ var whatTheDumpDrops = []string{
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
-func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publicSchema) error {
+func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles, lost []string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	var dropped []string
-	for _, query := range whatTheDumpDrops {
-		rows, err := conn.Query(ctx, query+" order by 1")
+	refused := slices.Clone(lost)
+	read := func(query string, args ...any) error {
+		rows, err := conn.Query(ctx, query+" order by 1", args...)
 		if err != nil {
-			return fmt.Errorf("read what the dump would drop: %w", err)
+			return fmt.Errorf("read what no baseline carries: %w", err)
 		}
 		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			return fmt.Errorf("read what the dump would drop: %w", err)
+			return fmt.Errorf("read what no baseline carries: %w", err)
 		}
-		dropped = append(dropped, found...)
+		refused = append(refused, found...)
+		return nil
+	}
+	for _, query := range whatTheDumpDrops {
+		if err := read(query); err != nil {
+			return err
+		}
+	}
+	if err := read(rightsNoBaselineCarries, roles); err != nil {
+		return err
 	}
 	after, err := readPublicSchema(ctx, databaseURL)
 	if err != nil {
 		return err
 	}
 	if after != before {
-		dropped = append(dropped, fmt.Sprintf("schema public's owner, privileges and comment were %s, %s and %s before the replay and are %s, %s and %s after it",
-			before.owner, before.privileges, strconv.Quote(before.comment), after.owner, after.privileges, strconv.Quote(after.comment)))
+		refused = append(refused, fmt.Sprintf("schema public's owner and comment were %s and %s before the replay and are %s and %s after it",
+			before.owner, strconv.Quote(before.comment), after.owner, strconv.Quote(after.comment)))
 	}
-	if len(dropped) > 0 {
-		return fmt.Errorf("the replay made what the dump's --no-comments, --no-privileges and --no-owner would drop, which no proof would find: %s", strings.Join(dropped, "; "))
+	if len(refused) > 0 {
+		return fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))
+	}
+	return nil
+}
+
+func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	if err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
+		return nil, err
+	}
+	count := func(surplus map[string]int, databaseURL string, flags []string, by int) error {
+		dump, err := dbcompare.Dump(ctx, databaseURL, flags...)
+		if err != nil {
+			return err
+		}
+		if dump, err = withoutSessionLines(dump); err != nil {
+			return err
+		}
+		for line := range strings.Lines(dump) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "--") {
+				surplus[line] += by
+			}
+		}
+		return nil
+	}
+	without := append(slices.Clone(dumpFlags), "--schema-only", "--no-privileges")
+	elsewhere := map[string]int{}
+	if err := errors.Join(count(elsewhere, databaseURL, without, -1), count(elsewhere, scratch.URL(), without, 1)); err != nil {
+		return nil, fmt.Errorf("read what the dump holds without the runner's tables: %w", err)
+	}
+	var lost []string
+	for _, table := range runnerTables {
+		with := slices.DeleteFunc(slices.Clone(without), func(flag string) bool { return flag == "--exclude-table=public."+table })
+		surplus := maps.Clone(elsewhere)
+		if err := errors.Join(count(surplus, databaseURL, with, 1), count(surplus, scratch.URL(), with, -1)); err != nil {
+			return nil, fmt.Errorf("read what the dump loses with %s: %w", table, err)
+		}
+		for _, line := range slices.Sorted(maps.Keys(surplus)) {
+			if surplus[line] > 0 {
+				lost = append(lost, table+", which the dump leaves out, has what the runner does not make: "+line)
+			} else if surplus[line] < 0 {
+				lost = append(lost, table+", which the dump leaves out, lacks what the runner makes: "+line)
+			}
+		}
+	}
+	return lost, nil
+}
+
+var defaultPrivileges = regexp.MustCompile(`(?i)^alter\s+default\s+privileges\b`)
+
+func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, repeated []string) error {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	read := func(databaseURL string, before ...string) (string, error) {
+		conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		for _, statement := range before {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return "", fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		var given string
+		err = conn.QueryRow(ctx, `select coalesce(string_agg(g.line, '; ' order by g.line), 'none') from (
+			select 'for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || nullif(d.defaclnamespace, 0)::regnamespace::text, '')
+				|| ' on objects of type ' || d.defaclobjtype::text || ': ' || d.defaclacl::text as line from pg_default_acl d) g`).Scan(&given)
+		return given, err
+	}
+	declared, err := read(scratch.URL(), slices.DeleteFunc(slices.Clone(repeated), func(statement string) bool { return !defaultPrivileges.MatchString(statement) })...)
+	if err != nil {
+		return fmt.Errorf("read the default privileges that the declared statements give: %w", err)
+	}
+	replayed, err := read(databaseURL)
+	if err != nil {
+		return fmt.Errorf("read the default privileges of the replay: %w", err)
+	}
+	if replayed != declared {
+		return fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)
 	}
 	return nil
 }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `legion-harness executor` no longer waits 5 seconds for a connection that a client opened and never used
+  when its record directory was removed or replaced: it closes such connections. A request in progress keeps
+  its 5 seconds, and a normal stop does not change.
+time: 2026-12-29T07:10:00Z
+custom:
+  Issue: INFRA-7852

@@ -626,7 +626,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}()
 	defer func() { <-issuesDone }()
 	retry := w.reads().retry
-	var reread, recovery, live, follow, listedWrites retrying
+	var reread, recovery, live, follow, listedWrites, reclaim retrying
 	liveFailed := false
 	for {
 		now := clockNow()
@@ -638,13 +638,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
+		reclaim.stand(w.owesRecoveryReclaim(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -704,6 +705,12 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
+			}
+			if isDue(reclaim.due, now) {
+				w.log.Info("workflow: copying again what a Dispatch recovery generation still holds into its base tables",
+					"waited", reclaim.wait.String())
+				w.retryRecoveryReclaimOnce(ctx)
+				reclaim.ran(retry)
 			}
 		}
 		if armed != nil {
@@ -835,14 +842,14 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	}
 	names := slices.Sorted(maps.Keys(repos))
 	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
 	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
+	cancel()
 	var deferred []dispatch.IssueSummary
 	scopedOn := map[string]string{}
 	var refused []string
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, _, err = w.reconcileListingWithOptions(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
@@ -853,7 +860,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false, nil)
+		}, listingOptions{repositoryRecovery: true})
 	}
 	if err != nil {
 		w.putBackSilenced(taken)
@@ -874,9 +881,12 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.log.Info("workflow: the recovery's listing was older than an issue fact the daemon applied for these issues, so they stay in the scope of its next pass",
 			"issues", refused)
 	}
+	attempt, cancel = context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
 	held := w.admission != nil && w.admission.Held()
+	defer w.reclaimRecoveryOrOweIt(ctx)
 	heldBack := false
 	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
 		if held && !w.heldPastBound() {
@@ -1543,20 +1553,12 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 	return issue, nil
 }
 
-type issuePreparation uint8
-
-const (
-	prepareSnapshot issuePreparation = iota
-	prepareDelivery
-	prepareParentMove
-)
-
 func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	return w.prepareIssue(ctx, issue, prepareDelivery)
+	return w.prepareIssue(ctx, issue, true)
 }
 
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	prepared, err := w.prepareIssue(ctx, issue, prepareSnapshot)
+	prepared, err := w.prepareIssue(ctx, issue, false)
 	if err != nil {
 		return prepared, err
 	}
@@ -1579,7 +1581,7 @@ func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.D
 	return issue, nil
 }
 
-func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, mode issuePreparation) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
 		return issue, err
@@ -1588,10 +1590,10 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
-	return w.prepareIssueOn(ctx, issue, recorded, mode)
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
-func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, mode issuePreparation) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
@@ -1609,7 +1611,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
-		return w.withAncestry(ctx, prepared, recorded, mode)
+		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
@@ -1621,10 +1623,10 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if err != nil {
 			return prepared, err
 		}
-		return w.withAncestry(ctx, prepared, nil, mode)
+		return w.withAncestry(ctx, prepared, nil, observe)
 	}
 	delivered := issue.Seq
-	if mode != prepareSnapshot {
+	if observe {
 		now, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch before applying its admission event %d: %w", issue.Key, delivered, err)
@@ -1645,7 +1647,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	if err != nil {
 		return prepared, err
 	}
-	return w.withAncestry(ctx, prepared, nil, mode)
+	return w.withAncestry(ctx, prepared, nil, observe)
 }
 
 func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, error) {
@@ -1999,7 +2001,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	return records, walk, nil
 }
 
-func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, mode issuePreparation) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, reread bool) (intake.DispatchIssue, error) {
 	walk := ancestry{}
 	if issue.QueuesUnderParent(recorded) {
 		chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
@@ -2008,7 +2010,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		}
 		issue.Ancestry = chain
 	}
-	if mode == prepareSnapshot || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
+	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
 		return issue, nil
 	}
 	var roots []record.Issue
@@ -2026,9 +2028,6 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		root := &roots[i]
 		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(root.Parent))
 		if err != nil {
-			if mode == prepareParentMove {
-				return issue, fmt.Errorf("refresh ancestry after the parent move of %s: %w", issue.Key, err)
-			}
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
 				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
 			continue

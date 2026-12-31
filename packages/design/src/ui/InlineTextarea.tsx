@@ -34,6 +34,7 @@ export function InlineTextarea({ focusShownBy, label, ...props }: InlineTextarea
         {...props}
         {...usePaletteMark()}
         aria-label={label}
+        aria-labelledby={undefined}
         className={`${APP_FLOORS_OFF} ${FOCUS[focusShownBy]} absolute inset-0 size-full resize-none overflow-hidden [text-align:inherit] placeholder:text-empty-state`}
       />
     </span>

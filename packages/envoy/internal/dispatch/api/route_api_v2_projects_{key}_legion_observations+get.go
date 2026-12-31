@@ -1,12 +1,16 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
-		Read:  readNoHistory,
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +
 			"Stored times have microsecond precision: each bound is rounded upward to a microsecond for comparison, preserving exact half-open boundaries with finer fractional seconds. " +
@@ -19,9 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"For completeness, restart the same bounded window and deduplicate by (issue,field,observed_at). This returns recorded changes only, with no automatic opening snapshot or invented state. " +
 			"400 INVALID_QUERY for missing, empty, malformed or reversed windows, an incomplete comparison pair, malformed query encoding or repeated window/filter keys; " +
 			"400 INVALID_LIMIT or INVALID_OFFSET for invalid or repeated paging; 400 INVALID_PROJECT for a malformed project key, and 404 PROJECT_NOT_FOUND for an unknown project.",
-		Handler:    s.listLegionObservations,
+		Handler:    (&server{Server: s}).listLegionObservations,
 		Query:      legionObservationsQuery{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[legionObservationItem]{}},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[legionObservationItem]{}},
 		OfINFRA979: true,
 	}
 })
