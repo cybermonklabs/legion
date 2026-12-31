@@ -19,6 +19,25 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  name: dispatch-pods
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: dispatch
+  ports:
+    - name: http
+      port: 8766
+      targetPort: 8766
+---
+apiVersion: v1
+kind: Service
+metadata:
   name: dispatch-pprof
   namespace: __NAMESPACE__
   labels:
@@ -45,7 +64,10 @@ metadata:
 spec:
   replicas: 0
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
