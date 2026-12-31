@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 import { DispatchDocuments, slugOf } from "./fixtures/dispatch-documents.ts";
 import { matrixServer, readMatrixBody } from "./fixtures/t2-matrix-http.ts";
@@ -69,6 +70,8 @@ async function probe(
     | "rollover"
     | "canonical"
     | "wrong-day"
+    | "wrong-author"
+    | "wrong-token"
     | "wrong-checkpoint"
     | "refused"
     | "committed"
@@ -160,6 +163,24 @@ async function probe(
       readBackFailures++;
       return { status: 503, body: "UNAVAILABLE: fixture failed the day receipt read" };
     }
+    const dayMetadata = docs.answer(`${path}/${slug}`);
+    const dayArtifact = stringField(dayMetadata?.body, "id");
+    if (dayArtifact && route === `/api/v1/artifacts/${dayArtifact}/versions/1`) {
+      return {
+        body: {
+          number: 1,
+          markdown: `# Owner proxy record ${day}\n`,
+          authors: [
+            {
+              kind: "session",
+              id: scenario === "wrong-author" ? successor : owner,
+              proven: true,
+              ...(scenario === "wrong-token" && { act: { token_id: "unrelated-fixture-token" } }),
+            },
+          ],
+        },
+      };
+    }
     const canned = docs.answer(route);
     if (canned)
       return canned.status === 200
@@ -231,7 +252,9 @@ esac
     expect(first.status).toBe(1);
     expect(posts[0]).toMatchObject({ path, body: { name } });
     failReadBack = false;
-    if (scenario === "canonical") put(day, `# Owner proxy record ${day}\n`);
+    if (scenario === "canonical" || scenario === "wrong-author" || scenario === "wrong-token") {
+      put(day, `# Owner proxy record ${day}\n`);
+    }
     if (scenario === "wrong-day") put(day, "# Another document\n");
     if (scenario === "wrong-checkpoint") {
       const journal = join(
@@ -261,6 +284,13 @@ esac
     const again = await wake(laterAt, successor);
     expect(unexpected).toEqual([]);
     expect(server.errors).toEqual([]);
+    const reportFile = Bun.file(join(directory, "legion", "owner-proxy", "reports.jsonl"));
+    const reports = (await reportFile.exists())
+      ? (await reportFile.text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      : [];
     return {
       posts,
       first,
@@ -268,6 +298,7 @@ esac
       again,
       requests,
       readBackFailures,
+      reports,
       markdown: docs.markdown("PROBE", slug),
     };
   } finally {
@@ -309,6 +340,18 @@ test("a different document at the day slug cannot confirm the expired create", a
   expect(markdown).toBe("# Another document\n");
 });
 
+test.each(["wrong-author", "wrong-token"] as const)(
+  "a canonical document with %s cannot confirm the original expired create",
+  async (scenario) => {
+    const { posts, later, again, requests } = await probe(scenario);
+    expect(posts.filter((post) => post.path === path)).toHaveLength(1);
+    expect(posts.filter((post) => post.path === comments)).toHaveLength(1);
+    expect(requests.some((request) => request.endsWith("/versions/1"))).toBe(true);
+    expect(later.status).toBe(0);
+    expect(again.status).toBe(0);
+  }
+);
+
 test("a saved request body naming another project day blocks the replay", async () => {
   const { posts, later } = await probe("wrong-checkpoint");
   expect(posts).toMatchObject([{ path, body: { name } }]);
@@ -316,10 +359,27 @@ test("a saved request body naming another project day blocks the replay", async 
   expect(later.result.error).toContain("saved Dispatch ledger day");
 });
 
-test("a committed project-day create with a lost receipt stays read-only across a cold retry", async () => {
-  const { posts, later, again, readBackFailures, markdown } = await probe("committed");
+test("a committed project-day create yields one notice and stays read-only across a cold retry", async () => {
+  const { posts, later, again, readBackFailures, markdown, reports } = await probe("committed");
   expect(readBackFailures).toBeGreaterThan(0);
-  expect(posts).toMatchObject([{ path, body: { name } }]);
+  const creates = posts.filter((post) => post.path === path);
+  const notices = posts.filter((post) => post.path === comments);
+  const target = `dispatch://PROBE/artifact/${slug}`;
+  expect(creates).toMatchObject([{ path, body: { name } }]);
+  expect(notices).toMatchObject([{ body: { body: expect.stringContaining(target) } }]);
+  expect(notices[0]?.key).toBeTruthy();
+  expect(notices[0]?.key).not.toBe(creates[0]?.key);
+  expect(reports.filter((row) => row.state === "committed_unattributed")).toMatchObject([
+    {
+      type: "report",
+      kind: "proxy",
+      state: "committed_unattributed",
+      failure_type: "dispatch_committed_unattributed",
+      failure_key: creates[0]?.key,
+      failure_item: target,
+      write_operation: "project_day_create",
+    },
+  ]);
   expect(later.status).toBe(1);
   expect(again.status).toBe(0);
   expect(markdown).toContain('"type":"wake"');

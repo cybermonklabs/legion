@@ -6,10 +6,11 @@ import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
 import {
   createProjectDay,
   type DayCreateResult,
-  DispatchLedgerCreateUnknown,
+  dayCreateProblem,
   dayHeading,
   dayOfDocument,
   dispatchLedgerGet,
+  hasProjectDayCreateReceipt,
   ledgerCommandTimeoutMs,
   readCanonicalProjectDay,
 } from "./ledger-day-create.ts";
@@ -126,18 +127,32 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         if ("status" in created && created.status === "refused") {
           throw new DispatchCreateRefused(created.code);
         }
-        const expired = "status" in created && created.status === "expired" ? created : undefined;
+        const problem =
+          "status" in created &&
+          (created.status === "expired" || created.status === "committed_no_receipt")
+            ? dayCreateProblem(key, day, created.status === "committed_no_receipt")
+            : undefined;
         const canonical = await readExisting(day).catch((error: unknown) => {
-          if (!expired || error instanceof WakeDeadlineExceeded) throw error;
+          if (!problem || error instanceof WakeDeadlineExceeded) throw error;
           return null;
         });
+        if (canonical && problem && "writingSession" in created) {
+          const confirmed = await hasProjectDayCreateReceipt(
+            deps.get,
+            canonical,
+            day,
+            created.writingSession
+          ).catch((error: unknown) => {
+            if (error instanceof WakeDeadlineExceeded) throw error;
+            return false;
+          });
+          if (!confirmed) throw problem;
+        }
         if (canonical) {
           if ("confirm" in created) await created.confirm();
           return { status: "stale" };
         }
-        if (expired) {
-          throw new DispatchLedgerCreateUnknown(expired.key, `${ref}/artifact/${recordSlug(day)}`);
-        }
+        if (problem) throw problem;
         return { status: "ambiguous", reason: createDetail(created) };
       }
       const doc = snapshot as RecordDocument;

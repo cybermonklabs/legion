@@ -1,7 +1,7 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { asObject } from "./json.ts";
+import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { scopedRead, scopedSourceItems, sourceTime } from "./wake-source-inputs.ts";
 import {
@@ -191,12 +191,14 @@ export class WakeSourceCheckpoints {
       this.saved.set(key, item.ownerWait === true);
       return true;
     });
-    if (fresh.length === 0) return;
-    const entry = await this.state.append({
-      type: "source_read",
-      kind: scope.kind,
-      observations: { path, at, items: fresh, ...(startedAt && { startedAt }) },
-    });
-    this.ids.push(entry.id);
+    if (fresh.length > 0) {
+      const entry = await this.state.append({
+        type: "source_read",
+        kind: scope.kind,
+        observations: { path, at, items: fresh, ...(startedAt && { startedAt }) },
+      });
+      this.ids.push(entry.id);
+    }
+    return scoped.items;
   }
 }

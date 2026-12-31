@@ -1,7 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type JudgeJob, readWork } from "./judge-work.ts";
+import { newEntry } from "./entry.ts";
+import { type JudgeJob, judgeFields, readWork } from "./judge-work.ts";
+import type { Ledger } from "./ledger.ts";
 
 export interface RunningJudge {
   session: string;
@@ -50,4 +52,29 @@ export function launchJudge(session: string, background = true): RunningJudge {
   }));
   if (background) child.unref();
   return { session, pid: child.pid, completion };
+}
+
+export async function claimAndLaunchJudge(job: JudgeJob, ledger: Ledger, previous: string | null) {
+  job.started = new Date().toISOString();
+  await storeJob(job);
+  const claim = await ledger.append(
+    newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone: job.standalone }),
+    { ifLatest: previous }
+  );
+  try {
+    return launchJudge(job.session, !job.standalone);
+  } catch (error) {
+    await ledger.append(
+      newEntry({
+        ...judgeFields(job),
+        type: "retry",
+        state: "retry",
+        finished: new Date().toISOString(),
+        reason: "The judgement process could not start",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      { ifLatest: claim.id }
+    );
+    throw error;
+  }
 }

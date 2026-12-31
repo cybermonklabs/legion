@@ -170,3 +170,31 @@ export async function appendRunReport(
     if (durable) await file.sync();
   });
 }
+
+function runFailureType(record: Record<string, unknown>): unknown {
+  if (
+    record.type === "report" &&
+    record.kind === "proxy" &&
+    record.state === "committed_unattributed" &&
+    record.failure_type === "dispatch_committed_unattributed"
+  ) {
+    return record.failure_type;
+  }
+  return record.type;
+}
+
+export function appendRunReportOnce(
+  record: { type: string; failure_key: string } & Record<string, unknown>
+): Promise<void> {
+  return withRunReport(true, async (file) => {
+    const type = runFailureType(record);
+    const rows = await readRunReportRows(file);
+    if (
+      rows.some((row) => runFailureType(row) === type && row.failure_key === record.failure_key)
+    ) {
+      return;
+    }
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+    await file.sync();
+  });
+}

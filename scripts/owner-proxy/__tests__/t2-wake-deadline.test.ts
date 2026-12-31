@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import * as deadline from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import {
   runWake,
   type WakeEntry,
@@ -139,4 +140,22 @@ test("the command runner starts no subprocess at the wake deadline", async () =>
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("a standalone judge has its own budget even when started from a wake", async () => {
+  let elapsed = 0;
+  const observed: number[] = [];
+  const runJudge = deadline.withIndependentWakeDeadline;
+  const run = deadline.withWakeDeadline(
+    { deadlineMs: 1_000, monotonicNow: () => elapsed },
+    async () => {
+      elapsed = 900;
+      await runJudge({ deadlineMs: 3_000, monotonicNow: () => elapsed }, async () => {
+        observed.push(deadline.remainingWakeMs());
+      });
+      observed.push(deadline.remainingWakeMs());
+    }
+  );
+  await run;
+  expect(observed).toEqual([3_000, 100]);
 });

@@ -3,7 +3,7 @@ import type { Kind } from "./config.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
 import { field, stringField } from "./json.ts";
-import { latestQuestionRequest } from "./judge-request.ts";
+import { formatTimestampMicros, latestQuestionRequest, requestMicros } from "./judge-request.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
 
@@ -28,10 +28,12 @@ export interface JudgeFacts {
 }
 
 export function decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string {
-  const arrived = Date.parse(item.arrived);
-  return new Date(
-    Math.min(arrived - 1, Date.parse(item.evidence_at ?? item.arrived))
-  ).toISOString();
+  const arrived = requestMicros(item.arrived);
+  const evidence = requestMicros(item.evidence_at ?? item.arrived);
+  if (arrived === undefined || evidence === undefined)
+    throw new Error("The decision evidence cutoff is unreadable");
+  const lastEligible = arrived - 1n;
+  return formatTimestampMicros(evidence < lastEligible ? evidence : lastEligible);
 }
 
 function listedDocuments(approval: unknown): DispatchItem["documents"] {

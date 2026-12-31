@@ -6,15 +6,25 @@ import type {
   ReportDelivery,
   ReportProgress,
 } from "./failure-report.ts";
+import { ownerInboxRoute, REPORT_ISSUE } from "./report-destination.ts";
+
+export function reportDeliveryTo(
+  destination: string,
+  content: { key: string; body: string; notice?: ReportDelivery["notice"] }
+): ReportDelivery | undefined {
+  const inbox = ownerInboxRoute(destination);
+  if (inbox) return { ...content, channel: "ask", ...inbox };
+  if (REPORT_ISSUE.test(destination)) return { ...content, channel: "comment", issue: destination };
+}
 
 export function planDelivery(
   config: ReportConfig,
   failure: ProxyFailure,
-  issue: string | undefined,
+  destination: string,
   previous: ReportProgress | undefined
 ): ReportDelivery | undefined {
   if (
-    !issue ||
+    destination === "file" ||
     (previous &&
       (previous.ownerDelivered || previous.refusalCode || !previous.pending.includes("owner")))
   ) {
@@ -33,7 +43,7 @@ export function planDelivery(
       : dispatchCreateKey(
           "failure-report",
           config.owner.email.toLowerCase(),
-          issue,
+          destination,
           failure.key ??
             JSON.stringify([
               failure.type,
@@ -44,9 +54,7 @@ export function planDelivery(
               failure.message,
             ])
         ));
-  return {
-    channel: "comment",
-    issue,
+  return reportDeliveryTo(destination, {
     key,
     body:
       previous?.deliveryBody ??
@@ -54,5 +62,5 @@ export function planDelivery(
         `Owner proxy reported ${failure.type} at ${failure.at}.\n\n${failure.message}${location ? `\n\n${location}` : ""}`
       ),
     ...(notice && { notice }),
-  };
+  });
 }

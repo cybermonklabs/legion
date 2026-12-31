@@ -210,6 +210,10 @@ test("a project document uses its original request from a legacy single-document
   expect(await dispatchFacts(work, "owner", get)).toEqual({
     subject: "Should every document in the approval request be approved? spec.md",
     evidence: [
+      {
+        link: `dispatch://${project}/artifact/${specId}`,
+        text: '{"name":"spec.md","project":"EXAMPLE","slug":"spec-md"}',
+      },
       { link: `dispatch://${project}/artifact/${specId}@v2`, text: "The project queue policy." },
     ],
   });

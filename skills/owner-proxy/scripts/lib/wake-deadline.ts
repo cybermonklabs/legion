@@ -59,11 +59,14 @@ async function raceDeadline<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function withWakeDeadline<T>(
+export function withWakeDeadline<T>(timing: WakeTiming, action: () => Promise<T>): Promise<T> {
+  return deadlines.getStore() ? raceDeadline(action) : withIndependentWakeDeadline(timing, action);
+}
+
+export async function withIndependentWakeDeadline<T>(
   { deadlineMs = defaultDeadlineMs, monotonicNow = () => performance.now() }: WakeTiming,
   action: () => Promise<T>
 ): Promise<T> {
-  if (deadlines.getStore()) return raceDeadline(action);
   const cancellation = new AbortController();
   const timer = setTimeout(() => cancellation.abort(new WakeDeadlineExceeded()), deadlineMs);
   try {

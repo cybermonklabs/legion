@@ -14,6 +14,7 @@ import {
   stringList,
 } from "./config-values.ts";
 import { type GraphConfig, graphConfigOf, type Mode, parseDuration } from "./graph-config.ts";
+import { REPORT_ARTIFACT, REPORT_ISSUE } from "./report-destination.ts";
 
 export { type Credential, type CredentialPermission, credentialFor } from "./config-credentials.ts";
 export { effectiveMode, effectiveModeResult } from "./config-mode.ts";
@@ -42,6 +43,7 @@ export interface ProxyConfig {
   owner: { email: string; github: string };
   ledger: string;
   report_to?: string;
+  report_inbox_artifact?: string;
   report_project?: string;
   model: string;
   kinds: Record<Kind, Mode>;
@@ -149,6 +151,14 @@ export function loadConfig(path?: string): ProxyConfig {
     if (report_project !== undefined && !PROJECT_KEY.test(report_project)) {
       throw new ConfigError("report_project must be a Dispatch project key");
     }
+    const report_to = optionalString(raw.report_to, "report_to");
+    if (report_to !== undefined && report_to !== "file" && !REPORT_ISSUE.test(report_to)) {
+      throw new ConfigError("report_to must name a Dispatch issue or use file");
+    }
+    const report_inbox_artifact = optionalString(raw.report_inbox_artifact, "report_inbox_artifact");
+    if (report_inbox_artifact !== undefined && !REPORT_ARTIFACT.test(report_inbox_artifact)) {
+      throw new ConfigError("report_inbox_artifact must be a Dispatch document UUID");
+    }
     const due = optionalMapping(raw.due, "due");
     const ledger = nonemptyString(raw.ledger === undefined ? raw.records : raw.ledger, "ledger");
     return {
@@ -160,7 +170,8 @@ export function loadConfig(path?: string): ProxyConfig {
       },
       ledger: ledger.startsWith("dispatch://") ? ledger : resolve(dirname(filename), ledger),
       model: nonemptyString(raw.model, "model"),
-      report_to: optionalString(raw.report_to, "report_to"),
+      report_to,
+      report_inbox_artifact: report_inbox_artifact?.toLowerCase(),
       report_project,
       kinds,
       github: {

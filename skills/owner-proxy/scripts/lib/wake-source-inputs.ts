@@ -1,7 +1,7 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import { utcTime } from "./entry.ts";
-import { requestMicros } from "./judge-request.ts";
 import { asObject, isStrings } from "./json.ts";
+import { requestMicros } from "./judge-request.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import type { SourceRead } from "./wake-source-receipts.ts";
 import type { WakeScope } from "./wake-state.ts";
@@ -33,8 +33,15 @@ function sourceItem(
   kind: string
 ): SourceItem | undefined {
   const {
-    item, revision, arrived, observed_at, observation_source, keys, ownerWait,
-    revision_arrived, request_seq,
+    item,
+    revision,
+    arrived,
+    observed_at,
+    observation_source,
+    keys,
+    ownerWait,
+    revision_arrived,
+    request_seq,
   } = row;
   if (typeof item !== "string" || !/^(?:dispatch:\/\/|https:\/\/github\.com\/)/i.test(item)) return;
   if (
@@ -120,9 +127,10 @@ export function scopedRead(
         ...read.result,
         items,
         count: items.length,
-        ...(!invalid && items.length === 0 && read.result.count > 0 && { emptyConfirmed: true as const }),
+        ...(!invalid &&
+          items.length === 0 &&
+          read.result.count > 0 && { emptyConfirmed: true as const }),
       },
     },
   };
 }
-

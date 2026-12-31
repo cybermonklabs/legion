@@ -53,13 +53,23 @@ const cases = [
 
 for (const { kind, renewal, binding, revision } of cases) {
   test(`judge request resume runs a fresh first judgement after a ${renewal}`, async () => {
-    const { entries } = await resume(kind, true);
+    const { entries, oldSession } = await resume(kind, true);
     const firsts = entries.filter(({ type }) => type === "verdict_before");
     expect(firsts).toHaveLength(2);
     expect(firsts[0]?.verdict_before).toMatchObject({ hold_reason: "owner-only-setting" });
     const fresh = firsts[1];
     expect(fresh?.verdict_before).toMatchObject({ hold_reason: "credential" });
     expect(fresh?.verdict_before_hash).not.toBe(firsts[0]?.verdict_before_hash);
+    const freshSession = fresh?.judge_session;
+    expect(freshSession).toEqual(expect.any(String));
+    expect(freshSession).not.toBe(oldSession);
+    expect(entries[1]).toMatchObject({
+      ...binding,
+      type: "judging",
+      arrived: "2026-01-02T00:00:00.000Z",
+      revision,
+      judge_session: freshSession,
+    });
     expect(entries.at(-1)).toMatchObject({
       ...binding,
       type: "verdict",
@@ -77,6 +87,7 @@ for (const { kind, renewal, binding, revision } of cases) {
     const { entries, oldSession } = await resume(kind, false);
     const firsts = entries.filter(({ type }) => type === "verdict_before");
     expect(firsts).toHaveLength(1);
+    expect(entries.map(({ type }) => type)).toEqual(["verdict_before", "verdict"]);
     expect(entries.at(-1)).toMatchObject({
       type: "verdict",
       verdict: "hold",

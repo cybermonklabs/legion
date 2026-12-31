@@ -1,8 +1,10 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { sendFailure } from "./failure-delivery.ts";
 import type { ProxyFailure, ReportConfig, ReportProgress } from "./failure-report.ts";
+import { reportDeliveryTo } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
 import { normalizeLedgerRef } from "./ledger.ts";
+import { reportDestination } from "./report-destination.ts";
 import { readReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
 
 function text(value: unknown): string | undefined {
@@ -12,6 +14,7 @@ function text(value: unknown): string | undefined {
 export interface PendingReport {
   retryOf: string;
   omitted: boolean;
+  queuedAt?: string;
   failure: ProxyFailure;
   previous: ReportProgress;
 }
@@ -35,7 +38,7 @@ export async function planBatches(
         const saved = asObject(row.failure);
         const members = saved?.batchMembers;
         if (
-          saved?.type !== "deferred_failures" ||
+          (saved?.type !== "deferred_failures" && saved?.type !== "grouped_failures") ||
           typeof saved.key !== "string" ||
           typeof saved.at !== "string" ||
           typeof saved.message !== "string" ||
@@ -55,16 +58,26 @@ export async function planBatches(
         }
         for (const id of members) claimed.add(id);
       }
-      const remaining = reports.filter(({ retryOf }) => !claimed.has(retryOf));
-      const first = remaining[0];
-      if (first) {
-        const members = remaining.map(({ retryOf }) => retryOf);
+      const grouped = new Map<string, PendingReport[]>();
+      for (const row of reports) {
+        if (claimed.has(row.retryOf) || !row.queuedAt) continue;
+        const { type, item, message } = row.failure;
+        const reason = item ? message.replaceAll(item, "<item>") : message;
+        const cause = JSON.stringify([row.queuedAt, type, reason]);
+        const members = grouped.get(cause) ?? [];
+        members.push(row);
+        grouped.set(cause, members);
+      }
+      for (const group of grouped.values()) {
+        const first = group[0];
+        if (!first || group.length < 2) continue;
+        const members = group.map(({ retryOf }) => retryOf);
         const batch: FailureBatch = {
-          type: "deferred_failures",
-          key: dispatchCreateKey("omitted-reports", stream, destination, ...members),
+          type: "grouped_failures",
+          key: dispatchCreateKey("grouped-reports", stream, destination, ...members),
           at: first.failure.at,
           batchMembers: members,
-          message: remaining
+          message: group
             .map(({ failure }) => {
               const location = [failure.kind, failure.item].filter(Boolean).join(" ");
               return `- ${failure.type} at ${failure.at}${location ? ` (${location})` : ""}\n\n${failure.message}`;
@@ -93,12 +106,12 @@ export function reportDeliveryScope(config: ReportConfig, issue = config.report_
 
 export async function reportUnknownDispatchCreate(
   config: ReportConfig,
-  original: { key: string; target: string }
+  original: { key: string; target: string; committed?: boolean; destination?: string }
 ): Promise<string | false> {
-  const issue = config.report_to;
-  if (!issue) throw new Error("The Dispatch create uncertainty notice requires report_to");
-  const scope = reportDeliveryScope(config);
-  const key = dispatchCreateKey("unknown-dispatch-create", issue, original.key);
+  const destination = reportDestination(config, original.destination);
+  if (destination === "file") return false;
+  const scope = reportDeliveryScope(config, destination);
+  const key = dispatchCreateKey("unknown-dispatch-create", destination, original.key);
   const journal = `${runReportPath()}.unknown-creates.jsonl`;
   const saved = await withRunReport(
     true,
@@ -115,9 +128,10 @@ export async function reportUnknownDispatchCreate(
         if (!body) throw new Error("Invalid Dispatch create uncertainty checkpoint");
         return { body, receipt };
       }
-      const body =
-        `The owner proxy could not confirm a Dispatch create for ${original.target} before its replay window expired.\n\n` +
-        "The proxy will keep checking Dispatch for a receipt for the original request.";
+      const description = original.committed
+        ? `Dispatch committed the create for ${original.target} without a receipt the owner proxy could verify.`
+        : `The owner proxy could not confirm a Dispatch create for ${original.target} before its replay window expired.`;
+      const body = `${description}\n\nThe proxy will keep checking Dispatch for a receipt for the original request.`;
       await file.writeFile(
         `${JSON.stringify({
           type: "unknown_dispatch_create",
@@ -134,7 +148,9 @@ export async function reportUnknownDispatchCreate(
     journal
   );
   if (saved.receipt) return saved.receipt;
-  const receipt = await sendFailure({ channel: "comment", issue, key, body: saved.body });
+  const delivery = reportDeliveryTo(destination, { key, body: saved.body });
+  if (!delivery) throw new Error("Invalid Dispatch create uncertainty notice destination");
+  const receipt = await sendFailure(delivery);
   if (receipt === false) return false;
   await withRunReport(
     true,

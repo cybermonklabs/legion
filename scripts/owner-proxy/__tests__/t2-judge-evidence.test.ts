@@ -142,7 +142,7 @@ test.each(["questions", "approvals"] as const)(
       expect(facts).toContain(betweenRevisions);
       expect(facts).not.toContain(afterRevision);
       expect(facts).not.toContain(lateArgument);
-      expect(JSON.parse(facts).item.evidence_at).toBe("2026-04-01T01:09:59.999Z");
+      expect(JSON.parse(facts).item.evidence_at).toBe("2026-04-01T01:09:59.999999Z");
       expect(argument).toContain(lateArgument);
       expect(JSON.parse(facts).facts.cannotRead).toBeUndefined();
       if (kind === "approvals") expect(facts).toContain("The v2 rollout plan.");

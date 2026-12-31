@@ -3,11 +3,13 @@ import { dispatchCreateKey } from "./commands.ts";
 import type { ReportConfig } from "./failure-report.ts";
 import { type PendingReport, reportDeliveryScope } from "./failure-report-journal.ts";
 import { asObject } from "./json.ts";
+import { reportDestination } from "./report-destination.ts";
 import { readRunReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
 import type { WakeEntry } from "./wake-state.ts";
 
 interface ReportJournalRecovery {
   reports: PendingReport[];
+  checkpoints: Map<string, { destination: string; deliveryBody: string }>;
   legacyMessages: Map<string, string>;
 }
 
@@ -60,16 +62,26 @@ export async function recoverReportJournal(
   config: ReportConfig,
   records: readonly WakeEntry[]
 ): Promise<ReportJournalRecovery> {
-  const recovery: ReportJournalRecovery = { reports: [], legacyMessages: new Map() };
-  const destination = config.report_to;
+  const recovery: ReportJournalRecovery = {
+    reports: [],
+    checkpoints: new Map(),
+    legacyMessages: new Map(),
+  };
+  const destination = reportDestination(config);
   const path = runReportPath();
-  if (!destination || !existsSync(path)) return recovery;
-  const scope = reportDeliveryScope(config);
-  const recorded = new Set(
-    records.filter(({ type }) => type === "report").map(({ delivery_key }) => delivery_key)
-  );
+  if (destination === "file" || !existsSync(path)) return recovery;
+  const scope = reportDeliveryScope(config, destination);
+  const recorded = new Set<unknown>();
+  for (const { type, delivery_key, report_batch_members } of records) {
+    if (type !== "report") continue;
+    recorded.add(delivery_key);
+    if (Array.isArray(report_batch_members)) {
+      for (const member of report_batch_members) recorded.add(member);
+    }
+  }
   const legacy = new Map<string, string | null>();
   const rows = await withRunReport(true, readRunReportRows, path);
+  const recovered = new Map<string, PendingReport>();
   for (const row of rows) {
     if (row.type !== "report") continue;
     const failure = asObject(row.failure);
@@ -85,7 +97,9 @@ export async function recoverReportJournal(
         legacy.set(identity, legacy.has(identity) ? null : text(failure.message) || null);
       continue;
     }
-    if (row.delivery_scope !== scope) continue;
+    const savedDestination = text(row.destination);
+    if (!savedDestination || row.delivery_scope !== reportDeliveryScope(config, savedDestination))
+      continue;
     const deliveryKey = text(row.delivery_key);
     const deliveryBody = text(row.delivery_body);
     const type = text(failure?.type);
@@ -94,11 +108,17 @@ export async function recoverReportJournal(
     if (!deliveryKey || deliveryBody === undefined || !type || message === undefined || !at) {
       throw new Error("Invalid owner proxy failure report checkpoint");
     }
+    if (
+      savedDestination !== destination &&
+      !(savedDestination.startsWith("inbox:") && destination.startsWith("inbox:")) &&
+      !recorded.has(deliveryKey)
+    ) continue;
+    recovery.checkpoints.set(deliveryKey, { destination: savedDestination, deliveryBody });
     if (recorded.has(deliveryKey)) continue;
-    recorded.add(deliveryKey);
-    recovery.reports.push({
+    recovered.set(deliveryKey, {
       retryOf: deliveryKey,
       omitted: false,
+      queuedAt: text(row.delivery_queued_at),
       failure: {
         type,
         message,
@@ -107,16 +127,23 @@ export async function recoverReportJournal(
         kind: text(failure?.kind),
         item: text(failure?.item),
         session: text(failure?.session),
+        batchMembers: Array.isArray(failure?.batchMembers)
+          ? failure.batchMembers.filter((id): id is string => typeof id === "string")
+          : undefined,
       },
       previous: {
         ownerDelivered: false,
-        destination,
+        destination: savedDestination,
         deliveryKey,
         deliveryBody,
         locallyRecorded: true,
         pending: ["owner"],
       },
     });
+  }
+  for (const [key, report] of recovered) {
+    recorded.add(key);
+    recovery.reports.push(report);
   }
   for (const row of rows) {
     if (row.type !== "report_row_unreadable") continue;

@@ -13,9 +13,16 @@ import {
 import {
   type DispatchCreateOutcome,
   decodeDispatchCreateOutcome,
+  matchesDispatchCreateActor,
 } from "./dispatch-create-outcome.ts";
-import { stringField } from "./json.ts";
-import { type CommandText, readRecordDocument, recordName, recordSlug } from "./record-doc.ts";
+import { field, listField, stringField } from "./json.ts";
+import {
+  type CommandText,
+  type RecordDocument,
+  readRecordDocument,
+  recordName,
+  recordSlug,
+} from "./record-doc.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 type DayCreateOutcome =
@@ -23,17 +30,22 @@ type DayCreateOutcome =
   | { status: "expired"; key: string }
   | { status: "confirmed" };
 
-export type DayCreateResult = CommandText | (DayCreateOutcome & { confirm(): Promise<void> });
+export type DayCreateResult =
+  | CommandText
+  | (DayCreateOutcome & { confirm(): Promise<void>; writingSession: string });
 
 export class DispatchLedgerCreateUnknown extends Error {
   override name = "DispatchLedgerCreateUnknown";
 
   constructor(
     readonly key: string,
-    readonly target: string
+    readonly target: string,
+    readonly committed = false
   ) {
     super(
-      `The Dispatch create for ${target} could not be confirmed before its replay window expired`
+      committed
+        ? `Dispatch committed the create for ${target} without a matching receipt`
+        : `The Dispatch create for ${target} could not be confirmed before its replay window expired`
     );
   }
 }
@@ -55,6 +67,14 @@ function dayCreateKey(project: string, day: string): string {
   return dispatchCreateKey("ledger-day", project, day);
 }
 
+export function dayCreateProblem(project: string, day: string, committed: boolean) {
+  return new DispatchLedgerCreateUnknown(
+    dayCreateKey(project, day),
+    `dispatch://${project}/artifact/${recordSlug(day)}`,
+    committed
+  );
+}
+
 export function dayOfDocument(name: string): string | undefined {
   return /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(name)?.[1];
 }
@@ -74,6 +94,24 @@ export async function readCanonicalProjectDay(
   return doc?.token && heading === dayHeading(day).trimEnd() ? doc : null;
 }
 
+export async function hasProjectDayCreateReceipt(
+  get: DispatchGet,
+  doc: RecordDocument,
+  day: string,
+  session: string
+): Promise<boolean> {
+  if (!doc.artifactId) return false;
+  const response = await get(`/api/v1/artifacts/${encodeURIComponent(doc.artifactId)}/versions/1`);
+  const authors = listField(response.body, "authors");
+  return (
+    response.status === 200 &&
+    field(response.body, "number") === 1 &&
+    stringField(response.body, "markdown").trimEnd() === dayHeading(day).trimEnd() &&
+    authors.length === 1 &&
+    matchesDispatchCreateActor(authors[0], session)
+  );
+}
+
 export async function createProjectDay(
   project: string,
   name: string,
@@ -91,12 +129,12 @@ export async function createProjectDay(
     if (attempt.body.name !== name || attempt.body.content !== content) {
       throw new Error(`Invalid saved Dispatch ledger day request for ${project} ${day}`);
     }
-    const confirm = attempt.recordConfirmed;
+    const proof = { confirm: attempt.recordConfirmed, writingSession: attempt.actor.id };
     const terminal = (saved: typeof attempt): DayCreateResult | undefined => {
-      if (saved.refusal) return { status: "refused", code: saved.refusal, confirm };
-      if (saved.confirmed) return { status: "confirmed", confirm };
-      if (!saved.replayable) return { status: "expired", key: saved.key, confirm };
-      if (saved.committed) return { status: "committed_no_receipt", confirm };
+      if (saved.refusal) return { status: "refused", code: saved.refusal, ...proof };
+      if (saved.confirmed) return { status: "confirmed", ...proof };
+      if (saved.committed) return { status: "committed_no_receipt", ...proof };
+      if (!saved.replayable) return { status: "expired", key: saved.key, ...proof };
     };
     const saved = terminal(attempt);
     if (saved) return saved;
@@ -115,17 +153,17 @@ export async function createProjectDay(
       const state = terminal(await load());
       if (state) return state;
     }
-    return { ...outcome, confirm };
+    return { ...outcome, ...proof };
   });
 }
 
-export async function* expiredProjectDayCreates(ref: string) {
+export async function* unconfirmedProjectDayCreates(ref: string) {
   const project = /^dispatch:\/\/([A-Z][A-Z0-9]*)$/.exec(ref)?.[1];
   if (!project) return;
   const path = createPath(project);
   for (const attempt of await pendingDispatchCreates(path)) {
     checkWakeDeadline();
-    if (attempt.replayable || attempt.firstPostAt > Date.now()) continue;
+    if (!attempt.committed && (attempt.replayable || attempt.firstPostAt > Date.now())) continue;
     const day = dayOfDocument(stringField(attempt.body, "name"));
     if (
       !day ||
@@ -136,21 +174,24 @@ export async function* expiredProjectDayCreates(ref: string) {
     }
     const slug = recordSlug(day);
     const target = `${ref}/artifact/${slug}`;
-    const exists = await readCanonicalProjectDay(dispatchLedgerGet, project, day, target).catch(
-      (error: unknown) => {
-        if (error instanceof WakeDeadlineExceeded) throw error;
-        checkWakeDeadline();
-        return null;
-      }
-    );
-    if (exists) {
+    const confirmed = await (async () => {
+      const doc = await readCanonicalProjectDay(dispatchLedgerGet, project, day, target);
+      return (
+        doc !== null && hasProjectDayCreateReceipt(dispatchLedgerGet, doc, day, attempt.session)
+      );
+    })().catch((error: unknown) => {
+      if (error instanceof WakeDeadlineExceeded) throw error;
+      checkWakeDeadline();
+      return false;
+    });
+    if (confirmed) {
       const saved = await dispatchCreateAttempt(path, attempt.key, {
         name: recordName(day),
         content: dayHeading(day),
       });
       await saved.recordConfirmed();
     } else {
-      yield { key: attempt.key, target };
+      yield { key: attempt.key, target, committed: attempt.committed };
     }
   }
 }

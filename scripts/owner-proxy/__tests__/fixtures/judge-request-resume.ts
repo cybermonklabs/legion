@@ -20,11 +20,18 @@ const owner = "owner@example.test";
 const created = "2026-01-02T00:00:00.000Z";
 const renewed = "2026-01-02T00:00:00.000001Z";
 const oldVerdict = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
+const priorArgument = "The previous request's withheld argument.";
 
-async function main(kind: "questions" | "approvals", changed: boolean) {
+async function main(kind: "questions" | "approvals", scenario: string) {
   const approval = kind === "approvals";
   const session = crypto.randomUUID();
   const directory = judgeDirectory(session);
+  const transcript = join(directory, `2026-01-02T00-00-00-000Z_${session}.jsonl`);
+  const transcriptBytes = `${JSON.stringify({ type: "session", id: session })}\n${JSON.stringify({
+    type: "message",
+    message: { role: "user", content: priorArgument },
+  })}\n`;
+  const observedModel = join(process.cwd(), "model-session.json");
   const ledger = openLedger(join(process.cwd(), "ledger.md"));
   const configPath = join(process.cwd(), "config.json");
   await writeFile(configPath, JSON.stringify({
@@ -87,7 +94,7 @@ async function main(kind: "questions" | "approvals", changed: boolean) {
     name: "owner_proxy_facts",
     value: { ...oldPacket.facts, as_of: oldPacket.item.evidence_at, ...oldRequest },
   });
-  const started = new Date().toISOString();
+  const started = new Date(Date.now() - (scenario === "expired" ? 60 * 60_000 : 0)).toISOString();
   const first = await ledger.append(newEntry({
     ...work,
     ...oldRequest,
@@ -105,6 +112,7 @@ async function main(kind: "questions" | "approvals", changed: boolean) {
   const launcher = join(process.cwd(), "omp");
   await mkdir(directory, { recursive: true });
   await Promise.all([
+    writeFile(transcript, transcriptBytes),
     writeFile(join(directory, "job.json"), JSON.stringify({
       work: { ...work, ...oldRequest, entry_id: first.id },
       configPath,
@@ -115,7 +123,16 @@ async function main(kind: "questions" | "approvals", changed: boolean) {
       started,
     })),
     writeFile(launcher, `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+const session = Bun.argv[Bun.argv.indexOf("--session-id") + 1];
+const directory = Bun.argv[Bun.argv.indexOf("--session-dir") + 1];
+const oldTranscript = join(directory, ${JSON.stringify(`2026-01-02T00-00-00-000Z_${session}.jsonl`)});
+await Bun.write(${JSON.stringify(observedModel)}, JSON.stringify({
+  session,
+  directory,
+  restoresPriorArgument: session === ${JSON.stringify(session)} && existsSync(oldTranscript),
+}));
 for await (const line of console) {
   const request = JSON.parse(line);
   if (!request.message.startsWith("Judge this item")) throw new Error("Expected a fresh first judgement");
@@ -132,17 +149,45 @@ for await (const line of console) {
 `, { mode: 0o700 }),
   ]);
 
-  newRequest = changed;
+  newRequest = scenario !== "same";
   const active = setTimeout(() => { throw new Error("Fixture judge did not exit"); }, 12_000);
   try {
-    const resumed = await resumeJudge(session, config, () => prepareDispatchPackets(work, config, transport));
-    const completion = await resumed.completion;
-    console.log(JSON.stringify({ entries: await ledger.readDays(), completion, oldSession: session }));
+    const refreshed = async () => {
+      if (scenario === "expired") throw new Error("Fixture source is unreadable during renewal check");
+      const packet = await prepareDispatchPackets(work, config, transport);
+      if (scenario === "published") {
+        await ledger.append(newEntry({
+          ...work,
+          revision_arrived: approval ? created : renewed,
+          ...(approval && { request_seq: 42 }),
+          type: "found",
+          state: "waiting",
+          actor: "fixture-parent",
+          session: "fixture-parent",
+          at: new Date().toISOString(),
+        }));
+      }
+      return packet;
+    };
+    const resumed = await resumeJudge(session, config, refreshed).catch((error) => {
+      if (scenario !== "published" || !(error instanceof Error) || error.name !== "LedgerConflictError")
+        throw error;
+      return undefined;
+    });
+    const completion = await resumed?.completion;
+    console.log(JSON.stringify({
+      entries: await ledger.readDays(),
+      completion,
+      oldSession: session,
+      oldTranscript: transcript,
+      transcriptIntact: await Bun.file(transcript).text() === transcriptBytes,
+      launchedSession: resumed?.session,
+    }));
   } finally {
     clearTimeout(active);
   }
 }
 
-const [, , kind, changed] = Bun.argv;
+const [, , kind, scenario] = Bun.argv;
 if (kind !== "questions" && kind !== "approvals") throw new Error("Expected a fixture kind");
-await main(kind, changed === "changed");
+await main(kind, scenario ?? "same");

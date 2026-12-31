@@ -89,4 +89,3 @@ export async function prepareJudgeInputs(
   ]);
   return { item, facts, instructionsRevision, scope };
 }
-

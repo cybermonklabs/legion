@@ -1,5 +1,5 @@
 import type { CommandResult } from "./command-process.ts";
-import { asObject, stringField } from "./json.ts";
+import { asObject, field, stringField } from "./json.ts";
 
 export class DispatchCreateRefused extends Error {
   override name = "DispatchCreateRefused";
@@ -7,6 +7,17 @@ export class DispatchCreateRefused extends Error {
   constructor(readonly code: string) {
     super(`Dispatch refused the create (${code})`);
   }
+}
+
+export function matchesDispatchCreateActor(author: unknown, session: string): boolean {
+  const act = field(author, "act");
+  const token = field(act, "token_id");
+  return (
+    field(author, "kind") === "session" &&
+    field(author, "id") === session &&
+    field(author, "proven") === true &&
+    (act == null || (asObject(act) !== null && (token === undefined || token === "")))
+  );
 }
 
 export type DispatchCreateOutcome =

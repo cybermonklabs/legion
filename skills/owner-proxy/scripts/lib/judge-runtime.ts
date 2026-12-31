@@ -1,14 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
-import { newEntry, type ProxyEntry } from "./entry.ts";
-import { prepareJudgePacket } from "./judge-files.ts";
-import { judgeDirectory, launchJudge, loadJudgeJob, type RunningJudge, storeJob } from "./judge-process.ts";
+import { type PrepareJudgePackets, prepareJudgePacket, readJudgeFacts } from "./judge-files.ts";
+import { claimAndLaunchJudge, judgeDirectory, loadJudgeJob, type RunningJudge } from "./judge-process.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
-  judgeFields,
   matchesWork,
   readWork,
   stopIsCurrent,
@@ -20,10 +17,10 @@ import {
   requireCurrentLedger,
   withLedgerLocationLock,
 } from "./lifecycle-location.ts";
+import { withIndependentWakeDeadline } from "./wake-deadline.ts";
 
 export { judgeDirectory, loadJudgeJob, type RunningJudge } from "./judge-process.ts";
-
-type PreparePackets = () => Promise<string | undefined>;
+export { resumeJudge } from "./judge-resume.ts";
 
 export async function withJudgeLedger(session: string, run: (job: JudgeJob) => Promise<void>) {
   const job = await loadJudgeJob(session);
@@ -45,7 +42,7 @@ export function loadActiveJudgeConfig(job: JudgeJob): ProxyConfig {
 export async function startJudge(
   input: unknown,
   config: ProxyConfig,
-  preparePackets?: PreparePackets,
+  preparePackets?: PrepareJudgePackets,
   ledgerOverride?: string
 ): Promise<RunningJudge> {
   const work = readWork(input);
@@ -80,12 +77,10 @@ export async function startJudge(
   ) {
     throw new LedgerConflictError(`The work item is no longer current: ${work.item}`);
   }
-  const packetDir = work.packetDir ?? (await preparePackets?.());
   const job: JudgeJob = {
     work: {
       ...work,
       mode: standalone || work.mode === "shadow" ? "shadow" : mode,
-      ...(packetDir ? { packetDir: resolve(packetDir) } : {}),
     },
     session: randomUUID(),
     configPath: config.path,
@@ -95,104 +90,18 @@ export async function startJudge(
     ...(ledgerOverride !== undefined ? { standaloneLedgerBase: ledgerRef(config.ledger) } : {}),
     started: new Date().toISOString(),
   };
-  await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
-  job.started = new Date().toISOString();
-  await storeJob(job);
-  const claim = await ledger.append(
-    newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone }),
-    {
-      ifLatest: latest?.id ?? null,
-    }
-  );
-  try {
-    return launchJudge(job.session, !standalone);
-  } catch (error) {
-    await ledger.append(
-      newEntry({
-        ...judgeFields(job),
-        type: "retry",
-        state: "retry",
-        finished: new Date().toISOString(),
-        reason: "The judgement process could not start",
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      { ifLatest: claim.id }
-    );
-    throw error;
-  }
-}
-
-function restoredJob(session: string, config: ProxyConfig, claim: ProxyEntry): JudgeJob {
-  return {
-    work: readWork({ ...claim, entry_id: null, free_at: claim.free_at ?? null }),
-    session,
-    configPath: config.path,
-    ledger: config.ledger,
-    checkout: process.cwd(),
-    started: typeof claim.started === "string" ? claim.started : claim.at,
-    standalone: claim.standalone === true,
-  };
-}
-
-export async function resumeJudge(
-  session: string,
-  config?: ProxyConfig,
-  preparePackets?: PreparePackets
-): Promise<RunningJudge> {
-  let job: JudgeJob | undefined;
-  try {
-    job = await loadJudgeJob(session);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const current = config ?? loadConfig(job?.configPath);
-  const ref = requireCurrentLedger(current);
-  const records = await openLedger(ref).readDays();
-  if (!job) {
-    const claim = records.findLast(
-      (entry) =>
-        ["judging", "verdict_before"].includes(entry.type) && entry.judge_session === session
-    );
-    if (!claim) throw new Error(`No judgement is recorded for session ${session}`);
-    job = restoredJob(session, current, claim);
-  }
-  const { work } = job;
-  const latest = records.findLast((entry) => matchesWork(entry, work));
-  if (
-    !latest ||
-    latest.judge_session !== session ||
-    !["judging", "verdict_before"].includes(latest.type)
-  ) {
-    throw new LedgerConflictError(`Session ${session} does not hold the current judgement claim`);
-  }
-  job.configPath = current.path;
-  job.ledger = ref;
-  delete job.standaloneLedgerBase;
-  const expiredAfterFirstVerdict =
-    latest.type === "verdict_before" && Date.parse(job.started) + JUDGE_TIMEOUT_MS <= Date.now();
-  if (
-    !expiredAfterFirstVerdict &&
-    !stopIsCurrent(records) &&
-    effectiveMode(current, records, work.kind, work.project) !== "off"
-  ) {
-    const path = work.packetDir;
-    const refreshDispatch =
-      preparePackets && (work.kind === "questions" || work.kind === "approvals");
-    if (
-      refreshDispatch ||
-      !path ||
-      !(await Bun.file(join(path, "facts.json")).exists()) ||
-      !(await Bun.file(join(path, "argument.json")).exists())
-    ) {
-      try {
-        work.packetDir = await preparePackets?.();
-        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
-      } catch (error) {
-        if (latest.type !== "verdict_before" || refreshDispatch) throw error;
-        delete work.packetDir;
+  const prepare = async () => {
+    job.work.packetDir ??= await preparePackets?.();
+    await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
+    if (work.kind === "questions" || work.kind === "approvals") {
+      const { item } = await readJudgeFacts(job, true);
+      if (item.kind === "questions" || item.kind === "approvals") {
+        job.work.revision_arrived = item.arrived;
+        job.work.request_seq = item.request_seq;
       }
     }
-  }
-  await storeJob(job);
-  return launchJudge(session);
+  };
+  if (standalone) await withIndependentWakeDeadline({ deadlineMs: JUDGE_TIMEOUT_MS }, prepare);
+  else await prepare();
+  return claimAndLaunchJudge(job, ledger, latest?.id ?? null);
 }

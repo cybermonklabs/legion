@@ -158,7 +158,7 @@ if (url.pathname === "/api/v1/search") {
 } else if (Object.hasOwn(routes, url.pathname) &&
     (!url.pathname.startsWith("/api/v1/asks/") || !url.searchParams.has("as_of"))) {
   const value = routes[url.pathname];
-  if (url.searchParams.get("as_of") !== "2026-01-01T23:59:59.999Z") {
+  if (url.searchParams.get("as_of") !== "2026-01-01T23:59:59.999999Z") {
     if (value.title) value.title = ${JSON.stringify(marker)};
     if (value.name) value.name = ${JSON.stringify(marker)};
   }

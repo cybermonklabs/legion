@@ -2,6 +2,23 @@ import type { FileHandle } from "node:fs/promises";
 import { asObject } from "./json.ts";
 import { readReportRows } from "./run-report-file.ts";
 
+export type CreateBody =
+  | { body: string }
+  | { name: string; content: string }
+  | { kind: "question"; question: string; asked_of: string };
+
+export function createBodyKind(body: Readonly<Record<string, unknown>>) {
+  if (typeof body.body === "string") return "comment";
+  if (typeof body.name === "string" && typeof body.content === "string") return "artifact";
+  if (
+    body.kind === "question" &&
+    typeof body.question === "string" &&
+    typeof body.asked_of === "string"
+  ) {
+    return "ask";
+  }
+}
+
 interface AttemptIdentity {
   origin: string;
   path: string;
@@ -34,13 +51,7 @@ async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
     const identity = { origin, path, key };
     if (type === "dispatch_create_attempt") {
       const body = asObject(row.body);
-      if (
-        typeof row.session === "string" &&
-        row.session &&
-        body &&
-        (typeof body.body === "string" ||
-          (typeof body.name === "string" && typeof body.content === "string"))
-      ) {
+      if (typeof row.session === "string" && row.session && body && createBodyKind(body)) {
         return { ...identity, type, session: row.session, body };
       }
     } else if (type === "dispatch_create_started") {

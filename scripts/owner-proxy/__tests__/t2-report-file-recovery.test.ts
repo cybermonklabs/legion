@@ -124,3 +124,53 @@ console.log(JSON.stringify({ error, posted: await Bun.file(join(process.env.XDG_
   expect(result.checkpoint).toBe(result.damaged);
   expect(result.error).toContain("create");
 });
+
+test("a committed create is reported once across old and new journal formats", async () => {
+  const result = await probe(`
+${fileSetup}
+import { appendRunReportOnce as appendOnce } from ${JSON.stringify(join(lib, "run-report-file.ts"))};
+const failureType = "dispatch_committed_unattributed";
+const historical = { type: failureType, failure_key: "old" };
+const unrelated = { type: "report", kind: "proxy", state: "unknown", failure_type: "read", failure_key: "new" };
+await writeFile(path, [historical, unrelated].map((row) => JSON.stringify(row) + "\\n").join(""), { mode: 0o600 });
+const report = { type: "report", kind: "proxy", state: "committed_unattributed", failure_type: failureType };
+await appendOnce({ ...report, failure_key: "old" });
+await Promise.all([appendOnce({ ...report, failure_key: "new" }), appendOnce({ ...report, failure_key: "new" })]);
+console.log(JSON.stringify((await Bun.file(path).text()).trim().split("\\n").map((line) => JSON.parse(line))));
+`);
+  expect(
+    result.map((row: { failure_key: string; state?: string }) => [
+      row.failure_key,
+      row.state ?? null,
+    ])
+  ).toEqual([
+    ["old", null],
+    ["new", "unknown"],
+    ["new", "committed_unattributed"],
+  ]);
+});
+
+test("a restarted Inbox create keeps the original recipient, question, key, and session", async () => {
+  const result = await probe(`
+${fileSetup}
+import { dispatchCreateAttempt } from ${JSON.stringify(join(lib, "dispatch-create-attempt.ts"))};
+const route = "/api/v1/artifacts/99999999-9999-4999-8999-999999999999/asks";
+const original = { kind: "question", question: "Review this wake failure.", asked_of: "owner@example.com" };
+const first = await dispatchCreateAttempt(route, "fixture-owner-inbox", original);
+await first.beforeSpawn();
+process.env.OMP_SESSION_ID = "00000000-0000-4000-8000-000000000002";
+const replay = await dispatchCreateAttempt(route, first.key, {
+  kind: "question", question: "Changed configuration.", asked_of: "different@example.com",
+});
+console.log(JSON.stringify({ body: replay.body, key: replay.key, actor: replay.actor }));
+`);
+  expect(result).toEqual({
+    body: {
+      kind: "question",
+      question: "Review this wake failure.",
+      asked_of: "owner@example.com",
+    },
+    key: "fixture-owner-inbox",
+    actor: { kind: "session", id: ownerSession },
+  });
+});

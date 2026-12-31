@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { attemptsByKey, type CreateObservation } from "./dispatch-create-journal.ts";
+import {
+  attemptsByKey,
+  type CreateBody,
+  type CreateObservation,
+  createBodyKind,
+} from "./dispatch-create-journal.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { runReportPath, withRunReport } from "./run-report-file.ts";
 
 const replayWindowMs = 23 * 60 * 60_000;
-
-type CreateBody = { body: string } | { name: string; content: string };
 
 export function proxySession(): string {
   const id =
@@ -26,8 +29,10 @@ function replayable(firstPostAt: number | undefined): boolean {
 export interface PendingDispatchCreate {
   key: string;
   body: Record<string, unknown>;
+  session: string;
   firstPostAt: number;
   replayable: boolean;
+  committed: boolean;
 }
 
 export function withDispatchCreateLock<T>(
@@ -48,17 +53,18 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
     true,
     async (file) => {
       const pending: PendingDispatchCreate[] = [];
-      for (const [key, { request, firstPostAt, refusal, confirmed }] of await attemptsByKey(
-        file,
-        origin,
-        path
-      )) {
+      for (const [
+        key,
+        { request, firstPostAt, refusal, confirmed, committed },
+      ] of await attemptsByKey(file, origin, path)) {
         if (request && firstPostAt !== undefined && !refusal && !confirmed) {
           pending.push({
             key,
             body: request.body,
+            session: request.session,
             firstPostAt,
             replayable: replayable(firstPostAt),
+            committed,
           });
         }
       }
@@ -79,11 +85,8 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
         const state = (await attemptsByKey(file, origin, path)).get(key);
         const session = state?.request?.session ?? proxySession();
         const body: Record<string, unknown> = state?.request?.body ?? proposed;
-        if (
-          "body" in proposed
-            ? typeof body.body !== "string"
-            : typeof body.name !== "string" || typeof body.content !== "string"
-        ) {
+        const expected = createBodyKind(proposed);
+        if (!expected || createBodyKind(body) !== expected) {
           throw new Error("Invalid saved Dispatch create request");
         }
         if (!state?.request) {

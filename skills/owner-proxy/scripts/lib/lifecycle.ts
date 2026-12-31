@@ -51,7 +51,7 @@ function stopLedger(ledger: Ledger) {
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
-  await requireReportDestination(config, { required: true });
+  await requireReportDestination(config);
   const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
   const { active, start: prior } = lifecycleState(records);
@@ -81,7 +81,7 @@ export async function runStart(args: string[], configPath?: string) {
       : hasDispatchHistory
         ? {}
         : { event_cursor: await readDispatchEventHead(config) };
-    const { owner, report_to, report_project } = config;
+    const { owner, report_to, report_project, report_inbox_artifact } = config;
     start = await ledger.append(
       newEntry({
         type: "start",
@@ -100,6 +100,7 @@ export async function runStart(args: string[], configPath?: string) {
           owner,
           ...(report_to && { report_to }),
           ...(report_project && { report_project }),
+          ...(report_inbox_artifact && { report_inbox_artifact }),
         },
       })
     );

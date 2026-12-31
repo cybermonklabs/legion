@@ -15,7 +15,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import type { ReportConfig } from "./failure-report.ts";
 import { asObject, field } from "./json.ts";
-import { assertReportDestination } from "./report-destination.ts";
+import { assertFailureReportDestination, reportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
@@ -30,20 +30,15 @@ export function ledgerRef(ref: string): string {
   return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
-export async function requireReportDestination(
-  config: ProxyConfig,
-  { required = false }: { required?: boolean } = {}
-): Promise<void> {
+export async function requireReportDestination(config: ProxyConfig): Promise<void> {
+  const destination = reportDestination(config);
   try {
-    if (required && !/^dispatch:\/\/[A-Z][A-Z0-9]*-\d+$/.test(config.report_to ?? "")) {
-      throw new Error("Owner proxy startup requires report_to to name a Dispatch issue");
-    }
-    assertReportDestination(config);
+    assertFailureReportDestination(destination);
   } catch (error) {
     await appendRunReport({
       type: "destination_refused",
       owner: config.owner.github,
-      destination: config.report_to ?? config.report_project,
+      destination,
       at: new Date().toISOString(),
       error: String(error),
     });
@@ -150,5 +145,7 @@ export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): 
     owner: { email, github },
     report_to: typeof route?.report_to === "string" ? route.report_to : undefined,
     report_project: typeof route?.report_project === "string" ? route.report_project : undefined,
+    report_inbox_artifact:
+      typeof route?.report_inbox_artifact === "string" ? route.report_inbox_artifact : undefined,
   };
 }

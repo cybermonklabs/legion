@@ -10,10 +10,12 @@ import {
   type JudgeFacts,
 } from "./judge-packet.ts";
 import { requestMicros } from "./judge-request.ts";
-import { revisionArrival, validateQuestionFacts } from "./judge-saved-facts.ts";
+import { hasDecisionEvidenceCut, revisionArrival, validateQuestionFacts } from "./judge-saved-facts.ts";
 import type { JudgeJob } from "./judge-work.ts";
 
 export { requireSavedQuestionFacts } from "./judge-saved-facts.ts";
+
+export type PrepareJudgePackets = () => Promise<string | undefined>;
 
 interface WithheldField {
   source: string;
@@ -98,7 +100,7 @@ export async function prepareJudgePacket(
   job.work.packetDir = packetDir;
 }
 
-export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
+export async function readJudgeFacts(job: JudgeJob, allowRenewal = false): Promise<FactsFile> {
   if (!job.work.packetDir) throw new Error("No private facts packet was supplied");
   const packet: FactsFile = JSON.parse(
     await readFile(join(job.work.packetDir, "facts.json"), "utf8")
@@ -116,19 +118,34 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   if (packet.item.kind === "questions" || packet.item.kind === "approvals") {
     const arrived = packet.item.arrived;
     const at = requestMicros(arrived);
-    const queued = requestMicros(job.work.revision_arrived ?? revisionArrival(job.work));
+    const original = revisionArrival(job.work);
+    const earliest = requestMicros(original);
+    const queued = requestMicros(job.work.revision_arrived ?? original);
     if (
       at === undefined ||
+      earliest === undefined ||
       queued === undefined ||
+      at < earliest ||
       at < queued ||
       (job.work.request_seq !== undefined &&
         (packet.item.request_seq === undefined || packet.item.request_seq < job.work.request_seq))
     ) {
       throw new Error("The Dispatch packet arrival predates the queued revision");
     }
+    const sequence = packet.item.request_seq;
+    if (
+      (sequence !== undefined &&
+        (packet.item.kind !== "approvals" || !Number.isSafeInteger(sequence) || sequence < 1)) ||
+      (!allowRenewal &&
+        ((job.work.revision_arrived !== undefined && at !== queued) ||
+          (job.work.request_seq !== undefined && sequence !== job.work.request_seq))) ||
+      (job.work.request_seq !== undefined && sequence === job.work.request_seq && at !== queued)
+    ) {
+      throw new Error("The Dispatch packet does not match the queued request");
+    }
     if (packet.item.kind === "questions") {
       validateQuestionFacts(packet.facts, arrived, packet.item.evidence_at);
-    } else if (packet.item.evidence_at !== decisionEvidenceCut({ arrived })) {
+    } else if (!hasDecisionEvidenceCut(arrived, packet.item.evidence_at)) {
       throw new Error("The approval facts packet does not use the decision evidence cutoff");
     }
   }

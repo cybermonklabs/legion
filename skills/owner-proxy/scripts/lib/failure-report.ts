@@ -2,12 +2,16 @@ import type { ProxyConfig } from "./config.ts";
 import { proxySession } from "./dispatch-create-attempt.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
-import { DispatchCreateUnknown, sendFailure } from "./failure-delivery.ts";
+import {
+  DispatchCreateCommittedUnattributed,
+  DispatchCreateUnknown,
+  sendFailure,
+} from "./failure-delivery.ts";
 import { reportDeliveryScope, reportUnknownDispatchCreate } from "./failure-report-journal.ts";
 import { planDelivery } from "./failure-report-plan.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
-import { assertReportDestination } from "./report-destination.ts";
-import { appendRunReport } from "./run-report-file.ts";
+import { assertFailureReportDestination, reportDestination } from "./report-destination.ts";
+import { appendRunReport, appendRunReportOnce } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export interface ProxyFailure {
@@ -21,15 +25,18 @@ export interface ProxyFailure {
   batchMembers?: readonly string[];
 }
 
-export type ReportConfig = Pick<ProxyConfig, "ledger" | "owner" | "report_to" | "report_project">;
+export type ReportConfig = Pick<
+  ProxyConfig, "ledger" | "owner" | "report_to" | "report_project" | "report_inbox_artifact"
+>;
 
-export interface ReportDelivery {
-  channel: "comment";
-  issue: string;
+export type ReportDelivery = (
+  | { channel: "comment"; issue: string }
+  | { channel: "ask"; askedOf: string; artifact?: string }
+) & {
   key: string;
   body: string;
   notice?: { key: string; at: string };
-}
+};
 
 export const reportTargets = ["owner", "session", "role"] as const;
 export type ReportTarget = (typeof reportTargets)[number];
@@ -59,6 +66,30 @@ export function ownerProxyRole(config: Pick<ProxyConfig, "owner">): string {
 
 export { proxySession };
 
+export function writeFailureCheckpoint(
+  config: ReportConfig,
+  failure: ProxyFailure,
+  destination: string,
+  delivery: ReportDelivery | undefined,
+  queuedAt?: string
+): Promise<void> {
+  return appendRunReport(
+    {
+      type: "report",
+      owner: config.owner.github,
+      destination,
+      failure,
+      ...(delivery && {
+        delivery_scope: reportDeliveryScope(config, destination),
+        delivery_key: delivery.key,
+        delivery_body: delivery.body,
+        ...(queuedAt && { delivery_queued_at: queuedAt }),
+      }),
+    },
+    { durable: delivery !== undefined }
+  );
+}
+
 export async function deliverFailure(
   config: ReportConfig,
   failure: ProxyFailure,
@@ -66,14 +97,16 @@ export async function deliverFailure(
   send: (delivery: ReportDelivery) => Promise<unknown>,
   previous?: ReportProgress
 ): Promise<ReportAttempt> {
-  const issue = previous?.destination ?? config.report_to;
-  const destination = issue ?? config.report_project;
+  if (config.report_to === "file" && previous?.destination && previous.destination !== "file") {
+    return { ...previous, errors: [] };
+  }
+  const destination = reportDestination(config, previous?.destination);
   const owner = config.owner.github;
-  const delivery = planDelivery(config, failure, issue, previous);
+  const delivery = planDelivery(config, failure, destination, previous);
   const attempt: ReportAttempt = {
     ownerDelivered: previous?.ownerDelivered ?? false,
     ownerReceipt: previous?.ownerReceipt,
-    destination: issue,
+    destination,
     ownerUnknown: previous?.ownerUnknown,
     refusalCode: previous?.refusalCode,
     deliveryKey: delivery?.key ?? previous?.deliveryKey,
@@ -82,31 +115,18 @@ export async function deliverFailure(
     pending: [],
     errors: [],
   };
-  if (!attempt.locallyRecorded) {
+  if (!attempt.locallyRecorded || previous?.destination !== destination) {
     try {
-      await appendRunReport(
-        {
-          type: "report",
-          owner,
-          destination,
-          failure,
-          ...(delivery && {
-            delivery_scope: reportDeliveryScope(config, delivery.issue),
-            delivery_key: delivery.key,
-            delivery_body: delivery.body,
-          }),
-        },
-        { durable: delivery !== undefined }
-      );
+      await writeFailureCheckpoint(config, failure, destination, delivery);
       attempt.locallyRecorded = true;
     } catch (error) {
       if (error instanceof WakeDeadlineExceeded) throw error;
       return { ...attempt, pending: ["owner"], errors: [`Local report write failed: ${error}`] };
     }
   }
-  if (!destination) return attempt;
+  if (destination === "file") return attempt;
   try {
-    assertReportDestination({ ...config, report_to: issue });
+    assertFailureReportDestination(destination);
   } catch (error) {
     await appendRunReport({
       type: "destination_refused",
@@ -126,6 +146,7 @@ export async function deliverFailure(
       ...attempt,
       ownerDelivered: true,
       ownerReceipt: typeof receipt === "string" ? receipt : undefined,
+      askId: delivery.channel === "ask" && typeof receipt === "string" ? receipt : attempt.askId,
       ownerUnknown: undefined,
     };
   } catch (error) {
@@ -139,20 +160,29 @@ export async function deliverFailure(
       };
     }
     if (error instanceof DispatchCreateUnknown) {
-      const target = [delivery.issue, failure.item].filter(Boolean).join(" for ");
+      const target = [destination, failure.item].filter(Boolean).join(" for ");
       const errors = [error.message];
+      const committed = error instanceof DispatchCreateCommittedUnattributed;
       try {
-        await reportUnknownDispatchCreate(
-          { ...config, report_to: delivery.issue },
-          { key: delivery.key, target }
-        );
+        if (committed) {
+          await appendRunReportOnce({
+            type: "report",
+            kind: "proxy",
+            state: "committed_unattributed",
+            failure_type: "dispatch_committed_unattributed",
+            failure_key: delivery.key,
+            failure_item: failure.item ?? destination,
+            write_operation: delivery.channel === "ask" ? "failure_ask" : "failure_comment",
+          });
+        }
+        await reportUnknownDispatchCreate(config, { key: delivery.key, target, committed, destination });
       } catch (noticeError) {
         if (noticeError instanceof WakeDeadlineExceeded) throw noticeError;
         errors.push(`Could not confirm the separate uncertainty notice: ${noticeError}`);
       }
       return { ...attempt, ownerUnknown: true, pending: ["owner"], errors };
     }
-    return { ...attempt, pending: ["owner"], errors: [`Comment delivery failed: ${error}`] };
+    return { ...attempt, pending: ["owner"], errors: [`Failure report delivery failed: ${error}`] };
   }
 }
 

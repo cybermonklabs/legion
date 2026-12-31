@@ -14,7 +14,7 @@ import { initializeDispatchCursor, prefetchEvents } from "./wake-event-start.ts"
 import { replayEvents } from "./wake-events.ts";
 import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
-import { retryWakeReports } from "./wake-reports.ts";
+import { beginWakeReports, flushWakeReports, retryWakeReports } from "./wake-reports.ts";
 import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
 import { lastOf, type WakeRuntime, type WakeScope, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
@@ -86,6 +86,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   try {
     return await withWakeDeadline(runtime, () => {
       state = new WakeState(runtime);
+      beginWakeReports(state);
       return runWakePhases(state);
     });
   } catch (error) {
@@ -122,8 +123,8 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
       ? source.readGitHubEvent(delivery).then(
           async (item) => {
             const at = (runtime.clock?.() ?? runtime.now).toISOString();
-            if (item) await checkpoints.save(source, "event", at, [item]);
-            return { item, at };
+            const [validItem] = item ? await checkpoints.save(source, "event", at, [item]) : [];
+            return { item: validItem, at };
           },
           (error: unknown) => ({ error })
         )
@@ -176,6 +177,7 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
   const work = await listWork(state, eligibleOverdue, remainsWithOwner);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
+  await flushWakeReports(state);
   const wake = await state.append({
     kind: "proxy",
     type: "wake",

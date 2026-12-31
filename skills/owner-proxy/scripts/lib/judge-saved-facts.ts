@@ -11,13 +11,21 @@ export function revisionArrival(item: Pick<DispatchItem, "revision"> & { arrived
   return latestQuestionRequest(arrived, typeof revision === "string" ? revision : null, null);
 }
 
+export function hasDecisionEvidenceCut(arrived: string, cut: unknown): boolean {
+  const expected = decisionEvidenceCut({ arrived });
+  return (
+    sameRequestArrival(expected, cut) ||
+    sameRequestArrival(new Date(Date.parse(arrived) - 1).toISOString(), cut)
+  );
+}
+
 export function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): void {
   const packet = asObject(facts);
   if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
     throw new Error("The question facts packet contains an unsealed subject");
   if ("options" in packet || "multiple" in packet)
     throw new Error("The question facts packet contains withheld options");
-  if (cut !== decisionEvidenceCut({ arrived }))
+  if (!hasDecisionEvidenceCut(arrived, cut))
     throw new Error("The question facts packet does not use the decision evidence cutoff");
 }
 
@@ -31,20 +39,28 @@ function savedFactReads(reads: string): unknown[] {
     .map((record) => field(record, "value"));
 }
 
-function savedDispatchRequestMatches(first: ProxyEntry, item: DispatchItem): boolean {
+export function savedDispatchRequestMatches(first: ProxyEntry, item: DispatchItem): boolean {
   if (
     (first.revision_arrived !== undefined && !sameRequestArrival(first.revision_arrived, item.arrived)) ||
     (item.kind === "approvals" &&
-      (item.request_seq === undefined || first.request_seq !== item.request_seq))
+      (item.request_seq === undefined ||
+        (first.request_seq !== undefined && first.request_seq !== item.request_seq)))
   ) {
     return false;
   }
   try {
     const reads = savedFactReads(stringField(first, "initial_reads"));
+    const legacyArrival =
+      item.kind === "questions" && typeof first.arrived === "string"
+        ? revisionArrival({ arrived: first.arrived, revision: item.revision })
+        : undefined;
     return (
       reads.length > 0 &&
       reads.every((facts) =>
-        sameRequestArrival(field(facts, "revision_arrived") ?? first.revision_arrived, item.arrived) &&
+        sameRequestArrival(
+          field(facts, "revision_arrived") ?? first.revision_arrived ?? legacyArrival,
+          item.arrived
+        ) &&
         (item.kind === "questions" || field(facts, "request_seq") === item.request_seq)
       )
     );
@@ -84,12 +100,9 @@ export function requireSavedQuestionFacts(
 
 export function firstVerdictForPacket(latest: ProxyEntry, work: JudgeWork, item?: JudgedItem) {
   const dispatch = item?.kind === "questions" || item?.kind === "approvals" ? item : undefined;
-  if (dispatch) {
-    work.revision_arrived = dispatch.arrived;
-    work.request_seq = dispatch.request_seq;
-  }
-  if (latest.type !== "verdict_before" || (dispatch && !savedDispatchRequestMatches(latest, dispatch)))
-    return;
+  if (dispatch && latest.type === "verdict_before" && !savedDispatchRequestMatches(latest, dispatch))
+    throw new Error("The saved first verdict does not match the current Dispatch request");
+  if (latest.type !== "verdict_before") return;
   if (work.kind === "questions") {
     requireSavedQuestionFacts(stringField(latest, "initial_reads"), work, work.revision_arrived);
   }

@@ -11,8 +11,12 @@ import {
   legacyReportIdentity,
   recoverReportJournal,
 } from "./failure-report-recovery.ts";
+import { reportDestination } from "./report-destination.ts";
+import { queuedWakeReports, queueWakeReport } from "./report-wake-queue.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import type { WakeEntry, WakeState } from "./wake-state.ts";
+
+export { beginWakeReports } from "./report-wake-queue.ts";
 
 export async function sendWakeReport(
   state: WakeState,
@@ -21,6 +25,10 @@ export async function sendWakeReport(
   retryOf?: string
 ): Promise<void> {
   checkWakeDeadline();
+  if (!previous && await queueWakeReport(state, failure).catch((error: unknown) => {
+    if (error instanceof WakeDeadlineExceeded) throw error;
+    return false;
+  })) return;
   const attempt = await state.runtime.report(failure, previous).catch((error: unknown) => {
     if (error instanceof WakeDeadlineExceeded) throw error;
     return {
@@ -33,7 +41,7 @@ export async function sendWakeReport(
   if (!(previous?.ownerUnknown && attempt.ownerUnknown)) {
     await state.append(reportFields(failure, attempt, retryOf));
   }
-  state.reports.push(failure);
+  if (!retryOf || !queuedWakeReports(state)?.has(retryOf)) state.reports.push(failure);
 }
 
 function reportTarget(value: unknown): value is ReportTarget {
@@ -155,53 +163,19 @@ export function* pendingReports(
   }
 }
 
-export async function retryWakeReports(
-  state: WakeState,
-  include: (failure: ProxyFailure) => boolean = () => true
-): Promise<void> {
+async function deliverWakeReports(state: WakeState, reports: readonly PendingReport[]): Promise<void> {
   const config = state.runtime.config;
-  const recovery = config ? await recoverReportJournal(config, state.records) : undefined;
-  const aliases = reportAliases(state.records);
-  const recorded = new Set(aliases.values());
-  const reports = [
-    ...pendingReports(state.records, false, recovery?.legacyMessages),
-    ...(recovery?.reports ?? []).filter(
-      ({ previous }) => !previous.deliveryKey || !recorded.has(previous.deliveryKey)
-    ),
-  ];
-  const original = new Map(
-    [...pendingReports(state.records, true, recovery?.legacyMessages)].map((row) => [
-      aliases.get(row.retryOf) ?? row.retryOf,
-      row.failure,
-    ])
-  );
-  const groups = new Map<string, PendingReport[]>();
-  const retries: PendingReport[] = [];
-  for (const row of reports) {
-    const { failure, omitted, previous } = row;
-    if (
-      !include(failure) &&
-      !failure.batchMembers?.some((id) => {
-        const member = original.get(aliases.get(id) ?? id);
-        return member !== undefined && include(member);
-      })
-    )
-      continue;
-    const destination = previous.destination ?? config?.report_to;
-    if (omitted && !failure.batchMembers && destination && previous.pending.includes("owner")) {
-      const group = groups.get(destination) ?? [];
-      group.push(row);
-      groups.set(destination, group);
-    } else {
-      retries.push(row);
-    }
-  }
-  for (const { failure, previous, retryOf } of retries.filter(
-    ({ failure }) => failure.batchMembers
-  )) {
-    await sendWakeReport(state, failure, previous, retryOf);
-  }
   const stream = JSON.stringify([config?.ledger ?? "", process.env.DISPATCH_URL ?? ""]);
+  const groups = new Map<string, PendingReport[]>();
+  for (const row of reports) {
+    if ((!row.queuedAt && !row.omitted) || row.failure.batchMembers) continue;
+    const destination = row.previous.destination ?? (config ? reportDestination(config) : undefined);
+    if (!destination || !row.previous.pending.includes("owner")) continue;
+    const group = groups.get(destination) ?? [];
+    group.push(row);
+    groups.set(destination, group);
+  }
+  const planned = new Map<string, PendingReport>();
   for (const [destination, group] of groups) {
     for (const batch of await planBatches(stream, destination, group)) {
       const previous = {
@@ -210,13 +184,61 @@ export async function retryWakeReports(
         deliveryKey: batch.key,
         pending: ["owner"] as const,
       };
-      await state.append(reportFields(batch, { ...previous, errors: [] }, batch.key));
-      await sendWakeReport(state, batch, previous, batch.key);
+      const row = { failure: batch, previous, retryOf: batch.key, omitted: false };
+      for (const member of batch.batchMembers) planned.set(member, row);
     }
   }
-  for (const { failure, previous, retryOf } of retries.filter(
-    ({ failure }) => !failure.batchMembers
-  )) {
-    await sendWakeReport(state, failure, previous, retryOf);
+  const sent = new Set<string>();
+  for (const candidate of reports) {
+    const row = planned.get(candidate.retryOf) ?? candidate;
+    if (sent.has(row.retryOf)) continue;
+    sent.add(row.retryOf);
+    if (row !== candidate) {
+      await state.append(reportFields(row.failure, { ...row.previous, errors: [] }, row.retryOf));
+    }
+    await sendWakeReport(state, row.failure, row.previous, row.retryOf);
   }
+}
+
+export async function flushWakeReports(state: WakeState): Promise<void> {
+  const queue = queuedWakeReports(state);
+  if (queue?.size) await deliverWakeReports(state, [...queue.values()]);
+}
+
+export async function retryWakeReports(
+  state: WakeState,
+  include: (failure: ProxyFailure) => boolean = () => true
+): Promise<void> {
+  const config = state.runtime.config;
+  if (config?.report_to === "file") return;
+  const recovery = config ? await recoverReportJournal(config, state.records) : undefined;
+  const aliases = reportAliases(state.records);
+  const recorded = new Set(aliases.values());
+  const queued = queuedWakeReports(state);
+  const reports = [
+    ...[...pendingReports(state.records, false, recovery?.legacyMessages)].map((row) => {
+      const checkpoint = row.previous.deliveryKey
+        ? recovery?.checkpoints.get(row.previous.deliveryKey)
+        : undefined;
+      return checkpoint ? { ...row, previous: { ...row.previous, ...checkpoint } } : row;
+    }),
+    ...(recovery?.reports ?? []).filter(
+      ({ retryOf, previous }) => !queued?.has(retryOf) &&
+        (!previous.deliveryKey || !recorded.has(previous.deliveryKey))
+    ),
+  ];
+  const original = new Map(
+    [...pendingReports(state.records, true, recovery?.legacyMessages)].map((row) => [
+      aliases.get(row.retryOf) ?? row.retryOf,
+      row.failure,
+    ])
+  );
+  const allowed = reports.filter(({ failure }) =>
+    include(failure) ||
+    failure.batchMembers?.some((id) => {
+      const member = original.get(aliases.get(id) ?? id);
+      return member !== undefined && include(member);
+    })
+  );
+  await deliverWakeReports(state, allowed);
 }

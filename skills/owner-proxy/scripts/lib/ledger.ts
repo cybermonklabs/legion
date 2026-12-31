@@ -9,6 +9,7 @@ import {
   renderEntry,
 } from "./entry.ts";
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
+import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
@@ -80,8 +81,36 @@ function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
   return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
 }
 
+function requestSequence(entry: ProxyEntry): number {
+  return typeof entry.request_seq === "number" && Number.isSafeInteger(entry.request_seq)
+    ? entry.request_seq
+    : 0;
+}
+
 function ordered(entries: ProxyEntry[]): ProxyEntry[] {
-  return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+  return entries.sort((a, b) => {
+    const millis = Date.parse(a.at) - Date.parse(b.at);
+    if (millis) return millis;
+    const left = requestMicros(a.at);
+    const right = requestMicros(b.at);
+    if (left !== undefined && right !== undefined && left !== right) return left < right ? -1 : 1;
+    const item = (a.item ?? "").localeCompare(b.item ?? "") || a.kind.localeCompare(b.kind);
+    if (item) return item;
+    const sequence = requestSequence(a) - requestSequence(b);
+    if (sequence) return sequence;
+    const aRequest = requestMicros(a.revision_arrived ?? a.arrived) ?? 0n;
+    const bRequest = requestMicros(b.revision_arrived ?? b.arrived) ?? 0n;
+    if (aRequest !== bRequest) return aRequest < bRequest ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function latestForItem(records: readonly ProxyEntry[], entry: ProxyEntry): ProxyEntry | undefined {
+  let latest: ProxyEntry | undefined;
+  for (const row of ordered(records.filter((record) => sameItem(record, entry)))) {
+    if (!latest || compareDispatchRequests(row, latest) >= 0) latest = row;
+  }
+  return latest;
 }
 
 export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
@@ -135,7 +164,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
           return existing;
         }
         if (options?.ifLatest !== undefined) {
-          const latest = ordered(records).findLast((record) => sameItem(record, entry));
+          const latest = latestForItem(records, entry);
           if ((latest?.id ?? null) !== options.ifLatest)
             throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
