@@ -555,9 +555,6 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		t.Fatalf("%s changed before Dispatch verified its close: %+v", ownerRoot, got)
 	}
 
-	// The root's work is the task Dispatch selects for it: the admission reads that task after the
-	// commit (readTaskAfterCommit), and the daemon starts the root's planner on it when Dispatch
-	// reports it ready (daemon TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsApprovedWhileItsChildIsStopped).
 	var reads []string
 	rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	for _, step := range []struct {
