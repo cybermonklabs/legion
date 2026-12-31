@@ -560,6 +560,56 @@ for (const what of ["proposal", "question"] as const) {
   });
 }
 
+for (const what of ["post", "question"] as const) {
+  // SLOW(>=2s): a seeded issue, a held save, a visit to the Inbox, three edits of one row and their reads.
+  test(`tree-edit-thrice-inbox: a saved ${what} edited twice while its first save hangs, and a third time after a visit to the Inbox, ends with the third words, and no send of the second words comes after them`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const id = await ownRow(seeded.key, what, "Who reads the log first?");
+    const held = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    await page.route(/\/api\/v\d\/(asks|comments)\//u, async (route) => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      sent.push(route.request().postData() ?? "");
+      if (sent.length === 1) await held.promise;
+      return route.continue();
+    });
+    await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    const words = ["The first change.", "The second change.", "The third change."] as const;
+    const edit = async (text: string) => {
+      await rowOf(page, id).locator("[data-tree-words]").click();
+      await page.keyboard.press("e");
+      await expect(editor).toBeFocused();
+      await editor.fill(text);
+      await page.keyboard.press("Escape");
+      await expect(editor).toHaveCount(0);
+    };
+    await edit(words[0]);
+    await expect.poll(() => sent.length, "the first save is on its way").toBe(1);
+    await edit(words[1]);
+
+    await page.locator('nav a[href="/"]').first().click();
+    await expect(page).toHaveURL((url) => url.pathname === "/");
+    await page.goBack();
+    await expect.soft(wordsOf(rowOf(page, id))).toHaveText(words[1]);
+    await edit(words[2]);
+    held.resolve();
+
+    await expect.poll(() => sent.some((body) => body.includes(words[2]))).toBe(true);
+    await page.waitForTimeout(1_500);
+    const last = (text: string) => sent.map((body) => body.includes(text)).lastIndexOf(true);
+    expect(last(words[1]), "the second words went out after the third").toBeLessThan(
+      last(words[2])
+    );
+    expect(await storedText(seeded.key, id), "the server holds the third words").toBe(words[2]);
+    await page.reload();
+    await expect(wordsOf(rowOf(page, id))).toHaveText(words[2]);
+  });
+}
+
 const REFUSED = "A read sees every write acknowledged before it.";
 const OTHER = "A read sees the last write.";
 const CHANGED = "Someone changed these words meanwhile";
