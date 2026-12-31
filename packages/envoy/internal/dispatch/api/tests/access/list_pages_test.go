@@ -1353,17 +1353,17 @@ var markRelations = []string{
 	"user_agent_read", "user_agent_state", "user_agent_pin", "user_agent_reply_read", apitest.AgentUnreadTable, "messages",
 }
 
-func requireMarksPageRead(t *testing.T, reads apitest.RequestReads, what string, limit int, holdsAgent bool) {
+func requireMarksPageRead(t *testing.T, reads apitest.RequestReads, what string, limit int, readsMessages bool) {
 	t.Helper()
 	for _, relation := range markRelations {
 		requireHeapAtMost(t, reads, what, relation, limit)
 	}
-	if holdsAgent {
+	if readsMessages {
 		return
 	}
 	for _, plan := range reads.Plans() {
 		if plan.Reads["messages"] != nil {
-			t.Errorf("%s holds no agent mark and read %d heap rows of messages on its %s", what, plan.Reads.Heap("messages"), plan.Name)
+			t.Errorf("%s holds no mark judged by a message and read %d heap rows of messages on its %s", what, plan.Reads.Heap("messages"), plan.Name)
 		}
 	}
 }
@@ -1480,17 +1480,20 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 const threadSightMarks = 10000
 
 // TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees: three people each hold a mark on the
-// same 10,000 threads, half of them in a private project, and one message mark. One is on that
-// project's access list, one is not, and one is a restricted member who sees no project. Every page
-// lists the threads its caller sees and no other, its total counts them alone, and on a vacuumed
-// table it reads at most its page of rows of user_threads on both plans, so neither the count nor
-// the walk past the threads it leaves out fetches a row there.
+// same 10,000 threads and on one message of a public project. One is on the access list of the private
+// project that holds half the threads, one is not, and one is not either and holds the threads in that
+// project alone. Every page lists the threads its caller sees and no other, its total counts them
+// alone, and on a vacuumed table it reads at most its page of rows of user_threads on both plans, so
+// neither the count nor the walk past the threads it leaves out fetches a row there.
 func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, _ := apitest.RosterTemplate.Open(t)
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	testserver.MakeProjectPrivate(t, database, deps, listseed.SecondProject)
+	apitest.SeedExec(t, database, "the marked message", `
+		insert into messages (id, issue_key, author, body)
+		values (md5('thread sight/message')::uuid, $1, '{"kind":"user","id":"alice"}', 'A message.')`, listseed.BigIssue)
 	callers := []struct {
 		name, login, kind, project string
 		seen                       []string
@@ -1576,7 +1579,7 @@ func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
 				t.Fatalf("%s answered %d marks of a total %d, want %d of %d: %v", what, len(got), answered.Total, len(want), len(wanted), apitest.FirstItemDifference(got, want))
 			}
 			reads.Log(t, what)
-			requireMarksPageRead(t, reads, what, page.limit, false)
+			requireMarksPageRead(t, reads, what, page.limit, !strings.Contains(page.query, "kind=thread"))
 		}
 	}
 }

@@ -360,10 +360,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	result.bindings, result.bindingErr = s.Deps.PodView.Bindings(ctx)
 	stop()
 	if result.bindingErr != nil {
-		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
-			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
-				append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(result.bindingErr)...)...)
-		}
+		s.warnOfUnreadBindings(ctx, result.bindingErr)
 		return result, nil
 	}
 	if canOwn {
@@ -372,6 +369,14 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		}
 	}
 	return result, nil
+}
+
+func (s *server) warnOfUnreadBindings(ctx context.Context, err error) {
+	if errors.Is(err, podview.ErrNoLocations) {
+		return
+	}
+	s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
+		append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
@@ -470,9 +475,7 @@ func (s *server) agentsPageSeen(ctx context.Context) (*agentsSeen, error) {
 	bindings, err := s.Deps.PodView.Bindings(ctx)
 	stop()
 	if err != nil {
-		if !errors.Is(err, podview.ErrNoLocations) {
-			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", err)
-		}
+		s.warnOfUnreadBindings(ctx, err)
 		return seen, nil
 	}
 	seen.person = viewer.Person
