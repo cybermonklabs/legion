@@ -192,7 +192,7 @@ type cache struct {
 	streams          chan struct{}
 	inFlight         atomic.Int64
 	listed           atomic.Pointer[listedSet]
-	store            *bucket
+	store            bucketStore
 	digests          map[string]packDigest
 	absent           map[string]absence
 	foreign          map[string]bool
