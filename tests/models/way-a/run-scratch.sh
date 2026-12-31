@@ -7,8 +7,13 @@
 # there. OLD_AT=by-start runs them under the rule: then a wrong row is a question, and no verdict.
 # "trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]" is a step too: it prints one counterexample whole.
 # PART=k/n lets "orders" judge each n-th tag of its table, from the k-th on. The n parts together judge each row once.
-# Nothing here sees that a part never ran, so each one prints its number of rows and that of the whole table.
+# "start" shares its table out in the same way, and its searches by the start that they begin from. The other steps take
+# no part, and run whole. Nothing here sees that a part never ran, so each one prints its number of rows and of searches,
+# and those of the whole step.
+# A step gives its output out at its end. "start" also prints a line "NOW ..." for each call and each search that ends,
+# so a run that the job's deadline cuts off shows how far it came.
 set -uo pipefail
+exec 3>&1
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
 get https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64 "$work/quint" 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
@@ -52,10 +57,15 @@ export -f colour
 # memory, and each call reads and checks the whole file again, so a call takes a few names.
 item() {
   IFS=$'\t' read -r file mod tag names <<< "$1"
-  local out t=$SECONDS; out=$(one "$file" "$mod" "^($names)\$"); local e=$?
+  local out got t=$SECONDS; out=$(one "$file" "$mod" "^($names)\$" 3>&-); local e=$?
   printf '%s\n' "$out" > "$(mktemp "$work/out/$tag.$mod.XXXXXX")"
-  tr '|' '\n' <<< "$names" | while read -r run; do echo "$tag $mod $run $(colour "$run" "$e" <<< "$out")"; done
-  echo "# $tag $mod exit=$e seconds=$((SECONDS-t))"
+  got=$(tr '|' '\n' <<< "$names" | while read -r run; do echo "$tag $mod $run $(colour "$run" "$e" <<< "$out")"; done)
+  printf '%s\n' "$got" "# $tag $mod exit=$e seconds=$((SECONDS-t))"
+  # LIVE is the table of a step that judges "strict": there a row is right only in the colour that it wants.
+  [ -z "${LIVE:-}" ] || awk -v tag="$tag" -v mod="$mod" -v last="exit=$e seconds=$((SECONDS-t))" '
+    NR == FNR {if ($1 == tag && $2 == mod) want[$3] = $4; next}
+    {n++; if ($4 != want[$3]) {bad++; names = names " " $3 ":want=" want[$3] ",got=" $4}}
+    END {print "NOW ROWS", tag, mod, "rows=" n + 0, "wrong=" bad + 0, last names}' "$LIVE" - <<< "$got" >&3
 }
 export -f item
 mkdir -p "$work/out"
@@ -68,7 +78,7 @@ why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{n
 # a version of the model that has none.
 export OLD_AT=${OLD_AT:-young-start}
 case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-PART=${PART:-1/1}
+PART=${PART:-1/3}
 [[ $PART =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] || { echo "no part $PART, it is k/n"; exit 2; }
 copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
@@ -319,8 +329,11 @@ order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,
   l=$(runs "$near" wayALossNearOrders '^rs(Lost(BesideGap|BesideRow|WithoutGap|Alone|AtPlace|EarlyLook|LateLook)|NumberLeftEmpty)[A-Za-z]*Order$')
   want none.same-lead wayALossNearOrders "$LIMIT_FORM,rsLostBesideRowSignedOrder,rsLostAtPlaceTakeoverOrder,rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookUnseenOrder,rsNumberLeftEmptySignedOrder" $l || return 1
   want place-without-look wayALossNearOrders "$LIMIT_FORM,rsLostBesideRowSignedOrder,rsLostAtPlaceUnseenOrder,rsLostLateLookUnseenOrder" $l; }
+# share: each n-th line of the standard input, from the k-th on.
+share() { awk -v k="${PART%/*}" -v n="${PART#*/}" '(NR - 1) % n == k - 1'; }
 # part TABLE: leaves the rows of this part alone in the table, once the whole table was built and checked.
-part() { local k=${PART%/*} n=${PART#*/} all tags; all=$(wc -l < "$1"); tags=$(cut -f1 "$1" | sort -u | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' | tr '\n' ' ')
+part() { local all tags; all=$(wc -l < "$1"); tags=$(cut -f1 "$1" | sort -u | share | tr '\n' ' ')
+  [ -z "$(cut -f1-3 "$1" | sort | uniq -d)" ] || { echo "BAD a row stands twice"; cut -f1-3 "$1" | sort | uniq -d; return 1; }
   [ -n "$tags" ] || { echo "BAD part $PART has no tag"; return 1; }
   awk -F'\t' -v tags="$tags" 'BEGIN {c = split(tags, t, " "); for (i = 1; i <= c; i++) on[t[i]] = 1} $1 in on' "$1" > "$1.part" && mv "$1.part" "$1" || return 1
   echo "PART $PART rows=$(wc -l < "$1") of=$all tags=$(wc -w <<< "$tags")"; }
@@ -480,7 +493,7 @@ named_one() { local f st inv s out e bad="" w more="" two=- all=$NAMEDLOSS mod=w
   [ "$inv" = all ] && inv=$all
   [[ " $SLOW " == *" $st "* ]] && many=$((FULL / 2))
   out="$work/out/named.$f.$st.$s"; local t=$SECONDS
-  timeout -k 10 "$LIMIT" "$q" run "$work/v/search.$f/way_a_loss_near.qnt" --main $mod --init "$st" --step $go --invariants $inv --witnesses $seen $more staleReadSeen staleInPassSeen needlessStopSeen --max-steps $len --max-samples "${SAMPLES:-$many}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1; e=$?
+  timeout -k 10 "$LIMIT" "$q" run "$work/v/search.$f/way_a_loss_near.qnt" --main $mod --init "$st" --step $go --invariants $inv --witnesses $seen $more staleReadSeen staleInPassSeen needlessStopSeen --max-steps $len --max-samples "${SAMPLES:-$many}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1 3>&-; e=$?
   if [ $e = 1 ] && grep -qF '[violation]' "$out"; then
     bad=$(grep -F '❌' "$out" | grep -oE "${all// /|}" | sort -u | tr '\n' ','); [ -n "$bad" ] || [[ $inv == *' '* ]] || bad=$inv; fi
   w=$(count $seen "$out"); [ -z "$more" ] || { two=$(count $more "$out"); two=${two:-none}; }
@@ -508,14 +521,17 @@ draw-without-starts startNearRestored PlaceReadLossTold'
 # place of a fault is a control too.
 search_copy() { case $1 in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy) copy none gap-copy true single-own two "search.$1" "$1" ;;
     *@*) copy "${1%@*}" gap-copy true single-own two "search.$1" "${1#*@}" ;; *) copy "$1" gap-copy true single-own two "search.$1" ;; esac; }
-# searches NAME FAULTS: the seeds of each start for the form, and for each control. A search that the limit stops has its
-# own line, "NO RESULT", and the step stays red. What needs that search is then not judged, so it gets no second line.
+# search_items FAULTS: a line for each search: the seeds of each start for the form, and for each control.
+search_items() { local f st inv; { cut -d' ' -f2 <<< "$1" | sort -u | sed 's/.*/none:&:all/'; tr ' ' : <<< "$1"; } | while IFS=: read -r f st inv; do
+    seeds "$st" | sed "s/^/$f:$st:$inv:/"; done; }
+# searches NAME FAULTS: runs these searches and judges them. A search that the limit stops has its own line, "NO RESULT",
+# and the step stays red. What needs that search is then not judged, so it gets no second line.
 searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" bad=0
   for f in none $(cut -d' ' -f1 <<< "$2" | sort -u); do search_copy $f || return 1; done
-  { cut -d' ' -f2 <<< "$2" | sort -u | sed 's/.*/none:&:all/'; tr ' ' : <<< "$2"; } | while IFS=: read -r f st inv; do
-    seeds "$st" | sed "s/^/$f:$st:$inv:/"; done > "$work/$1.items"
+  search_items "$2" > "$work/$1.items"
   want=$(wc -l < "$work/$1.items"); export rows
-  xargs -d '\n' -P "${P:-6}" -I{} bash -c 'named_one "$1" > "$rows.$(tr -c "A-Za-z0-9\n" - <<< "$1")" 2>&1' _ {} < "$work/$1.items"
+  xargs -d '\n' -P "${P:-6}" -I{} bash -c 'o="$rows.$(tr -c "A-Za-z0-9\n" - <<< "$1")"; named_one "$1" > "$o" 2>&1
+    [ -z "${LIVE:-}" ] || sed -n "s/^SEARCH /NOW &/p" "$o" >&3' _ {} < "$work/$1.items"
   cat "$rows".* > "$o"; grep '^SEARCH ' "$o"; grep -v '^SEARCH ' "$o"
   [ "$(grep -c '^SEARCH ' "$o")" = "$want" ] || { echo "BAD not each search gave a row"; bad=1; }
   local cut=' exit=(124|137) '; ! grep -qE "^SEARCH .*$cut" "$o" || bad=1
@@ -647,9 +663,17 @@ pass-takes-short-cut startBehindOwed AtLeastOnce
 floor-by-number startBehindOwed AtLeastOnce
 draw-without-starts startBehindNear PlaceReadLossTold
 copy-number-hides-age startBehindAged AtLeastOnce'
-start() { local f bad=0; start_rows > "$work/start.want" || return 1
+# The searches from one start stay in one part: `apart` compares their seeds and their draws, and each control is judged
+# beside the form from the same start.
+start() { local f bad=0 starts faults; local -x LIVE="$work/start.want"; start_rows > "$LIVE" || return 1
+  part "$LIVE" || return 1
+  starts=$(cut -d' ' -f2 <<< "$STARTFAULTS" | sort -u | share | tr '\n' ' ')
+  [ -n "$starts" ] || { echo "BAD part $PART has no search"; return 1; }
+  faults=$(awk -v on=" $starts" 'index(on, " " $2 " ")' <<< "$STARTFAULTS")
+  echo "PART $PART searches=$(search_items "$faults" | wc -l) of=$(search_items "$STARTFAULTS" | wc -l) starts=$starts"
+  echo "NOW PART $PART rows=$(wc -l < "$LIVE") searches=$(search_items "$faults" | wc -l) starts=$starts" >&3
   for f in $(cut -f1 "$work/start.want" | sort -u); do copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
-  judge start strict || bad=1; searches start "$STARTFAULTS" || bad=1; return $bad; }
+  judge start strict || bad=1; searches start "$faults" || bad=1; return $bad; }
 
 named() { searches named "$NAMEDFAULTS"; }
 recovered() { searches recovered "$RECOVEREDFAULTS"; }
