@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,6 +193,79 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		if lines := process.logLines(versionPassWaiting); len(lines) != 1 || !strings.Contains(lines[0], "commit c0") {
 			t.Errorf("the process logged %d lines that it waits, want one naming the earlier build's commit c0:\n%s",
 				len(lines), process.Output.String())
+		}
+	})
+}
+
+// The version pass that a server runs waits for the search upkeep slot of a document's issue past
+// the role's default statement_timeout. It runs on one connection, opened after the role's default
+// became storetest.LockWaitRoleDefault. Its first call sends each statement once with no slot held
+// and no bound, so none is prepared under that default behind the slot.
+//
+// Control: runVersionPass with a plain tx.Exec in place of store.ExecLockWait logs failed=1.
+//
+//nolint:paralleltest // it runs the pass under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push a statement past.
+func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	one := storetest.SingleConnection(t, database)
+	runPass := func(during func(ended <-chan struct{})) {
+		t.Helper()
+		var logged logtest.Buffer
+		passing, stop := context.WithCancel(ctx)
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			runVersionPass(passing, one.Pool, versionPassWaits{first: time.Millisecond, busy: time.Hour, idle: time.Hour}, slog.New(slog.NewTextHandler(&logged, nil)))
+		}()
+		defer func() { stop(); <-ended }()
+		during(ended)
+		testwait.Until(t, "the version pass to log its call", func() (string, bool) {
+			return logged.String(), strings.Contains(logged.String(), versionPassCall)
+		})
+		if line := logged.String(); !strings.Contains(line, " changed=1 ") || !strings.Contains(line, " failed=0 ") {
+			t.Fatalf("the version pass logged %s, want one version changed and no document failed", line)
+		}
+	}
+	setBound := func(statement string) uint32 {
+		t.Helper()
+		conn, err := one.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take the pass's connection: %v", err)
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return conn.Conn().PgConn().PID()
+	}
+
+	seedVersionPassDocument(t, database, "FREE")
+	warmed := setBound(`set statement_timeout = 0`)
+	runPass(func(<-chan struct{}) {})
+	pid := setBound(`reset statement_timeout`)
+	if pid != warmed {
+		t.Fatalf("the pass's connection is backend %d, want %d, which has sent each statement once", pid, warmed)
+	}
+	if bound := storetest.StatementTimeoutIn(t, one.Pool, "on the pass's connection before the held slot"); bound != storetest.LockWaitRoleDefault {
+		t.Fatalf("the pass's connection has statement_timeout %s, want the role's default %s, or this test reads nothing", bound, storetest.LockWaitRoleDefault)
+	}
+
+	seedVersionPassDocument(t, database, "HELD")
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write that holds the slot: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	storetest.HoldUpkeepSlot(t, holder, "issue", "HELD-1")
+	runPass(func(ended <-chan struct{}) {
+		if _, early := storetest.WaitForQueuedBehind(t, holder, pid, ended); early {
+			t.Fatal("the version pass ended before it queued behind the held slot")
+		}
+		storetest.HoldPastTheDefault(t)
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("let the slot go: %v", err)
 		}
 	})
 }
