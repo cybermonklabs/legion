@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -30,6 +31,8 @@ type failedOwnerWorker struct {
 	noSession  bool
 	settled    bool // its report was accepted, and the process stays
 	delivery   workerDelivery
+	team       string // the issue it stands on, where that is not the child
+	taskOf     string // the issue of its task, where its team took it from another one
 }
 
 // workerDelivery is what the claim of a worker still holds to give it. It does not say whether its task is open.
@@ -47,7 +50,7 @@ func liveWorker(role claim.Role, state supervise.ClaimState) failedOwnerWorker {
 
 func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T) {
 	t.Parallel()
-	const root, child = "LEGION-208", "LEGION-209"
+	const root, child, other = "LEGION-208", "LEGION-209", "LEGION-300"
 	const told = "LEGION-209's own architect failed. Until it runs again, send what you would ask it to notifications.role."
 	for _, tc := range []struct {
 		name    string
@@ -76,6 +79,10 @@ func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T
 		{name: "a worker that waits for an answer beside one whose report was accepted", workers: []failedOwnerWorker{
 			{role: claim.RoleImplementer, state: supervise.StateIdle, launchOf: 2, settled: true}, liveWorker(claim.RoleTester, supervise.StateIdle)},
 			told: []claim.Role{claim.RoleTester}},
+		{name: "a worker with a task that its team took from another issue", workers: []failedOwnerWorker{
+			{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, delivery: itsTask, taskOf: other}}, told: []claim.Role{claim.RoleTester}},
+		{name: "a worker of another team with a task of the child, which asks its own architect", workers: []failedOwnerWorker{
+			{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, delivery: itsTask, team: other}}},
 		{name: "a live worker at the acceptance, which only the architect is told", at: phase.Accepting,
 			workers: []failedOwnerWorker{liveWorker(claim.RoleTester, supervise.StateWorking)}},
 	} {
@@ -87,6 +94,8 @@ func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T
 				at, status = phase.Testing, "testing"
 			}
 			seedRootWithChild(t, pool, root, child, at, status)
+			seedAt(t, pool, record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other,
+				Project: "LEGION", Title: "another tree", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "X"}, phase.Testing)
 			for _, worker := range tc.workers {
 				seedFailedOwnerWorker(t, pool, root, child, worker)
 			}
@@ -103,6 +112,9 @@ func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T
 			}
 			if got := roleMessagesOn(t, pool, child); !reflect.DeepEqual(got, want) {
 				t.Errorf("the messages to roles = %q, want %q", got, want)
+			}
+			if got := roleMessagesOn(t, pool, other); len(got) != 0 {
+				t.Errorf("the messages to the roles of another team = %q, want none", got)
 			}
 			notices := noticesOfKind(t, pool, child, "worker-died")
 			switch {
@@ -138,6 +150,10 @@ func taskWorkerToken(t *testing.T, issue string, role claim.Role) claim.Token {
 
 func seedFailedOwnerWorker(t *testing.T, pool *pgxpool.Pool, tree, issue string, worker failedOwnerWorker) {
 	t.Helper()
+	taskOf := cmp.Or(worker.taskOf, issue)
+	if worker.team != "" {
+		tree, issue = worker.team, worker.team
+	}
 	token := string(taskWorkerToken(t, issue, worker.role))
 	session, processEnd := "session-"+string(worker.role), int64(0)
 	if worker.noSession {
@@ -157,13 +173,13 @@ func seedFailedOwnerWorker(t *testing.T, pool *pgxpool.Pool, tree, issue string,
 			token, tree, issue, string(worker.role), session, string(worker.state), processEnd); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
+		if _, err := tx.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, taskOf); err != nil {
 			return err
 		}
 		task, attempt := "task-of-the-"+string(worker.role), ""
 		if err := tx.QueryRow(t.Context(), `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, session, process_generation, ended_at, settled)
 			select issue, $2, gen_random_uuid(), 1, $3, team_run, $4, $5, $6, $7 from task_issue_custody where issue = $1 returning attempt::text`,
-			issue, task, token, session, worker.launchOf, ended, worker.settled).Scan(&attempt); err != nil {
+			taskOf, task, token, session, worker.launchOf, ended, worker.settled).Scan(&attempt); err != nil {
 			return err
 		}
 		switch worker.delivery {
@@ -174,7 +190,7 @@ func seedFailedOwnerWorker(t *testing.T, pool *pgxpool.Pool, tree, issue string,
 				values ($1, $2, 'You were started again.', now())`, token, "relaunch:"+token)
 			return err
 		}
-		stored, err := json.Marshal(claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt, Launch: 1})
+		stored, err := json.Marshal(claim.TaskLaunch{Issue: taskOf, Task: task, Attempt: attempt, Launch: 1})
 		if err != nil {
 			return err
 		}
@@ -307,12 +323,16 @@ func TestAStoppedChildArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testin
 		name    string
 		at      phase.Phase
 		status  string
-		state   supervise.ClaimState // the child's own architect when the fact is applied; queued where empty
+		state   supervise.ClaimState // the child's own architect when the fact is applied; queued, with its stop, where empty
+		starts  bool                 // a start of the architect from before the stop is still queued
+		fresh   bool                 // the architect was stopped before it had a session
 		closing bool
 		workers []failedOwnerWorker
 		want    map[string]string
 	}{
 		{name: "a live worker", workers: live, want: told},
+		{name: "a start of the architect from before the stop is still queued, which the stop refuses", starts: true, workers: live, want: told},
+		{name: "the architect was stopped before it had a session", fresh: true, workers: live, want: told},
 		{name: "no worker, and the architect above is told nothing either"},
 		{name: "a worker whose report was accepted", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
 		{name: "the architect runs again before the fact is applied", state: supervise.StateReady, workers: live},
@@ -325,12 +345,22 @@ func TestAStoppedChildArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testin
 			if tc.at == "" {
 				tc.at, tc.status = phase.Testing, "testing"
 			}
-			if tc.state == "" {
+			stops := tc.state == ""
+			if stops {
 				tc.state = supervise.StateQueued
 			}
 			seedRootWithChild(t, pool, root, child, tc.at, tc.status)
 			seedTreeArchitect(t, pool, root, root, supervise.StateIdle)
 			seedTreeArchitect(t, pool, root, child, tc.state)
+			if tc.starts {
+				seedOutboxRow(t, pool, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "Continue the child."})
+			}
+			if stops {
+				if _, err := pool.Exec(t.Context(), `update claims set stopped_start_row = (select coalesce(max(id), 0) + 1 from outbox),
+					session = case when $2 then '' else session end where token = $1`, string(architect), tc.fresh); err != nil {
+					t.Fatalf("stop the child's architect: %v", err)
+				}
+			}
 			for _, worker := range tc.workers {
 				seedFailedOwnerWorker(t, pool, root, child, worker)
 			}

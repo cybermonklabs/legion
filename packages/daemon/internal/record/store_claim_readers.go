@@ -278,16 +278,17 @@ type TaskWorker struct {
 	Claim claim.Token
 }
 
-// LiveTaskWorkers reads the workers that hold an open task of issues in a session that runs now. A worker that starts,
+// LiveTaskWorkers reads the workers that stand on issues and hold an open task in a session that runs now. The task can
+// be one of another issue, which the team took: its worker asks the architect of its team. A worker that starts,
 // ended or failed is none of them, because a message to its role finds no holder. Nor is one whose task is settled: its
 // process can stay, but it asks nothing more about the task. The delivery of a task is no sign of either: it outlives an
-// applied report until the turn ends, and a worker that reads its task by command, or that was started again, has none.
+// accepted report until the turn ends, and a worker that reads its task by command, or that was started again, has none.
 func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issues []string) ([]TaskWorker, error) {
-	rows, err := tx.Query(ctx, `select distinct l.issue, c.token from task_agent_launches l join claims c on c.token = l.claim_token
-		where l.issue = any($1) and l.ended_at is null and not l.settled and l.process_generation = c.generation
+	rows, err := tx.Query(ctx, `select distinct c.issue, c.token from claims c join task_agent_launches l on l.claim_token = c.token
+		where c.issue = any($1) and l.ended_at is null and not l.settled and l.process_generation = c.generation
 			and c.role <> $2 and c.session <> '' and c.state = any($3)
 			and c.process_ended_generation is distinct from c.generation
-		order by l.issue, c.token`, issues, string(claim.RoleArchitect),
+		order by c.issue, c.token`, issues, string(claim.RoleArchitect),
 		[]string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking)})
 	if err != nil {
 		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)

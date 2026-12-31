@@ -35,7 +35,7 @@ func (e *Engine) childArchitectStopped(ctx context.Context, tx pgx.Tx, fact inta
 	return intake.Result{}, err
 }
 
-// tellTaskWorkersTheOwner tells each live worker of an open task for which the lost architect of child answered, on
+// tellTaskWorkersTheOwner tells each live worker with an open task for which the lost architect of child answered, on
 // child and beneath it, who answers now. A worker that an earlier loss sent to this architect is so told again.
 // It reports false where no such worker runs, and where the architect runs again or a start of it is queued.
 func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, lost string, fields []any) (bool, error) {
@@ -44,8 +44,12 @@ func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child r
 		return false, err
 	}
 	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, child.Tree)
-	if err != nil || walk.Owner(child, false) == child.Key {
+	if err != nil {
 		return false, err
+	}
+	walk = walk.PastStops()
+	if walk.Owner(child, false) == child.Key {
+		return false, nil
 	}
 	asking, err := walk.AsksArchitectOf(child)
 	if err != nil {
