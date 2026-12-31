@@ -121,8 +121,8 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   first-message-pod "$root" || driver_status=$?
 rm -f -- "$work/driver.env"
 [ "$driver_status" -eq 0 ] || exit "$driver_status"
-kind_broker_registrations >"$work/registrations.txt" ||
+kind_broker_registrations ||
   fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
-read -r registrations <"$work/registrations.txt" || true
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"

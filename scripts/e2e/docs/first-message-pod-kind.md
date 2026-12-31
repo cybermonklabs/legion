@@ -40,7 +40,7 @@ The script installs its exit cleanup as soon as it has made the work directory.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
 An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
 The script and its libraries wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
-The cleanup first stops that command with `kind_sandbox_stop`, which signals its whole process group.
+The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
 The cleanup first removes both credential files, before any step that can fail.
 After a failure it saves the pods' logs, and it always saves the fake broker's log.
 It deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
@@ -57,7 +57,7 @@ If that container fails, the script removes it by name, and the run fails and na
 Every Docker, kind and kubectl command of the script and of the libraries it sources has a deadline, the driver and the cluster setup included, and so has every download and Bun command of the setup.
 Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --verbose --` in a process group of its own, or its `kind_k_within` for `kubectl`;
 the broker's `/healthz` checks are `curl --max-time 5` instead.
-A command past its deadline gets TERM and, 10 seconds later, KILL.
+A command past its deadline gets TERM and, 10 seconds later, KILL; once the command itself has ended, KILL goes at once to any process of its group that still runs.
 It fails with a message that names the command and the deadline, and the cleanup runs as after any other failure.
 The script's own deadlines are:
 
@@ -97,6 +97,9 @@ The test checks that:
 - with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130 within 10 seconds and leaves no probe process, container, cluster, captured output file or work directory;
 
 - a `/dev` probe whose own child keeps the output open past the deadline ends the run soon after that deadline, and the child is stopped with it;
+
+- a `/dev` probe whose own child ignores TERM ends the run soon after its deadline, and a TERM to the script's process ID alone during that probe exits 143 within 10 seconds;
+  in both, the call's whole process group is killed, that child included, and no container or captured output file is left;
 
 - a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
 

@@ -303,8 +303,9 @@ else
 fi
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "no worker image tagged sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head by digest"
+  image=$kind_sandbox_image
 fi
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
 note "all live arms use worker image $image and the same checkout driver and two-pod inputs"

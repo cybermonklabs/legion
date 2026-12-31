@@ -21,7 +21,13 @@ esac
 for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
+image=${LEGION_E2E_IMAGE:-}
+if [ -z "$image" ]; then
+  head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
+  kind_sandbox_worker_image "$head" >/dev/null ||
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
+fi
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267
 project=ICPROBE
@@ -188,6 +194,8 @@ if [ "$scope" = false ]; then
   done
   grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"
 fi
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"

@@ -70,9 +70,10 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 
 `kind_broker_logs FILE` writes the broker's log to `FILE`, the real broker's with each line naming its container;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds the broker's log.
-`kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
-a read that fails or passes its deadline prints no count and returns 1, so the lines that read got before it ended are never counted.
-Each script fails the run when it returns 1 or prints zero, since then the proof did not go through the broker or its record of that is unread.
+`kind_broker_registrations` sets `kind_broker_registration_count` to how many registrations the broker wrote, read from its log, and prints nothing.
+Each script calls it in its own shell and then reads that variable, so the read waits under `wait` and never in a command substitution.
+A read that fails or passes its deadline leaves the variable empty and returns 1, so the lines that read got before it ended are never counted.
+Each script fails the run when it returns 1 or counts zero, since then the proof did not go through the broker or its record of that is unread.
 `first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other scripts name it `broker-registrations`.
 
 ## Deadlines

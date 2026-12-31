@@ -40,10 +40,13 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_deadline LIMIT COMMAND…`
 
-  runs `COMMAND` under `timeout -k 10 --verbose -- LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
+  runs `COMMAND` under `timeout -k 10 --verbose -- LIMIT`: past `LIMIT` seconds `timeout` sends TERM to `COMMAND`'s whole process group and, if `COMMAND` itself still runs 10 seconds later, KILL.
+  The 10 seconds are the library's KILL grace; no caller sets another.
   The call then fails with the status `timeout` gives, 124 or 137, and prints `COMMAND… did not finish within LIMITs` on standard error.
-  `timeout` runs in the background, in a process group of its own, with the caller's standard input, and the shell waits for it with `wait`.
-  At the deadline `timeout` signals that whole group, so a process that `COMMAND` started ends with it and holds no output of the call open.
+  `timeout` runs in the background, in a process group of its own whose ID is its process ID, with the caller's standard input, and the shell waits for it with `wait`.
+  `timeout` stops as soon as `COMMAND` itself ends, so a process that `COMMAND` started and that ignores TERM would outlive the deadline and could keep writing the call's output.
+  On status 124 or 137 the call therefore sends KILL to that whole process group at once, and returns only when no process of the group still runs, so a capture reads no output that a process of the call still writes.
+  A group that still has a running process 5 seconds after KILL is named on standard error, and the call keeps its status.
   bash runs a trap while `wait` waits, so an INT or TERM to the caller's process ID alone, or to its process group, runs the caller's trap at once, not at the deadline.
   A signal to the caller's process group does not reach `COMMAND`'s group, so the caller's cleanup stops the call with `kind_sandbox_stop`.
   Where the calling shell has no trap for INT or TERM, and in every subshell, the call sets one for its own length that stops `COMMAND` the same way and exits with status 130 or 143.
@@ -56,13 +59,25 @@ Each item below names a function, then what it does.
   `--stderr` keeps the standard error alone and drops the standard output; `--both` keeps both.
   It sets that one variable, not one its caller names, so the source scan of `lib/start-settings.test.ts` still knows which names each call binds; the caller copies the output before its next capture.
   It is `kind_sandbox_captured=$(kind_sandbox_deadline LIMIT COMMAND…)` without the subshell: bash runs no trap while it reads a command substitution, so a signal to the script's process ID alone would wait for the call's deadline.
-  No call of this library and of [`lib/kind-broker.sh`](./kind-broker.md#libkind-brokersh) under a deadline runs in a command substitution, a pipeline or a `( … )` subshell
+  No script runs a call of this library or of [`lib/kind-broker.sh`](./kind-broker.md#libkind-brokersh) under a deadline in a command substitution, a pipeline or a `( … )` subshell:
+  each reads `kind_sandbox_captured`, `kind_sandbox_image` and `kind_broker_registration_count` in its own shell after the call.
+  The one call that runs outside the script's shell is the token loop of `lib/kind-broker.sh`, a background shell of its own that waits for each of its calls the same way
 
 - `kind_sandbox_stop`
 
   sends TERM to the `timeout` of the call that `kind_sandbox_deadline` waits for, if there is one, and waits for it to end.
+  `timeout` ends as soon as `COMMAND` itself ends, so the stop then sends KILL to the call's whole process group with `kind_sandbox_end_group`, which ends a child that ignores TERM.
   It then removes the output file of a `kind_sandbox_capture` call that did not finish.
-  `kind_sandbox_teardown` calls it first, and `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it first in their exit cleanup
+  `kind_sandbox_teardown` calls it first, and `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it first in their exit cleanup, as `host-records-pod-kind.sh` does in the cleanup of its image preflight
+
+- `kind_sandbox_end_group GROUP`
+
+  sends KILL to process group `GROUP` while a process of it still runs, every tenth of a second, and returns when none runs.
+  After 5 seconds it names the group on standard error and returns 1
+
+- `kind_sandbox_group_runs GROUP`
+
+  returns 0 if a process of group `GROUP` runs, read from each process's `/proc/PID/stat`; a zombie that waits for its parent does not count
 
 - `kind_sandbox_wait PID`
 
@@ -103,11 +118,11 @@ Each item below names a function, then what it does.
 - `kind_sandbox_worker_image COMMIT`
 
   prints the worker image of `COMMIT` by digest and sets `kind_sandbox_image` to it.
-  `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it in their own shell and read `kind_sandbox_image`, so its `curl` calls do not run in a command substitution.
+  Every caller calls it in its own shell, with its standard output to `/dev/null`, and reads `kind_sandbox_image`, so its `curl` calls do not run in a command substitution.
   It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
   The anonymous pull token reaches `curl` on standard input, not the command line.
   If neither tag resolves, or no pull token comes, the command returns 1 and prints nothing on standard output.
-  `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
+  `automatic-upgrade-kind.sh`, `role-profile-kind.sh`, `gateway-class-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-create-production-kind.sh` and `first-message-pod-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `host-records-pod-kind.sh` where neither `LEGION_E2E_IMAGE` nor `LEGION_E2E_LOCAL_IMAGE` is set, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` asks it for `HEAD`, or for the ancestor that `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names when the checkout differs from that commit only in the driver package's Go tests and under `scripts/e2e` (see [its doc](../claude-plugin-layout-kind.md)).
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
@@ -124,7 +139,7 @@ Each item below names a function, then what it does.
 
 ## Deadlines
 
-Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds:
+Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds, and each has the 10-second KILL grace after its limit:
 
 - `kind_sandbox_install_kind`: 600 for the download.
 

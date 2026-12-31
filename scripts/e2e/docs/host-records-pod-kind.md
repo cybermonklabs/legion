@@ -165,11 +165,14 @@ Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversatio
 
 Each image read runs as the container `host-records-read-<pid>`.
 If a read fails, the script removes that container by name before it refuses the run.
-After the preflight, the script makes its work directory and installs its exit cleanup.
+Before the first read, the script installs a preflight cleanup for INT and TERM.
+It stops the read that runs then with `kind_sandbox_stop`, removes its container with `docker rm -f -v` by its exact name, and proves it gone with an exact-name listing, as the exit cleanup does for PostgreSQL.
+It then ends the run with status 130 or 143, or 1 if the container may remain.
+After the preflight, the script makes its work directory and installs its exit cleanup in place of the preflight's.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
 An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
 The script and [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
-The cleanup first stops that command with `kind_sandbox_stop`, which signals its whole process group.
+The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
 The cleanup first removes PostgreSQL's env file, before any step that can fail.
 It saves the pods at exit, deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
 It saves the PostgreSQL container's log and removes the container with `docker rm -f -v` by its exact name.
@@ -180,7 +183,7 @@ Last, the cleanup removes the work directory, and the run fails if it cannot.
 
 Each Docker, kind and kubectl command of the script and of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) has a deadline, the cluster setup and its downloads included.
 Each runs through that library's `kind_sandbox_deadline`, `timeout -k 10 --verbose --` in a process group of its own, or its `kind_k_within` for `kubectl`.
-A command past its deadline gets TERM and, 10 seconds later, KILL.
+A command past its deadline gets TERM and, 10 seconds later, KILL; once the command itself has ended, KILL goes at once to any process of its group that still runs.
 It fails with a message that names the command and the deadline.
 The script's own deadlines are:
 
@@ -229,6 +232,8 @@ The test checks that:
 - the preflight refuses a copy of the script that omits one read and its comparison, an image whose OCI revision is another commit, a lockfile of another Claude Code version, a lockfile that is not JSON, and another Oh My Pi build of the same release;
 
 - a hung read or pull ends at its deadline;
+
+- a TERM to the script's process ID alone, or to its process group, during an image read exits 143 within 10 seconds, removes the reader container by its exact name and proves it gone by an exact-name listing, and leaves no captured output file;
 
 - a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, leaves no captured output file, gives `kind load docker-image` 1800 seconds, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
 

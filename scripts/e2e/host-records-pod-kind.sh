@@ -75,16 +75,29 @@ if [[ ,$selected_hosts, == *,pi,* ]]; then reads+=(omp-version.txt pi-envoy-dist
 made=()
 compared=()
 reader=host-records-read-$$
+reading=
+preflight_stop() {
+  local status=$1
+  trap ':' INT TERM
+  kind_sandbox_stop
+  if [ -n "$reading" ]; then remove_container "$reading" || status=1; fi
+  exit "$status"
+}
 image_read() {
   local out=$1 entrypoint=$2
   shift 2
+  reading=$reader
   if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
     remove_container "$reader" || true
+    reading=
     fail "the candidate image $image_id did not answer $entrypoint $*"
   fi
+  reading=
   made+=("$out")
 }
 built_from_head() { [ "$(<"$evidence/images/$1")" = "$head" ] || refuse "$2 was built from another commit than $head"; }
+trap 'preflight_stop 130' INT
+trap 'preflight_stop 143' TERM
 image_read version.txt /opt/legion/bin/legion version
 mapfile -t version_lines <"$evidence/images/version.txt"
 [[ ${#version_lines[@]} -ge 1 && ${#version_lines[@]} -le 2 && ${version_lines[0]} =~ ^legion\ [^[:space:]]+\ commit\ $head$ ]] &&

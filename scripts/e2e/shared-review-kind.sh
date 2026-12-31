@@ -42,11 +42,12 @@ trap cleanup EXIT
 
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
-    echo "$LEGION_E2E_IMAGE"
+    image=$LEGION_E2E_IMAGE
     return
   fi
-  kind_sandbox_worker_image "$source" ||
+  kind_sandbox_worker_image "$source" >/dev/null ||
     fail "No worker image for $source. Run gh workflow run release.yaml --ref main -f source_commit=$source and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 }
 
 begin prerequisites
@@ -66,7 +67,7 @@ else
 fi
 source=$(git -C "$root" rev-parse HEAD)
 printf '%s\n' "$source" >"$evidence/source-revision"
-image=$(worker_image)
+worker_image
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'the head worker image must be named by digest'
 printf '%s\n' "$image" >"$evidence/worker-image"
 note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -V)"

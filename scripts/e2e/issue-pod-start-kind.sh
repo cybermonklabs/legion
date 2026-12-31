@@ -64,7 +64,7 @@ cleanup() {
 trap cleanup EXIT
 
 worker_image() {
-  kind_sandbox_worker_image "$1" ||
+  kind_sandbox_worker_image "$1" >/dev/null ||
     fail "No worker image for $1. Run gh workflow run release.yaml --ref main -f source_commit=$1 and wait for its test image publisher."
 }
 
@@ -312,8 +312,10 @@ begin arms
 head=$(git -C "$root" rev-parse HEAD)
 base=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main, so the base arm and the head arm would run one commit"
-base_image=$(worker_image "$base")
-head_image=$(worker_image "$head")
+worker_image "$base"
+base_image=$kind_sandbox_image
+worker_image "$head"
+head_image=$kind_sandbox_image
 note "head $head runs $head_image"
 note "base $base, the merge base of main and the head, runs $base_image"
 pass

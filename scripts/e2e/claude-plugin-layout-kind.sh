@@ -93,7 +93,8 @@ while read -r -a embed; do
     [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
   done
 done <<<"$embeds"
-image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
+kind_sandbox_worker_image "$image_commit" >/dev/null || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
+image=$kind_sandbox_image
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
@@ -194,7 +195,9 @@ missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PA
 pass
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

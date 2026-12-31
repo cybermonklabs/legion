@@ -37,6 +37,7 @@ apply() {
     hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     hang-once) rm -f "$fx/fault.$1"; printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     hang-child) printf '%s\n' "$$" >>"$fx/hung.pids"; sleep 60 & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
+    stubborn-child) printf '%s\n' "$$" >>"$fx/hung.pids"; (trap '' TERM; exec sleep 60) & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
     exit-*) code=$(mode "$1"); exit "${code#exit-}" ;;
   esac
 }
@@ -182,7 +183,7 @@ setup() {
     cat "$broker_lib"
     printf '%s\n' \
       "kind_broker_start() { kind_broker_url=https://broker.test kind_broker_deployment=broker kind_broker_token_file=\$2/broker-token kind_broker_ca_dir=\$2/broker-ca kind_broker_registered='^broker: registered-session'; }"
-    if [ "${2:-}" != real-registrations ]; then printf '%s\n' 'kind_broker_registrations() { echo 2; }'; fi
+    if [ "${2:-}" != real-registrations ]; then printf '%s\n' 'kind_broker_registrations() { kind_broker_registration_count=2; }'; fi
   } >"$fx/repo/scripts/e2e/lib/kind-broker.sh"
   short=30
   evidence=$fx/evidence
@@ -470,6 +471,31 @@ check "a probe whose child keeps its output open: the deadline stopped the call'
 check "a probe whose child keeps its output open: names the probe and its deadline" \
   "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
 check "a probe whose child keeps its output open: no container remains" "$(empty_dir "$fx/containers")"
+
+setup probe-stubborn-child real-create
+short=2
+echo stubborn-child >"$fx/fault.probe"
+began=$SECONDS
+run_case
+took=$((SECONDS - began))
+check "a probe whose child ignores TERM: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
+check "a probe whose child ignores TERM: the run ends soon after the probe's deadline (${took}s, want under 12s)" \
+  "$([ "$took" -lt 12 ] && echo true || echo false)"
+check "a probe whose child ignores TERM: the deadline killed the call's whole process group" "$(stopped "$fx/children.pids")"
+check "a probe whose child ignores TERM: names the probe and its deadline" \
+  "$(contains "$(<"$fx/err")" 'docker run --rm --name first-message-pod-[0-9]*-dev-probe .* did not finish within 300s')"
+check "a probe whose child ignores TERM: no container remains" "$(empty_dir "$fx/containers")"
+check "a probe whose child ignores TERM: no captured output file is left" "$(empty_dir "$fx/tmp")"
+
+setup term-pid-probe-stubborn-child real-create
+echo stubborn-child >"$fx/fault.probe"
+interrupt '|run --rm .*--userns=host ' pid TERM
+check "TERM to the PID alone during a probe whose child ignores TERM: exits 143" "$(is "$status" 143)"
+check "TERM to the PID alone during a probe whose child ignores TERM: cleanup starts at once (${took}s, want under 10s)" \
+  "$([ "$took" -lt 10 ] && echo true || echo false)"
+check "TERM to the PID alone during a probe whose child ignores TERM: the stop killed the call's whole process group" "$(stopped "$fx/children.pids")"
+check "TERM to the PID alone during a probe whose child ignores TERM: the probe container is removed" "$(empty_dir "$fx/containers")"
+check "TERM to the PID alone during a probe whose child ignores TERM: no captured output file is left" "$(empty_dir "$fx/tmp")"
 
 setup registrations-unread real-registrations
 echo 124 >"$fx/fault.broker-log"

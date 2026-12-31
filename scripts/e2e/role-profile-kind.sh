@@ -64,8 +64,9 @@ note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_imag
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; worker image $image"
@@ -146,7 +147,9 @@ missing=$(go_tests_passed "$evidence/proof.log" "$test_name") ||
 pass
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

@@ -537,4 +537,31 @@ for during in pg port; do
   check "TERM to the PID alone during $what: the work directory is gone" "$(no_work_dir)"
 done
 
+for target in pid group; do
+  setup "term-$target-read"
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  echo hang >"$fx/fault.read"
+  start --host pi
+  tenths=0
+  until [ "$(reads_made)" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  sleep 0.5
+  sent=$SECONDS
+  case $target in
+    pid) kill -TERM "$pid" 2>/dev/null || true ;;
+    group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
+  esac
+  finish
+  took=$((SECONDS - sent))
+  check "TERM to the $target during an image read: exits 143" "$(is "$status" 143)"
+  check "TERM to the $target during an image read: cleanup starts at once, not at the read's deadline (${took}s, want under 10s)" \
+    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  check "TERM to the $target during an image read: the reader container is removed" "$(empty_dir "$fx/containers")"
+  check "TERM to the $target during an image read: its removal was proven by an exact-name listing" \
+    "$(is "$(lines "$fx/docker.log" '^60|ps -aq --no-trunc --filter name=^/host-records-read-[0-9]*\$$')" 1)"
+  check "TERM to the $target during an image read: no captured output file is left" "$(no_capture_file)"
+done
+
 summary "host-records-pod-kind.sh preflight, deadlines and cleanup"

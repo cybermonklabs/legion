@@ -19,6 +19,7 @@ kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810
 kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"; }
 
 kind_sandbox_bounded=
+kind_sandbox_group=
 kind_sandbox_output=
 kind_sandbox_captured=
 kind_sandbox_image=
@@ -38,14 +39,44 @@ kind_sandbox_wait() {
   return "$status"
 }
 
+kind_sandbox_group_runs() {
+  local stat line state pgrp
+  kill -0 -- "-$1" 2>/dev/null || return 1
+  for stat in /proc/[0-9]*/stat; do
+    { read -r line <"$stat"; } 2>/dev/null || continue
+    line=${line##*) }
+    state=${line%% *}
+    line=${line#* }
+    line=${line#* }
+    pgrp=${line%% *}
+    if [[ $pgrp == "$1" && $state != Z ]]; then return 0; fi
+  done
+  return 1
+}
+
+kind_sandbox_end_group() {
+  local group=$1 tries=0
+  while kind_sandbox_group_runs "$group"; do
+    if [ "$tries" -ge 50 ]; then
+      printf 'process group %s still runs 5s after KILL\n' "$group" >&2
+      return 1
+    fi
+    kill -KILL -- "-$group" 2>/dev/null || true
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+}
+
 kind_sandbox_stop() {
-  local pid=$kind_sandbox_bounded output=$kind_sandbox_output
+  local pid=$kind_sandbox_bounded group=$kind_sandbox_group output=$kind_sandbox_output
   kind_sandbox_bounded=
   kind_sandbox_output=
   if [ -n "$pid" ]; then
     kill -TERM "$pid" 2>/dev/null || true
     kind_sandbox_wait "$pid" || true
   fi
+  kind_sandbox_group=
+  if [ -n "$group" ]; then kind_sandbox_end_group "$group" || true; fi
   [ -z "$output" ] || rm -f -- "$output"
 }
 
@@ -62,8 +93,11 @@ kind_sandbox_deadline() {
   fi
   timeout -k 10 --verbose -- "$limit" "$@" <&0 &
   kind_sandbox_bounded=$!
+  kind_sandbox_group=$!
   kind_sandbox_wait "$kind_sandbox_bounded" || status=$?
   kind_sandbox_bounded=
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then kind_sandbox_end_group "$kind_sandbox_group" || true; fi
+  kind_sandbox_group=
   if [ -n "$int" ]; then trap - INT; fi
   if [ -n "$term" ]; then trap - TERM; fi
   if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; }; then

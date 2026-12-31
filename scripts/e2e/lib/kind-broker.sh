@@ -6,7 +6,6 @@ kind_broker_node_port=30443
 kind_broker_audience=cipher
 kind_broker_exchange_audience=legion-broker-exchange
 kind_broker_registrar=system:serviceaccount:legion:legion-daemon
-kind_broker_pod_account=system:serviceaccount:legion:legion-worker
 kind_broker_pod_namespaces=${kind_broker_pod_namespaces:-legion}
 kind_broker_url=
 kind_broker_ca_dir=
@@ -17,6 +16,7 @@ kind_broker_daemon_pod=legion-daemon-identity
 kind_broker_daemon_pod_uid=
 kind_broker_deployment=
 kind_broker_registered=
+kind_broker_registration_count=
 
 kind_broker_lists() {
   local ns subject svc
@@ -314,7 +314,9 @@ kind_broker_logs() {
 }
 
 kind_broker_registrations() {
+  kind_broker_registration_count=
   kind_k_capture 120 -n "$kind_broker_namespace" logs "deployment/$kind_broker_deployment" -c broker --tail=-1 ||
     { echo "could not read the broker's log, so its registrations are not counted" >&2; return 1; }
-  grep -c -- "$kind_broker_registered" <<<"$kind_sandbox_captured" || true
+  # shellcheck disable=SC2034 # callers read the count
+  kind_broker_registration_count=$(grep -c -- "$kind_broker_registered" <<<"$kind_sandbox_captured" || true)
 }
