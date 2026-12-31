@@ -4,7 +4,7 @@
 # must fail: TestTheCensusListsEveryConnectionOfEveryDeclaredServer
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -543,7 +543,7 @@ func decodeConnz(server string, a answer) (connzPage, error) {
+@@ -544,7 +544,7 @@
  		if account == "" {
  			account = globalAccount
  		}
