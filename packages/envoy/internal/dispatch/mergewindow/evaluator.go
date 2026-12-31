@@ -624,7 +624,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
 	// pass stores as its retry, so another replica or a restart tries it then too.
-	peerWake = sooner(peerWake, s.rulesRetryAt)
+	peerWake = sooner(peerWake, time.Time{})
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
 		m.logPass()
