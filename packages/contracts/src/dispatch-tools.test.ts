@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { VerifiedCloseRequestSchema } from "./dispatch-verified-close";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { goValueLists } from "../scripts/gen-go-value-lists";
@@ -19,6 +18,7 @@ import {
   uploadExtensionOf,
   uploadTypeFrom,
 } from "./dispatch-tools";
+import { VerifiedCloseRequestSchema } from "./dispatch-verified-close";
 import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
@@ -1160,7 +1160,14 @@ describe("dispatchToolSpecs", () => {
       expected_sequence: 4,
     };
     expect(schema.safeParse(ended).success).toBe(true);
-    for (const reason of ["\u200b", "\u00ad\u2060", "\u0007\u001b", "\u200b \u00ad", "\u3164", "\u2800"]) {
+    for (const reason of [
+      "\u200b",
+      "\u00ad\u2060",
+      "\u0007\u001b",
+      "\u200b \u00ad",
+      "\u3164",
+      "\u2800",
+    ]) {
       const refused = schema.safeParse({ ...ended, reason });
       expect(refused.success, JSON.stringify(reason)).toBe(false);
       expect(
@@ -1171,8 +1178,11 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ...ended, include_children: false }).success).toBe(true);
     for (const reason of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
       expect(
-        VerifiedCloseRequestSchema.safeParse({ request_id: REQUEST_UUID, expected_revision: 4, reason })
-          .success,
+        VerifiedCloseRequestSchema.safeParse({
+          request_id: REQUEST_UUID,
+          expected_revision: 4,
+          reason,
+        }).success,
         JSON.stringify(reason)
       ).toBe(false);
     }

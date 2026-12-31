@@ -6,7 +6,6 @@ import {
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
 import { underAsk, underMessage } from "../dispatch-api-under";
-import { hasVisibleCharacter } from "../dispatch-verified-close";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -19,6 +18,7 @@ import {
   PROJECT_KEY_PATTERN,
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
