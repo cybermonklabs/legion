@@ -2,11 +2,11 @@ import { expect } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
-import { shellWord } from "../src/send-arguments"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
