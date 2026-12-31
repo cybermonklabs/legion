@@ -82,7 +82,7 @@ func beside(project, role string) string {
 	}
 }
 
-var ours = map[string]string{"Envoy-Role-Copy": "record"}
+var ours = map[string]string{"Envoy-Role-Record": "record"}
 
 func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Copy {
 	t.Helper()
@@ -125,7 +125,7 @@ func (r Rig) box() *rolemailbox.Box {
 		Store: r.Store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
 		Note: func(c rolemailbox.Copy) (string, error) {
-			if c.Meta["Envoy-Role-Copy"] == "" {
+			if c.Meta["Envoy-Role-Record"] == "" {
 				return "", rolemailbox.ErrForeign
 			}
 			return "", nil
@@ -140,7 +140,7 @@ func comesBack(t *testing.T, r Rig) {
 	}
 	var last uint64
 	for i, c := range []rolemailbox.Copy{
-		{Body: every, Meta: map[string]string{"Envoy-Role-Copy": `{"projects":["ACME","ÅNGSTRÖM"]}`, "envoy-lower": "a: b"}},
+		{Body: every, Meta: map[string]string{"Envoy-Role-Record": `{"projects":["ACME","ÅNGSTRÖM"]}`, "envoy-lower": "a: b"}},
 		{},
 	} {
 		subject := r.subject("a.b", fmt.Sprint(i))
