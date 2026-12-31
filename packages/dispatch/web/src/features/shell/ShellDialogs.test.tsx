@@ -333,7 +333,7 @@ test("Enter before the dialog's code has come sends nothing once the page has mo
   const { dialog, user } = openPage("Create issue", ON_INFRA, ON_CORE);
   await user.keyboard("cA title{Enter}");
   await arrives();
-  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  await user.click(screen.getByText("Back"));
   expect(titleField(), "the title is still held").not.toHaveAttribute("readonly");
   await act(async () => read.resolve([CORE, INFRA]));
   await settled();
@@ -350,7 +350,7 @@ test("Enter before the dialog's code has come sends nothing once the page has mo
   const { user } = openPage("Create issue", "/projects/CORE/documents", ON_CORE);
   await user.keyboard("cA title{Enter}");
   await arrives();
-  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  await user.click(screen.getByText("Back"));
   await act(async () => read.resolve([CORE]));
   await settled();
   expect(sent()).toEqual([]);
@@ -479,7 +479,7 @@ test("Enter in the filter before the list's code has come does nothing", async (
 test("a dialog on its way closes as the page moves on, and its code opens nothing", async () => {
   const { dialog, user } = openPage("Create issue");
   await user.keyboard("ca");
-  await user.click(screen.getByRole("link", { hidden: true, name: "Another page" }));
+  await user.click(screen.getByText("Another page"));
   expect(dialog()).toBeNull();
   await arrives();
   expect(dialog()).toBeNull();

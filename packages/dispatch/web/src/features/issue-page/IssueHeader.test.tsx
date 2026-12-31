@@ -1304,7 +1304,7 @@ async function openRequestChanges(
 function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
   return within(stateActions)
-    .queryAllByRole("button")
+    .queryAllByRole("button", { hidden: true })
     .filter(
       (button) =>
         patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&

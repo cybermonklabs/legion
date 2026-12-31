@@ -1661,7 +1661,7 @@ test("a change request refused on one document posts none of its reason on the d
       "Could not request changes. Try again."
     );
 
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(screen.getByText("Go back"));
     await screen.findByRole("heading", { name: "Release notes" });
     expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
 

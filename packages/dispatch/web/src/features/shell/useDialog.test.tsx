@@ -123,6 +123,22 @@ test("Escape pressed outside an open dialog still closes it", async () => {
   }
 });
 
+test("while a dialog that stays in the page is open, the page behind it is not read", () => {
+  const page = (open: boolean) => (
+    <KeymapProvider>
+      <main>
+        <button type="button">Behind</button>
+        <Dialog label="Details" onClose={() => undefined} open={open} />
+      </main>
+    </KeymapProvider>
+  );
+  const view = render(page(true));
+  expect(view.getByRole("button", { name: "First control of Details" })).toBeVisible();
+  expect(view.queryByRole("button", { name: "Behind" })).toBeNull();
+  view.rerender(page(false));
+  expect(view.getByRole("button", { name: "Behind" })).toBeVisible();
+});
+
 function Notice(): ReactNode {
   return (
     <section className="z-(--layer-notice)">
@@ -763,10 +779,7 @@ for (const staysMounted of [false, true]) {
       await user.click(view.getByRole("button", { name: "Menu" }));
       frames.run();
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       expect(document.activeElement, "the closing sheet took the focus from Search's dialog").toBe(
         view.getByRole("dialog", { name: "Search" })
       );
@@ -1259,8 +1272,8 @@ for (const { control, list, where } of [
       await user.click(view.getByRole("button", { name: "More" }));
       await user.click(view.getByRole("button", { name: "Search" }));
       const palette = view.getByRole("dialog", { name: "Palette" });
-      if (list === "Labels") await user.click(view.getByRole("button", { name: "Labels" }));
-      const away = view.getByRole("button", { name: control });
+      if (list === "Labels") await user.click(view.getByText("Labels"));
+      const away = view.getByText(control);
       act(() => away.focus());
       expect(document.activeElement, `${control} took no focus`).toBe(away);
       expect(palette.contains(away), `${control} is inside the palette's element`).toBe(false);
@@ -1286,7 +1299,7 @@ test("a dialog's late frame takes the focus from a control of the page to its fi
   const frames = holdFrames();
   try {
     await user.click(view.getByRole("button", { name: "Search" }));
-    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    const elsewhere = view.getByText("Elsewhere");
     act(() => elsewhere.focus());
     expect(document.activeElement, "Elsewhere took no focus").toBe(elsewhere);
     frames.run();
@@ -1551,10 +1564,7 @@ for (const staysMounted of [false, true]) {
       frames.run();
       document.addEventListener("focusin", recordFocus);
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       const search = view.getByRole("dialog", { name: "Search" });
       const list = view.getByRole("dialog", { name: "Status" });
       expect(
