@@ -246,6 +246,10 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	createTime := time.Since(started)
 	started = time.Now()
+	if apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
+		RoutedDocuments(t, tour.Served).SettleNow(issue.Document)
+		t.Logf("TOUR_ISSUE_WAKE test=%q", t.Name())
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	t.Logf("TOUR_ISSUE_SETUP test=%q project_ns=%d create_ns=%d settle_ns=%d",
 		t.Name(), projectTime.Nanoseconds(), createTime.Nanoseconds(), time.Since(started).Nanoseconds())
