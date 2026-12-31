@@ -2,7 +2,6 @@ package main
 
 type checksBootConfig struct {
 	VerdictAppID              string
-	CIReconcileAtStart        bool
 	ForwardMergeManualResults bool
 }
 
