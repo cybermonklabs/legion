@@ -86,9 +86,19 @@ test("binds a project-document ask to the artifact ID or slug within its project
         text: "A fact from the anchored document.",
       },
     ],
-    options: [],
-    multiple: false,
   });
+  const withoutHistory = async (path: string, cut?: string) => {
+    if (path === artifactPath && cut)
+      throw new Error("The document had no readable version at the cutoff");
+    return get(path);
+  };
+  const dated = { ...described, evidence_at: "2026-04-01T00:59:59.999Z" };
+  expect(await dispatchFacts(dated, "owner", withoutHistory)).toEqual({
+    subject: "Answer the Dispatch question.",
+    evidence: [],
+    cannotRead: "The document had no readable version at the cutoff",
+  });
+  expect(await dispatchArgument(dated, withoutHistory)).toBe("Publish these notes?");
   const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
   expect(await describeDispatchItem(slugRef, get)).toMatchObject({
     project,
@@ -128,12 +138,13 @@ test.each([
   const work = await describeDispatchItem(ref, get);
   const facts = await dispatchFacts(work, "owner", get);
   expect(facts.subject).toBe("Answer the Dispatch question.");
-  expect(facts.options).toEqual(["A", "B"]);
+  expect(facts).not.toHaveProperty("options");
+  expect(facts).not.toHaveProperty("multiple");
   expect(facts.evidence[0]?.text).toContain("Build selection");
   expect(JSON.stringify(facts)).not.toContain("faster");
   expect(JSON.stringify(facts)).not.toContain("recommends");
   expect(await dispatchArgument(work, get)).toBe(
-    `${question}\n\nA: The asker recommends A instead.`
+    `${question}\n\nOffered options (choose one)\n- A: The asker recommends A instead.\n- B`
   );
 });
 
@@ -144,6 +155,7 @@ test("a saved question packet cannot expose the asker's prose to the early reade
       item: `dispatch://${issue}/ask/${askId}`,
       kind: "questions" as const,
       project,
+      arrived: at,
       revision: null,
     };
     const job = {
@@ -172,13 +184,13 @@ test("a saved question packet cannot expose the asker's prose to the early reade
     await expect(readJudgeFacts(job)).rejects.toThrow(
       "The question facts packet contains an unsealed subject"
     );
-    await writeFile(
-      path,
-      JSON.stringify({
-        ...packet,
-        facts: { ...packet.facts, subject: "Answer the Dispatch question." },
-      })
-    );
+    const facts = { ...packet.facts, subject: "Answer the Dispatch question." };
+    await writeFile(path, JSON.stringify({ ...packet, facts }));
+    await expect(readJudgeFacts(job)).rejects.toThrow("does not use the decision evidence cutoff");
+    const dated = { ...packet, item: { ...item, evidence_at: "2026-04-01T00:59:59.999Z" }, facts };
+    await writeFile(path, JSON.stringify({ ...dated, facts: { ...facts, options: ["Choose B"] } }));
+    await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
+    await writeFile(path, JSON.stringify(dated));
     expect((await readJudgeFacts(job)).facts.subject).toBe("Answer the Dispatch question.");
   } finally {
     await rm(packetDir, { recursive: true });

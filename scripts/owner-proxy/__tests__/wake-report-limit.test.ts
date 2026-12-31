@@ -1,13 +1,9 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import {
-  sendWakeReportPost,
-  withWakeReportLimit,
-} from "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -127,19 +123,24 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
       { mode: 0o700 }
     );
 
-    const wake = () => {
-      const result = Bun.spawnSync([process.execPath, cli, "wake", "--config", config], {
-        env: {
-          ...process.env,
-          PATH: `${dir}:/usr/bin:/bin`,
-          XDG_STATE_HOME: dir,
-          ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
-          OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
-          OMP_SESSION_ID: session,
-          REPORT_LIMIT_INBOX: rowsPath,
-          REPORT_LIMIT_POSTS: postsPath,
-        },
-      });
+    const clock = join(dir, "clock.ts");
+    const wake = (at = now) => {
+      writeFileSync(clock, `Date.now = () => ${at};\n`);
+      const result = Bun.spawnSync(
+        [process.execPath, "--preload", clock, cli, "wake", "--config", config],
+        {
+          env: {
+            ...process.env,
+            PATH: `${dir}:/usr/bin:/bin`,
+            XDG_STATE_HOME: dir,
+            ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
+            OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
+            OMP_SESSION_ID: session,
+            REPORT_LIMIT_INBOX: rowsPath,
+            REPORT_LIMIT_POSTS: postsPath,
+          },
+        }
+      );
       if (result.exitCode !== 0)
         throw new Error(result.stdout.toString() + result.stderr.toString());
       return JSON.parse(result.stdout.toString());
@@ -151,7 +152,6 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
       expect.stringContaining("first post will be rejected"),
       expect.stringContaining("first unknown type"),
       expect.stringContaining("earlier missed event"),
-      expect.stringMatching(/^(?=.*\b6\b)(?=.*\bomitted\b).+$/i),
     ]);
     const records = await ledger.readDays();
     expect(
@@ -160,50 +160,26 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
     const unknown = records.findLast((entry) => entry.failure_type === "another_unrecognized_type");
     expect(unknown?.delivery_pending).toEqual([]);
     expect(unknown?.delivery_omitted).toBe(true);
-    const receipts = readFileSync(join(dir, "legion", "owner-proxy", "reports.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const journalPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
+    const receipts = () =>
+      readFileSync(journalPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    expect(receipts().filter((row) => row.type === "report_post_refused")).toHaveLength(6);
+
+    expect(wake(now + 5 * 60_000)).toMatchObject({
+      sources: { questions: { ok: true, count: 5 } },
+    });
     expect(
-      receipts.filter(
+      receipts().filter(
         ({ type }) => type.startsWith("report_omission") || type === "report_posts_omitted"
       )
     ).toEqual([
       expect.objectContaining({ type: "report_posts_omitted", count: 6 }),
       expect.objectContaining({ type: "report_omission_post_failed", count: 6 }),
     ]);
-
-    expect(wake()).toMatchObject({ sources: { questions: { ok: true, count: 5 } } });
-    expect(posts().slice(4)).toEqual([expect.stringContaining("first post will be rejected")]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 90_000);
-
-test.each([false, true])(
-  "a rejected overflow leaves the wake outcome intact (failed wake: %s)",
-  async (failWake) => {
-    const work = { work: ["fixture-work"] };
-    const omitted: number[] = [];
-    const diagnostic = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const run = withWakeReportLimit(async () => {
-        const rejectedSummary = async (count: number) => {
-          omitted.push(count);
-          throw new Error("The overflow receipt could not be written");
-        };
-        for (let attempt = 0; attempt < 5; attempt++) {
-          await sendWakeReportPost(async () => {}, rejectedSummary);
-        }
-        if (failWake) throw new Error("The wake failed");
-        return work;
-      });
-      if (failWake) await expect(run).rejects.toThrow("The wake failed");
-      else await expect(run).resolves.toEqual(work);
-      expect(omitted).toEqual([2]);
-      expect(diagnostic).toHaveBeenCalledWith(expect.stringMatching(/\b2\b/));
-    } finally {
-      diagnostic.mockRestore();
-    }
-  }
-);

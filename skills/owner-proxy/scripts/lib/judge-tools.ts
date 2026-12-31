@@ -82,11 +82,7 @@ export default function judgeTools(host: JudgeHost): void {
   }
 
   const file = (source: string) => () => JSON.parse(readFileSync(join(root, source), "utf8"));
-  register(
-    "owner_proxy_facts",
-    "Read the item's version-bound facts and options.",
-    file("facts.json")
-  );
+  register("owner_proxy_facts", "Read the item's dated facts.", file("facts.json"));
   register(
     "dispatch_decision_support",
     "Start a fresh reader using the installed Dispatch decision support skill, and read its linked decisions and principles.",
