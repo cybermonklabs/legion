@@ -249,7 +249,7 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 		}
 		for name, arm := range body.Arms {
 			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {

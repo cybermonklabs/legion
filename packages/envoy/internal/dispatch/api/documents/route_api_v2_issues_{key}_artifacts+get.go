@@ -14,6 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read: core.AnswersAtACut(core.ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. "+
 			documentListAtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND."),
+		Judge:        &core.JudgeAdmission{Queries: []string{"include=text&slug=spec"}},
 		VariesOnAsks: true,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + core.ArtifactRowText +
 			" " + artifactSlugText + " " + core.ArtifactIncludeText + " A deleted document is left out; include_deleted=true " +
