@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A role's holder no longer gets a kept message a second time when its sender repeats the send under
+  the same `idempotency_key` or `dedupe_key`. The listener marks the kept copy of a role send with the
+  header `Envoy-Keep-Keyed` and hands it over under the id that the repeat takes. A repeat can still
+  arrive twice in three cases: while listeners of an older release run beside new ones, where somebody
+  deleted the copy that the holder got from the stream, and where the kept message is so near NATS's
+  max payload that the header, or the longer id that it takes past another message under its key, does
+  not fit. Then it goes out under its own event id.
+time: 2026-12-28T08:31:00Z
+custom:
+  Issue: INFRA-9913
