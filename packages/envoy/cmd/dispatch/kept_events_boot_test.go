@@ -18,8 +18,10 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, succeeded_at)
-		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}', now());
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by,
+			last_commit, last_sync_at, succeeded_at, answered_at)
+		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}',
+			repeat('1', 40), now(), now(), now());
 		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since) values
 		('a-push', 'notifications.github.acme.arch.push', '{"kind":"push","repo":"acme/arch","ref":"refs/heads/main","after":"cafef00d"}', 'push', '', now()),
 		('a-bad-settlement', 'notifications.github.acme.arch.pr.x.checks', '{"kind":"checks","repo":"acme/arch","number":"x"}', 'checks', '', now()),
@@ -38,14 +40,17 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 	process.waitHealthy(t)
 	process.awaitLoggedLine(t, logLineStarting("dispatch delivery: delivery is not configured"))
 
-	var kept, due int
-	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from delivery_owed_envelopes),
-		(select count(*) from architecture_sources where project_key = 'ARCH' and repo = 'acme/arch'
-		 and branch = 'main' and read_owed_at is not null and read_marks = 1)`).Scan(&kept, &due); err != nil {
+	var kept int
+	var owed bool
+	var marks int64
+	if err := database.Pool.QueryRow(testwait.Context(t), `select
+		(select count(*) from delivery_owed_envelopes), read_owed_at is not null, read_marks
+		from architecture_sources where project_key = 'ARCH' and repo = 'acme/arch' and branch = 'main'`,
+	).Scan(&kept, &owed, &marks); err != nil {
 		t.Fatal(err)
 	}
-	if kept != 0 || due != 1 {
-		t.Errorf("after the first pass %d events are kept and %d architecture sources are due, want none and the one that the push names", kept, due)
+	if kept != 0 || !owed || marks != 1 {
+		t.Errorf("after the first pass: kept=%d owed=%t marks=%d, want no kept events and one read mark for ARCH/acme/arch@main", kept, owed, marks)
 	}
 	var unapplied []string
 	printed := map[string]bool{}
