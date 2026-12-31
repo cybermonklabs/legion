@@ -85,6 +85,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`

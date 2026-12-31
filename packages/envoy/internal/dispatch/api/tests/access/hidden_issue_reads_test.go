@@ -207,6 +207,43 @@ func TestAnImportOfALinkedPullRequestNamesNoHiddenHolder(t *testing.T) {
 	}
 }
 
+func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	move := map[string]any{"parent": reads.belowHiddenChild}
+	path := "/api/v1/issues/" + reads.Seen.Issue
+	every := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightControl)
+	whole := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.HiddenChild + " → " + reads.Seen.Issue
+	if every.Code != http.StatusConflict || !strings.Contains(every.Body.String(), whole) {
+		t.Fatalf("a ring through a hidden issue answers a member of HIDDEN %d %s, want 409 with the ring %s", every.Code, every.Body, whole)
+	}
+	seen := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightOutsider)
+	short := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.Seen.Issue
+	if seen.Code != every.Code || !strings.Contains(seen.Body.String(), short) {
+		t.Errorf("a ring through a hidden issue answers an outsider %d %s, want %d with the ring %s", seen.Code, seen.Body, every.Code, short)
+	}
+	reads.requireNothingHidden(t, path, seen.Body.String())
+
+	apitest.RequireTaken(t, "make the hidden parent P0", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+reads.Hidden.Issue,
+		map[string]any{"priority": 0}, apitest.SightControl), http.StatusOK)
+	apitest.RequireTaken(t, "give the issue below it a priority of its own", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+reads.belowHidden,
+		map[string]any{"priority": 2}, apitest.SightControl), http.StatusOK)
+	path = "/api/v1/issues/" + reads.belowHidden
+	token := testserver.PersonalTokenOwnedBy(t, reads.Rig.Database, apitest.SightOutsider)
+	clear := func(from string) string {
+		t.Helper()
+		refused := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPatch, path,
+			map[string]any{"priority": nil, "actor": map[string]string{"kind": "session", "id": "ses-clears"}}, token)
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "would take priority 0 from "+from+",") {
+			t.Errorf("a clear below a P0 issue answers %d %s, want 403 naming %s", refused.Code, refused.Body, from)
+		}
+		return refused.Body.String()
+	}
+	reads.requireNothingHidden(t, path, clear("an ancestor"))
+	reads.HiddenNoLonger(t)
+	clear(reads.Hidden.Issue)
+}
+
 func TestTheIssueMapEndsAtAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	reads := newHiddenIssueReads(t)
@@ -492,41 +529,4 @@ func TestTheAnswerOfAWriteAndItsRepeatNameNoHiddenBlocker(t *testing.T) {
 	})
 	testserver.MakeProjectPrivate(t, reads.Rig.Database, reads.Rig.Deps, apitest.SightHidden)
 	send("public", withoutTheHidden)
-}
-
-func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
-	t.Parallel()
-	reads := newHiddenIssueReads(t)
-	move := map[string]any{"parent": reads.belowHiddenChild}
-	path := "/api/v1/issues/" + reads.Seen.Issue
-	every := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightControl)
-	whole := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.HiddenChild + " → " + reads.Seen.Issue
-	if every.Code != http.StatusConflict || !strings.Contains(every.Body.String(), whole) {
-		t.Fatalf("a ring through a hidden issue answers a member of HIDDEN %d %s, want 409 with the ring %s", every.Code, every.Body, whole)
-	}
-	seen := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightOutsider)
-	short := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.Seen.Issue
-	if seen.Code != every.Code || !strings.Contains(seen.Body.String(), short) {
-		t.Errorf("a ring through a hidden issue answers an outsider %d %s, want %d with the ring %s", seen.Code, seen.Body, every.Code, short)
-	}
-	reads.requireNothingHidden(t, path, seen.Body.String())
-
-	apitest.RequireTaken(t, "make the hidden parent P0", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+reads.Hidden.Issue,
-		map[string]any{"priority": 0}, apitest.SightControl), http.StatusOK)
-	apitest.RequireTaken(t, "give the issue below it a priority of its own", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+reads.belowHidden,
-		map[string]any{"priority": 2}, apitest.SightControl), http.StatusOK)
-	path = "/api/v1/issues/" + reads.belowHidden
-	token := testserver.PersonalTokenOwnedBy(t, reads.Rig.Database, apitest.SightOutsider)
-	clear := func(from string) string {
-		t.Helper()
-		refused := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPatch, path,
-			map[string]any{"priority": nil, "actor": map[string]string{"kind": "session", "id": "ses-clears"}}, token)
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "would take priority 0 from "+from+",") {
-			t.Errorf("a clear below a P0 issue answers %d %s, want 403 naming %s", refused.Code, refused.Body, from)
-		}
-		return refused.Body.String()
-	}
-	reads.requireNothingHidden(t, path, clear("an ancestor"))
-	reads.HiddenNoLonger(t)
-	clear(reads.Hidden.Issue)
 }

@@ -36,7 +36,7 @@ const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
 	"The snapshot leaves out the events of a project that the caller does not see. " +
-	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody for the events that the caller sees. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +

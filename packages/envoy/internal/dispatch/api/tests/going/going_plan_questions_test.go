@@ -376,3 +376,24 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		})
 	}
 }
+
+func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	hidden := testserver.CreateTestIssue(t, w.Alice, "VAULT", "At once, in a private project")
+	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
+	below := map[string]string{hidden: w.NewChild(t, "Below the private issue", hidden), seen: w.NewChild(t, "Below the public issue", seen)}
+	apitest.SeedExec(t, w.Db, "give both parents the priority zero and both children a later one",
+		`update issues set priority = case when parent_key is null then 0 else 2 end`)
+	apitest.SeedExec(t, w.Db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessAlice)
+	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
+	for parent, named := range map[string]string{hidden: "an ancestor", seen: seen} {
+		_, _, err := proposeChange(t, w, token, agentwire.PlanChange{
+			Tool: "dispatch_issue_update", Arguments: []byte(`{"issue":"` + below[parent] + `","priority":null}`),
+		})
+		apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
+		if said := err.Error(); !strings.Contains(said, "priority 0 from "+named) || strings.Contains(said, hidden) {
+			t.Errorf("the plan that clears the priority below %s is refused by %q, want it to name %s and never %s", parent, said, named, hidden)
+		}
+	}
+}
