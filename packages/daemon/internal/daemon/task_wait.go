@@ -124,13 +124,20 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 
 func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
 	if !taskWait.Current {
-		return nil
+		if taskWait.EndedAt != nil {
+			return nil
+		}
+		return r.forgetTaskWaitDeadline(ctx, row.Issue, taskWait.ID)
 	}
 	if taskWait.WakeAt.After(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
-	if err != nil || !found || launch.EndedAt != nil || launch.Session != taskWait.Session {
+	if err != nil || !found || launch.Session != taskWait.Session {
+		return err
+	}
+	if launch.EndedAt != nil {
+		_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
@@ -166,4 +173,17 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	}
 	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 	return err
+}
+
+func (r *outbox) forgetTaskWaitDeadline(ctx context.Context, issue, id string) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from processed_events where source = 'task-wait-deadline' and event_id = $1`, id)
+		return err
+	}); err != nil {
+		return err
+	}
+	if r.readAffectedIssue == nil {
+		return nil
+	}
+	return r.readAffectedIssue(ctx, issue)
 }
