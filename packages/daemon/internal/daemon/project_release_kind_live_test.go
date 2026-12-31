@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -480,7 +479,7 @@ func (w *releaseWorld) removeTask(c *releaseCase) {
 	selected, err := w.tasks.PutTaskPlan(t.Context(), c.issue, workflow.PlanID(c.issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "owner", Group: "owner", Tasks: []dispatch.WorkflowTask{},
 		PlanDocument:  &dispatch.PlanDocument{ArtifactID: c.document, Version: edited.Version.Number},
-		Cancellations: []report.PlanTaskCancellation{{Task: "implementer", Reason: "Project release proof: the plan drops the task."}},
+		Cancellations: []dispatch.PlanTaskCancellation{{Task: "implementer", Reason: "Project release proof: the plan drops the task."}},
 	})
 	if err != nil {
 		t.Fatalf("case %s: remove the task from the plan: %+v, error %v", c.name, selected, err)
