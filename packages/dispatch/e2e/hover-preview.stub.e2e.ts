@@ -31,19 +31,19 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/6463c186-ffff-4aa0-b3e0-78c757874301/blocks",
+    request: "GET //stub/api/v1/artifacts/cd745832-6279-41da-9770-7b1cbec749e0/blocks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=6463c186-ffff-4aa0-b3e0-78c757874301&include_issue_open=1&state=all",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=cd745832-6279-41da-9770-7b1cbec749e0&include_issue_open=1&state=all",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=6463c186-ffff-4aa0-b3e0-78c757874301&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=cd745832-6279-41da-9770-7b1cbec749e0&limit=100&order=activity",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
@@ -68,7 +68,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/6463c186-ffff-4aa0-b3e0-78c757874301/read",
+    request: "GET //stub/api/v1/me/documents/cd745832-6279-41da-9770-7b1cbec749e0/read",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {

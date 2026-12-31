@@ -13,17 +13,24 @@ async function readOnce<Row>(
   readPage: ReadPage<Row>,
   keyOf: (row: Row) => string
 ): Promise<Row[] | undefined> {
-  const rows = new Map<string, Row>();
-  let offset = 0;
+  const rows: Row[] = [];
   let listed: number | undefined;
   for (;;) {
+    const last = rows.at(-1);
+    const offset = last === undefined ? 0 : rows.length - 1;
     const { items, total } = await readPage({ limit: WHOLE_LIST_PAGE, offset });
     listed ??= total;
-    for (const row of items ?? []) rows.set(keyOf(row), row);
-    offset += items?.length ?? 0;
-    if (total !== listed || rows.size !== offset) return undefined;
-    if (offset === total) return [...rows.values()];
-    if (!items?.length || offset > total) return undefined;
+    if (total !== listed) return undefined;
+    const page = items ?? [];
+    if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
+      return undefined;
+    }
+    const added = last === undefined ? page : page.slice(1);
+    rows.push(...added);
+    if (rows.length === total) {
+      return new Set(rows.map(keyOf)).size === total ? rows : undefined;
+    }
+    if (added.length === 0 || rows.length > total) return undefined;
   }
 }
 
