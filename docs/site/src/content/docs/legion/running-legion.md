@@ -1193,8 +1193,10 @@ What each part is for:
   the daemon to a role and answers who holds a role. The daemon never tries the other side after a
   failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file`, `scoped_nats_intake: true`
   and a `daemon/-/-` entry of the broker, and the daemon's row in the role service's
-  `ENVOY_ROLE_TRUSTED_SCOPES`. The daemon asks one question at its start: a missing row ends the
-  start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
+  `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon image whose label
+  `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the image's daemon was
+  tested against the role service itself. The daemon asks one question at its start: a missing row ends
+  the start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
   (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`)

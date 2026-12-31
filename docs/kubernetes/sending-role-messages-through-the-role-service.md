@@ -42,6 +42,14 @@ Such a message ends undelivered, as one above the listener's own limit does.
 5. Run every listener of the stack on a release that, before it refuses a daemon's message for a role that nobody holds, looks for the copy of it that a listener already kept.
    Without that, a prompt can come twice at the change of the setting.
 
+   Run the daemon on an image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more.
+   The label says that the daemon of that image was tested against the role service itself.
+   Where an image has no such label, or a lower number, leave `role_service` out.
+
+   A hub can keep the programs of a stack in NATS accounts of their own, one kind of program after another.
+   Where the deployment's list of the kinds that have moved names any kind, it has to name `daemon` too.
+   Without that, the role service stands in an account that the daemon does not reach, and the daemon's start waits without an end.
+
    Send the `LEGION FLEET ALERT` lines of the cases below to a person, since the daemon only writes them to its log.
    Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
 
@@ -63,7 +71,7 @@ The daemon asks one question at its start, once it is connected to NATS.
 
 - **No answer comes:** the daemon waits, not ready, and asks again.
   Its log says `boot probe failed transiently; waiting to run it again` with the probe `ask the Envoy role service who holds the controller's role`, and names the subject.
-  Either no role service answers there, or the auth service gives this daemon no right to the subject.
+  This has one of three causes: no role service answers there, the auth service gives this daemon no right to the subject, or the role service stands in a NATS account that this daemon has not moved to (step 5).
 
 - **Every other answer** lets the start go on, `unavailable` too.
   Where the answer does not say who holds the controller's role, the log says `role service: it answers, and does not say who holds the controller's role; the start goes on`.
@@ -74,7 +82,8 @@ No message is lost: each one waits, and goes out once the cause is gone, unless 
 The daemon writes one `LEGION FLEET ALERT` for each cause, once a message has waited an hour for a fault of the setup, or 15 minutes for an answer that decides something.
 It names the cause, how many roles wait and the oldest of them, and closes once nothing waits for that cause.
 A message that waits for its role's holder raises none.
-On a stack whose listener serves the roles, none of these cases opens, and one other can: `role_send_overdue`, which the same page describes.
+The setting decides which cases can open, and not the side that serves the roles at that time.
+Without `role_service`, none of these cases opens, and one other can: `role_send_overdue`, which the same page describes.
 
 | `case` of the alert | What to put right |
 | --- | --- |
