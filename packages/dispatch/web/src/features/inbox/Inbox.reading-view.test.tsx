@@ -1110,7 +1110,9 @@ test.each([
         .getByTestId("inbox-reading-view")
         .querySelector<HTMLElement>("[data-inbox-reading-bar]");
       if (strip === null) throw new Error("the bar's going drew no strip");
-      expect(within(strip).getByRole("button", { name: "Next item" })).toBeEnabled();
+      expect(within(strip).getByRole("button", { name: "Next item" })).not.toHaveAttribute(
+        "aria-disabled"
+      );
       await afterFrameAndTasks();
 
       expect(placeOf(document.activeElement)).toBe("the body");
