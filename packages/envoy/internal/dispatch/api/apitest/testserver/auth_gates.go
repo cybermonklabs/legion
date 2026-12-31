@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -96,8 +95,8 @@ func (g *GateReads) Read(ctx context.Context, sql string) {
 	g.mu.Lock()
 	g.timer = timed
 	g.mu.Unlock()
-	words := slices.DeleteFunc(slices.Clone(UnmarkedGates), func(part string) bool { return !strings.Contains(sql, part) })
-	if len(words) == 0 && !apitest.AccessMark.MatchString(sql) {
+	words := unmarkedAccessWords(sql)
+	if len(words) == 0 && !markedAccessSQL(sql) {
 		return
 	}
 	core.AuthTimeMuForTest(timed).Lock()
@@ -270,4 +269,21 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			return err
 		})},
 	}
+}
+
+func unmarkedAccessWords(sql string) []string {
+	var words []string
+	for _, part := range UnmarkedGates {
+		if strings.Contains(sql, part) {
+			words = append(words, part)
+		}
+	}
+	return words
+}
+
+func markedAccessSQL(sql string) bool {
+	if strings.Contains(sql, access.Marker) || strings.Contains(sql, "/* visibility predicate: ") {
+		return true
+	}
+	return strings.Contains(sql, "visibility = 'private'") && apitest.AccessMark.MatchString(sql)
 }

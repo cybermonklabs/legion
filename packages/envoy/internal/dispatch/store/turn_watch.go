@@ -203,12 +203,27 @@ func turnOpener() (opener string, test bool) {
 	for {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
-		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+		name = stripTurnClosure(name)
+		if test := isTurnTestCode(frame.File); test || ours && !turnFrames.MatchString(name) {
 			return name, test
 		}
 		if !more {
 			return fmt.Sprintf("a function outside the module (%s)", frame.Function), false
 		}
 	}
+}
+
+func stripTurnClosure(name string) string {
+	if name == "" {
+		return name
+	}
+	last := name[len(name)-1]
+	if '0' <= last && last <= '9' || strings.HasSuffix(name, "-fm") {
+		return turnClosure.ReplaceAllString(name, "")
+	}
+	return name
+}
+
+func isTurnTestCode(file string) bool {
+	return strings.Contains(file, "test") && turnTestCode.MatchString(file)
 }
