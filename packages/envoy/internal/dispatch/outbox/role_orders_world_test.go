@@ -373,10 +373,14 @@ func (w *orderWorld) deliver(holder string, request rolesend.Request) {
 // try is the listener's.
 func (w *orderWorld) listenerTook(send standInSend) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !strings.Contains(send.key, w.post) {
+	ofPost := strings.Contains(send.key, w.post)
+	w.mu.Unlock()
+	if !ofPost {
 		return
 	}
+	w.awaitCopies(context.Background())
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	try := w.try
 	w.try, w.fault = "", ""
 	took := func(session string) {

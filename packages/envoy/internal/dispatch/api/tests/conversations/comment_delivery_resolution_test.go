@@ -259,9 +259,6 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	}
 }
 
-// A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
-// the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the role
-// again, so a holder that changed meanwhile is not sent that attempt.
 // strandUntried leaves the intents of comment as a relay does that stopped after it had read the target and
 // before it marked its try.
 func strandUntried(t *testing.T, database *store.Store, comment string) {
@@ -272,6 +269,9 @@ func strandUntried(t *testing.T, database *store.Store, comment string) {
 	apitest.StrandIntentsOf(t, database, comment)
 }
 
+// A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
+// the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the role
+// again, so a holder that changed meanwhile is not sent that attempt.
 func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
