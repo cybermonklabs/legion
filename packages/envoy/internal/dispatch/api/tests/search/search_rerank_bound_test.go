@@ -134,3 +134,51 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		}
 	}
 }
+
+// TestARerankedFileCutInsideAnAskAfterItsByteOrderMarkKeepsNoPartOfIt: an uploaded text file keeps
+// the byte order mark it starts with, and an ask that opens right after that mark and that the bound
+// cuts sends the reranker nothing of its attributes or question.
+func TestARerankedFileCutInsideAnAskAfterItsByteOrderMarkKeepsNoPartOfIt(t *testing.T) {
+	t.Parallel()
+	const bound, word, asked, name = 65_536, "sapphirine", "quillwort", "marked.txt"
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	issue := testserver.FileIssue(t, handler)
+	text := "\uFEFF:::ask{#survey urgency=\"med\" multiple=\"false\"}\nDoes the " + asked + " survey hold " +
+		strings.Repeat(asked+" ", bound/len(asked)) + "?\n:::\n\nThe " + word + " survey closes.\n"
+	if !strings.HasPrefix(text, "\uFEFF:::ask{") || strings.Index(text, "\n:::\n") < bound {
+		t.Fatalf("the ask does not open the text after its mark and run past the bound %d", bound)
+	}
+	id, _ := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
+	apitest.DrainSearchItems(t, t.Context(), database)
+
+	var sent []rerank.Input
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{
+		EverySearch: true,
+		Timeout:     time.Minute,
+		Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			sent = slices.Clone(inputs)
+			order := make([]int, len(inputs))
+			for i := range order {
+				order[i] = i
+			}
+			return order, nil
+		}),
+	}
+	page := apitest.SearchResponse(t, handler, url.Values{"q": {word}}.Encode())
+	if page.RerankFallback != "" || len(sent) == 0 {
+		t.Fatalf("a search for %s was not reranked: fallback %q, %d inputs", word, page.RerankFallback, len(sent))
+	}
+	if !slices.ContainsFunc(page.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
+		t.Errorf("a reranked search for %s answers no hit for %s: %+v", word, name, page.Results)
+	}
+	at := slices.IndexFunc(sent, func(input rerank.Input) bool { return input.DocumentName == name })
+	if at < 0 {
+		t.Fatalf("the reranker got no input of %s: %+v", name, sent)
+	}
+	got := sent[at].Text + " " + sent[at].Passage
+	for _, part := range []string{asked, "urgency"} {
+		if strings.Contains(got, part) {
+			t.Errorf("the reranker's input of %s holds %q of its ask: %q", name, part, got)
+		}
+	}
+}
