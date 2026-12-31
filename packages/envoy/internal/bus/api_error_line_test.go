@@ -118,7 +118,7 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 		},
 		{
 			name: "the epoch of a stream that does not exist",
-			read: func() error { _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
+			read: func() error { _, _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
 		},
 		{

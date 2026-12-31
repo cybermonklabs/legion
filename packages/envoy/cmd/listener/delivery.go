@@ -653,7 +653,8 @@ func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item 
 func refuseForgedTopic(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, subject, reason string) {
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
 		logger.Warn(forgedTopicRefusedLine, slog.String("subject", subject), slog.String("topic", item.Topic),
-			slog.String("role", item.Role), slog.String("event_id", item.EventID), slog.String("reason", reason))
+			slog.String("role", item.Role), slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("reason", reason))
 	}})
 }
 

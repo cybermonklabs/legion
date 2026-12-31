@@ -1089,7 +1089,8 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 
 // A registration that carries no broker token is refused for what the listener could not read: the
 // session's entry, or the list of private projects while the known-session store is away. It counts
-// under that, and its answer keeps the text of the failed read. Control: each of them counted as
+// under that, and its answer keeps the text of the failed read and names the code of that read's
+// failure, which for the entry is bus_unanswered. Control: each of them counted as
 // known_record_unreadable.
 func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T) {
 	t.Parallel()
@@ -1122,11 +1123,11 @@ func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T)
 				}
 			}
 			before := mailAuthorizationState(t, rig, privOwner)
-			unread, cause := errors.New("the leader of the session entries does not answer"), refusal.RegistryUnavailable
+			unread, cause, code := errors.New("the leader of the session entries does not answer"), refusal.RegistryUnavailable, listenerwire.CodeBusUnanswered
 			restore := func() {}
 			if row.listGone {
 				rig.private.view.Store(nil)
-				unread, cause = errPrivateProjectsUnknown, refusal.PrivateProjectsUnknown
+				unread, cause, code = errPrivateProjectsUnknown, refusal.PrivateProjectsUnknown, listenerwire.CodePrivateProjectsUnknown
 			} else {
 				restore = rig.deps.sessions.SetStoredByWriterSeamForTest(privOwner, session.SessionEntry{}, false, unread)
 			}
@@ -1135,9 +1136,9 @@ func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T)
 			restore()
 			requireStatus(t, answer, http.StatusServiceUnavailable, "a registration without a broker token")
 			counted(t, cause, 1)
-			var body struct{ Error string }
-			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil || body.Error != unread.Error() || answer.Header().Get("Retry-After") != "1" {
-				t.Errorf("the answer is %s with Retry-After %q, %v; want %q and 1", answer.Body.String(), answer.Header().Get("Retry-After"), err, unread)
+			var body listenerwire.APIError
+			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil || body.Error != unread.Error() || body.Code != code || answer.Header().Get("Retry-After") != "1" {
+				t.Errorf("the answer is %s with Retry-After %q, %v; want %q with code %q and 1", answer.Body.String(), answer.Header().Get("Retry-After"), err, unread, code)
 			}
 			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 				t.Errorf("the refused registration changed the session: before %+v, after %+v", before, after)

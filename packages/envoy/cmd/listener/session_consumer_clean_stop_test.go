@@ -299,10 +299,10 @@ func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went 
 
 func answerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
 
-func instanceRegistration(t *testing.T, sessionID, epoch, instanceID string) string {
+func instanceRegistration(t *testing.T, sessionID, epoch, instanceID string, topics ...string) string {
 	t.Helper()
 	var body map[string]any
-	if err := json.Unmarshal([]byte(consumerRegistration(sessionID, epoch)), &body); err != nil {
+	if err := json.Unmarshal([]byte(consumerRegistration(sessionID, epoch, topics...)), &body); err != nil {
 		t.Fatalf("decode the registration of %s: %v", sessionID, err)
 	}
 	body["client_instance_id"] = instanceID
