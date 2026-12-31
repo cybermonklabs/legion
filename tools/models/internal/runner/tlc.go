@@ -219,7 +219,7 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	}
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
-		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
+		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-lncheck", "final", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	release, out := q.session.holdSlots(ctx, q.workers, true)
 	if release == nil {
