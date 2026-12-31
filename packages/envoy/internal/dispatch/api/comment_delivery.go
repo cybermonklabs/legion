@@ -1074,12 +1074,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
