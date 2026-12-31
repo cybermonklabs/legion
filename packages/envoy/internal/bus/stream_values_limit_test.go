@@ -60,12 +60,12 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 }
 
 const (
-	ownSummary   = `{"config":{"name":"S","metadata":{"envoy_stream_id":"own"}},"state":{"last_seq":7},"cluster":{"leader":"n1"}}`
-	otherSummary = `{"config":{"name":"T","metadata":{"envoy_stream_id":"other"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
+	ownSummary   = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"S","metadata":{"envoy_stream_id":"own"}},"state":{"last_seq":7},"cluster":{"leader":"n1"}}`
+	otherSummary = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"T","metadata":{"envoy_stream_id":"other"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
 	ownValue     = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	otherValue   = `{"message":{"subject":"t.a","seq":9,"data":"eQ=="}}`
-	ownPage      = `{"total":1,"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
-	otherPage    = `{"total":1,"config":{"name":"S"},"state":{"subjects":{"t.a":1}},"cluster":{"leader":"n1"}}`
+	ownPage      = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+	otherPage    = `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"config":{"name":"S"},"state":{"subjects":{"t.a":1}},"cluster":{"leader":"n1"}}`
 )
 
 var readsOfAStream = map[string]struct {

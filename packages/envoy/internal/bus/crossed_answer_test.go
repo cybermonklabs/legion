@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -103,21 +104,20 @@ func TestACrossedAnswerForAnotherKeyIsNoAnswer(t *testing.T) {
 			return kv.StoredKeys(ctx, "asked.*", 0)
 		}},
 	} {
-		for others, fails := range map[int]error{1: nil, 2: ErrOtherAnswer} {
+		for others, fails := range map[int64]error{1: nil, math.MaxInt64: ErrOtherAnswer} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
-				left := others
+				var asks atomic.Int64
 				relay := testnats.StartPublishRewriteRelayOn(t, uri, jsAPI(row.api, "KV_"+bucket), func(request []byte) ([]byte, error) {
 					ofAnother := bytes.Replace(request, []byte("asked."), []byte("other."), 1)
 					ofAnother = bytes.Replace(ofAnother, []byte(bucket+`.\u003e`), []byte(bucket+".other.a"), 1)
-					if left == 0 || bytes.Equal(ofAnother, request) {
+					if bytes.Equal(ofAnother, request) || asks.Add(1) > others {
 						return request, nil
 					}
-					left--
 					return ofAnother, nil
 				})
 				got, err := row.read(testwait.Context(t), openThrough(t, relay.URL(), bucket))
-				if !errors.Is(err, fails) || errors.Is(err, nats.ErrKeyNotFound) || err == nil && !reflect.DeepEqual(got, row.want) {
-					t.Errorf("after %d answers for another key the read gives %v, %v; want %v, %v", others, got, err, row.want, fails)
+				if !errors.Is(err, fails) || errors.Is(err, nats.ErrKeyNotFound) || err == nil && !reflect.DeepEqual(got, row.want) || asks.Load() != 2 {
+					t.Errorf("after %d answers for another key the read gives %v, %v in %d requests; want %v, %v in 2", others, got, err, asks.Load(), row.want, fails)
 				}
 			})
 		}

@@ -274,12 +274,8 @@ func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), 0, func(offset int) (subjectsPage, error) {
-		return AskTwice(func() (subjectsPage, error) {
-			page, err := kv.subjectsPageAt(ctx, ">", offset)
-			if err == nil {
-				err = RefusePartOf(uint64(page.Total), page.State.NumSubjects)
-			}
-			return page, err
+		return kv.judgedPageAt(ctx, ">", offset, func(page subjectsPage) error {
+			return RefusePartOf(uint64(page.Total), page.State.NumSubjects)
 		})
 	})
 	if err != nil {
@@ -304,6 +300,10 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 }
 
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
+	return kv.judgedPageAt(ctx, keys, offset, func(subjectsPage) error { return nil })
+}
+
+func (kv KeyValue) judgedPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
@@ -321,7 +321,10 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 			if err != nil || answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 				return page, err
 			}
-			return page, page.refuseCrossed("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+keys)
+			if err := page.refuseCrossed("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+keys); err != nil {
+				return page, err
+			}
+			return page, judge(page)
 		})
 	})
 }
