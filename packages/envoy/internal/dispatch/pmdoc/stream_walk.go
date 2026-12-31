@@ -278,6 +278,14 @@ func copyYAttributes(dst, src crdt.Attributes) {
 	maps.Copy(dst, src)
 }
 
+func markupOfYAttributes(attrs crdt.Attributes) inlineMarkup {
+	var markup inlineMarkup
+	for name := range attrs {
+		markup |= markTypeMarkup(yattrToMarkName(name))
+	}
+	return markup
+}
+
 func markAttrsRefusal(name string, raw any) error {
 	return fmt.Errorf("%w: mark %q attributes: want object, got %T", ErrSchema, name, raw)
 }
