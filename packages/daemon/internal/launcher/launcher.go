@@ -810,6 +810,7 @@ type manager struct {
 	mu         sync.Mutex
 	stateSend  sync.Mutex
 	told       reportCount
+	answered   map[string]bool
 	child      *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool

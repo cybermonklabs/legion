@@ -15,13 +15,23 @@ import (
 
 const unknownReportsBound = 5 * time.Minute
 
-type unknownReports struct{ since, asked time.Time }
+type unknownReports struct {
+	since, asked time.Time
+	known        int
+}
 
 func (r *Runtime) UnsentReports(issue, podUID string) runtime.UnsentReports {
 	held := r.toldReports(issue, podUID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if held.Count > 0 || len(held.Unknown) == 0 {
+	if r.reportsUnknown == nil {
+		r.reportsUnknown = map[string]unknownReports{}
+	}
+	switch {
+	case held.Count > 0:
+		r.reportsUnknown[podUID] = unknownReports{known: held.Count}
+		return held
+	case len(held.Unknown) == 0:
 		delete(r.reportsUnknown, podUID)
 		return held
 	}
@@ -30,13 +40,10 @@ func (r *Runtime) UnsentReports(issue, podUID string) runtime.UnsentReports {
 		unknown.since = now
 	}
 	unknown.asked = now
-	if r.reportsUnknown == nil {
-		r.reportsUnknown = map[string]unknownReports{}
-	}
 	r.reportsUnknown[podUID] = unknown
 	if now.Sub(unknown.since) >= unknownReportsBound {
 		r.log.Warn("sandbox runtime: a pod may be replaced although it is not known if its disk holds unsent reports",
-			"issue", issue, "pod", podUID, "unknown", strings.Join(held.Unknown, "; "))
+			"issue", issue, "pod", podUID, "unknown", strings.Join(held.Unknown, "; "), "knownAtTheLastLook", unknown.known)
 		held.Unknown = nil
 	}
 	return held

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -349,7 +350,7 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 }
 
 // SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
-func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.RawMessage) (int, string, error) {
 	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
 	answer, err := d.m.agentCall(ctx, frame.ID, frame)
 	if err != nil {
@@ -365,6 +366,12 @@ func (d *agentDaemon) SendReport(ctx context.Context, report json.RawMessage) (i
 	if said.Error != "" {
 		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
 	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	if d.m.answered == nil {
+		d.m.answered = map[string]bool{}
+	}
+	d.m.answered[key] = true
 	return said.Status, said.Body, nil
 }
 
@@ -701,7 +708,10 @@ type reportCount struct {
 }
 
 func (m *manager) countReports() reportCount {
-	unsent, err := agentrun.UnsentReports(filepath.Join(m.stateHome(), agentSavedDir))
+	m.mu.Lock()
+	answered := maps.Clone(m.answered)
+	m.mu.Unlock()
+	unsent, err := agentrun.UnsentReports(filepath.Join(m.stateHome(), agentSavedDir), answered)
 	if err != nil {
 		return reportCount{unknown: err.Error()}
 	}

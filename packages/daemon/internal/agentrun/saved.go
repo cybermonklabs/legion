@@ -33,14 +33,23 @@ type savedRequest struct {
 	receipt  string
 }
 
+func (s savedRequest) unsentReport() bool {
+	_, wait := s.request.(launcherwire.SavedWait)
+	return !wait && !s.answered
+}
+
 // UnsentReports counts the reports in a directory of saved requests that have no final answer. It
-// counts a file that cannot be read too. A directory that is not there holds none.
-func UnsentReports(directory string) (unsent int, err error) {
+// counts a file that cannot be read too. answered has the keys of those whose answer the caller knows,
+// also when it is not on the disk. A directory that is not there holds none.
+func UnsentReports(directory string, answered map[string]bool) (unsent int, err error) {
 	keys, err := savedKeys(directory)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return 0, err
 	}
 	for _, key := range keys {
+		if answered[key] {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(directory, key+launcherwire.SavedAnswerSuffix)); err == nil {
 			continue
 		}
@@ -57,7 +66,7 @@ func (r *runner) savedKeys() ([]string, error) { return savedKeys(r.settings.Sav
 
 func savedKeys(directory string) (keys []string, err error) {
 	files, err := os.ReadDir(directory)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read the saved requests: %w", err)
 	}
 	for _, file := range files {
@@ -218,7 +227,7 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 			r.mu.Unlock()
 		}
 	} else {
-		status, body, err = r.daemon.SendReport(ctx, request.content)
+		status, body, err = r.daemon.SendReport(ctx, request.key, request.content)
 	}
 	refused := err == nil && !wait && status/100 != 2
 	if refused {

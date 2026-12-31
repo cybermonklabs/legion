@@ -558,9 +558,9 @@ export type LauncherSavedRequest = z.infer<typeof LauncherSavedRequestSchema>;
 /**
  * A saved report. The dispatch command sends it to Dispatch once, with the worker's own login.
  * After that, only the project's daemon sends it. The launcher gives the daemon each report without
- * a final answer: when the launcher starts, at each end of a turn and before that end goes to the
- * daemon, before it passes start-task on, when an agent ends, and again after a growing delay, also
- * when the agent is idle.
+ * a final answer: when the launcher starts, when a turn still goes on a minute after the save, at
+ * each end of a turn and before that end goes to the daemon, before it passes start-task on, when
+ * an agent ends, and again after a growing delay, also when the agent is idle.
  *
  * The daemon first checks that the launch of the report belongs to this agent's role. It sends the
  * report with its own login and with a new key each time, and it adds the session of that launch to

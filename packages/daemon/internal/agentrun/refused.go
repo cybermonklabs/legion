@@ -100,7 +100,7 @@ func (r *runner) passRefusalsOn(ctx context.Context) bool {
 			content, err = json.Marshal(shimwire.RefusedReport{Report: report, Status: request.answer.Status, Answer: request.answer.Body})
 		}
 		if err == nil {
-			_, _, err = r.daemon.SendReport(ctx, content)
+			_, _, err = r.daemon.SendReport(ctx, request.key, content)
 		}
 		if err != nil {
 			r.log.Warn("the daemon has not heard of a refused report", "key", request.key, "error", err)

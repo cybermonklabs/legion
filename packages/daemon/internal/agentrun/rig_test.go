@@ -650,7 +650,7 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	return nil
 }
 
-func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *daemon) SendReport(ctx context.Context, _ string, report json.RawMessage) (int, string, error) {
 	d.mu.Lock()
 	d.reports = append(d.reports, string(report))
 	takes := d.sendTakes

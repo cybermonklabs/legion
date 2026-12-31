@@ -1300,6 +1300,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					}
 					return nil, conflict
 				}
+				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
+					if err := r.awaitsReports(l.spec, pod); err != nil {
+						return nil, err
+					}
+				}
 				if ownsScopedVolume(s) {
 					reading, cancel := call(ctx)
 					pod, err := r.apiPod(reading, s.Name)

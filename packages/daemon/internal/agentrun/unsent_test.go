@@ -21,7 +21,7 @@ func TestTheReportsWithoutAnAnswerAreCounted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
 		for name, directory := range map[string]string{"empty": r.settings.Saved, "not there": filepath.Join(t.TempDir(), "no agent ran")} {
-			if unsent, err := agentrun.UnsentReports(directory); unsent != 0 || err != nil {
+			if unsent, err := agentrun.UnsentReports(directory, nil); unsent != 0 || err != nil {
 				t.Fatalf("a directory that is %s holds %d reports (%v), want none", name, unsent, err)
 			}
 		}
@@ -31,7 +31,7 @@ func TestTheReportsWithoutAnAnswerAreCounted(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(r.settings.Saved, uuid.NewString()+launcherwire.SavedRequestSuffix), []byte("{"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); unsent != 2 || err != nil {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); unsent != 2 || err != nil {
 			t.Fatalf("the directory holds %d reports without an answer (%v), want the report and the file that nobody can read", unsent, err)
 		}
 	})
@@ -70,7 +70,7 @@ func TestAReportSavedInTheMiddleOfATurnIsSentBeforeItsEnd(t *testing.T) {
 		}
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); unsent != 0 || err != nil || len(r.daemon.got) != 0 {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); unsent != 0 || err != nil || len(r.daemon.got) != 0 {
 			t.Errorf("Dispatch is back and the turn goes on: %d reports have no answer (%v), and %d turns have ended; want none and none", unsent, err, len(r.daemon.got))
 		}
 		sent := len(r.daemon.reports)
@@ -92,7 +92,7 @@ func TestADeletedDirectoryHoldsNoReport(t *testing.T) {
 		}
 		r.host.die()
 		pass(time.Hour)
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); r.goesOn() || unsent != 0 || err != nil || len(r.daemon.got) != 1 {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); r.goesOn() || unsent != 0 || err != nil || len(r.daemon.got) != 1 {
 			t.Fatalf("the directory is gone: the launcher goes on: %t, %d reports without an answer (%v), %d ends of a turn told; want the end, none and one",
 				r.goesOn(), unsent, err, len(r.daemon.got))
 		}
@@ -106,7 +106,7 @@ func TestAReportInADirectoryThatNobodyCanListIsWaitedFor(t *testing.T) {
 		reopen := r.hideSaved()
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); err == nil {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); err == nil {
 			t.Errorf("nobody can list the directory, and it is said to hold %d reports", unsent)
 		}
 		if told := len(r.daemon.got); told != 0 {
@@ -121,7 +121,7 @@ func TestAReportInADirectoryThatNobodyCanListIsWaitedFor(t *testing.T) {
 			t.Fatal(err)
 		}
 		pass(time.Hour)
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); r.goesOn() || unsent != 0 || err != nil || len(r.daemon.got) != 1 {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); r.goesOn() || unsent != 0 || err != nil || len(r.daemon.got) != 1 {
 			t.Fatalf("the directory can be listed again: the launcher goes on: %t, %d reports without an answer (%v), %d ends of a turn told; want the end, none and one",
 				r.goesOn(), unsent, err, len(r.daemon.got))
 		}
@@ -162,7 +162,7 @@ func TestTheReportsOfAnEndedAgentAreSentWithoutIt(t *testing.T) {
 		if err := <-sent; err != nil {
 			t.Fatal(err)
 		}
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved); unsent != 0 || err != nil {
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); unsent != 0 || err != nil {
 			t.Errorf("after the sender returned, %d reports have no answer (%v), want none", unsent, err)
 		}
 		if ofRun != "g1" {

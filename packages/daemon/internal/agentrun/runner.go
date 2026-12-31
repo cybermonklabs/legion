@@ -40,6 +40,9 @@ const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
 	closeTimeout = 10 * time.Second
+
+	// commandTry is how long the dispatch command has for the one send of its own.
+	commandTry = time.Minute
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -255,8 +258,7 @@ func (r *runner) owesReport() bool {
 	requests, all := r.savedRequests()
 	counts := counted(requests)
 	return !all || slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, wait := saved.request.(launcherwire.SavedWait)
-		return !wait && !saved.answered || r.unheard(saved, counts)
+		return saved.unsentReport() || r.unheard(saved, counts)
 	})
 }
 

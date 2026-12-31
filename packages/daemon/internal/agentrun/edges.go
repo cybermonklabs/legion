@@ -145,7 +145,7 @@ type State struct {
 type Daemon interface {
 	StartTask(ctx context.Context) (StartAnswer, error)
 	TurnEnded(ctx context.Context, end journal.End) error
-	SendReport(ctx context.Context, report json.RawMessage) (status int, body string, err error)
+	SendReport(ctx context.Context, key string, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
 	Opened(orders Orders)
 	Changed(state State)
