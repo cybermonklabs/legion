@@ -16,10 +16,12 @@ import (
 // the same heads, whose cause no run proved; a one-unit group with one such end has already run
 // once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
-// Failed is each target the run shows failed, where its tester can run a named list of tests (the
-// build service); a failed run's failed tests then run once more at the same commit, less the
-// failures that the group's base already has (R5). SecondRun marks that second run: its failures
-// are judged, and no test runs a third time.
+// Failed is each target the run shows failed or blocked, where its tester can run a named list of
+// tests (the build service); a failed run's failed targets then run once more at the same commit,
+// less the failures that the group's base already has (R5). SecondRun marks a run at or after
+// that second run: its failures are judged, and no test runs a third time. MissingOutput names a
+// test of the run with missing output; outside the second run's targets, it runs the group again
+// in full instead.
 type GroupResult struct {
 	Push          StagingPush
 	Attempt       int
@@ -35,6 +37,7 @@ type GroupResult struct {
 	PriorUnknown  int
 	Failed        []string
 	SecondRun     bool
+	MissingOutput string
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
@@ -65,12 +68,13 @@ type GroupOutcome struct {
 // whichever works gave none (noResultRuns), ends the group. A failed run that runs again names the
 // jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
 // failed targets name a cancel. Any other failed first run with each member ready runs its failed
-// tests once more at the same commit, less the failures the base already has (secondRunTests);
-// the second run is judged, and no third run follows. A passed run, or a failure that no member
-// can have caused, merges the group. Each member that a failed test proves as its only possible
-// cause leaves, and the others run again together. With no proven cause the group splits in two,
-// in board order. A group of one unit cannot split: with no proven cause it runs once more alone
-// on main, and leaves when that run fails too.
+// targets once more at the same commit, less the failures the base already has (secondRunOf), or
+// runs again in full when a test outside them has missing output; the second run is judged, and
+// no third run follows. A passed run, or a failure that no member can have caused, merges the
+// group. Each member that a failed test proves as its only possible cause leaves, and the others
+// run again together. With no proven cause the group splits in two, in board order. A group of one
+// unit cannot split: with no proven cause it runs once more alone on main, and leaves when that
+// run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -99,7 +103,10 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
-	if tests := secondRunTests(r); verdict != CauseRunsAgain && len(notReady) == 0 && len(tests) > 0 {
+	if tests := secondRunOf(s, r); len(tests) > 0 {
+		if r.MissingOutput != "" && !slices.Contains(tests, r.MissingOutput) {
+			return runAgain(GroupOutcome{}, r.RunAgain)
+		}
 		return GroupOutcome{SecondRun: tests}
 	}
 	o := GroupOutcome{Record: record}
@@ -170,14 +177,21 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
-func secondRunTests(r GroupResult) []string {
-	if r.SecondRun {
+func secondRunOf(s Staging, r GroupResult) []string {
+	if r.Stalled != "" || r.NoResult || r.Passed || r.SecondRun || len(withLayersAbove(s, r.NotReady, r.Push.Run)) > 0 {
+		return nil
+	}
+	if verdict, _ := r.Cause.Verdict(); verdict == CauseRunsAgain {
 		return nil
 	}
 	tests := slices.DeleteFunc(slices.Clone(r.Failed), func(label string) bool {
 		return slices.ContainsFunc(r.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == label })
 	})
 	return slices.Compact(slices.Sorted(slices.Values(tests)))
+}
+
+func secondRunPushed(s Staging, push StagingPush) bool {
+	return len(push.Named) > 0 || slices.ContainsFunc(s.Pushes, func(p StagingPush) bool { return p.N <= push.N && len(p.Named) > 0 })
 }
 
 func noResultRuns(s Staging, n int) int {

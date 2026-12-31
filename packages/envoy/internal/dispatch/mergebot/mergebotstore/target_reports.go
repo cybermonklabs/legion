@@ -18,7 +18,7 @@ const acceptedTargetReports = `with complete as (
 	having count(*)=min(chunk_count) and min(chunk_count)=max(chunk_count)
 )
 select s.id, p.n, s.base_sha, case when c.chunk_index=0 then s.members end,
-       c.digest, c.chunk_index, c.chunk_count, c.data
+       c.digest, c.chunk_index, c.chunk_count, c.data, coalesce(p.named, '{}'::text[])
 from complete b
 join merge_bot_stagings s on s.repo=$1 and s.id=b.staging and s.sha=$2 and s.tester='build'
 join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id and p.n=b.push and p.sent_at is not null
@@ -31,7 +31,8 @@ join lateral (
 join merge_bot_target_report_chunks c on c.repo=s.repo and c.commit_sha=s.sha and c.staging=s.id and c.push=b.push and c.digest=b.digest
 order by s.id, p.n, c.chunk_index`
 
-// TargetReportBatches gives all complete accepted batches for a repository and staging commit.
+// TargetReportBatches gives all complete accepted batches for a repository and staging commit. A
+// named-test run's batch covers only its named targets, so it is not one of them.
 func (s *Store) TargetReportBatches(ctx context.Context, repo, commit string) ([]mergebot.BuildTargetReportBatch, error) {
 	return s.targetReportBatches(ctx, repo, commit, nil, nil, false)
 }
@@ -49,7 +50,8 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 		var n, idx, count int
 		var base, digest string
 		var part, members []byte
-		if err := rows.Scan(&id, &n, &base, &members, &digest, &idx, &count, &part); err != nil {
+		var named []string
+		if err := rows.Scan(&id, &n, &base, &members, &digest, &idx, &count, &part, &named); err != nil {
 			return nil, err
 		}
 		if idx == 0 {
@@ -67,8 +69,13 @@ func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, st
 		if json.Unmarshal(body, &batch) != nil || json.Unmarshal(memberJSON, &expected) != nil {
 			continue
 		}
-		if batch.Run != mergebot.BuildTargetRun(mergebot.Staging{ID: id}, n) || batch.Commit != commit ||
-			!completeTargetBatch(batch, base, expected) {
+		if batch.Run != mergebot.BuildTargetRun(mergebot.Staging{ID: id}, n) || batch.Commit != commit {
+			continue
+		}
+		switch {
+		case len(named) == 0 && !completeTargetBatch(batch, base, expected):
+			continue
+		case len(named) > 0 && (staging == nil || !namedTargetBatch(batch, base, expected, named)):
 			continue
 		}
 		batches = append(batches, batch)
@@ -103,6 +110,47 @@ func completeTargetBatch(batch mergebot.BuildTargetReportBatch, base string, exp
 		delete(inventory, report.Target)
 	}
 	return len(inventory) == 0
+}
+
+func namedTargetBatch(batch mergebot.BuildTargetReportBatch, base string, expected []mergebot.BuildReportMember, named []string) bool {
+	sel := batch.Selection
+	if sel == nil || sel.Commit != batch.Commit || sel.Base != base || len(expected) == 0 || !slices.Equal(sel.Members, expected) ||
+		sel.Reached == nil || sel.NotSelected == nil || batch.Reports == nil || len(sel.Reached) != len(batch.Reports) ||
+		len(sel.Universe) != len(sel.Reached)+len(sel.NotSelected) {
+		return false
+	}
+	const (
+		unassigned = iota
+		reached
+		notSelected
+		reported
+	)
+	state := make(map[string]int, len(sel.Universe))
+	for _, label := range sel.Universe {
+		if _, exists := state[label]; label == "" || exists {
+			return false
+		}
+		state[label] = unassigned
+	}
+	for _, label := range sel.Reached {
+		if at, exists := state[label]; !exists || at != unassigned || !slices.Contains(named, label) {
+			return false
+		}
+		state[label] = reached
+	}
+	for _, label := range sel.NotSelected {
+		if at, exists := state[label]; !exists || at != unassigned || slices.Contains(named, label) {
+			return false
+		}
+		state[label] = notSelected
+	}
+	for _, report := range batch.Reports {
+		if state[report.Target] != reached || report.Cases == nil || !slices.Equal(report.Members, expected) {
+			return false
+		}
+		state[report.Target] = reported
+	}
+	return true
 }
 
 type groupTargetEvidence struct {

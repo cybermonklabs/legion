@@ -2,12 +2,13 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
 	"slices"
 )
 
-func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
+func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile, error) {
 	if s.BaseSHA == "" || t.MainRunsAt == nil {
-		return nil
+		return nil, nil
 	}
 	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
@@ -15,7 +16,6 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		events, err := t.Journal.BuildEvents(ctx, s.Repo, ref.Staging, ref.Push)
 		if err != nil {
-			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
 			return BuildRead{}, false, err
 		}
 		i := slices.IndexFunc(events, BuildEvent.ReplayableResult)
@@ -34,25 +34,24 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	}
 	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
 	if err != nil {
-		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
-		return nil
+		return nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
 	}
 	var accepted BuildRunRef
 	var result BuildRead
 	for _, ref := range main {
 		run, ok, err := read(ref)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("read the full build on main at the base %s (staging %s, push %d): %w", s.BaseSHA, ref.Staging, ref.Push, err)
 		}
 		if !ok {
 			continue
 		}
 		if accepted.valid() {
-			return nil
+			return nil, nil
 		}
 		accepted, result = ref, run
 	}
-	return buildBaseFilesOf(accepted, result)
+	return buildBaseFilesOf(accepted, result), nil
 }
 
 func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {

@@ -63,25 +63,29 @@ type BuildObjectRef struct {
 }
 
 // BuildFailedPart is a failed part's evidence as a result event keeps it, so a restart replays it.
-// Failed is each target the part's BEP shows failed.
+// Failed, Blocked and Tests are those of the part's FailedJob.
 type BuildFailedPart struct {
 	Job         string             `json:"job"`
 	File        *FailedTargetsFile `json:"file,omitempty"`
 	DecodeError string             `json:"decode_error,omitempty"`
 	Failed      []string           `json:"failed,omitempty"`
+	Blocked     []string           `json:"blocked,omitempty"`
+	Tests       []string           `json:"tests,omitempty"`
 }
 
-func (p BuildFailedPart) failedTargets() []string {
-	if len(p.Failed) > 0 || p.File == nil {
-		return p.Failed
+func (p BuildFailedPart) targets() (failed, blocked []string) {
+	if len(p.Failed) > 0 || len(p.Blocked) > 0 || p.File == nil {
+		return p.Failed, p.Blocked
 	}
-	var failed []string
 	for _, target := range p.File.Targets {
-		if slices.Contains(FailedStatuses, target.Status) {
+		switch {
+		case slices.Contains(FailedStatuses, target.Status):
 			failed = append(failed, target.Label)
+		case target.Status == "ABORTED":
+			blocked = append(blocked, target.Label)
 		}
 	}
-	return failed
+	return failed, blocked
 }
 
 // BuildRunRef identifies one accepted launch in the build-service journal.
@@ -136,6 +140,7 @@ type BuildEvent struct {
 	RecordedAt          time.Time `json:"-"`
 
 	FailedTargetsURL   string `json:",omitempty"`
+	BEPURL             string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
 	FlakyWritten       bool   `json:",omitempty"`
 }

@@ -85,7 +85,8 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 				if part.DecodeError != "" {
 					evidence = FailedTargetEvidence{DecodeError: errors.New(part.DecodeError)}
 				}
-				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence, Failed: part.failedTargets()})
+				failed, blocked := part.targets()
+				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence, Failed: failed, Blocked: blocked, Tests: part.Tests})
 			}
 			for _, recorded := range events[i+1:] {
 				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
@@ -101,6 +102,22 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 	return BuildRead{}, false
 }
 
+func foreignPlan(events []BuildEvent, s Staging, push StagingPush) string {
+	want := slices.Sorted(slices.Values(push.Named))
+	for _, e := range events {
+		if e.Kind != BuildJobIntent || e.Role != BuildRolePlan {
+			continue
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(e.Named)), want) {
+			return fmt.Sprintf("plan Job %s was started for the named targets %q, and push %d names %q", e.Job, e.Named, push.N, push.Named)
+		}
+		if len(push.Named) > 0 && e.Commit != s.SHA {
+			return fmt.Sprintf("plan Job %s was started for commit %q, and the staging's commit is %s", e.Job, e.Commit, s.SHA)
+		}
+	}
+	return ""
+}
+
 func (t *BuildTester) append(ctx context.Context, s Staging, push int, e BuildEvent) error {
 	e.Repo, e.Staging, e.Push = s.Repo, s.ID, push
 	if e.At.IsZero() {
@@ -113,9 +130,12 @@ func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildE
 	exit := strings.TrimSpace(string(result.objects[BuildExitObject]))
 	event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: result.digest, Objects: result.manifest.Objects, GroupExit: exit}
 	for _, object := range event.Objects {
-		if object.Name == BuildFailedObject && object.Generation > 0 {
+		switch {
+		case object.Generation <= 0:
+		case object.Name == BuildFailedObject && event.FailedTargetsURL == "":
 			event.FailedTargetsURL = failedTargetObjectLink(t.Settings, j.name, object)
-			break
+		case object.Name == BuildBEPObject && event.BEPURL == "":
+			event.BEPURL = failedTargetObjectLink(t.Settings, j.name, object)
 		}
 	}
 	return event
@@ -132,8 +152,12 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		return BuildRead{}, err
 	}
 	run := foldBuildEvents(events)
+	foreign := foreignPlan(events, s, push)
 	if read, ok := replayResult(events); ok {
 		t.forget(key, run)
+		if foreign != "" {
+			return BuildRead{State: BuildNoResult, Replayed: true, Reason: foreign}, nil
+		}
 		return read, nil
 	}
 	t.track(key, run)
@@ -144,6 +168,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}()
 	if run.lost != "" {
 		return t.cleanupLost(ctx, s, push.N, run, now)
+	}
+	if foreign != "" {
+		return t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), foreign)
 	}
 	plan := run.plan()
 	if plan == nil {
@@ -351,7 +378,18 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return t.abandon(ctx, s, push.N, jobs, "a part is inconsistent: "+why)
 		}
 		if len(outcome.failed) > 0 {
-			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence, Failed: outcome.failed})
+			job := FailedJob{Name: j.name, Evidence: outcome.evidence}
+			for _, label := range outcome.failed {
+				if slices.Contains(outcome.blocked, label) {
+					job.Blocked = append(job.Blocked, label)
+				} else {
+					job.Failed = append(job.Failed, label)
+				}
+				if tests[label] {
+					job.Tests = append(job.Tests, label)
+				}
+			}
+			failures.Jobs = append(failures.Jobs, job)
 			if outcome.setupClass != "" {
 				if setupFailures == 0 {
 					firstSetupPart, firstSetupClass, firstSetupPhase = j.part, outcome.setupClass, outcome.setupPhase
@@ -361,11 +399,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		reports = append(reports, outcome.reports...)
 	}
-	if setupFailures > 0 && setupFailures == len(failures.Jobs) {
+	if setupFailures > 0 && (setupFailures == len(failures.Jobs) || len(push.Named) > 0) {
 		return BuildRead{State: BuildNoResult, Moved: moved, Evidence: recorded, Failures: failures,
 			Reason: fmt.Sprintf("part %d failed before any test attempt (%s): %s", firstSetupPart, firstSetupClass, firstSetupPhase)}, nil
 	}
-	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded, TargetReports: buildTargetBatch(s, push.N, p.Targets, reports)}
+	var universe []string
+	if len(push.Named) > 0 {
+		universe = testUniverse(inventory, p.Dropped)
+	}
+	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded, TargetReports: buildTargetBatch(s, push.N, p.Targets, universe, reports)}
 	if len(failures.Jobs) > 0 {
 		read.State, read.Failures = BuildFailed, failures
 	}
@@ -608,15 +650,20 @@ func (read BuildRead) forDecision() BuildRead {
 		}
 		return read
 	}
-	for _, report := range read.TargetReports.Reports {
-		if report.MissingOutput {
-			read.MissingTestOutput = report.Target
-			if read.State == BuildPassed {
-				read.State = BuildNoResult
-				read.Reason = "missing test output for " + report.Target
-			}
-			break
+	failed := map[string]bool{}
+	for _, job := range read.Failures.Jobs {
+		for _, label := range append(slices.Clone(job.Failed), job.Blocked...) {
+			failed[label] = true
 		}
+	}
+	for _, report := range read.TargetReports.Reports {
+		if report.MissingOutput && (read.MissingTestOutput == "" || failed[read.MissingTestOutput]) {
+			read.MissingTestOutput = report.Target
+		}
+	}
+	if read.MissingTestOutput != "" && read.State == BuildPassed {
+		read.State = BuildNoResult
+		read.Reason = "missing test output for " + read.MissingTestOutput
 	}
 	return read
 }
@@ -655,7 +702,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 	}
 	for _, job := range read.Failures.Jobs {
-		part := BuildFailedPart{Job: job.Name, File: job.Evidence.File, Failed: job.Failed}
+		part := BuildFailedPart{Job: job.Name, File: job.Evidence.File, Failed: job.Failed, Blocked: job.Blocked, Tests: job.Tests}
 		if job.Evidence.DecodeError != nil {
 			part.DecodeError = job.Evidence.DecodeError.Error()
 		}
@@ -725,20 +772,23 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if !judged {
 		return false, nil
 	}
-	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed, SecondRun: len(push.Named) > 0}
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed,
+		SecondRun: secondRunPushed(s, push), MissingOutput: read.MissingTestOutput}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
 	}
 	for _, job := range read.Failures.Jobs {
-		result.Failed = append(result.Failed, job.Failed...)
+		result.Failed = append(append(result.Failed, job.Failed...), job.Blocked...)
 	}
 	switch read.State {
 	case BuildFailed:
-		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache); err != nil {
+		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, result, dbNow, cache); err != nil {
 			return false, err
 		}
-		if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
-			return false, err
+		if len(secondRunOf(s, result)) == 0 {
+			if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
+				return false, err
+			}
 		}
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
@@ -747,26 +797,61 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	return b.endRun(ctx, s, result)
 }
 
-func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {
+const secondRunCause = "the failed tests run once more at the same commit before a cause is judged"
+
+func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, r GroupResult, dbNow time.Time, cache *causeCache) (Cause, error) {
 	if read.Cause != nil {
 		return *read.Cause, nil
 	}
-	members := make([]QueueEntry, len(s.Members))
-	for i, m := range s.Members {
-		members[i] = QueueEntry{Number: m.Number, Head: m.Head}
-	}
-	var changes []MemberChange
-	if read.Failures.usesMemberChanges() {
+	var base []BaseFile
+	if read.Failures.hasFailureRecords() {
 		var err error
-		if changes, err = causeMemberChanges(ctx, reads, s.Repo, members, cache); err != nil {
+		if base, err = t.buildBaseFiles(ctx, s); err != nil {
 			return Cause{}, err
 		}
 	}
-	var base []BaseFile
-	if read.Failures.hasFailureRecords() {
-		base = t.buildBaseFiles(ctx, s)
+	var changes []MemberChange
+	changesRead := false
+	readChanges := func() error {
+		changesRead = true
+		if !read.Failures.usesMemberChanges() {
+			return nil
+		}
+		members := make([]QueueEntry, len(s.Members))
+		for i, m := range s.Members {
+			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
+		}
+		var err error
+		changes, err = causeMemberChanges(ctx, reads, s.Repo, members, cache)
+		return err
 	}
-	cause := read.Failures.StagingCause(changes, base)
-	cause.Complete = cause.Complete && read.MissingTestOutput == ""
+	causeOf := func() Cause {
+		cause := read.Failures.StagingCause(changes, base)
+		cause.Complete = cause.Complete && read.MissingTestOutput == ""
+		return cause
+	}
+	if read.Failures.noResultNeedsMembers() {
+		if err := readChanges(); err != nil {
+			return Cause{}, err
+		}
+	}
+	r.Cause = causeOf()
+	cause := r.Cause
+	switch {
+	case len(secondRunOf(s, r)) > 0:
+		cause = Cause{Unknown: secondRunCause, BaseRuns: r.Cause.BaseRuns, BaseBuilds: r.Cause.BaseBuilds, Omitted: r.Cause.Omitted}
+	case !changesRead:
+		if err := readChanges(); err != nil {
+			return Cause{}, err
+		}
+		cause = causeOf()
+	}
 	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
+}
+
+func (f RunFailures) noResultNeedsMembers() bool {
+	return slices.ContainsFunc(f.Jobs, func(job FailedJob) bool {
+		file := job.Evidence.File
+		return file != nil && file.Infrastructure != "" && !file.TargetsOnly
+	})
 }

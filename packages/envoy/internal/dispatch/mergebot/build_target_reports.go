@@ -204,7 +204,7 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 	return reports, ""
 }
 
-func buildTargetBatch(s Staging, push int, plan []buildTarget, reports []BuildTargetReport) *BuildTargetReportBatch {
+func buildTargetBatch(s Staging, push int, plan []buildTarget, universe []string, reports []BuildTargetReport) *BuildTargetReportBatch {
 	members := make([]BuildReportMember, 0, len(s.Members))
 	for _, member := range s.Members {
 		members = append(members, BuildReportMember{Number: member.Number, Head: member.Head})
@@ -220,8 +220,21 @@ func buildTargetBatch(s Staging, push int, plan []buildTarget, reports []BuildTa
 	for i := range reports {
 		reports[i].Members = members
 	}
-	return &BuildTargetReportBatch{
-		Run: BuildTargetRun(s, push), Commit: s.SHA, Reports: reports,
-		Selection: &BuildTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: slices.Clone(reached), NotSelected: []string{}, Members: members},
+	selection := &BuildTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: slices.Clone(reached), NotSelected: []string{}, Members: members}
+	if universe != nil {
+		selection.Universe = universe
+		selection.NotSelected = slices.DeleteFunc(slices.Clone(universe), func(label string) bool { return slices.Contains(reached, label) })
 	}
+	return &BuildTargetReportBatch{Run: BuildTargetRun(s, push), Commit: s.SHA, Reports: reports, Selection: selection}
+}
+
+func testUniverse(inventory []buildTarget, dropped []buildDropped) []string {
+	universe := []string{}
+	for _, target := range inventory {
+		if target.Test && !slices.ContainsFunc(dropped, func(d buildDropped) bool { return d.Label == target.Label }) {
+			universe = append(universe, target.Label)
+		}
+	}
+	slices.Sort(universe)
+	return slices.Compact(universe)
 }

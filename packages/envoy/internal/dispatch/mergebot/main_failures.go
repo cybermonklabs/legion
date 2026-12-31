@@ -111,12 +111,15 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string,
 	if !ok || again.State != BuildPassed && again.State != BuildFailed {
 		return nil, errors.New("the second run has no accepted result")
 	}
+	if again.MissingTestOutput != "" {
+		return nil, nil
+	}
 	failedAgain := map[string]bool{}
 	for _, job := range again.Failures.Jobs {
-		if len(job.Failed) == 0 {
+		if len(job.Failed) == 0 && len(job.Blocked) == 0 {
 			return nil, nil
 		}
-		for _, label := range job.Failed {
+		for _, label := range append(slices.Clone(job.Failed), job.Blocked...) {
 			failedAgain[label] = true
 		}
 	}
@@ -132,9 +135,16 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string,
 		}
 		at := slices.IndexFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.Failed, label) })
 		if at < 0 {
+			if slices.ContainsFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.Blocked, label) }) {
+				continue
+			}
 			return nil, fmt.Errorf("the first run has no failed part for %s", label)
 		}
-		link, err := flakyTestLink(ctx, tester, parts[read.Failures.Jobs[at].Name])
+		job := read.Failures.Jobs[at]
+		if !slices.Contains(job.Tests, label) {
+			continue
+		}
+		link, err := flakyTestLink(ctx, tester, parts[job.Name])
 		if err != nil {
 			return nil, err
 		}
@@ -146,6 +156,9 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string,
 func flakyTestLink(ctx context.Context, tester *BuildTester, event BuildEvent) (string, error) {
 	if event.FailedTargetsURL != "" || slices.ContainsFunc(event.Objects, func(o BuildObjectRef) bool { return o.Name == BuildFailedObject }) {
 		return acceptedFailureLink(ctx, tester, event)
+	}
+	if event.BEPURL != "" {
+		return event.BEPURL, nil
 	}
 	for _, object := range event.Objects {
 		if object.Name == BuildBEPObject && object.Generation > 0 && tester != nil {
