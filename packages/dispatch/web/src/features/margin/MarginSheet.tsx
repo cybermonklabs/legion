@@ -246,7 +246,12 @@ export function MarginSheet({
     restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
-  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  useFootInset(
+    dialog.containerRef,
+    compactSheet && owner !== undefined && !sheet.expanded,
+    "page",
+    "--review-dock-inset"
+  );
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;

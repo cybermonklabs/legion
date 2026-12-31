@@ -44,26 +44,39 @@ function publishEdges(column: ColumnEdges, edges: Edges | null): void {
 }
 
 const sides = new Set<HTMLElement>();
+const pageColumnEnds = new Set<HTMLElement>();
 
 const pageMeasures = new Set<() => void>();
+
+function watchPageEdge(element: HTMLElement, elements: Set<HTMLElement>): () => void {
+  const remeasure = () => {
+    for (const measure of pageMeasures) measure();
+  };
+  elements.add(element);
+  const sizes = new ResizeObserver(remeasure);
+  sizes.observe(element);
+  remeasure();
+  return () => {
+    sizes.disconnect();
+    elements.delete(element);
+    remeasure();
+  };
+}
 
 export function useColumnSide(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!active || element === null) return;
-    const remeasure = () => {
-      for (const measure of pageMeasures) measure();
-    };
-    sides.add(element);
-    const sizes = new ResizeObserver(remeasure);
-    sizes.observe(element);
-    remeasure();
-    return () => {
-      sizes.disconnect();
-      sides.delete(element);
-      remeasure();
-    };
+    return watchPageEdge(element, sides);
   }, [active, ref]);
+}
+
+/** Bounds shell floats to the reading column when another column shares the shell's main box. */
+export function usePageColumnEnd(element: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    if (element === null) return;
+    return watchPageEdge(element, pageColumnEnds);
+  }, [element]);
 }
 
 export function useColumnEdges(
@@ -91,6 +104,12 @@ export function useColumnEdges(
           4;
         pageLeft = Math.max(box.left, left - gutter);
         pageRight = Math.min(box.right, right + gutter);
+        for (const body of pageColumnEnds) {
+          const content = body.getBoundingClientRect();
+          if (content.width === 0) continue;
+          pageRight = Math.min(pageRight, content.right);
+          if (content.right < right) right = content.right - gutter;
+        }
         for (const side of sides) {
           const panel = side.getBoundingClientRect();
           const atLeft = panel.left <= 1;

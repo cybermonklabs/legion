@@ -22,7 +22,7 @@ var pointerKinds = graphstore.PointerKinds()
 
 type pointerInput struct {
 	Actor  *model.Actor `json:"actor"`
-	Kind   string       `json:"kind" required:"true" enum:"has_kind,triggered_by,constrained_by,prevented_by"`
+	Kind   string       `json:"kind" required:"true" enum:"has_kind,triggered_by,constrained_by,prevented_by,duplicate_of,filed_from"`
 	Action string       `json:"action" required:"true" enum:"append,retract,retarget"`
 	To     string       `json:"to" required:"true"`
 	From   *string      `json:"from,omitempty"`
@@ -43,13 +43,16 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	}
 	decoded, id, ok := core.DecodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
-	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
+	if ok && (kind == graphstore.TuplePreventedBy || constraint || graphstore.IssueRelation(kind)) {
 		node, found, err := core.NodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, core.StoredEnd{}, err
 		}
 		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
 			return model.GraphNode{}, core.StoredEnd{}, core.NodeNotFound(key, address)
+		}
+		if kind == graphstore.TupleFiledFrom && (node.Project == "" || node.Ref == "") {
+			return model.GraphNode{}, core.StoredEnd{}, core.Errorf(apicode.InvalidPointer, "filed_from needs a comment, ask or message in the issue's project")
 		}
 		return node, core.FarEndOf(node, address), nil
 	}
@@ -129,7 +132,7 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: input.Kind, ToKind: toEnd.Kind, ToID: toEnd.Id,
 		At: at, Who: caller.Recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
-	if input.Kind == graphstore.TupleTriggeredBy || input.Kind == graphstore.TupleConstrainedBy {
+	if input.Kind == graphstore.TupleTriggeredBy || input.Kind == graphstore.TupleConstrainedBy || graphstore.IssueRelation(input.Kind) {
 		write.FarEnds = []core.NamedEnd{{StoredEnd: toEnd, Address: input.To}}
 	}
 	answer := pointerWritten{Node: core.EndOf(node), Kind: input.Kind, Action: input.Action, To: core.EndOf(to)}

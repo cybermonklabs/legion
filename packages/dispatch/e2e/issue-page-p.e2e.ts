@@ -4,6 +4,7 @@
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
+import { setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,
   createIssue,
@@ -31,7 +32,8 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
+import { issueSidebar, issueSidebarFold, openIssueDetails } from "./issue-details";
+import { filterRow, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -43,7 +45,6 @@ import {
   assigneeTrigger,
   closeOpenChildren,
   DESKTOP,
-  details,
   editTitleButton,
   expectHeaderDrawn,
   HEADER_PROJECT,
@@ -56,7 +57,6 @@ import {
   identityBand,
   issueHeader,
   LONGEST_LABEL,
-  labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
   labelsReading,
@@ -116,8 +116,20 @@ function reviewActions(scope: Locator): Locator {
     .and(scope.locator(':not([role="dialog"] *)'));
 }
 
-function labelsLeftWords(left: number): string {
-  return `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`;
+async function openReview(page: Page): Promise<Locator> {
+  return (await openIssueDetails(page)).getByTestId("issue-review");
+}
+
+function sidebarLabels(page: Page): Locator {
+  return issueSidebar(page)
+    .locator('[data-sidebar-group="Labels"]')
+    .getByTestId("issue-labels");
+}
+
+function sidebarParent(page: Page): Locator {
+  return issueSidebar(page)
+    .getByRole("region", { name: "Where it sits", exact: true })
+    .locator('[data-sidebar-row="Parent"]');
 }
 
 type Press = "click" | "Enter" | "tap";
@@ -159,9 +171,77 @@ async function openInApp(page: Page, key: string): Promise<void> {
   ).toBeVisible();
 }
 
+async function expectParentBreadcrumbPaint(
+  parent: Locator,
+  parentKey: string,
+  width: number
+): Promise<void> {
+  await expect(parent, `the parent link at ${width} px`).toBeVisible();
+  await expect(parent, `the parent link at ${width} px`).toBeInViewport();
+  const showTitle = width !== IPHONE_13.width;
+  const paint = await parent.evaluate(
+    (link, { parentKey, showTitle }) => {
+      const clip = link.closest("[data-header-ancestor]");
+      const title = link.querySelector("[data-breadcrumb-title]");
+      const key = link.firstChild;
+      if (
+        clip === null ||
+        title === null ||
+        key?.nodeType !== Node.TEXT_NODE ||
+        !key.textContent?.startsWith(parentKey)
+      ) {
+        throw new Error("The parent link has no key, title or clipping box");
+      }
+
+      const range = document.createRange();
+      range.setStart(key, 0);
+      range.setEnd(key, parentKey.length);
+      const keyFragments = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
+      range.selectNodeContents(title);
+      const titleFragments = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
+      const first = keyFragments[0];
+      if (first === undefined || (showTitle && titleFragments.length === 0)) {
+        throw new Error("The parent link has no visible text bounds");
+      }
+
+      const box = clip.getBoundingClientRect();
+      const titleBox = title.getBoundingClientRect();
+      const row = showTitle ? [...keyFragments, ...titleFragments] : keyFragments;
+      // A text range can be taller than its CSS line box, especially in WebKit.
+      const lineHeight = Number.parseFloat(getComputedStyle(link).lineHeight);
+      const y = box.top + box.height / 2;
+      const right = Math.min(box.right, window.innerWidth);
+      const left = Math.max(box.left, 0);
+      return {
+        titleHidden: titleBox.width <= 1 && titleBox.height <= 1,
+        roomForLine: box.height >= lineHeight - 1,
+        wraps: row.some((rect) => Math.abs(rect.top - first.top) > 1),
+        clipped: row
+          .filter((rect) => rect.left < left - 1 || rect.right > right + 1)
+          .map((rect) => `${rect.left}-${rect.right} outside ${left}-${right}`),
+        covered: row.some((rect) => {
+          const inset = Math.min(rect.width / 2, 1);
+          return [rect.left + inset, rect.right - inset].some(
+            (x) => !link.contains(document.elementFromPoint(x, y))
+          );
+        }),
+      };
+    },
+    { parentKey, showTitle }
+  );
+  expect(paint, `the parent breadcrumb's paint at ${width} px`).toEqual({
+    titleHidden: !showTitle,
+    roomForLine: true,
+    wraps: false,
+    clipped: [],
+    covered: false,
+  });
+}
+
 // If this test fails because it is brittle, delete it.
 test("the header shows issue properties and opens its controls @phone", async ({ browser }) => {
   test.setTimeout(300_000);
+  const sidebarScrollport = "[data-issue-sidebar-slot]";
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
     const desktopProject = test.info().project.name !== "iphone";
@@ -171,13 +251,13 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, index === 0);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
-      await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
-      await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
+      const review = (await openIssueDetails(page)).getByTestId("issue-review");
+      await expect(review).toContainText(CONTROL_LABELS.not_requested);
+      await expect(review.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
     }
 
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
 
-    let drawnAtDesktop: number | undefined;
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
       const previous = widths[index - 1];
@@ -193,32 +273,31 @@ test("the header shows issue properties and opens its controls @phone", async ({
 
       const header = issueHeader(page);
       const band = identityBand(page);
+      const project = band.getByRole("link", { name: HEADER_PROJECT, exact: true });
+      const parent = band.getByRole("link", {
+        name: `${seeded.parentKey} The parent of the header's issue`,
+        exact: true,
+      });
+      await expect(parent).toHaveAttribute("href", `/issues/${seeded.parentKey}`);
+      await expectParentBreadcrumbPaint(parent, seeded.parentKey, width);
+      if (width === IPHONE_13.width) {
+        await expect(project).toBeHidden();
+      } else {
+        await expect(project).toBeInViewport();
+        await assertWhole(project);
+      }
       const inTheHeader: readonly (readonly [string, Locator, (string | RegExp)?])[] = [
-        ["the project", band.getByText(HEADER_PROJECT, { exact: true }), HEADER_PROJECT],
-        ["the parent", header.getByRole("link", { exact: true, name: seeded.parentKey })],
         ["the key", band.getByText(seeded.key, { exact: true }), seeded.key],
         ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
         [
           "the actions menu",
-          header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+          header.getByRole("button", { exact: true, name: "Issue actions" }),
         ],
-        ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
+        ["Pin", header.getByRole("button", { exact: true, name: "Pin issue" })],
+        ["Close", header.getByRole("button", { exact: true, name: "Close issue" })],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
-        [
-          "the children's progress",
-          header.getByTestId("issue-progress-children"),
-          `${CONTROL_LABELS.children} 1 ${CONTROL_LABELS.count_of} 3`,
-        ],
-        [
-          "the whole tree's progress",
-          header.getByTestId("issue-progress-subtree"),
-          `${CONTROL_LABELS.whole_tree} 1 ${CONTROL_LABELS.count_of} 3`,
-        ],
-        ["the count of what waits", waitingCount(page), /^Waiting on you \(\d+\)$/],
-        ["Approve", header.getByRole("button", { exact: true, name: "Approve" })],
-        ["Request changes", header.getByRole("button", { exact: true, name: "Request changes" })],
+        ["the count of what waits", waitingCount(page), /^Waiting on you · \d+$/],
       ];
       for (const [name, at, words] of inTheHeader) {
         await expect(at, `${name} is not drawn in the header at ${width} px`).toBeVisible();
@@ -228,45 +307,9 @@ test("the header shows issue properties and opens its controls @phone", async ({
         await expect(at, `${name} is outside the ${width} px viewport`).toBeInViewport();
         await assertWhole(at);
       }
-      for (const [name, at, heard] of [
-        [
-          "the children's progress",
-          header.getByTestId("issue-progress-children"),
-          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.children.toLowerCase()} ${CONTROL_LABELS.count_done}`,
-        ],
-        [
-          "the whole tree's progress",
-          header.getByTestId("issue-progress-subtree"),
-          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.count_of} ${CONTROL_LABELS.whole_tree.toLowerCase()} ${CONTROL_LABELS.count_done}`,
-        ],
-      ] as const) {
-        await expect(at, `${name} is not named "${heard}" at ${width} px`).toHaveAccessibleName(
-          heard
-        );
-      }
-      if ((await headerLabels(page).count()) === 0) {
-        await expect(
-          labelsLeft(page),
-          `the labels' count does not read every label at ${width} px`
-        ).toHaveText(labelsLeftWords(TWENTY_LABELS.length));
-        await expect(
-          labelsLeft(page),
-          `the labels' count is outside the ${width} px viewport`
-        ).toBeInViewport();
-        await assertWhole(labelsLeft(page));
-      } else {
-        const first = headerLabels(page).first();
-        await expect(
-          first,
-          `the first label is not drawn in the header at ${width} px`
-        ).toBeVisible();
-        await expect(
-          first,
-          `the first label does not read "${TWENTY_LABELS[0]}" at ${width} px`
-        ).toHaveText(TWENTY_LABELS[0]);
-        await expect(first, `the first label is outside the ${width} px viewport`).toBeInViewport();
-        await assertWhole(first);
-      }
+      await expect(header.getByRole("button", { name: "Details", exact: true })).toHaveCount(0);
+      await expect(headerLabels(page)).toHaveCount(0);
+      await expect(labelsLeft(page)).toHaveCount(0);
       await expect(
         header.getByRole("combobox", { name: "Status" }),
         `the status reads otherwise at ${width} px`
@@ -276,13 +319,29 @@ test("the header shows issue properties and opens its controls @phone", async ({
         `the status draws another status's rings icon, or none, at ${width} px`
       ).toHaveAttribute("data-status-glyph", "in_progress");
 
+      const issueView = page.locator("[data-issue-page]");
       await expect(
-        page.locator("[data-issue-page] h1"),
+        issueView.locator("h1"),
         `the issue page does not hold one h1 at ${width} px`
       ).toHaveCount(1);
+      const title = header.getByRole("heading", { level: 1 });
+      await expect(title).toHaveText(MEASURED_TITLE);
+      await assertWhole(title);
+      await expect(issueView.getByRole("button", { name: "Edit title", exact: true })).toHaveCount(1);
+      const issueFacts = issueSidebar(page)
+        .getByRole("region", { name: "The row you are on", exact: true })
+        .locator(`[data-focused-node="${seeded.key}"]`);
+      const factTitles = (await issueFacts.isVisible())
+        ? await timesDrawn(issueFacts, MEASURED_TITLE)
+        : 0;
+      const allTitles = await timesDrawn(issueView, MEASURED_TITLE);
       expect(
-        await timesDrawn(page.locator("[data-issue-page]"), MEASURED_TITLE),
-        "the page draws the title more than once"
+        factTitles,
+        `the selected issue's facts at ${width} px repeat its title`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        allTitles - factTitles,
+        `the page at ${width} px draws ${allTitles} copies, ${factTitles} in the issue's facts`
       ).toBe(1);
       expect(
         await timesDrawn(header, seeded.key),
@@ -296,33 +355,41 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ).toHaveCount(0);
       }
 
-      await expect(labelsLeft(page), `the labels end on no count at ${width} px`).toBeVisible();
-      const drawn = await headerLabels(page).count();
-      expect(drawn, `the header draws every label at ${width} px`).toBeLessThan(20);
-      if (width === DESKTOP.width) drawnAtDesktop = drawn;
-      await expect(labelsLeft(page)).toHaveText(labelsLeftWords(TWENTY_LABELS.length - drawn));
-
-      if (width === DESKTOP.width || width === IPHONE_13.width) {
-        expect(
-          (await labelsAgainstTheCount(page, 60)).cut,
-          `a label is cut in the frame after the line narrowed at ${width} px`
-        ).toEqual([]);
-        await propertiesLine(page).evaluate((line) => line.style.removeProperty("max-width"));
-        let before = -1;
-        await expect
-          .poll(
-            async () => {
-              const now = await headerLabels(page).count();
-              const words = ((await labelsLeft(page).textContent()) ?? "").replace(/\s+/g, " ");
-              const settled =
-                now === before && words.trim() === labelsLeftWords(TWENTY_LABELS.length - now);
-              before = now;
-              return settled;
-            },
-            { message: `the labels were not read again once the line widened at ${width} px` }
-          )
-          .toBe(true);
+      const sidebar = await openIssueDetails(page);
+      await expect(sidebar).toHaveCount(1);
+      for (const [row, text] of [
+        ["Assignee", "alice"],
+        ["Children", "1 of 3 done"],
+        ["All under it", "1 of 3 done"],
+      ] as const) {
+        const value = sidebar.locator(`[data-sidebar-row="${row}"]`).getByText(text, { exact: true });
+        await expect(value, `${row} in the sidebar at ${width} px`).toBeVisible();
+        await assertWhole(value, sidebarScrollport);
       }
+      const review = sidebar.getByTestId("issue-review");
+      for (const name of ["Approve", "Request changes"]) {
+        const button = review.getByRole("button", { exact: true, name });
+        await expect(button).toBeVisible();
+        await assertWhole(button, sidebarScrollport);
+        const box = await button.boundingBox();
+        expect(
+          box?.height ?? 0,
+          `${name} is shorter than 24 px at ${width} px`
+        ).toBeGreaterThanOrEqual(24 - 0.5);
+      }
+
+      const labels = sidebarLabels(page);
+      const chips = labels.locator('[data-list-part="labels"]');
+      const cap = width === IPHONE_13.width ? 3 : 10;
+      await expect(chips).toHaveText(TWENTY_LABELS.slice(0, cap));
+      const more = labels.getByRole("button", { name: /^\+\d+, show all 20 labels$/ });
+      await expect(more).toHaveText(`+${TWENTY_LABELS.length - cap}`);
+      await assertWhole(more, sidebarScrollport);
+      await more.click();
+      await expect(chips).toHaveText([...TWENTY_LABELS]);
+      for (const chip of await chips.all()) await assertWhole(chip, sidebarScrollport);
+      await labels.getByRole("button", { name: "Show fewer labels", exact: true }).click();
+      await expect(chips).toHaveText(TWENTY_LABELS.slice(0, cap));
 
       expect(
         await undersizedTargets(page),
@@ -334,7 +401,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       ).toEqual([]);
       await assertPageFits(page);
       if (width === IPHONE_13.width) {
-        await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+        await review.getByRole("button", { exact: true, name: "Request changes" }).click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
         await expect(requestChanges, "Request changes opened no dialog at 390 px").toBeVisible();
         expect(
@@ -360,12 +427,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
         await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
       }
 
-      await labelsLeft(page).click();
-      await expect(details(page), "the labels' count opened no Details").toBeVisible();
-      await closeDetails(page);
-      await header.getByTestId("issue-details-control").click();
-      await expect(details(page), "Details' control opened no Details").toBeVisible();
-      await closeDetails(page);
+      const fold = issueSidebarFold(page);
+      if (width === 1024) {
+        await fold.click();
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        await expect(sidebar).toBeHidden();
+      }
       const actionsControl = header.getByRole("button", {
         exact: true,
         name: CONTROL_LABELS.issue_actions,
@@ -379,15 +446,13 @@ test("the header shows issue properties and opens its controls @phone", async ({
         await actionsMenuDrop(page),
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
+      const menuId = await actionsControl.getAttribute("aria-controls");
+      if (menuId === null) throw new Error("Issue actions does not name its menu");
+      const menu = page.locator(`[id="${menuId}"]`);
       if (width === 1024) {
-        const actionHeights = await header
-          .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
-          .evaluate((control) => {
-            const menu = document.getElementById(control.getAttribute("aria-controls") ?? "");
-            return [...(menu?.querySelectorAll("button") ?? [])].map(
-              (action) => action.getBoundingClientRect().height
-            );
-          });
+        const actionHeights = await menu
+          .locator("button[data-issue-action]")
+          .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
         expect(actionHeights.length, "the actions menu draws no action at 1024 px").toBeGreaterThan(
           0
         );
@@ -395,13 +460,24 @@ test("the header shows issue properties and opens its controls @phone", async ({
           actionHeights.filter((height) => height < 44 - 0.5),
           "an action of the actions menu is under 44 px at 1024 px"
         ).toEqual([]);
+        const copy = menu.getByRole("button", { name: /^Copy reference\b/ });
+        const copyBox = await copy.boundingBox();
+        expect(copyBox?.height ?? 0, "the Copy reference icon is under 32 px at 1024 px")
+          .toBeGreaterThanOrEqual(32 - 0.5);
       }
-      await header.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
+      const parentRow = sidebarParent(page);
+      await menu.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
+      await expect(actionsControl).toHaveAttribute("aria-expanded", "false");
+      await expect(sidebar).toBeVisible();
+      if (width === 1024) await expect(fold).toHaveAttribute("aria-expanded", "true");
+      const parentInput = parentRow.getByRole("textbox", { name: "Parent", exact: true });
+      await expect(parentInput).toHaveValue(seeded.parentKey);
+      await expect(parentInput).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(parentInput).toHaveCount(0);
       await expect(
-        details(page),
-        `the menu's parent action opened no Details at ${width} px`
-      ).toBeVisible();
-      await closeDetails(page);
+        parentRow.getByRole("button", { name: "Edit parent issue", exact: true })
+      ).toBeFocused();
       if (width === IPHONE_13.width) {
         await header.getByRole("button", { exact: true, name: "Open navigation" }).click();
         await expect(
@@ -412,37 +488,28 @@ test("the header shows issue properties and opens its controls @phone", async ({
       }
     }
 
-    if (drawnAtDesktop !== undefined) {
-      await page.goto("about:blank");
+    if (desktopProject) {
       await page.setViewportSize(viewportAt(DESKTOP.width));
-
-      await patchIssue(seeded.key, {
-        labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), LONGEST_LABEL],
-      });
+      const eleven = [...TWENTY_LABELS.slice(0, 10), LONGEST_LABEL];
+      const ten = [...TWENTY_LABELS.slice(0, 9), LONGEST_LABEL];
+      await patchIssue(seeded.key, { labels: eleven });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(
-        labelsLeft(page),
-        `${drawnAtDesktop + 1} labels at 1440 px do not end on "+1 ${CONTROL_LABELS.labels_left_one}"`
-      ).toHaveText(`+1 ${CONTROL_LABELS.labels_left_one}`);
-      await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
-
-      await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
+      await openIssueDetails(page);
+      const labels = sidebarLabels(page);
+      const chips = labels.locator('[data-list-part="labels"]');
+      const more = labels.getByRole("button", { name: "+1, show all 11 labels", exact: true });
+      await expect(more).toBeVisible();
+      await expect(chips).toHaveText(eleven.slice(0, 10));
+      await more.click();
+      await expect(chips).toHaveText(eleven);
+      await assertWhole(chips.last(), sidebarScrollport);
+      await patchIssue(seeded.key, { labels: ten });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
-      await expect(labelsLeft(page)).toHaveCount(0);
-      const lastThatFits = await labelFillingTheRoom(page, 4);
-      await patchIssue(seeded.key, {
-        labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), lastThatFits],
-      });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
-      await expect(headerLabels(page), "labels that fit draw a count").toHaveText([
-        ...TWENTY_LABELS.slice(0, drawnAtDesktop),
-        lastThatFits,
-      ]);
-      await expect(labelsLeft(page), "labels that fit draw a count").toHaveCount(0);
+      await expect(chips).toHaveText(ten);
+      await expect(labels.locator("button[data-layout-more]")).toHaveCount(0);
+      await assertWhole(chips.last(), sidebarScrollport);
     }
 
     await page.goto("about:blank");
@@ -450,30 +517,34 @@ test("the header shows issue properties and opens its controls @phone", async ({
     await patchIssue(seeded.key, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(headerLabels(page)).toHaveText(["dispatch"]);
-    await expect(labelsLeft(page), "a label that fits ends on a count").toHaveCount(0);
+    await expect(sidebarLabels(page).locator('[data-list-part="labels"]')).toHaveText(["dispatch"]);
+    await expect(sidebarLabels(page).locator("button[data-layout-more]")).toHaveCount(0);
     await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
-      issueHeader(page).getByTestId("issue-progress-children"),
-      "an issue with no children draws its progress"
-    ).toHaveCount(0);
+      issueSidebar(page).locator('[data-sidebar-row="Children"]'),
+      "an issue with no children does not say None"
+    ).toHaveText(/^Children\s*None$/);
 
     await patchIssue(seeded.parentKey, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(1);
-    await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
-    await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
-    await expect(headerLabels(page)).toHaveText(["dispatch"]);
+    const parentSidebar = await openIssueDetails(page);
+    await expect(parentSidebar.locator('[data-sidebar-row="Messages go to"]')).toContainText(
+      "role:nobody-holds-this"
+    );
+    const parentReview = parentSidebar.getByTestId("issue-review");
+    await expect(parentReview.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect(parentReview).toContainText(CONTROL_LABELS.not_requested);
+    await expect(sidebarLabels(page).locator('[data-list-part="labels"]')).toHaveText(["dispatch"]);
   });
 });
 
 // SLOW(>=2s): 7,145 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two more projects and
 // If this test fails because it is brittle, delete it.
-test("the approval entries stay in the header and read the document each step approves", async ({
+test("the sidebar lists approval entries and reads the document each step approves", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -486,7 +557,8 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
-    const steps = issueHeader(page).getByTestId("issue-approval-steps");
+    const review = await openReview(page);
+    const steps = review.getByTestId("issue-approval-steps");
     await expect
       .poll(async () =>
         steps
@@ -515,8 +587,8 @@ test("the approval entries stay in the header and read the document each step ap
       approvalEntry(page, "spec").getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(0);
     await expect(
-      issueHeader(page).getByRole("button", { exact: true, name: "Request changes" }),
-      "the header draws Request changes with no request waiting"
+      review.getByRole("button", { exact: true, name: "Request changes" }),
+      "Review draws Request changes with no request waiting"
     ).toHaveCount(0);
 
     const verification = await createIssueArtifact(root.key, {
@@ -526,6 +598,7 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(verification.artifact.id, { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
+    await openReview(page);
     for (const action of ["Approve", "Request changes"]) {
       await expect(
         approvalEntry(page, "criteria").getByRole("button", { exact: true, name: action }),
@@ -536,7 +609,7 @@ test("the approval entries stay in the header and read the document each step ap
       reviewActions(approvalEntry(page, "spec")),
       "the spec's entry carries actions though no request of it waits"
     ).toHaveCount(0);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await waitingCount(page).click();
     await expect(page).toHaveURL(dashboardAddress(root.key));
     await expect
@@ -550,14 +623,14 @@ test("the approval entries stay in the header and read the document each step ap
     await expect
       .poll(async () => (await getArtifact(verification.artifact.id)).approval?.state)
       .toBe("approved");
-    await expect(reviewActions(issueHeader(page))).toHaveCount(0);
+    await expect(reviewActions(review)).toHaveCount(0);
 
     await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const plain = await createIssue({ project: "PLAIN", spec: "The plan.", title: "Plain root" });
     await openInApp(page, plain.key);
     await expectHeaderDrawn(page);
-    await expect(issueHeader(page).getByTestId("issue-approval-steps")).toHaveCount(0);
-    await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
+    await expect((await openReview(page)).getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(review).toContainText(CONTROL_LABELS.not_requested);
 
     const oneChip = async (
       key: string,
@@ -565,10 +638,11 @@ test("the approval entries stay in the header and read the document each step ap
     ) => {
       await open(key);
       await expectHeaderDrawn(page);
-      await expect(issueHeader(page).getByTestId("issue-approval-steps")).toHaveCount(0);
+      const childReview = await openReview(page);
+      await expect(childReview.getByTestId("issue-approval-steps")).toHaveCount(0);
       await expect(
-        issueHeader(page).getByText(CONTROL_LABELS.not_requested, { exact: true }),
-        `the child's header draws no "${CONTROL_LABELS.not_requested}"`
+        childReview.getByText(CONTROL_LABELS.not_requested, { exact: true }),
+        `the child's Review draws no "${CONTROL_LABELS.not_requested}"`
       ).toHaveCount(1);
     };
     const gatedChild = await createIssue({
@@ -606,7 +680,7 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(child.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${child.key}/conversation`);
     await expectHeaderDrawn(page);
-    await issueHeader(page).getByRole("button", { exact: true, name: "Approve" }).click();
+    await (await openReview(page)).getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(child.primary_artifact_id ?? "")).approval?.state)
       .toBe("approved");
@@ -620,13 +694,14 @@ test("the approval entries stay in the header and read the document each step ap
     });
     await gotoIssue(page, `/issues/${plain.key}/conversation`);
     await expectHeaderDrawn(page);
+    await openReview(page);
     await expect(
-      issueHeader(page).getByRole("button", { name: "Changes requested" }),
+      review.getByRole("button", { name: "Changes requested" }),
       "the plain root's spec does not read its changes request"
     ).toBeVisible();
     await expect(
-      reviewActions(issueHeader(page)),
-      "the header draws an action with no request waiting"
+      reviewActions(review),
+      "Review draws an action with no request waiting"
     ).toHaveCount(0);
   });
 });
@@ -719,7 +794,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       : [[IPHONE_13.width, "tap"]]) as readonly (readonly [number, Press])[]) {
       await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       expect(await waitingCount(page).evaluate((count) => count.tagName)).toBe("BUTTON");
 
       await press(waitingCount(page), how);
@@ -755,7 +830,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
     await openAt(page, viewportAt(DESKTOP.width), `/issues/${lone.key}/conversation`, true);
     await expectHeaderDrawn(page);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await press(waitingCount(page), pointer);
     await expect(page).toHaveURL(dashboardAddress(lone.key));
     await expect
@@ -779,7 +854,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await requestApproval(verification.artifact.id, { summary: "Read it." });
     await gotoIssue(page, `/issues/${verifying.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+    await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     await press(waitingCount(page), pointer);
     await expect(page).toHaveURL(dashboardAddress(verifying.key));
     await expect
@@ -823,7 +898,7 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
     await gotoIssue(page, `/issues/${decided.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page), "a decision on the review list is not counted").toHaveText(
-      "Waiting on you (1)"
+      "Waiting on you · 1"
     );
     await press(waitingCount(page), pointer);
     await expect(
@@ -855,7 +930,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
 
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(alice)).toHaveText("Waiting on you · 1");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
       await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
@@ -872,12 +947,12 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
-      await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(alice)).toHaveText("Waiting on you · 2");
 
       await patchIssue(issue.key, { assignee: "bob" });
       expect(await waitingOnPersonOf(asked.id)).toBe("bob");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
-      await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(bob)).toHaveText("Waiting on you · 2");
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
       await expect(assigneeTrigger(alice, issue.key)).toHaveText("bob");
@@ -1080,6 +1155,13 @@ async function expectThePagesColours(
     "data-palette",
     "page"
   );
+  await expectPageControlColours(button, colorScheme);
+}
+
+async function expectPageControlColours(
+  button: Locator,
+  colorScheme: "light" | "dark"
+): Promise<void> {
   const looks = () =>
     button.evaluate((element) => {
       const probe = document.createElement("span");
@@ -1142,22 +1224,27 @@ test("on a phone Open navigation is the shared small button, in the page's colou
   });
 });
 
-test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
+test("Keys and the sidebar label editor use the page's colours", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
+    await page.setViewportSize(viewportAt(1024));
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await openDetails(page);
-      for (const button of [
-        issueHeader(page).getByTestId("issue-details-control"),
+      await openIssueDetails(page);
+      await expectThePagesColours(
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
-        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
-      ]) {
-        await expectThePagesColours(button, colorScheme);
-      }
+        colorScheme
+      );
+      await expectPageControlColours(
+        sidebarLabels(page).getByRole("button", {
+          exact: true,
+          name: `${CONTROL_LABELS.add_label} ${CONTROL_LABELS.control_name_to} ${seeded.key}`,
+        }),
+        colorScheme
+      );
     }
   });
 });
@@ -1260,7 +1347,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
-    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.setViewportSize({ height: 900, width: 1024 });
     const issuePath = `/api/v1/issues/${key}`;
     const refused = `**${issuePath}`;
     const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
@@ -1366,18 +1453,13 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/me/issues/${key}/state`
     );
     await page.keyboard.press("Shift+P");
-    await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    const unpin = header.getByRole("button", { name: CONTROL_LABELS.unpin_issue, exact: true });
+    await expect(unpin).toHaveAttribute("aria-pressed", "true");
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(priority).toHaveText("P2");
-    await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(unpin).toHaveAttribute("aria-pressed", "true");
     await expectOpeningLanded(page);
     await focusThePage(page);
 
@@ -1405,32 +1487,35 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     }
 
     await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
+    const sidebar = issueSidebar(page);
+    const fold = issueSidebarFold(page);
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebar).toBeHidden();
     await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
-    await expectFocusInDetails(page, "Shift+M left the focus on Edit title, so none is given back");
-    await page.keyboard.press("Escape");
-    await expect(details(page), "Escape left Details open").toBeHidden();
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      return promise;
-    });
-    await expect(editor, "a focus given back to Edit title opened the title's editor").toHaveCount(
-      0
-    );
-    await expect(edit, "Details did not give the focus back to Edit title").toBeFocused();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(sidebar).toBeVisible();
+    await framesDrawn(page, 2);
+    await expect(edit, "opening issue properties moved focus from Edit title").toBeFocused();
+
+    await page.keyboard.press("Shift+M");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(sidebar).toBeHidden();
+    await framesDrawn(page, 2);
+    await expect(editor, "folding issue properties opened the title's editor").toHaveCount(0);
+    await expect(edit, "folding issue properties moved focus from Edit title").toBeFocused();
     await page.keyboard.press("x");
     await focusThePage(page);
     expect(
       (await getIssue(key)).title,
-      "a focus given back to Edit title opened the title's editor"
+      "toggling issue properties changed the title"
     ).toBe("The header's issue");
 
     await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
-    await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
+    const close = actions.getByRole("option", { name: "Close issue", exact: true });
+    await expect(close).toBeVisible();
     await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
     await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -1466,7 +1551,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
 
     await focusThePage(page);
     await page.keyboard.press(`${await modKey(page)}+k`);
-    await actions.getByRole("option", { name: "Close issue" }).click();
+    await close.click();
     await expect(palette, "Close issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
     await expect(priority, "the closed issue's priority takes input").toBeDisabled();
@@ -1475,7 +1560,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await page.keyboard.press(`${await modKey(page)}+k`);
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
-    await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
+    await expect(close).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
     await reopen.click();
     await expect(palette, "Reopen issue did not close the palette").toHaveCount(0);
@@ -1734,7 +1819,7 @@ test("the header draws the words of its two counts as a reader reads them @phone
 const LONG_LOGIN = "dana@example.dev";
 
 // If this test fails because it is brittle, delete it.
-test("the header shows whole-tree progress and approvals on a large gated root @phone", async ({
+test("the sidebar shows whole-tree progress and approvals on a large gated root @phone", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -1782,9 +1867,12 @@ test("the header shows whole-tree progress and approvals on a large gated root @
           for (const width of widths) {
             await openAt(page, viewportAt(width), `/issues/${root.key}/conversation`, true);
             await expectHeaderDrawn(page);
-            await expect(issueHeader(page).getByTestId("issue-approval-steps")).toBeVisible();
-            await expect(issueHeader(page).getByTestId("issue-progress-subtree")).toBeVisible();
-            if (waiting) await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+            const review = await openReview(page);
+            await expect(review.getByTestId("issue-approval-steps")).toBeVisible();
+            await expect(issueSidebar(page).locator('[data-sidebar-row="All under it"]')).toContainText(
+              "3 of 24 done"
+            );
+            if (waiting) await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
           }
         }
       } finally {
@@ -2167,72 +2255,101 @@ test("a focus that enters the header from below moves no page @phone", async ({ 
 
 // SLOW(>=2s): 2,831 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): a load at 1440 px and at
 // If this test fails because it is brittle, delete it.
-test("the header's menu gives the focus back to its control on Escape and after an action", async ({
+test("the header returns focus after menu Escape and Close, and keeps it after Pin and Unpin", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
+    const session = "e2e-header-keyboard-reader";
+    const reader = "Header keyboard reader";
+    await setLiveSessions([{ session_id: session, title: reader }]);
+    await setInterests([
+      { session_id: session, topics: [`notifications.dispatch.issue.${seeded.key}.>`] },
+    ]);
     const header = issueHeader(page);
+    const copyKey = header
+      .getByRole("navigation", { name: "Tree", exact: true })
+      .getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key}(?: |$)`) });
+    const close = header.getByRole("button", { exact: true, name: CONTROL_LABELS.close_issue });
     const trigger = header.getByRole("button", {
       exact: true,
       name: CONTROL_LABELS.issue_actions,
     });
-    const triggerFocused = () => trigger.evaluate((control) => control === document.activeElement);
-    const onAction = async (at: number) => {
-      await trigger.focus();
-      await page.keyboard.press("Enter");
-      await expect(trigger).toHaveAttribute("aria-expanded", "true");
-      for (let step = 0; step < at; step += 1) await page.keyboard.press("Tab");
-      const focused = await page.evaluate(
-        () => (document.activeElement as HTMLElement | null)?.dataset.issueAction ?? null
-      );
-      if (focused === null) throw new Error(`Tab did not reach the menu's action ${at}`);
-      return focused;
-    };
     for (const width of [DESKTOP.width, IPHONE_13.width]) {
       await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
       await expectOpeningLanded(page);
       await focusThePage(page);
 
-      await onAction(1);
+      await copyKey.focus();
+      await expect(copyKey).toBeFocused();
+      await page.keyboard.press("Tab");
+
+      for (const [name, next, pressed] of [
+        ["Pin issue", "Unpin issue", "true"],
+        ["Unpin issue", "Pin issue", "false"],
+      ] as const) {
+        const pin = header.getByRole("button", { name, exact: true });
+        await expect(pin).toBeEnabled();
+        await expect(pin, `the pin control in the Tab order at ${width} px`).toBeFocused();
+        const written = page.waitForResponse(
+          (response) =>
+            response.request().method() === "PUT" &&
+            new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`
+        );
+        await page.keyboard.press("Enter");
+        expect((await written).ok(), `${name} by Enter at ${width} px`).toBe(true);
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        const toggled = header.getByRole("button", { name: next, exact: true });
+        await expect(toggled).toHaveAttribute("aria-pressed", pressed);
+        await framesDrawn(page, 2);
+        await expect(toggled, `${name} by Enter at ${width} px`).toBeFocused();
+      }
+
+      await page.keyboard.press("Tab");
+      await expect(close, `Tab from Pin at ${width} px`).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(trigger, `Tab from Close at ${width} px`).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      const menuId = await trigger.getAttribute("aria-controls");
+      if (menuId === null) throw new Error("Issue actions does not name its menu");
+      const menu = page.locator(`[id="${menuId}"]`);
+      const parent = menu.getByRole("button", { name: CONTROL_LABELS.edit_parent, exact: true });
+      await page.keyboard.press("Tab");
+      await expect(parent, `Tab into Issue actions at ${width} px`).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(trigger).toHaveAttribute("aria-expanded", "false");
       await framesDrawn(page, 2);
-      expect(
-        await triggerFocused(),
-        `Escape out of the menu left the focus off its control at ${width} px`
-      ).toBe(true);
+      await expect(trigger, `Escape out of the menu at ${width} px`).toBeFocused();
 
-      for (const words of ["pin", "unpin"]) {
-        const action = await onAction(1);
-        expect(action, `the menu's first action is not the pin at ${width} px`).toBe("pin");
-        const written = page.waitForResponse(
-          (response) =>
-            response.request().method() !== "GET" &&
-            new URL(response.url()).pathname.includes(seeded.key)
-        );
-        await page.keyboard.press("Enter");
-        await written;
-        await expect(trigger).toHaveAttribute("aria-expanded", "false");
-        await framesDrawn(page, 2);
-        expect(
-          await triggerFocused(),
-          `the menu's ${words} by Enter left the focus off its control at ${width} px`
-        ).toBe(true);
-      }
+      const agents = header.getByRole("region", { name: "Subscribed agents" });
+      await expect(agents).toBeHidden();
+      await page.keyboard.press("Enter");
+      await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      const following = menu.getByRole("button", { name: "Agents following 1", exact: true });
+      await expect(following).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expect(parent).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(following, `Tab to Agents following at ${width} px`).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(agents.getByText(reader, { exact: true })).toBeVisible();
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await framesDrawn(page, 2);
+      await expect(trigger, `Agents following by Enter at ${width} px`).toBeFocused();
     }
 
     await closeOpenChildren(seeded);
-    const action = await onAction(2);
-    expect(action, "the menu's second action is not Close issue").toBe("close");
+    await page.keyboard.press("Shift+Tab");
+    await expect(close, "Shift+Tab from Issue actions to Close issue").toBeFocused();
     await page.keyboard.press("Enter");
     await expect(header.getByText(STATE_LINES.closed, { exact: true })).toBeVisible();
     await framesDrawn(page, 2);
-    expect(
-      await triggerFocused(),
-      "the menu's Close issue by Enter left the focus off its control"
-    ).toBe(true);
+    await expect(
+      trigger,
+      "Close issue by Enter did not return focus to Issue actions"
+    ).toBeFocused();
   });
 });
 
@@ -2324,32 +2441,26 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
   });
 });
 
-const ON_ISSUE_ACTIONS = {
-  inHeader: true,
-  onBody: false,
-  what: `button ${CONTROL_LABELS.issue_actions}`,
-} as const;
-
-async function expectFocusInDetails(
-  page: Page,
-  message = "Details took no focus as it opened"
-): Promise<void> {
-  await expect
-    .poll(() => details(page).evaluate((drawer) => drawer.contains(document.activeElement)), {
-      message,
-    })
-    .toBe(true);
-}
-
-async function escapeDetails(page: Page): Promise<void> {
-  await page.keyboard.press("Escape");
-  await expect(details(page), "Escape left Details open").toBeHidden();
-  await framesDrawn(page, 2);
+async function openLabelsByKeyboard(page: Page): Promise<Locator> {
+  await openIssueDetails(page);
+  const labels = sidebarLabels(page);
+  const toggle = labels.locator("button[data-layout-more]");
+  await expect(toggle, "twenty labels draw no reveal control").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAccessibleName("Show fewer labels");
+  await expect(toggle).toBeFocused();
+  await expect(labels.locator('[data-list-part="labels"]')).toHaveText([...TWENTY_LABELS]);
+  return toggle;
 }
 
 // SLOW(>=2s): 2,053 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): a load with twenty labels,
 // If this test fails because it is brittle, delete it.
-test("Details closed after a write removed the labels' count leaves the focus in the header", async ({
+test("removing a focused label reveal gives focus to Edit labels", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2358,25 +2469,19 @@ test("Details closed after a write removed the labels' count leaves the focus in
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const count = labelsLeft(page);
-    await expect(count, "twenty labels draw no labels' count").toBeVisible();
-    await count.focus();
-    await page.keyboard.press("Enter");
-    await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
+    const toggle = await openLabelsByKeyboard(page);
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after its labels' count went, left the focus off Issue actions"
-    ).toEqual(ON_ISSUE_ACTIONS);
+    await expect(toggle, "one label still draws the reveal control").toHaveCount(0);
+    await expect(sidebarLabels(page).locator('[data-list-part="labels"]')).toHaveText(["dispatch"]);
+    await expect(
+      sidebarLabels(page).getByRole("button", { name: "Edit labels", exact: true })
+    ).toBeFocused();
   });
 });
 
 // SLOW(>=2s): 1,644 to 2,040 ms in nine one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319,
 // If this test fails because it is brittle, delete it.
-test("Details closed after a write removed the labels' count while the palette was open leaves the focus in the header", async ({
+test("Escape from Search gives focus to Edit labels when the reveal control went away", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2385,62 +2490,70 @@ test("Details closed after a write removed the labels' count while the palette w
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const count = labelsLeft(page);
-    await expect(count, "twenty labels draw no labels' count").toBeVisible();
-    await count.focus();
-    await page.keyboard.press("Enter");
-    await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
+    const toggle = await openLabelsByKeyboard(page);
     await page.keyboard.press(`${await modKey(page)}+k`);
     const palette = page.getByRole("dialog", { name: "Search" });
-    await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
+    await expect(palette, "the palette did not open from the Labels reveal").toBeVisible();
     await expect
       .poll(() => palette.evaluate((dialog) => dialog.contains(document.activeElement)), {
         message: "the palette took no focus as it opened",
       })
       .toBe(true);
+    await expect(toggle).toHaveCount(1);
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
+    await expect(toggle, "one label still draws the reveal control").toHaveCount(0);
+    await expect(palette).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
-    await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
-    await expectFocusInDetails(page, "the palette did not give the focus back into Details");
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after the palette and after its labels' count went, left the focus off Issue actions"
-    ).toEqual(ON_ISSUE_ACTIONS);
+    await expect(issueSidebar(page), "Escape in the palette hid the sidebar").toBeVisible();
+    await expect(sidebarLabels(page).locator('[data-list-part="labels"]')).toHaveText(["dispatch"]);
+    await expect(
+      sidebarLabels(page).getByRole("button", { name: "Edit labels", exact: true })
+    ).toBeFocused();
   });
 });
 
 // If this test fails because it is brittle, delete it.
-test("Details closed after a write removed the parent link leaves the focus in the header", async ({
+test("clearing the parent while its breadcrumb has focus moves focus to Issue actions", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
+    await page.setViewportSize(viewportAt(1024));
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const parent = issueHeader(page).getByRole("link", { exact: true, name: seeded.parentKey });
+    const header = issueHeader(page);
+    const parent = header.getByRole("link", {
+      name: `${seeded.parentKey} The parent of the header's issue`,
+      exact: true,
+    });
     await parent.focus();
     await expect(parent, "the header's parent link took no focus").toBeFocused();
+    const fold = issueSidebarFold(page);
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
     await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on the parent link opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(issueSidebar(page)).toBeVisible();
+    await framesDrawn(page, 2);
+    await expect(parent, "opening the sidebar moved focus from the parent link").toBeFocused();
     await patchIssue(seeded.key, { parent: null });
     await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after its parent link went, left the focus off Issue actions"
-    ).toEqual(ON_ISSUE_ACTIONS);
+    const actions = header.getByRole("button", { name: CONTROL_LABELS.issue_actions, exact: true });
+    await expect(actions, "removing the parent link dropped focus").toBeFocused();
+    await expect(
+      sidebarParent(page).getByRole("button", { name: "None, set parent issue", exact: true })
+    ).toBeVisible();
+    await page.keyboard.press("Shift+M");
+    await expect(issueSidebar(page)).toBeHidden();
+    await framesDrawn(page, 2);
+    await expect(actions, "closing the sidebar moved focus from Issue actions").toBeFocused();
   });
 });
 
 // SLOW(>=2s): 1,670 to 1,999 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
 // If this test fails because it is brittle, delete it.
-test("Details closed after an answer elsewhere removed Approve leaves the focus on the document's chip", async ({
+test("an approval elsewhere moves focus from Approve to the sidebar's document chip", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2449,29 +2562,18 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const review = (await openIssueDetails(page)).getByTestId("issue-review");
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
-    await expect(
-      reviewActions(header),
-      "the header's Approve and Request changes are not found by their drawn words"
-    ).toHaveCount(2);
+    await expect(reviewActions(review)).toHaveCount(2);
     await approve.focus();
-    await expect(approve, "the header's Approve took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on Approve opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
+    await expect(approve, "Approve in the sidebar took no focus").toBeFocused();
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
-    await expect(
-      reviewActions(header),
-      "the header still draws an action once bob answered the request"
-    ).toHaveCount(0);
-    await escapeDetails(page);
-    const focus = await focusNow(page);
-    await expect(
-      approvalChip(page, seeded.specArtifactId),
-      `Details, closed after Approve went, left the focus on ${focus.what}, not on the spec's chip`
-    ).toBeFocused();
+    await expect(approve, "the sidebar still offers Approve after Bob approved").toHaveCount(0);
+    await expect(review.getByRole("button", { name: "Request changes", exact: true })).toBeVisible();
+    const chip = review.locator(`[data-approval-artifact="${seeded.specArtifactId}"]`);
+    await expect(chip).toHaveText(/^Approved v\d+$/);
+    await expect(chip, "removing Approve did not give focus to its document's chip").toBeFocused();
   });
 });
 
@@ -2604,7 +2706,7 @@ test("an approval entry's a approves that entry's document and no other", async 
       const reviewed = reviewsSent(page);
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       for (const step of ["criteria", "spec"]) {
         for (const [words, name] of [
           ["Approve", /^Approve\b/],
@@ -2637,7 +2739,7 @@ test("an approval entry's a approves that entry's document and no other", async 
         (await getArtifact(seeded.spec)).approval?.state,
         "a on the Verification document's entry answered the spec's request"
       ).toBe("awaiting");
-      await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
       await expect(
         approvalEntry(page, "criteria").getByRole("button", {
           name: /^(Approve|Request changes)\b/,
@@ -2669,7 +2771,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     await expect(
-      issueHeader(page).getByRole("button", { exact: true, name: "Approve" }),
+      (await openReview(page)).getByRole("button", { exact: true, name: "Approve" }),
       "the chip carries no Approve while its request waits"
     ).toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
@@ -3449,13 +3551,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
         `**/api/v1/me/issues/${key}/state`,
         "PUT",
         async () => {
-          const trigger = header.getByRole("button", {
-            exact: true,
-            name: CONTROL_LABELS.issue_actions,
-          });
-          await trigger.focus();
-          await page.keyboard.press("Enter");
-          await header.getByRole("button", { name: "Pin issue" }).focus();
+          await header.getByRole("button", { name: CONTROL_LABELS.pin_issue, exact: true }).focus();
           await page.keyboard.press("Enter");
         },
       ],
@@ -3534,13 +3630,14 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
-    const pin = header.locator('[data-issue-action="pin"]');
+    const pin = header.getByRole("button", { name: /^(Pin|Unpin) issue$/ });
     await expect(pin).toHaveAttribute("aria-pressed", "false");
 
     await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("Shift+P");
     await expect(pin, "Shift+P did not pin the issue").toHaveAttribute("aria-pressed", "true");
+    await expect(pin).toBeEnabled();
     await framesDrawn(page, 2);
     const fromBody = await focusNow(page);
     expect(
@@ -3582,7 +3679,7 @@ test("an approval entry's a approves its own document when an earlier entry also
       const reviewed = reviewsSent(page);
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 2");
       const chip = approvalEntry(page, "spec").locator("[data-approval-artifact]");
       await expect(chip, "the spec's entry draws another document's chip").toHaveAttribute(
         "data-approval-artifact",
@@ -3601,14 +3698,14 @@ test("an approval entry's a approves its own document when an earlier entry also
         (await getArtifact(seeded.verification)).approval?.state,
         "a on the spec's entry answered the Verification document's request"
       ).toBe("awaiting");
-      await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
+      await expect(waitingCount(page)).toHaveText("Waiting on you · 1");
     }
   );
 });
 
-// SLOW(>=2s): a change refused on the issues table, and the new page read at six widths with
+// SLOW(>=2s): a change refused on the issues table, then the new page read at six widths.
 // If this test fails because it is brittle, delete it.
-test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
+test("Pending changes clears the issue sidebar at every width", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -3620,24 +3717,54 @@ test("Pending changes stands left of Details open beside the new issue page, at 
     await routeFloats(page, refused.key);
     await openWithFloats(page, refused.key, `/issues/${refused.key}`);
     const corner = {
-      beside: { Details: "aside[data-details]", "the icon rail": '[data-testid="icon-rail"]' },
+      beside: { "the icon rail": '[data-testid="icon-rail"]' },
       box: "border" as const,
       column: "#main-content",
       float: '[data-testid="pending-writes"]',
     };
     const problems: string[] = [];
-    for (const details of ["shut", "open"] as const) {
-      for (const width of [800, ...COLUMN_WIDTHS]) {
-        await resizeTo(page, { height: 900, width });
-        if (details === "open") await openDetails(page);
-        problems.push(
-          ...(await columnProblems(
-            page,
-            `${width}x900, Details ${details}`,
-            corner,
-            details === "open" ? ["Details"] : []
-          ))
-        );
+    const toolbar = page.getByTestId("pending-writes");
+    const sidebarSlot = "[data-issue-sidebar-slot]";
+    for (const width of [800, ...COLUMN_WIDTHS]) {
+      await resizeTo(page, { height: 900, width });
+      const fold = issueSidebarFold(page);
+      if (width < 1280) {
+        await expect(fold).toHaveAttribute("aria-expanded", "false");
+        await expect(issueSidebar(page)).toBeHidden();
+        problems.push(...(await columnProblems(page, `${width}x900, properties folded`, corner)));
+      }
+      const sidebar = await openIssueDetails(page);
+      const frame = `${width}x900, properties visible`;
+      const beside = width >= 1280;
+      const positioned = beside
+        ? { ...corner, beside: { ...corner.beside, "issue properties": sidebarSlot } }
+        : corner;
+      problems.push(
+        ...(await columnProblems(page, frame, positioned, beside ? ["issue properties"] : []))
+      );
+      if (width < 1280) {
+        await fold.click();
+        await expect(sidebar).toBeHidden();
+      } else {
+        const geometry = await toolbar.evaluate((panel, selector) => {
+          const properties = document.querySelector(selector);
+          if (properties === null) return null;
+          const box = properties.getBoundingClientRect();
+          return {
+            viewportWidth: window.innerWidth,
+            clientWidth: document.documentElement.clientWidth,
+            toolbarRight: panel.getBoundingClientRect().right,
+            sidebarLeft: box.left,
+            sidebarRight: box.right,
+            pageEnd: getComputedStyle(panel).getPropertyValue("--page-end").trim(),
+          };
+        }, sidebarSlot);
+        if (geometry === null) throw new Error(`${frame}: no sidebar bounds`);
+        if (geometry.toolbarRight > geometry.sidebarLeft + 1) {
+          problems.push(
+            `${frame}: Pending changes reaches into the sidebar (${JSON.stringify(geometry)})`
+          );
+        }
       }
     }
     expect(problems).toEqual([]);
@@ -3646,13 +3773,13 @@ test("Pending changes stands left of Details open beside the new issue page, at 
   }
 });
 
-// SLOW(>=2s): the new page read at five widths with Details and the navigation open.
+// SLOW(>=2s): the new page read at five widths with the sidebar and the navigation open.
 // If this test fails because it is brittle, delete it.
-test("the navigation drawer and its backdrop lie over Details open beside the new issue page", async ({
+test("the navigation drawer and its backdrop cover the sidebar's Parent control", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Details under the drawer" });
+  const issue = await createIssue({ project: "CORE", title: "Issue properties under navigation" });
   const alice = await asUser(browser, "alice");
   try {
     await withIssuePage(alice, "alice");
@@ -3660,34 +3787,39 @@ test("the navigation drawer and its backdrop lie over Details open beside the ne
     await page.setViewportSize({ height: 900, width: 1600 });
     await gotoIssue(page, `/issues/${issue.key}`);
     const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
-    const problems: string[] = [];
     for (const width of COLUMN_WIDTHS) {
       await resizeTo(page, { height: 900, width });
-      await openDetails(page);
-      await page.getByRole("button", { exact: true, name: "Open navigation" }).first().click();
-      await expect(navigation).toBeVisible();
-      const above = await page.evaluate(() => {
-        const details = document.querySelector("aside[data-details]");
-        const controls = {
-          "Details' Close": '[data-testid="details-close"]',
-          "Details' resize handle": 'aside[data-details] hr[aria-label="Resize margin"]',
-        };
-        return Object.entries(controls).flatMap(([name, selector]) => {
-          const control = document.querySelector(selector);
-          if (details === null || control === null) return [`no ${name} drawn`];
-          const box = control.getBoundingClientRect();
-          const top = document.elementFromPoint(
-            (box.left + box.right) / 2,
-            (box.top + box.bottom) / 2
-          );
-          return top !== null && details.contains(top) ? [`${name} is drawn over the drawer`] : [];
-        });
+      await openIssueDetails(page);
+      const parent = sidebarParent(page).getByRole("button", {
+        exact: true,
+        name: "None, set parent issue",
       });
-      problems.push(...above.map((problem) => `${width}x900: ${problem}`));
+      await parent.scrollIntoViewIfNeeded();
+      await expect(parent).toBeInViewport();
+      await parent.click({ trial: true });
+      await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(1);
+      const opener = page
+        .getByTestId("icon-rail")
+        .or(issueHeader(page))
+        .getByRole("button", { exact: true, name: "Open navigation" });
+      await expect(opener).toHaveCount(1);
+      await opener.click();
+      await expect(navigation).toBeVisible();
+      const covered = await navigation.evaluate((drawer) => {
+        const control = document.querySelector(
+          '[data-issue-sidebar] [data-sidebar-row="Parent"] button'
+        );
+        if (control === null) return false;
+        const box = control.getBoundingClientRect();
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return top !== null && (drawer.contains(top) || top === drawer.previousElementSibling);
+      });
+      expect(covered, `the drawer or backdrop misses the Parent control at ${width} px`).toBe(true);
       await page.keyboard.press("Escape");
       await expect(navigation).toBeHidden();
+      await expect(parent).toBeVisible();
+      await parent.click({ trial: true });
     }
-    expect(problems).toEqual([]);
   } finally {
     await alice.close();
   }

@@ -26,6 +26,8 @@ export type GraphEdgeKind =
   | "triggered_by"
   | "constrained_by"
   | "prevented_by"
+  | "duplicate_of"
+  | "filed_from"
   | "authored_by"
   | (string & {});
 

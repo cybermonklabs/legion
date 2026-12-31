@@ -12,7 +12,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { useIssueFieldRefusal } from "../issue/issue-field-refusal";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -53,10 +53,12 @@ export function IssuePriorityLine({
   disabled,
   inRow = false,
   issue,
+  listMax,
 }: {
   disabled: boolean;
   inRow?: boolean;
   issue: Pick<Issue, "advances" | "advances_revision" | "key">;
+  listMax?: number;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -137,7 +139,7 @@ export function IssuePriorityLine({
       })
     : apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = stopped || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
+  useIssueFieldRefusal(write.error !== null && !stopped ? saveFailure : null);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
@@ -213,7 +215,7 @@ export function IssuePriorityLine({
         data-testid="issue-advances"
         role="group"
       >
-        <CappedGroup className="contents" label="priorities" name="advances">
+        <CappedGroup className="contents" label="priorities" max={listMax} name="advances">
           {advances.map((entry) => {
             const known = places.get(entry.id);
             return (
@@ -241,22 +243,24 @@ export function IssuePriorityLine({
           {page.PROPERTY_LABELS.advances}
         </span>
       )}
-      {advances.map((entry) => (
-        <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          <Link
-            className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
-            to={priorityPath(entry.id)}
-            {...page.authorText}
-          >
-            {labelOf(entry.id)}
-          </Link>
-          {entry.inherited ? (
-            <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
-              {page.CONTROL_LABELS.advances_inherited}
-            </span>
-          ) : null}
-        </span>
-      ))}
+      <CappedGroup className="contents" label="priorities" max={listMax ?? advances.length} name="advances">
+        {advances.map((entry) => (
+          <span className="flex min-w-0 items-center gap-1" key={entry.id}>
+            <Link
+              className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
+              to={priorityPath(entry.id)}
+              {...page.authorText}
+            >
+              {labelOf(entry.id)}
+            </Link>
+            {entry.inherited ? (
+              <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
+                {page.CONTROL_LABELS.advances_inherited}
+              </span>
+            ) : null}
+          </span>
+        ))}
+      </CappedGroup>
       {picker}
       {refusals}
     </div>

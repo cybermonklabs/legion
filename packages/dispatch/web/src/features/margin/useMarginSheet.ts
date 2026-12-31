@@ -17,6 +17,7 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { issueAddress } from "../issue-page/issue-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
@@ -104,35 +105,58 @@ export function useMarginSheet(
   const { hash, key: locationKey, pathname, search } = useLocation();
   const navigationType = useNavigationType();
   const address = `${pathname}${search}${hash}`;
-  const previousLocation = useRef({ address, key: locationKey });
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const issueRoute = marginlessThreads(pathname, newPage)
+    ? undefined
+    : parseIssuePath(pathname, search);
+  const previousLocation = useRef({ address, key: locationKey, newPage, swapped: false });
+  // The readers can interpret the same comment link differently. Changing readers
+  // must not start another card hold, even if the document finishes loading later.
+  const swapped =
+    issueRoute !== undefined &&
+    previousLocation.current.key === locationKey &&
+    (previousLocation.current.swapped || previousLocation.current.newPage !== newPage);
   const readerNavigation = useRef(false);
   readerNavigation.current =
     previousLocation.current.key !== locationKey &&
     !(navigationType === NavigationType.Replace && previousLocation.current.address !== address);
   useEffect(() => {
-    previousLocation.current = { address, key: locationKey };
+    previousLocation.current = { address, key: locationKey, newPage, swapped };
     readerNavigation.current = false;
   });
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = marginlessThreads(pathname, newPage)
-    ? undefined
-    : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
   const owner = useMarginOwner();
   const drawer = useMarginDrawer();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
+  const issue = useQuery({
+    ...issueQuery(issueKey, newPage),
+    enabled: issueKey !== undefined,
+    select: marginIssueOf,
+  });
   const documentArtifact = useProjectArtifact(documentRoute);
   const routeArtifactSlug = issueRoute?.kind === "artifact" ? issueRoute.slug : documentRoute?.slug;
   const queryItem = itemFromSearch(search);
   const drawerItem = drawer?.page?.routeItem({ hash, pathname, search });
+  const outlineAddress =
+    drawer === undefined && newPage && issueRoute !== undefined
+      ? issueAddress(issueRoute, search, hash, primarySpec(issue.data)?.slug)
+      : undefined;
   const routeItemId =
     drawer !== undefined
       ? drawerItem?.id
-      : issueRoute?.kind === "ask" || issueRoute?.kind === "comment"
+      : outlineAddress !== undefined
+        ? outlineAddress.target?.kind === "item"
+          ? outlineAddress.target.id
+          : undefined
+        : issueRoute?.kind === "ask" || issueRoute?.kind === "comment"
         ? issueRoute.id
         : (documentRoute?.item?.id ?? queryItem?.id);
-  const routeItemBesideDocument = drawer === undefined || drawerItem?.besideDocument === true;
+  const routeItemBesideDocument =
+    !swapped &&
+    (drawer !== undefined
+      ? drawerItem?.besideDocument === true
+      : outlineAddress === undefined || outlineAddress.documentItem !== undefined);
   const routeItemKey = routeItemId === undefined ? undefined : `${locationKey}:${routeItemId}`;
 
   const displayedSelectedItemId = selectedItemId ?? routeItemId;
@@ -173,11 +197,6 @@ export function useMarginSheet(
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
-  const issue = useQuery({
-    ...issueQuery(issueKey, newPage),
-    enabled: issueKey !== undefined,
-    select: marginIssueOf,
-  });
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined

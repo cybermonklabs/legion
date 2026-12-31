@@ -15,18 +15,23 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { groupsDrawn, useListPages } from "../issue/list-pages";
+import { pageChrome } from "../issue/page-text-marks";
+import {
+  SHARED_ANSWER_LINES,
+  SHARED_CONTROL_LABELS,
+  SHARED_EMPTY_STATE_LINES,
+  SHARED_STATE_LINES,
+} from "../issue/shared-page-words";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { groupsDrawn, useListPages } from "./details-leaves";
-import { pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
-const ROLE_WORDS: Readonly<Record<LegionRole, string>> = CONTROL_LABELS.collaborator_roles;
+const ROLE_WORDS: Readonly<Record<LegionRole, string>> = SHARED_CONTROL_LABELS.collaborator_roles;
 const REASON_WORDS: Readonly<
   Record<NonNullable<IssueCollaboratorPerson["reasons"]>[number], string>
-> = CONTROL_LABELS.collaborator_reasons;
+> = SHARED_CONTROL_LABELS.collaborator_reasons;
 
 function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   return (
@@ -84,7 +89,7 @@ export function IssueCollaboratorList({
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
       failure={query.errorUpdateCount}
-      message={ANSWER_LINES.collaborators_unreadable}
+      message={SHARED_ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}
       {...retry}
       retrying={query.isFetching}
@@ -94,7 +99,7 @@ export function IssueCollaboratorList({
     return (
       failure ?? (
         <p className={`text-sm ${pageQuietText}`} {...pageChrome}>
-          {ANSWER_LINES.loading_collaborators}
+          {SHARED_ANSWER_LINES.loading_collaborators}
         </p>
       )
     );
@@ -111,21 +116,21 @@ export function IssueCollaboratorList({
     <section aria-label={PROPERTY_LABELS.collaborators} className="min-w-0 space-y-6">
       {unavailable ? (
         <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
-          {STATE_LINES.legion_record_unreadable}
+          {SHARED_STATE_LINES.legion_record_unreadable}
         </p>
       ) : null}
       {empty && !unavailable ? (
         <p className={`text-sm ${pageQuietText}`} {...pageChrome}>
-          {EMPTY_STATE_LINES.no_collaborators}
+          {SHARED_EMPTY_STATE_LINES.no_collaborators}
         </p>
       ) : null}
       {sections.legion.length === 0 ? null : (
         <section
-          aria-label={CONTROL_LABELS.collaborators_legion}
+          aria-label={SHARED_CONTROL_LABELS.collaborators_legion}
           className="space-y-3"
           ref={legionPages.list}
         >
-          <SectionHeading>{CONTROL_LABELS.collaborators_legion}</SectionHeading>
+          <SectionHeading>{SHARED_CONTROL_LABELS.collaborators_legion}</SectionHeading>
           {groupsDrawn(sections.legion, ({ agents }) => agents, legionPages.drawn).map(
             ({ entries, group: { role } }) => {
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
@@ -143,13 +148,15 @@ export function IssueCollaboratorList({
                         detail={
                           <>
                             <span>
-                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
+                              <span {...pageChrome}>
+                                {SHARED_CONTROL_LABELS.collaborator_started}
+                              </span>{" "}
                               <Timestamp at={agent.legion.started_at} />
                             </span>
                             {agent.legion.replaced_by === null ? null : (
                               <span data-replaced-by={agent.legion.replaced_by}>
                                 <span {...pageChrome}>
-                                  {CONTROL_LABELS.collaborator_replaced_by}
+                                  {SHARED_CONTROL_LABELS.collaborator_replaced_by}
                                 </span>{" "}
                                 <AgentName
                                   inline
@@ -183,8 +190,8 @@ export function IssueCollaboratorList({
         </section>
       )}
       {sections.others.length === 0 ? null : (
-        <section aria-label={CONTROL_LABELS.collaborators_others} className="space-y-2">
-          <SectionHeading>{CONTROL_LABELS.collaborators_others}</SectionHeading>
+        <section aria-label={SHARED_CONTROL_LABELS.collaborators_others} className="space-y-2">
+          <SectionHeading>{SHARED_CONTROL_LABELS.collaborators_others}</SectionHeading>
           <ul className="space-y-2" ref={otherPages.list}>
             {sections.others.slice(0, otherPages.drawn).map((agent) => (
               <Row
@@ -200,8 +207,8 @@ export function IssueCollaboratorList({
         </section>
       )}
       {sections.people.length === 0 ? null : (
-        <section aria-label={CONTROL_LABELS.collaborators_people} className="space-y-2">
-          <SectionHeading>{CONTROL_LABELS.collaborators_people}</SectionHeading>
+        <section aria-label={SHARED_CONTROL_LABELS.collaborators_people} className="space-y-2">
+          <SectionHeading>{SHARED_CONTROL_LABELS.collaborators_people}</SectionHeading>
           <ul className="space-y-2" ref={peoplePages.list}>
             {sections.people.slice(0, peoplePages.drawn).map((person) => (
               <Row

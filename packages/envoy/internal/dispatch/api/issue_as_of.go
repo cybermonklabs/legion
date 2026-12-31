@@ -27,7 +27,8 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, trees bool) error {
 	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes")
-	asof.LeaveOut(ctx, "/pull_request")
+	asof.LeaveOut(ctx, "/pull_request", "/duplicate_of", "/duplicate_of_title", "/filed_from", "/filed_from_line",
+		"/filed_from_edited_at", "/filed_from_deleted_at", "/filed_from_deleted_by")
 	asof.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
 	child := asof.ElementsOf("/children")
 	for index := range read.Children {

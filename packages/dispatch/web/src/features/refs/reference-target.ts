@@ -51,7 +51,6 @@ import type {
   MessageRead,
   ReferenceQuestions,
 } from "../../api/types";
-import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
@@ -65,6 +64,7 @@ import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   type ReadsTogether,
   useHoldReadsTogether,
+  usePageEventFresh,
   useReadsTogether,
 } from "./reference-reads-together";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
@@ -91,7 +91,7 @@ export const EVENT_FRESH = {
 } as const;
 
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
-  return useMarginDrawer() === undefined ? undefined : EVENT_FRESH;
+  return usePageEventFresh() ? EVENT_FRESH : undefined;
 }
 
 export function standsFailed(state: {

@@ -13,6 +13,7 @@ export interface StepEntry {
   step: DesignGateStep;
   label: string;
   document: ArtifactWithTrees | undefined;
+  holds?: boolean;
 }
 
 export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
@@ -24,7 +25,8 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
       artifact_id === null
         ? undefined
         : issue.artifacts?.find((artifact) => artifact.id === artifact_id);
-    entries.push({ document, label: STEP_LABELS[step], step });
+    const holds = issue.design_gates?.some((gate) => gate.step === step && gate.holds === true);
+    entries.push({ document, label: STEP_LABELS[step], step, ...(holds ? { holds } : {}) });
   }
   return entries;
 }

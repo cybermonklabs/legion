@@ -22,14 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -867,7 +869,7 @@ type issueReadParts struct {
 	artifacts     issueArtifactsRead
 	documentsOnly bool
 
-	progress bool
+	progress, relations bool
 
 	blocks, openAsks, children, commentCount, conversationNodes, designGates, referencedByCount, pullRequest, approvalGate bool
 
@@ -885,7 +887,7 @@ const (
 )
 
 var everyIssueReadPart = issueReadParts{
-	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
+	artifacts: issueArtifactsWithVersions, progress: true, relations: true, blocks: true, planNeeds: true, openAsks: true, children: true,
 	commentCount: true, conversationNodes: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
@@ -895,6 +897,7 @@ type issueRead struct {
 	blocks            []string
 	planNeeds         *[]model.IssuePlanNeed
 	planNeededBy      *[]model.IssuePlanNeed
+	relations         issueRelationRead
 	artifacts         []model.Artifact
 	heads             map[string]core.ArtifactHead
 	artifactCount     int
@@ -909,6 +912,13 @@ type issueRead struct {
 	pullRequest       *core.IssuePullRequest
 }
 
+type issueRelationRead struct {
+	duplicate, filedFrom, filedKind   string
+	duplicateTitle, filedFromSource   *string
+	filedFromEdited, filedFromDeleted *time.Time
+	filedFromDeletedBy                *model.Actor
+}
+
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (core.IssueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, requested)
 	if err != nil {
@@ -917,6 +927,10 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := core.IssueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
 		Progress: parts.progress, PullRequest: parts.pullRequest,
+		DuplicateOf: parts.relations.duplicate, DuplicateOfTitle: parts.relations.duplicateTitle,
+		FiledFrom: parts.relations.filedFrom, FiledFromLine: filedFromPreview(parts.relations.filedKind, parts.relations.filedFromSource),
+		FiledFromEditedAt: parts.relations.filedFromEdited, FiledFromDeletedAt: parts.relations.filedFromDeleted,
+		FiledFromDeletedBy: parts.relations.filedFromDeletedBy,
 		CommentCount: parts.commentCount, ConversationNodes: parts.conversationNodes, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
@@ -935,6 +949,80 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader.Resolve()
 	return read, nil
+}
+
+const filedFromPreviewLimit = 4096
+
+func filedFromPreview(kind string, source *string) *string {
+	if source == nil {
+		return nil
+	}
+	doc := pmdoc.ReadForDisplay(*source, texttrees.ModeOfKind(kind))
+	if !keepFirstWordedBlock(doc) {
+		blank := ""
+		return &blank
+	}
+	for budget := filedFromPreviewLimit; ; budget /= 2 {
+		markdown, err := pmdoc.Render(doc)
+		line := strings.TrimSuffix(markdown, "\n")
+		if err == nil && line != "" && len(line) <= filedFromPreviewLimit {
+			return &line
+		}
+		if budget == 0 {
+			return nil
+		}
+		remaining := budget
+		clipFiledFromText(doc, &remaining)
+		if strings.TrimSpace(pmdoc.TextContent(doc)) == "" {
+			return nil
+		}
+	}
+}
+
+func clipFiledFromText(node *pmdoc.Node, remaining *int) {
+	for index, child := range node.Children {
+		if *remaining == 0 {
+			node.Children = node.Children[:index]
+			return
+		}
+		if child.Type == "text" {
+			prefix, shortened := text.HeadBytes(child.Text, *remaining)
+			if prefix == "" {
+				*remaining = 0
+				node.Children = node.Children[:index]
+				return
+			}
+			child.Text = prefix
+			*remaining -= len(prefix)
+			if shortened {
+				*remaining = 0
+			}
+		} else if len(child.Children) == 0 {
+			*remaining -= 1
+		} else {
+			clipFiledFromText(child, remaining)
+		}
+	}
+}
+
+func keepFirstWordedBlock(parent *pmdoc.Node) bool {
+	for index, block := range parent.Children {
+		if strings.TrimSpace(pmdoc.TextContent(block)) == "" {
+			continue
+		}
+		switch block.Type {
+		case "blockquote", "bullet_list", "list_item", "ordered_list":
+			keepFirstWordedBlock(block)
+		}
+		if parent.Type == "ordered_list" && index > 0 {
+			attrs, _ := parent.Attrs.Core.(pmdoc.OrderedListAttrs)
+			attrs.Order = pmdoc.Some(attrs.Order.Or(1) + float64(index))
+			parent.Attrs.Core = attrs
+		}
+		parent.Children = []*pmdoc.Node{block}
+		return true
+	}
+	return false
 }
 
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
@@ -963,11 +1051,23 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	})
 	switch {
 	case parts.blocks && !atCut:
-		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.planNeeds).QueryRow(func(row pgx.Row) error {
+		viewer, held := core.ViewerFrom(ctx)
+		if !held || access.SeesEveryRow(viewer) {
+			viewer = model.Viewer{All: true}
+		}
+		first.Queue(issuePropertiesStatement, []string{key}, parts.planNeeds, refs.VisibilityArg(who), access.VisibilityArgument(viewer), parts.relations).QueryRow(func(row pgx.Row) error {
 			var needs, neededBy []workflowstore.QualifiedNeedEdge
-			if err := row.Scan(&read.blocks, &needs, &neededBy); err != nil {
+			var deletedBy []byte
+			relations := &read.relations
+			if err := row.Scan(&read.blocks, &needs, &neededBy, &relations.duplicate, &relations.duplicateTitle,
+				&relations.filedFrom, &relations.filedKind, &relations.filedFromSource, &relations.filedFromEdited, &relations.filedFromDeleted, &deletedBy); err != nil {
 				return err
 			}
+			deletedAt, actor, err := model.DeletedPostMark(relations.filedFromDeleted, deletedBy)
+			if err != nil {
+				return err
+			}
+			relations.filedFromDeleted, relations.filedFromDeletedBy = deletedAt, actor
 			if parts.planNeeds {
 				outgoing := planNeedsOf(needs)
 				read.planNeeds = &outgoing
@@ -1155,10 +1255,47 @@ var issueBlocksStatementAtCut = issueBlocksSelect(core.IssueCandidates(asof.Issu
 			where l.issue_key = candidate.candidate_key and l.target_key = $1 and l.kind = 'blocked_by' offset 0
 		) l`)
 
-var issueBlocksAndPlanNeedsStatement = `
+var issuePropertiesStatement = `
+	with current_links as (
+		` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = 'issue' and t.from_id = ($1::text[])[1] and t.kind in ('duplicate_of', 'filed_from') and t.to_kind <> 'value' and $5::boolean`) + `
+	), visible_links as (
+		select link.kind, link.to_kind, link.to_id, ` + store.CanonicalUUID("link.to_id") + ` as item_id
+		from current_links link
+		join graph_nodes target on target.kind = link.to_kind and target.id = link.to_id
+		where link.asserted and target.state <> 'gone'
+		  and ` + refs.VisibleRow("target", "$3") + `
+		  and ` + access.ProjectClause("target.project_key", "$4") + `
+	), filed_item as (
+		select 'dispatch://' || coalesce(a.issue_key, c.issue_key, m.issue_key, d.project_key || '/artifact/' || d.slug)
+			|| '/' || link.to_kind || '/' || link.to_id as ref,
+			link.to_kind,
+			case when c.deleted_at is null and m.deleted_at is null then
+				coalesce(a.question, ` + refs.StatusCommentBodySQL("c.body", "c.author", "$4") + `, m.body)
+			end as source,
+			case when c.deleted_at is null and m.deleted_at is null then coalesce(a.edited_at, c.edited_at, m.edited_at) end as edited_at,
+			coalesce(c.deleted_at, m.deleted_at) as deleted_at,
+			coalesce(c.deleted_by, m.deleted_by) as deleted_by
+		from visible_links link
+		left join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Question, askrows.EditedAt) + ` a
+			on link.to_kind = 'ask' and a.id = link.item_id and ` + access.ItemClause("a", "$4") + `
+		left join comments c on link.to_kind = 'comment' and c.id = link.item_id and ` + access.ItemClause("c", "$4") + `
+		left join messages m on link.to_kind = 'message' and m.id = link.item_id and ` + access.MessageClause("m", "$4") + `
+		left join artifacts d on d.id = coalesce(a.artifact_id, c.artifact_id)
+		where link.kind = 'filed_from'
+	)
 	select (` + issueBlocksSelect(`issue_links where target_key = ($1::text[])[1] and kind = 'blocked_by'`) + `),
-	       case when $2::boolean then ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsOfStatement) + ` else '[]'::jsonb end,
-	       ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsIntoStatement)
+		case when $2::boolean then ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsOfStatement) + ` else '[]'::jsonb end,
+		` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsIntoStatement) + `,
+		coalesce((select to_id from visible_links where kind = 'duplicate_of' and to_kind = 'issue'), ''),
+		(select i.title from visible_links link join issues i on i.key = link.to_id
+		 where link.kind = 'duplicate_of' and link.to_kind = 'issue' and ` + access.ProjectClause("i.project_key", "$4") + `),
+		coalesce((select ref from filed_item), ''),
+		coalesce((select to_kind from filed_item where ref is not null), ''),
+		(select source from filed_item where ref is not null),
+		(select edited_at from filed_item where ref is not null),
+		(select deleted_at from filed_item where ref is not null),
+		(select deleted_by from filed_item where ref is not null)`
 
 func issuePlanNeedEdgesJSON(statement string) string {
 	return `(select coalesce(jsonb_agg(to_jsonb(edge) order by waiter collate "C", target collate "C", task collate "C", reference collate "C"), '[]'::jsonb)

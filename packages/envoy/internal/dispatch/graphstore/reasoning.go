@@ -27,6 +27,8 @@ const (
 	TupleTriggeredBy   = "triggered_by"
 	TupleConstrainedBy = "constrained_by"
 	TuplePreventedBy   = "prevented_by"
+	TupleDuplicateOf   = "duplicate_of"
+	TupleFiledFrom     = "filed_from"
 )
 
 const LensKindPreMortem = "pre-mortem"
@@ -103,8 +105,15 @@ var pointerRules = [...]pointerRule{
 		to:   []pointerEnd{{kind: KindConstraint}}},
 	{kind: TuplePreventedBy, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: blockKind, blockType: BlockTypeCheck}},
 		ownProject: true, unretired: true},
+	{kind: TupleDuplicateOf, from: []pointerEnd{{kind: KindIssue}}, to: []pointerEnd{{kind: KindIssue}}},
+	{kind: TupleFiledFrom, from: []pointerEnd{{kind: KindIssue}},
+		to: []pointerEnd{{kind: KindMessage}, {kind: KindAsk}, {kind: KindComment}}, ownProject: true},
 	{kind: TuplePartOf, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: KindLens}},
 		placement: true, underKind: LensKindPreMortem},
+}
+
+func IssueRelation(kind string) bool {
+	return kind == TupleDuplicateOf || kind == TupleFiledFrom
 }
 
 func PointerKinds() []string {

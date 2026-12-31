@@ -245,6 +245,11 @@ export function ApprovalSteps({
               size={size}
               versions={versions}
             />
+            {reasons && entry.holds && entry.document?.approval?.state !== "approved" ? (
+              <span className="text-xs" data-approval-step-waits={entry.step}>
+                The tree waits on its approval.
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>

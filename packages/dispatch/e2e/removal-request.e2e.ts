@@ -15,8 +15,7 @@ import {
   unfollowAsk,
 } from "./api";
 import { openAskRecipients } from "./ask-card";
-import { openIssueDetails } from "./issue-details";
-import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { gotoIssue } from "./issue-page";
 import { historyEntries } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, replayed } from "./keyed-writes";
@@ -130,22 +129,24 @@ async function seedQuestion(): Promise<QuestionSubscription> {
 const subscribedAgents = (scope: Page | Locator) =>
   scope.getByRole("region", { exact: true, name: "Subscribed agents" });
 
+async function openIssueSubscribers(page: Page, actions: "More" | "Issue actions"): Promise<void> {
+  await page.getByTestId("issue-header").getByRole("button", { name: actions, exact: true }).click();
+  await page.getByRole("button", { name: /^Agents following [1-9]\d*$/u }).click();
+}
+
 async function openIssuePage(page: Page, { at }: Subscription): Promise<Required<View>> {
   await page.goto(`${at}/activity`);
-  const details = await openIssueDetails(page);
-  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
+  await openIssueSubscribers(page, "More");
   const activity = page.getByRole("list", { exact: true, name: "Issue activity" });
   return { list: subscribedAgents(page), records: activity.getByRole("listitem") };
 }
 
-async function openDetailsForm(page: Page, { at }: Subscription): Promise<View> {
+async function openOutlineHeader(page: Page, { at }: Subscription): Promise<View> {
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1440 });
   await gotoIssue(page, at);
-  await openDetails(page);
-  const details = marginShell(page);
-  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
-  return { list: subscribedAgents(details), records: historyEntries(page) };
+  await openIssueSubscribers(page, "Issue actions");
+  return { list: subscribedAgents(page), records: historyEntries(page) };
 }
 
 async function openDocument(page: Page, { at }: Subscription): Promise<View> {
@@ -172,8 +173,8 @@ const ISSUE_PAGE: Place = {
 
 const DETAILS: Place = {
   ...ISSUE_PAGE,
-  name: "the issue page's Details",
-  open: openDetailsForm,
+  name: "the Outline header",
+  open: openOutlineHeader,
 };
 
 const DOCUMENT: Place = {
@@ -579,8 +580,7 @@ test("a press kept over a reload is one request, however often its answer is los
 
     await page.reload();
     await expect(pendingWrites(page), "the page took the press up").toBeVisible();
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
+    await openIssueSubscribers(page, "More");
     await expect(unsubscribeControl(list, OTHER)).toHaveText("Unsubscribe");
     await expect(unsubscribeControl(list, OTHER)).toBeDisabled();
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);

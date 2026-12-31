@@ -16,15 +16,15 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
-import { approvalDocuments } from "../doc/form-refusals";
-import { issueDecisionsQuery } from "../doc/spec-marks";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
   type ChangeComment,
   changeDocumentIds,
   decisionChanges,
   inReviewList,
-} from "../issue-page/decision-review";
+} from "../decision-card/decision-review";
+import { approvalDocuments } from "../doc/form-refusals";
+import { issueDecisionsQuery } from "../doc/spec-marks";
+import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { dashboardRepliesQuery, isDaemon } from "./unread-replies";

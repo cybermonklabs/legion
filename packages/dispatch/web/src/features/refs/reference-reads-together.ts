@@ -292,12 +292,15 @@ export function useHoldReadsTogether(holding: boolean, lead?: string): void {
 }
 
 const PageReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
+const PageEventFresh = createContext(false);
 
 export function PageReadTogether({
   children,
+  eventFresh = false,
   page,
 }: {
   children: ReactNode;
+  eventFresh?: boolean;
   page: string;
 }): ReactNode {
   // Every tab and record of one issue is one page: the margin beside them stays, so its readers
@@ -317,7 +320,15 @@ export function PageReadTogether({
     together.open();
     return () => together.close();
   }, [together]);
-  return createElement(PageReadsTogetherContext.Provider, { value: together }, children);
+  return createElement(
+    PageReadsTogetherContext.Provider,
+    { value: together },
+    createElement(PageEventFresh.Provider, { value: eventFresh }, children)
+  );
+}
+
+export function usePageEventFresh(): boolean {
+  return useContext(PageEventFresh);
 }
 
 export function usePageReadsPending(pending: boolean): void {

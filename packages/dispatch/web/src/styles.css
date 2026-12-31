@@ -200,6 +200,11 @@ html[data-issue-page-drawn] {
     min-height: revert-layer;
   }
 
+  [data-issue-header] input[aria-hidden="true"][tabindex="-1"] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link) {
     display: inline-flex;

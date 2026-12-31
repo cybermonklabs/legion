@@ -186,7 +186,8 @@ export const PRESS_AREAS: readonly string[] = [
 export async function designFindings(
   page: Page,
   roots: string,
-  audit: DesignAudit
+  audit: DesignAudit,
+  { scrollPressControls = false, textSurfaces = "" }: AuditOptions = {}
 ): Promise<string[]> {
   return page.evaluate(
     ({
@@ -198,8 +199,10 @@ export async function designFindings(
       pressAreas,
       pressSquare,
       roots,
+      scrollPressControls,
       scale,
       sizes,
+      textSurfaces,
     }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
@@ -227,7 +230,9 @@ export async function designFindings(
         return `<${element.tagName.toLowerCase()}${mark}>${words === "" ? "" : ` "${words}"`}`;
       };
 
-      const tops = [...document.querySelectorAll(roots)].filter(drawn);
+      const tops = [...document.querySelectorAll(roots)].filter(
+        (element) => drawn(element) || getComputedStyle(element).display === "contents"
+      );
       if (tops.length === 0) return [`${nothing} no drawn element matches ${roots}`];
       const elements = new Set<Element>();
       for (const top of tops) {
@@ -249,11 +254,16 @@ export async function designFindings(
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
       const markInput = (element: Element) =>
         element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
+      const measuredControl = (element: Element) =>
+        element.matches(controls) &&
+        drawn(element) &&
+        !inline(element) &&
+        (textSurfaces === "" || !element.matches(textSurfaces));
 
       if (audit === "controls") {
         const measured = new Set(
           [...elements]
-            .filter((element) => element.matches(controls) && drawn(element) && !inline(element))
+            .filter(measuredControl)
             .map((element) => (labelled(element) ? (element.parentElement as Element) : element))
         );
         if (measured.size === 0) return [`${nothing} no drawn control under ${roots}`];
@@ -292,15 +302,17 @@ export async function designFindings(
         };
         const pressed = [...elements].filter(
           (element) =>
-            element.matches(controls) &&
-            drawn(element) &&
-            !inline(element) &&
-            (element.matches('[role="option"]') || inView(element))
+            measuredControl(element) &&
+            (scrollPressControls || element.matches('[role="option"]') || inView(element))
         );
         if (pressed.length === 0) return [`${nothing} no drawn control under ${roots}`];
+        const start = { top: window.scrollY, left: window.scrollX };
         for (const element of pressed) {
           const scroller = element.closest('[role="listbox"]')?.parentElement;
           const savedTop = scroller?.scrollTop ?? 0;
+          if (scrollPressControls && !scroller) {
+            element.scrollIntoView({ block: "center", inline: "nearest" });
+          }
           if (scroller && inView(element)) {
             const face = element.getBoundingClientRect();
             const x = face.left + face.width / 2;
@@ -387,6 +399,7 @@ export async function designFindings(
           }
           if (scroller) scroller.scrollTop = savedTop;
         }
+        if (scrollPressControls) window.scrollTo(start);
       }
 
       if (audit === "spacing") {
@@ -592,16 +605,20 @@ export async function designFindings(
       iconSize: ICON_SIZE,
       nothing: NOTHING_READ,
       pressAreas: PRESS_AREAS.join(", "),
+      scrollPressControls,
       pressSquare: PRESS_SQUARE,
       roots,
       scale: [...SPACING_SCALE],
       sizes: [...TYPE_SIZES],
+      textSurfaces,
     }
   );
 }
 
 export interface AuditOptions {
   readonly nothingToRead?: readonly DesignAudit[];
+  readonly scrollPressControls?: boolean;
+  readonly textSurfaces?: string;
 }
 
 export async function expectDesignAudits(
@@ -614,7 +631,7 @@ export async function expectDesignAudits(
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
-    const found = await designFindings(page, roots, audit);
+    const found = await designFindings(page, roots, audit, options);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {
       expect

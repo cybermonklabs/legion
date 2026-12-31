@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -62,6 +63,13 @@ import {
   queuedWait,
   safeRetryGuidance,
 } from "../conversation/delivery";
+import {
+  ISSUE_SIDEBAR_ATTRIBUTE,
+  SIDEBAR_GROUPS,
+  SidebarFold,
+  SidebarGroup,
+  useSidebarMount,
+} from "../issue/IssueSidebar";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
@@ -85,16 +93,16 @@ import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,
   DetailsDrawerShell,
+  DetailsDrawerToggle,
   detailsDrawerClient,
 } from "./details-drawer-fixture";
 import { PropertySection } from "./details-leaves";
-import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
+import { DetailsFocusedNode, DetailsHistory, DetailsPeople, SidebarHistory } from "./details-more";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import { useDrawerPage } from "./drawer-page";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
-import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
 import {
   DETAILS_ATTRIBUTE,
@@ -2166,9 +2174,12 @@ function claim(seq: number): DispatchEvent {
   } as DispatchEvent;
 }
 
-interface DrawerHold {
-  isOpen?: boolean;
+interface NavigationHold {
   navigate?: NavigateFunction;
+}
+
+interface DrawerHold extends NavigationHold {
+  isOpen?: boolean;
   open?: (open: boolean) => void;
   read?: (state: UserState) => void;
 }
@@ -2751,7 +2762,52 @@ function agentsThreadClient() {
   return { client, getIssueCoverage, names };
 }
 
-test("an agents' turn's address opens Details at it once every read the outline lands by has answered", async () => {
+function HistoryInSidebar({
+  hold,
+  of = issue,
+}: {
+  hold?: NavigationHold;
+  of?: IssueDetails;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const mount = useSidebarMount(host);
+  const navigate = useNavigate();
+  const [state] = useState(() => readTo(2));
+  if (hold !== undefined) hold.navigate = navigate;
+  return (
+    <FollowingReaderActsProvider>
+      <SidebarFold
+        groups={[...SIDEBAR_GROUPS, "History"]}
+        onOpenChange={setOpen}
+        open={open}
+        slot={setHost}
+      />
+      {createPortal(
+        <div {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
+          <SidebarGroup ownHeading={false} title="History">
+            <SidebarHistory issue={of} open={open} reveal={() => setOpen(true)} state={state} />
+          </SidebarGroup>
+        </div>,
+        mount
+      )}
+    </FollowingReaderActsProvider>
+  );
+}
+
+function historyFold(): HTMLElement {
+  return within(screen.getByRole("complementary", { name: "Issue properties" })).getByRole(
+    "button",
+    { name: /^People · .* · History$/ }
+  );
+}
+
+function expectHistoryFold(open: boolean): void {
+  expect(historyFold().getAttribute("aria-expanded")).toBe(String(open));
+}
+
+test("an agents' turn's address waits for the outline's reads and leaves focus where the reader moved it", async () => {
+  const restoreViewport = stubViewport(1024);
   const coverage = Promise.withResolvers<IssueCoverage>();
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
@@ -2760,27 +2816,34 @@ test("an agents' turn's address opens Details at it once every read the outline 
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={{}} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInSidebar of={{ ...issueDetails(), artifacts: [] }} />
+        <input aria-label="Reader's field" />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     await act(async () => {});
-    expect(
-      screen.queryByTestId("issue-history"),
-      "Details opened at the agents' turn while a read the outline lands by was out"
-    ).toBeNull();
+    expectHistoryFold(false);
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    expect(turnMarked(id)).toBe(false);
     expect(getIssueCoverage, "nothing read the outline's coverage").toHaveBeenCalledTimes(1);
+    const field = screen.getByRole("textbox", { name: "Reader's field" });
+    await userEvent.type(field, "My draft");
 
     await act(async () => coverage.resolve({ requirements: [] } as never));
-    await waitFor(() =>
+    await waitFor(() => {
+      expectHistoryFold(true);
       expect(
         turnMarked(id),
-        "the agents' turn's address did not open Details with the turn marked"
-      ).toBe(true)
-    );
+        "the agents' turn's address revealed History without the turn marked"
+      ).toBe(true);
+    });
+    await nextFrames(2);
+    expect(document.activeElement).toBe(field);
+    expect((field as HTMLInputElement).value).toBe("My draft");
   } finally {
     view.unmount();
+    restoreViewport();
     for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
   }
 });
@@ -2807,12 +2870,12 @@ test("an agents' turn's address draws the history down to it, and each following
   const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
     scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
-  const hold: DrawerHold = {};
+  const hold: NavigationHold = {};
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInSidebar hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -2825,7 +2888,7 @@ test("an agents' turn's address draws the history down to it, and each following
       document.querySelectorAll("[data-history-day] > ol > [data-history-entry]"),
       "the history is not drawn down to the turn the address names"
     ).toHaveLength(26);
-    expect(hold.isOpen).toBe(true);
+    expectHistoryFold(true);
 
     act(() => hold.navigate?.(address));
     await waitFor(() =>
@@ -2843,7 +2906,7 @@ test("an agents' turn's address draws the history down to it, and each following
   }
 });
 
-test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
+test("the address of an agent's note leaves the sidebar folded, and that of the daemon's thread beside it reveals History", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const note: MessageRead = {
@@ -2856,26 +2919,27 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     replies: [],
   };
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
-  const hold: DrawerHold = {};
+  const hold: NavigationHold = {};
   const view = render(
     <MemoryRouter
       initialEntries={[buildIssuePath({ id: note.message.id, key: KEY, kind: "message" })]}
     >
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInSidebar hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     await act(async () => {});
     await nextFrames(2);
-    expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    expectHistoryFold(false);
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    expect(turnMarked(note.message.id)).toBe(false);
 
     const id = AGENTS_THREAD.message.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
     await waitFor(() => {
-      expect(hold.isOpen, "the address of the daemon's thread left Details shut").toBe(true);
+      expectHistoryFold(true);
       expect(turnMarked(id)).toBe(true);
     });
   } finally {
@@ -2884,10 +2948,12 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
   }
 });
 
+function historyTurn(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-history-item="${id}"]`);
+}
+
 function turnMarked(id: string): boolean {
-  return (
-    document.querySelector(`[data-history-item="${id}"]`)?.getAttribute("aria-current") === "true"
-  );
+  return historyTurn(id)?.getAttribute("aria-current") === "true";
 }
 
 function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[]): void {
@@ -2898,116 +2964,116 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
 
 async function readMessagesAgainFromNothing(
   client: QueryClient,
+  id: string,
   answer: (messages: MessageRead[]) => void
 ): Promise<void> {
   readAgainFromNothing(client, ["issue-messages", KEY]);
   await waitFor(() =>
     expect(
-      screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
-    ).toBeNull()
+      turnMarked(id),
+      "the outline's messages read again with nothing held left the turn marked"
+    ).toBe(false)
   );
   await act(async () => answer([AGENTS_THREAD]));
   await waitFor(() =>
     expect(
-      turnMarked(AGENTS_THREAD.message.id),
+      turnMarked(id),
       "the messages read answered again, and the history marked no turn"
     ).toBe(true)
   );
   await nextFrames(2);
 }
 
-test("a fragment typed at the history's address opens Details again, though the reader closed it", async () => {
+test("a fragment typed at the history's address reveals the sidebar again after the reader folds it", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const hold: DrawerHold = {};
   const activity = buildIssuePath({ key: KEY, kind: "activity" });
   const view = renderAtBrowserEntry(
     activity,
     <QueryClientProvider client={readsHeld()}>
-      <HistoryInDrawer hold={hold} />
+      <HistoryInSidebar />
     </QueryClientProvider>
   );
   try {
-    await waitFor(() =>
-      expect(hold.isOpen, "a load of the history's address left Details shut").toBe(true)
-    );
-    act(() => hold.open?.(false));
+    await waitFor(() => expectHistoryFold(true));
+    await userEvent.click(historyFold());
+    expectHistoryFold(false);
 
     view.follow(`${activity}#history`);
-    await waitFor(() =>
-      expect(
-        hold.isOpen,
-        "a fragment typed at the history's address, under the one key the browser gives its entries, left Details shut after the reader closed it"
-      ).toBe(true)
-    );
+    await waitFor(() => expectHistoryFold(true));
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
   }
 });
 
-test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
+test("a folded sidebar waits for coverage on a new History following and reveals and focuses its turn once", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   let messages = Promise.withResolvers<MessageRead[]>();
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
     () => messages.promise
   );
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
   const view = renderAtBrowserEntry(
     address,
     <QueryClientProvider client={client}>
-      <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+      <HistoryInSidebar of={{ ...issueDetails(), artifacts: [] }} />
     </QueryClientProvider>
   );
   try {
     await waitFor(() => {
       expect(turnMarked(id), "the agents' turn's address marked no turn in the history").toBe(true);
-      expect(hold.isOpen, "the agents' turn's address left Details shut").toBe(true);
+      expectHistoryFold(true);
+      expect(document.activeElement).toBe(historyTurn(id)?.querySelector("a[data-history-time]") ?? null);
     });
-    act(() => hold.open?.(false));
+    await userEvent.click(historyFold());
+    expectHistoryFold(false);
 
-    await readMessagesAgainFromNothing(client, messages.resolve);
-    expect(
-      hold.isOpen,
-      "the outline's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
-    ).toBe(false);
+    await readMessagesAgainFromNothing(client, id, messages.resolve);
+    expectHistoryFold(false);
+    expect(document.activeElement).toBe(historyFold());
 
     const coverage = Promise.withResolvers<IssueCoverage>();
     getIssueCoverage.mockImplementation(() => coverage.promise);
-    readAgainFromNothing(client, issueCoverageQuery(KEY).queryKey);
+    const coverageKey = issueCoverageQuery(KEY).queryKey;
+    const readsBeforeFragment = getIssueCoverage.mock.calls.length;
+    readAgainFromNothing(client, coverageKey);
+    await waitFor(() => {
+      expect(getIssueCoverage).toHaveBeenCalledTimes(readsBeforeFragment + 1);
+      expect(client.getQueryState(coverageKey)).toMatchObject({
+        data: undefined,
+        fetchStatus: "fetching",
+      });
+    });
+    await nextFrames(2);
+    expect(turnMarked(id), "the old following lost its mark before the fragment changed").toBe(true);
+    expectHistoryFold(false);
     view.follow(`${address}#reply`);
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
-        screen.queryByTestId("issue-history"),
-        "a fragment typed while the outline's coverage was out left the agents' turn told"
-      ).toBeNull()
-    );
-    expect(hold.isOpen, "a fragment typed while a read was out opened Details").toBe(false);
+        turnMarked(id),
+        "a new following marked the turn while coverage was pending"
+      ).toBe(false);
+      expectHistoryFold(false);
+    });
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    expect(document.activeElement).toBe(historyFold());
 
     await act(async () => coverage.resolve({ requirements: [] } as never));
     await waitFor(() => {
       expect(turnMarked(id), "the coverage answered, and the history marked no turn").toBe(true);
-      expect(
-        hold.isOpen,
-        "the coverage answered after the fragment typed at the agents' turn's address, and Details stayed shut"
-      ).toBe(true);
+      expectHistoryFold(true);
+      expect(document.activeElement).toBe(historyTurn(id)?.querySelector("a[data-history-time]") ?? null);
     });
-    act(() => hold.open?.(false));
+    await userEvent.click(historyFold());
     await nextFrames(2);
-    expect(
-      hold.isOpen,
-      "Details opened again at the turn the fragment's following told, after the reader closed it"
-    ).toBe(false);
+    expectHistoryFold(false);
 
     messages = Promise.withResolvers<MessageRead[]>();
-    await readMessagesAgainFromNothing(client, messages.resolve);
-    expect(
-      hold.isOpen,
-      "a later answer of the outline's reads in the fragment's following opened Details again after the reader closed it"
-    ).toBe(false);
+    await readMessagesAgainFromNothing(client, id, messages.resolve);
+    expectHistoryFold(false);
+    expect(document.activeElement).toBe(historyFold());
   } finally {
     view.unmount();
     for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
@@ -3016,67 +3082,51 @@ test("a closed Details stays closed when the outline's reads answer again for th
   }
 });
 
-test("Back to the history's address from the issue's own address opens Details again, though the reader closed it", async () => {
+test("Back to the history's address from the issue's own address reveals the sidebar after the reader folds it", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const hold: DrawerHold = {};
+  const hold: NavigationHold = {};
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "activity" })]}>
       <QueryClientProvider client={readsHeld()}>
-        <HistoryInDrawer hold={hold} />
+        <HistoryInSidebar hold={hold} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
-    await waitFor(() =>
-      expect(hold.isOpen, "a load of the history's address left Details shut").toBe(true)
-    );
-    act(() => hold.open?.(false));
+    await waitFor(() => expectHistoryFold(true));
+    await userEvent.click(historyFold());
     act(() => hold.navigate?.(`/issues/${KEY}`));
     await nextFrames(2);
-    expect(hold.isOpen, "the issue's own address opened Details").toBe(false);
+    expectHistoryFold(false);
 
     act(() => hold.navigate?.(-1));
-    await waitFor(() =>
-      expect(
-        hold.isOpen,
-        "Back to the history's address from the issue's own address left Details shut"
-      ).toBe(true)
-    );
+    await waitFor(() => expectHistoryFold(true));
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
   }
 });
 
-test("Back to the history's address from a comment's address with a row of the outline opens Details again, though the reader closed it there", async () => {
+test("Back to the history's address from a comment's outline row reveals the sidebar again", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  const hold: DrawerHold = {};
+  const hold: NavigationHold = {};
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "activity" })]}>
       <QueryClientProvider client={client}>
-        <HistoryInDrawer hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
+        <HistoryInSidebar hold={hold} of={{ ...issueDetails(), artifacts: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
-    await waitFor(() =>
-      expect(hold.isOpen, "a load of the history's address left Details shut").toBe(true)
-    );
+    await waitFor(() => expectHistoryFold(true));
     act(() => hold.navigate?.(buildIssuePath({ id: OWN_COMMENT.id, key: KEY, kind: "comment" })));
-    act(() => hold.open?.(false));
+    await userEvent.click(historyFold());
     await nextFrames(2);
-    expect(hold.isOpen, "the address of a comment with a row of the outline opened Details").toBe(
-      false
-    );
+    expectHistoryFold(false);
 
     act(() => hold.navigate?.(-1));
-    await waitFor(() =>
-      expect(
-        hold.isOpen,
-        "Back to the history's address from a comment's address with a row of the outline left Details shut"
-      ).toBe(true)
-    );
+    await waitFor(() => expectHistoryFold(true));
   } finally {
     view.unmount();
     for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
@@ -4427,7 +4477,7 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
     ) : (
       <>
-        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <DetailsDrawerToggle />
         <DetailsDrawerPane>
           <PeopleSection of={issue} />
           <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />

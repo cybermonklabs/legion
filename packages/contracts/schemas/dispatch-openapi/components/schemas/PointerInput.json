@@ -26,7 +26,9 @@
         "has_kind",
         "triggered_by",
         "constrained_by",
-        "prevented_by"
+        "prevented_by",
+        "duplicate_of",
+        "filed_from"
       ],
       "type": "string"
     },

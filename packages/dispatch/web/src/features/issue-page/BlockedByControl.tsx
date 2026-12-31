@@ -1,5 +1,4 @@
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
@@ -7,16 +6,17 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { buildIssuePath } from "../refs/page-routes";
+import { IssueLine } from "../issue/IssueLine";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
+
+export { IssueLine };
 
 function issueKeysIn(value: string): readonly string[] {
   const keys = value
@@ -149,26 +149,5 @@ export function BlockedByControl({
         </form>
       ) : null}
     </div>
-  );
-}
-
-export function IssueLine({
-  issueKey,
-  title,
-}: {
-  issueKey: string;
-  title: string | undefined;
-}): ReactNode {
-  return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
-      <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
-        to={buildIssuePath({ key: issueKey, kind: "issue" })}
-        {...authorText}
-      >
-        {issueKey}
-      </Link>
-      {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
-    </span>
   );
 }

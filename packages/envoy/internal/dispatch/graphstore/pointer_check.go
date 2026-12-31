@@ -97,6 +97,9 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 		}
 		if tuple.Asserted && rule.ownProject {
 			near = append(near, pointerTarget{kind: tuple.FromKind, id: tuple.FromID})
+			if tuple.ToKind != blockKind {
+				near = append(near, pointerTarget{kind: tuple.ToKind, id: tuple.ToID})
+			}
 		}
 		switch {
 		case rule.single && tuple.FromKind == KindLens:
@@ -395,6 +398,12 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 		}
 		if rule.ownProject {
 			near, far := e.nodeProjects[pointerTarget{kind: tuple.FromKind, id: tuple.FromID}], e.blockProjects[tuple.ToID]
+			if tuple.ToKind != blockKind {
+				far = e.nodeProjects[pointerTarget{kind: tuple.ToKind, id: tuple.ToID}]
+				if near == "" || far == "" {
+					return e.breach(rule, tuple, "a target with no project")
+				}
+			}
 			if near != "" && far != "" && near != far {
 				return e.acrossProjects(rule, tuple, near, far)
 			}

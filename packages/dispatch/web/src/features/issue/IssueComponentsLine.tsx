@@ -34,7 +34,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useIssueFieldRefusal } from "./issue-field-refusal";
 import { useIssueComponents } from "./useIssueComponents";
 
 export const SOURCES_LOADING = "Loading architecture sources…";
@@ -78,6 +78,7 @@ export function IssueComponentsLine({
   inRow = false,
   issue,
   limit,
+  listMax,
 }: {
   inRow?: boolean;
   issue: Pick<
@@ -85,6 +86,7 @@ export function IssueComponentsLine({
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   limit?: number;
+  listMax?: number;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -109,7 +111,7 @@ export function IssueComponentsLine({
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
   const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useIssueFieldRefusal(refusal);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
@@ -192,8 +194,8 @@ export function IssueComponentsLine({
             </span>
           )}
         </span>
-      ) : page === null ? (
-        <CappedGroup className="contents" label="components" name="components">
+      ) : page === null || listMax !== undefined ? (
+        <CappedGroup className="contents" label="components" max={listMax} name="components">
           {chips}
         </CappedGroup>
       ) : (

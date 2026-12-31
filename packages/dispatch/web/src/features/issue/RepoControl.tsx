@@ -34,12 +34,14 @@ import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
 import {
   badgeReachHandlers,
+  badgeSelectHeaderTrigger,
+  badgeSelectHeaderWrapper,
+  badgeSelectPageBadge,
   badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
 } from "./badge-select";
-import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
+import { useIssueFieldRefusal } from "./issue-field-refusal";
 import { useIssueRepo } from "./useIssueRepo";
 
 const INHERIT = "";
@@ -101,7 +103,7 @@ export function repoTextControlName(
     readonly words: Pick<PageWords, "CONTROL_LABELS">;
   }
 ): string {
-  return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.none}, ${repoControlName(issueKey)}`;
+  return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.no_repository}, ${repoControlName(issueKey)}`;
 }
 
 export type RepoControlFailure = {
@@ -131,7 +133,7 @@ export function RepoControl({
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
-    <RepositoryList {...shared} />
+    <RepositoryList {...shared} inRow={inRow} />
   ) : (
     <RepositoryBox
       {...shared}
@@ -144,12 +146,14 @@ export function RepoControl({
 
 function RepositoryList({
   disabled,
+  inRow,
   issueKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
+  inRow: boolean;
   issueKey: string;
   project: string;
   repo: string | null;
@@ -158,7 +162,7 @@ function RepositoryList({
   const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  useDetailsRefusal(
+  useIssueFieldRefusal(
     write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null
@@ -202,7 +206,7 @@ function RepositoryList({
       className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
       <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${inRow ? badgeSelectHeaderWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
@@ -228,13 +232,13 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={badgeSelectPageTrigger}
+          triggerClassName={inRow ? badgeSelectHeaderTrigger : badgeSelectPageTrigger}
           triggerDescribedBy={descriptionId}
           triggerTitle={title}
           value={value}
         >
           <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
+            className={`${inRow ? "inline-flex max-w-full rounded-sm px-1 text-xs font-semibold [overflow-wrap:anywhere]" : badgeSelectPageBadge} min-w-0 font-mono ${tone.bg} ${tone.text}`}
             title={resolvedRepo === null ? undefined : description}
           >
             {shown}
@@ -293,7 +297,7 @@ function RepositoryBox({
     : write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useIssueFieldRefusal(refusal);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -387,14 +391,14 @@ function RepositoryBox({
       {showsNone ? (
         <button
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
+          className={`ds-control min-h-7 min-w-0 max-w-full rounded-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 pointer-coarse:min-h-9 ${ON_PAGE.none} ${focusVisibleRing}`}
           disabled={disabled}
           ref={noneControl}
           type="button"
           {...opensBox}
           {...page.pageChrome}
         >
-          {page.CONTROL_LABELS.none}
+          {page.CONTROL_LABELS.no_repository}
         </button>
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.

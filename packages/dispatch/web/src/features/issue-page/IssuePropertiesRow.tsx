@@ -1,35 +1,23 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import type { IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelect } from "../../components/list/status-select";
-import { approvalPillClassName } from "../../components/Pill";
-import {
-  pageSegmentBg,
-  pageSegmentProgressBg,
-  pageWaitingBg,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { pageWaitingChip } from "../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageSegmentDoneBg,
 } from "../../theme/shell-classes";
-import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
-import { ApprovalChip } from "../doc/ApprovalChip";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { ApprovalSteps } from "../issue/ApprovalSteps";
-import { AssigneeControl } from "../issue/AssigneeControl";
-import { gatedStepEntries } from "../issue/gated-steps";
+import { HeaderPullRequest } from "../issue/HeaderPullRequest";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { useWhoseTurn } from "../issue/useWhoseTurn";
 import { PAGE_WORDS } from "./NoTooltips";
-import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -37,37 +25,26 @@ import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress, WaitingPressHold } from "./waiting";
 
 export function IssuePropertiesRow({
-  documentArtifact,
+  onRevealCode,
   isClosed,
   issue,
-  onOpenLabels,
+  showPullRequest,
   priorityWrite,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  onRevealCode?: () => void;
   isClosed: boolean;
   issue: IssueDetails;
-  onOpenLabels: () => void;
+  showPullRequest: boolean;
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
   const status = writes.pendingStatus ?? issue.status;
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  const waiting = useWaitingItems(issue.key, { trees: true }).items;
-  const requested = waiting.flatMap((item) =>
-    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
-  );
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  const entries = gatedStepEntries(issue);
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const approval = documentArtifact?.approval;
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue, { trees: true });
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-3 border-b px-4 py-2 text-sm leading-5 min-[761px]:px-6 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -83,62 +60,20 @@ export function IssuePropertiesRow({
       <PriorityEditor
         disabled={isClosed}
         issueKey={issue.key}
-        variant="header"
+        variant="design"
         write={priorityWrite}
       />
-      <AssigneeControl
-        assignee={issue.assignee}
-        disabled={isClosed}
-        issueKey={issue.key}
-        variant="header"
-      />
-      <PullRequestLink pullRequest={issue.pull_request} />
-      <ChildrenProgress childIssues={issue.children ?? []} />
-      {waiting.length > 0 ? (
-        <WaitingCount count={waiting.length} issueKey={issue.key} />
-      ) : agentsTurn > 0 && knowsWhoseTurn ? (
-        <span
-          className={`inline-flex shrink-0 items-center text-xs leading-[22px] font-semibold ${pageQuietText}`}
-          data-testid="issue-whose-turn"
-          {...pageChrome}
-        >
-          {}
-          <span>
-            {PROPERTY_LABELS.waiting_on_agents} (<span {...authorText}>{agentsTurn}</span>)
-          </span>
+      {showPullRequest ? <HeaderPullRequest issue={issue} onRevealSidebar={onRevealCode} /> : null}
+      {waitingOnYou !== null && waitingOnYou > 0 ? (
+        <WaitingCount count={waitingOnYou} issueKey={issue.key} />
+      ) : agentsTurn > 0 ? (
+        <span className={`shrink-0 text-xs font-semibold ${pageQuietText}`} data-testid="issue-whose-turn">
+          {PROPERTY_LABELS.waiting_on_agents} · {agentsTurn}
         </span>
       ) : null}
-      {}
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
-        approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-          {CONTROL_LABELS.not_requested}
-        </span>
-      ) : (
-        <ApprovalChip
-          artifact={documentArtifact}
-          keepActionsTogether
-          layout="contents"
-          showActions={requested.includes(documentArtifact.id)}
-          size="compact"
-          variant="header"
-        />
-      )}
-      {entries.length === 0 ? null : (
-        <ApprovalSteps
-          actionsOn={requested}
-          entries={entries}
-          layout="contents"
-          primaryArtifactId={issue.primary_artifact_id}
-          reasons={false}
-          size="compact"
-        />
-      )}
-      {}
       {writes.drafts.route === (issue.route ?? "") ? (
         <UnreachableRouteMarker issue={issue} showRoute />
       ) : null}
-      <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
     </div>
   );
 }
@@ -147,107 +82,18 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
   const press = useWaitingPress(issueKey);
   return (
     <button
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
+      className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-xs font-semibold hover:underline pointer-coarse:h-9 ${pageWaitingChip} ${focusVisibleRing}`}
       data-testid="issue-whose-turn"
       onClick={press}
       type="button"
       {...pageChrome}
     >
-      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-      {}
-      <span>
-        {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{count}</span>)
-      </span>
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-current" />
+      <span>{PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{count}</span></span>
     </button>
   );
 }
 
-const MOST_SEGMENTS = 12;
-
-function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
-  if (childIssues.length === 0) return null;
-  const done = childIssues.filter((child) => child.status === "done").length;
-  const subtree = childIssues.reduce(
-    (sum, child) => ({
-      done: sum.done + child.subtree_done,
-      total: sum.total + child.subtree_total,
-    }),
-    { done: 0, total: 0 }
-  );
-  const moving = childIssues.filter(
-    (child) =>
-      child.status === "in_progress" ||
-      child.status === "testing" ||
-      child.status === "needs_review"
-  ).length;
-  const childrenName = [
-    done,
-    CONTROL_LABELS.count_of,
-    childIssues.length,
-    CONTROL_LABELS.children.toLowerCase(),
-    CONTROL_LABELS.count_done,
-  ].join(" ");
-  const subtreeName = [
-    subtree.done,
-    CONTROL_LABELS.count_of,
-    subtree.total,
-    CONTROL_LABELS.count_of,
-    CONTROL_LABELS.whole_tree.toLowerCase(),
-    CONTROL_LABELS.count_done,
-  ].join(" ");
-  return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 min-[761px]:contents">
-      {}
-      <span
-        aria-label={childrenName}
-        className={`inline-flex shrink-0 items-center gap-2 font-medium ${pageInkText}`}
-        data-testid="issue-progress-children"
-        role="img"
-        {...pageChrome}
-      >
-        <span>
-          {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
-          <span {...authorText}>{childIssues.length}</span>
-        </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-0.5 min-[761px]:w-16">
-          {childIssues.length > MOST_SEGMENTS ? (
-            <span
-              className={`relative block h-2 flex-1 overflow-hidden rounded-sm ${pageSegmentBg}`}
-            >
-              <span
-                className={`absolute inset-y-0 left-0 block ${pageSegmentDoneBg}`}
-                style={{ width: `${(100 * done) / childIssues.length}%` }}
-              />
-            </span>
-          ) : (
-            childIssues.map((child, index) => (
-              <span
-                className={`block h-2 flex-1 rounded-sm ${
-                  index < done
-                    ? pageSegmentDoneBg
-                    : index < done + moving
-                      ? pageSegmentProgressBg
-                      : pageSegmentBg
-                }`}
-                key={child.key}
-              />
-            ))
-          )}
-        </span>
-      </span>
-      <span
-        aria-label={subtreeName}
-        className={`shrink-0 text-xs leading-5 ${pageMutedText}`}
-        data-testid="issue-progress-subtree"
-        role="img"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.whole_tree} <span {...authorText}>{subtree.done}</span>{" "}
-        {CONTROL_LABELS.count_of} <span {...authorText}>{subtree.total}</span>
-      </span>
-    </span>
-  );
-}
 
 export function HeaderLabels({
   labels,

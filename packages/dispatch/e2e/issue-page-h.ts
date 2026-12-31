@@ -28,6 +28,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { issuePropertiesBody } from "./issue-page";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -48,6 +49,10 @@ export function detailsRow(page: Page, label: string): Locator {
   return marginSlot(page)
     .locator("[data-margin-section] > div > div")
     .filter({ has: page.getByText(label, { exact: true }) });
+}
+
+export function sidebarPropertyRow(page: Page, label: string): Locator {
+  return issuePropertiesBody(page).locator(`[data-sidebar-row="${label}"]`);
 }
 
 export async function liveUpdateTakesTheParentLink(

@@ -17,18 +17,31 @@ export interface FocusedNode {
 }
 
 const FocusedNodeContext = createContext<FocusedNode | undefined>(undefined);
+export const OutlineSidebarOpenContext = createContext(true);
 
-const SetFocusedNodeContext = createContext<(node: FocusedNode | undefined) => void>(() => {});
+type SetFocusedNode = {
+  (node: FocusedNode | undefined): void;
+  (node: undefined, onlyIfCurrent: FocusedNode): void;
+};
+
+const SetFocusedNodeContext = createContext<SetFocusedNode>(() => {});
 
 const LastFocusedIdContext = createContext<string | undefined>(undefined);
 
 export function FocusedNodeProvider({ children }: { children: ReactNode }): ReactNode {
   const [focused, setFocused] = useState<FocusedNode | undefined>(undefined);
   const [lastId, setLastId] = useState<string | undefined>(undefined);
-  const setFocusedNode = useCallback((node: FocusedNode | undefined) => {
-    setFocused(node);
-    if (node !== undefined) setLastId(node.id);
-  }, []);
+  const setFocusedNode = useCallback<SetFocusedNode>(
+    (node: FocusedNode | undefined, onlyIfCurrent?: FocusedNode) => {
+      if (onlyIfCurrent === undefined) {
+        setFocused(node);
+        if (node !== undefined) setLastId(node.id);
+      } else {
+        setFocused((current) => (current === onlyIfCurrent ? undefined : current));
+      }
+    },
+    []
+  );
   return (
     <SetFocusedNodeContext.Provider value={setFocusedNode}>
       <FocusedNodeContext.Provider value={focused}>
@@ -46,7 +59,7 @@ export function useLastFocusedNodeId(): string | undefined {
   return useContext(LastFocusedIdContext);
 }
 
-export function useSetFocusedNode(): (node: FocusedNode | undefined) => void {
+export function useSetFocusedNode(): SetFocusedNode {
   return useContext(SetFocusedNodeContext);
 }
 

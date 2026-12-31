@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { hearPresses, InlineTextarea } from "@legion/design/ui";
+import { InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -28,9 +28,6 @@ export function IssueTitleRow({
   isClosed: boolean;
 }): ReactNode {
   const [editing, setEditing] = useState(false);
-  const pressing = useRef(false);
-  const [held, setHeld] = useState(false);
-  const heldForPress = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const headingId = useId();
   const editButton = useRef<HTMLButtonElement>(null);
@@ -65,22 +62,6 @@ export function IssueTitleRow({
   useLayoutEffect(() => {
     if (editing) editor.current?.focus();
   }, [editing]);
-  useEffect(() => {
-    const page = heading.current?.ownerDocument;
-    if (page === undefined) return;
-    return hearPresses(
-      page,
-      () => {
-        pressing.current = true;
-      },
-      () => {
-        pressing.current = false;
-        if (!heldForPress.current) return;
-        heldForPress.current = false;
-        window.setTimeout(() => setHeld(false), 0);
-      }
-    );
-  }, []);
   const sendAway = () => {
     const draft = drafts.title.trim();
     if (isClosed || !drafts.titleDirty || draft === "" || went()) return;
@@ -88,10 +69,6 @@ export function IssueTitleRow({
   };
   const endEdit = () => {
     if (!went()) drafts.requestTitleSubmit();
-    if (pressing.current) {
-      heldForPress.current = true;
-      setHeld(true);
-    }
     setEditing(false);
   };
   const latest = useRef({ endEdit, sendAway });
@@ -121,20 +98,14 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
+  const type = "text-xl leading-7";
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
-  const whole = editing || held;
 
   return (
-    <div
-      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
-      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[760px]:-mb-1"
-    >
+    <div className="-mx-1 grid min-w-0 any-pointer-coarse:max-[760px]:-mb-1">
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
-          editing ? "invisible" : ""
-        }`}
+        className={`${box} ${borderTransparent} ${editing ? "invisible" : ""}`}
         id={headingId}
         ref={heading}
         {...authorText}

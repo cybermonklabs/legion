@@ -167,24 +167,6 @@ export function nodeWords(node: TreeNode): string {
   return node.tree === undefined ? node.text : wordsOf(node.tree);
 }
 
-export type LineReading =
-  | { readonly key?: string; readonly tree: DisplayTree }
-  | { readonly markdown: string }
-  | { readonly none: true };
-
-export function lineReading(node: {
-  readonly id: string;
-  readonly text: string;
-  readonly tree?: DisplayTree | undefined;
-  readonly type: NodeType;
-}): LineReading {
-  if (node.type === "issue") return { key: node.id, tree: titleReading(node.text) };
-  if (node.type === "child_issue") return { tree: titleReading(node.text) };
-  if (node.tree === undefined) return { markdown: node.text };
-  const block = firstWordedBlock(node.tree);
-  return block === undefined ? { none: true } : { tree: block };
-}
-
 export function lineWordsRaw(node: {
   readonly text: string;
   readonly tree?: DisplayTree;

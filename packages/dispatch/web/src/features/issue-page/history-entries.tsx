@@ -22,6 +22,7 @@ import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
+import { issueControlHeight } from "../issue/issue-control-look";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
@@ -51,13 +52,15 @@ import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
 
-const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
+const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
 
-const TIME = `mr-1.5 ${pageQuietText}`;
+const TIME = `mr-2 ${pageQuietText}`;
 
 const AUTHOR = `font-semibold ${pageInkText}`;
 
 const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
+
+const PIN = `ds-control ${issueControlHeight} min-h-0! min-w-9!`;
 
 export function runKeys(
   days: readonly HistoryDay[],
@@ -208,6 +211,7 @@ export function Entry({
           )}
         </span>
         <PinButton
+          className={PIN}
           label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
           onClick={() => onPin(entry.event.id)}
           pinned={isPinned}
@@ -250,6 +254,7 @@ export function Entry({
                   )}
                 </span>
                 <PinButton
+                  className={PIN}
                   label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
                   onClick={() => onPin(file.id)}
                   pinned={isPinned}
@@ -330,6 +335,7 @@ function HandoffParts({
       </span>
       {recorded === undefined ? null : (
         <PinButton
+          className={PIN}
           label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
           onClick={() => onPin(recorded)}
           pinned={isPinned}

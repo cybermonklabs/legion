@@ -652,7 +652,14 @@ func SingleReadForm(values []string, key, value string) (bool, error) {
 
 type IssueDetail struct {
 	model.Issue
-	Blocks []string `json:"blocks,omitzero"`
+	Blocks             []string     `json:"blocks,omitzero"`
+	DuplicateOf        string       `json:"duplicate_of,omitempty"`
+	DuplicateOfTitle   *string      `json:"duplicate_of_title,omitempty" nullable:"false"`
+	FiledFrom          string       `json:"filed_from,omitempty"`
+	FiledFromLine      *string      `json:"filed_from_line,omitempty" nullable:"false"`
+	FiledFromEditedAt  *time.Time   `json:"filed_from_edited_at,omitempty" nullable:"false"`
+	FiledFromDeletedAt *time.Time   `json:"filed_from_deleted_at,omitempty" nullable:"false"`
+	FiledFromDeletedBy *model.Actor `json:"filed_from_deleted_by,omitempty" nullable:"false"`
 	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
 	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
 	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those

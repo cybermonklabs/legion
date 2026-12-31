@@ -25,7 +25,14 @@ import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import {
+  agentsFollowing,
+  issueDetailsRow,
+  issueSidebar,
+  issueSidebarFold,
+  openAgentsFollowing,
+  openIssueDetails,
+} from "./issue-details";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -75,8 +82,8 @@ test("database reset clears fake Envoy subscribers before the next issue", async
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 0" })).toBeVisible();
+    await page.getByTestId("issue-header").getByRole("button", { exact: true, name: "More" }).click();
+    await expect(agentsFollowing(page, 0)).toBeVisible();
   } finally {
     await context.close();
   }
@@ -151,7 +158,7 @@ const session = {
   as: "agent" as const,
 };
 
-test("issue header identifies session and human creators", async ({ browser }, testInfo) => {
+test("issue properties identify session and human creators", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([
     {
@@ -171,26 +178,22 @@ test("issue header identifies session and human creators", async ({ browser }, t
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${sessionIssue.key}`);
-    const sessionHeader = page.getByTestId("issue-header");
     await openIssueDetails(page);
-    await expect(sessionHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*chief of staff/
-    );
-    const sessionScreenshot = testInfo.outputPath("issue-header-session-creator.png");
-    await sessionHeader.screenshot({ path: sessionScreenshot });
+    const sessionCreator = issueDetailsRow(page, "opened-by");
+    await expect(sessionCreator).toContainText(/Opened by\s*chief of staff/);
+    const sessionScreenshot = testInfo.outputPath("issue-properties-session-creator.png");
+    await sessionCreator.screenshot({ path: sessionScreenshot });
     await testInfo.attach("session-authored issue header", {
       contentType: "image/png",
       path: sessionScreenshot,
     });
 
     await page.goto(`/issues/${humanIssue.key}`);
-    const humanHeader = page.getByTestId("issue-header");
     await openIssueDetails(page);
-    await expect(humanHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*alice/
-    );
-    const humanScreenshot = testInfo.outputPath("issue-header-human-creator.png");
-    await humanHeader.screenshot({ path: humanScreenshot });
+    const humanCreator = issueDetailsRow(page, "opened-by");
+    await expect(humanCreator).toContainText(/Opened by\s*alice/);
+    const humanScreenshot = testInfo.outputPath("issue-properties-human-creator.png");
+    await humanCreator.screenshot({ path: humanScreenshot });
     await testInfo.attach("human-authored issue header", {
       contentType: "image/png",
       path: humanScreenshot,
@@ -200,10 +203,11 @@ test("issue header identifies session and human creators", async ({ browser }, t
     const historicalHeader = page.getByTestId("issue-header");
     await expect(historicalHeader).toBeVisible();
     await openIssueDetails(page);
-    await expect(historicalHeader.getByTestId("issue-details-opened-by")).toHaveCount(0);
+    const historicalCreator = issueDetailsRow(page, "opened-by");
+    await expect(historicalCreator).toContainText("Unknown");
     await expect(historicalHeader.getByText("Opened by", { exact: true })).toHaveCount(0);
-    const historicalScreenshot = testInfo.outputPath("issue-header-historical-creator.png");
-    await historicalHeader.screenshot({ path: historicalScreenshot });
+    const historicalScreenshot = testInfo.outputPath("issue-properties-historical-creator.png");
+    await historicalCreator.screenshot({ path: historicalScreenshot });
     await testInfo.attach("historical issue header", {
       contentType: "image/png",
       path: historicalScreenshot,
@@ -247,9 +251,7 @@ test("issue header copies its key and persists its title, status, and route", as
     await copyKey.click({ modifiers: ["ControlOrMeta"] });
     await expect.poll(copied).toEqual([issue.key, `dispatch://${issue.key}`]);
     const details = await openIssueDetails(page);
-    await expect(
-      details.getByTestId("issue-details-route").locator("#issue-route-hint")
-    ).toHaveText(
+    await expect(issueDetailsRow(page, "route").locator("#issue-route-hint")).toHaveText(
       "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
     );
     await expect(
@@ -360,8 +362,7 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
   try {
     await page.goto(`/issues/${issue.key}`);
     await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    const subscribedAgents = await openAgentsFollowing(page, 1);
     await expect(subscribedAgents).toContainText("e2e-session-title");
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
     await expect(subscribedAgents.locator("[title='e2e-session']")).toHaveCount(1);
@@ -372,9 +373,7 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
     ).toHaveCount(0);
-    await expect(page.getByTestId("issue-details-components")).toContainText(
-      "ComponentsNot attached"
-    );
+    await expect(issueDetailsRow(page, "components")).toContainText("Not attached");
     await page.getByRole("tab", { name: "Children" }).click();
     const childRow = page
       .getByRole("tabpanel")
@@ -414,9 +413,7 @@ test("a subscriber no longer live shows its last heartbeat, not its subscription
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    const subscribedAgents = await openAgentsFollowing(page, 1);
     const row = subscribedAgents
       .locator("li")
       .filter({ has: page.locator("[title='e2e-departed-session']") });
@@ -1116,9 +1113,7 @@ test("a human can request an agent's unsubscribe from an issue and the session i
 
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
-    const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
+    const subscribedAgents = await openAgentsFollowing(page, 1);
     await expect(subscribedAgents.getByText("Worker (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.locator('[data-agent-name="e2e-unsub-session"]')).toHaveAttribute(
       "data-agent-state",
@@ -1178,7 +1173,7 @@ async function subscribeSession(issueKey: string): Promise<void> {
   ]);
 }
 
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
+test("issue header keeps its controls and what waits on the reader in view across widths @phone", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1211,19 +1206,23 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await page.goto(`/issues/${issue.key}`);
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
-    const close = page.getByRole("button", { name: "Close issue" });
-    const detailsButton = issueDetailsButton(page);
-    await expect(indicator).toHaveText("Waiting on you (1)");
-    await expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    const close = header.getByRole("button", { name: "Close issue" });
+    const more = header.getByRole("button", { exact: true, name: "More" });
+    await expect(indicator).toHaveText("Waiting on you · 1");
+    await expect(issueSidebarFold(page)).toHaveCount(0);
+    await expect(issueSidebar(page)).toBeVisible();
 
-    const stateRow = await top(listTrigger(header, "Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
-    expect(await top(close)).toBe(await top(detailsButton));
-    expect(await top(close)).toBeGreaterThan(stateRow);
+    const stateRow = await top(header.getByLabel("Status", { exact: true }));
+    expect(await top(header.getByLabel(/^Priority of /))).toBe(stateRow);
+    expect(await middle(close)).toBe(await middle(more));
+    expect(stateRow).toBeLessThan(await top(header.getByRole("heading", { level: 1 })));
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
-    expect(await inView(detailsButton, 390)).toBe(true);
+    expect(await inView(more, 390)).toBe(true);
+    await expect(close.getByText("✓", { exact: true })).toBeVisible();
+    expect(await close.getByText("Close issue", { exact: true }).evaluate((label) =>
+      label.getBoundingClientRect().width
+    )).toBeLessThanOrEqual(1);
     const phoneHeader = await header.boundingBox();
     expect(phoneHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThan(358);
     await expect(pageFits()).resolves.toBe(true);
@@ -1231,35 +1230,39 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await page.screenshot({ path: phoneShot });
     await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
 
-    const details = await openIssueDetails(page);
-    await expect(details.getByTestId("issue-details-opened-by")).toContainText("alice");
-    const subscribers = details.getByRole("button", { name: "Subscribers: 1" });
-    const link = details.getByRole("link", { name: "#1051 sjawhar/legion" });
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
+    const subscribers = await openAgentsFollowing(page, 1);
     await expect(subscribers).toBeVisible();
+    await page.keyboard.press("Escape");
+    const link = issueDetailsRow(page, "pull-requests").locator('a[href$="/pull/1051"]');
     await expect(link).toBeVisible();
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
     await expect(pageFits()).resolves.toBe(true);
-    await detailsButton.click();
+    await expect(issueSidebarFold(page)).toHaveCount(0);
 
     await page.setViewportSize({ height: 900, width: 1280 });
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1280)).toBe(true);
-    expect(await middle(close)).toBe(await middle(detailsButton));
+    expect(await middle(close)).toBe(await middle(more));
+    await expect(close.getByText("✓", { exact: true })).toBeHidden();
+    expect(await close.getByText("Close issue", { exact: true }).evaluate((label) =>
+      label.getBoundingClientRect().width
+    )).toBeGreaterThan(1);
     const desktopHeader = await header.boundingBox();
     expect(desktopHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(140);
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1536 });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1536)).toBe(true);
     await openIssueDetails(page);
-    const routeRow = page.getByTestId("issue-details-route");
-    const nameTop = await top(routeRow.locator("dt"));
-    const valueTop = await top(routeRow.locator("dd"));
+    const routeRow = issueDetailsRow(page, "route");
+    const nameTop = await top(routeRow.locator(":scope > span"));
+    const valueTop = await top(routeRow.locator(":scope > div"));
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
   } finally {
@@ -1316,15 +1319,15 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
   try {
     await page.goto(`/issues/${issue.key}`);
     const indicator = page.getByTestId("issue-whose-turn");
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
 
     await createComment(issue.key, { ask_id: ask.id, body: "Which widths matter?" });
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
     await page.reload();
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
 
     await createComment(issue.key, { ask_id: ask.id, body: "390, 1280 and 1536." }, session);
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
   } finally {
     await context.close();
   }
@@ -1389,11 +1392,22 @@ test("issue header keeps the title at least half the card beside busy State and 
     await subscribeSession(issue.key);
     await page.reload();
     await expect(title).toHaveText("Migrate the issue header to a single row");
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
-    await titleHoldsHalf("with busy groups, Details shut");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
+    await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
+    await titleHoldsHalf("with busy groups, properties folded");
+
+    await page.setViewportSize({ height: 800, width: 1024 });
+    const more = page.getByTestId("issue-header").getByRole("button", {
+      exact: true,
+      name: "More",
+    });
+    await more.click();
+    await expect(agentsFollowing(page, 1)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await titleHoldsHalf("with busy groups, Details open");
+    await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "true");
+    await titleHoldsHalf("with busy groups, properties open");
   } finally {
     await context.close();
   }
@@ -2040,7 +2054,7 @@ test("an issue's whole title wraps at every width, whether prose or one unbroken
   }
 });
 
-test("Details stays as the reader left it, open or closed, from one issue to the next", async ({
+test("the properties fold remembers the reader's choice across issues", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2058,37 +2072,39 @@ test("Details stays as the reader left it, open or closed, from one issue to the
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1024 });
+    const fold = issueSidebarFold(page);
     const heading = (title: string) =>
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title });
     await page.goto(`/issues/${first.key}`);
     await expect(heading("First issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(issueSidebar(page)).toBeHidden();
 
     await openIssueDetails(page);
     await page.goto(`/issues/${second.key}`);
     await expect(heading("Second issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(issueDetailsRow(page, "repository")).toBeVisible();
     const pullRequests = issueDetailsRow(page, "pull-requests");
-    await expect(pullRequests.locator("dt")).toHaveText("Pull requests");
+    await expect(pullRequests.getByText("Pull requests", { exact: true })).toBeVisible();
     await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
       "href",
       "https://github.com/sjawhar/legion/pull/2051"
     );
     const links = issueDetailsRow(page, "links");
-    await expect(links.locator("dt")).toHaveText("Links");
+    await expect(links.getByText("Links", { exact: true })).toBeVisible();
     await expect(
       links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
     ).toHaveAttribute("href", notes);
     await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
 
-    await issueDetailsButton(page).click();
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await fold.click();
+    await expect(issueSidebar(page)).toBeHidden();
     await page.goto(`/issues/${third.key}`);
     await expect(heading("Third issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(issueSidebar(page)).toBeHidden();
   } finally {
     await context.close();
   }

@@ -16,12 +16,10 @@ import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
-import { HeaderDetails } from "./HeaderDetails";
 
 const KEY = "CORE-1";
 const HELD = "2026-12-03";
@@ -59,8 +57,7 @@ function Host({ layout, read }: { layout: Layout; read: () => Promise<IssueDetai
 
 function renderControl(
   layout: Layout,
-  start: Partial<IssueDetails> = {},
-  { inHeaderDetails = false }: { inHeaderDetails?: boolean } = {}
+  start: Partial<IssueDetails> = {}
 ) {
   let held: IssueDetails = { ...marginIssue, last_seq: 10, ...start };
   const read = mock(async (): Promise<IssueDetails> => held);
@@ -78,17 +75,9 @@ function renderControl(
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(detailKey, held);
-  const host = <Host layout={layout} read={read} />;
   const view = render(
     <QueryClientProvider client={client}>
-      {inHeaderDetails ? (
-        <HeaderDetails
-          leading={<span>Labels</span>}
-          rows={[{ id: "due-date", label: "Due date", value: host }]}
-        />
-      ) : (
-        host
-      )}
+      <Host layout={layout} read={read} />
     </QueryClientProvider>
   );
   return {
@@ -537,32 +526,6 @@ test.each(BOTH)(
     }
   }
 );
-
-test("a day refused with DUE_DATE_INPUT in today's Details is said under the header while Details is closed", async () => {
-  const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
-  const save = Promise.withResolvers<Issue>();
-  view.patchIssue.mockImplementationOnce(() => save.promise);
-  try {
-    const details = screen.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
-    await openBox(view.user, "today", HELD);
-    await enterDay(view.user, "2026-12-10");
-    await view.user.keyboard("{Enter}");
-    await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
-    await view.user.click(details);
-    expect(details).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("issue-details-refusals")).toBeNull();
-    await act(async () => {
-      save.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: "due_date is no day" }));
-      await save.promise.catch(() => undefined);
-    });
-    const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe(`Due date: ${DUE_DATE_REFUSAL_WORDS.input}`);
-  } finally {
-    view.unmount();
-    window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.details"));
-  }
-});
 
 test("a day answered by a Dispatch that predates due dates draws what the read after the landing answers", async () => {
   const view = renderControl("today", { due_date: null });

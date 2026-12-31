@@ -15,16 +15,23 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { useDelayedFocus } from "../../components/reader-acts";
+import { focusForFollowing, useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import {
+  moveTheBox,
+  nearestScroll,
+  placeInView,
+  scrollportHeight,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
 import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSidebar";
 import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -37,6 +44,7 @@ import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./deta
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
@@ -66,15 +74,16 @@ interface DrawnUnsubscribe {
   readonly subscriber: string | undefined;
 }
 
-const HISTORY = '[data-testid="issue-history"]';
+const HISTORY_REGION = `section[aria-label="${CONTROL_LABELS.history}"][tabindex="-1"]`;
 
 const DRAWING_FRAMES = 20;
 
 const FOCUS_FRAMES = 4;
 
-const COLLABORATORS_ROW = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
-
-const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
+const DETAILS_PANEL = `aside[${DETAILS_ATTRIBUTE}]`;
+const DETAILS_COLLABORATORS = `${DETAILS_PANEL} [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
+const SIDEBAR_COLLABORATORS = `${ISSUE_SIDEBAR_SELECTOR} ${sidebarRowSelector(PROPERTY_LABELS.collaborators)}`;
+const SIDEBAR_HISTORY = `${ISSUE_SIDEBAR_SELECTOR} ${HISTORY_REGION}`;
 
 export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const { pathname } = useLocation();
@@ -245,7 +254,132 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
   );
 }
 
+interface PanelLanding {
+  readonly kind: "activity" | "collaborators";
+  readonly focus: AbortController;
+  readonly followSignal?: AbortSignal;
+  readonly source: "automatic" | "reader";
+  readonly turnId?: string;
+  readonly waiting?: AbortController;
+}
+
+type HoldLandedPlace = (target: string, frames: number) => void;
+
+export function SidebarHistory({
+  issue,
+  open,
+  reveal,
+  state,
+}: DetailsMoreProps & { readonly open: boolean; readonly reveal: () => void }): ReactNode {
+  const openSidebar = useCallback(
+    ({ focus, followSignal, kind, source, turnId }: PanelLanding, hold: HoldLandedPlace) => {
+      if (
+        source === "automatic" &&
+        focus.signal.aborted &&
+        window.matchMedia(PHONE_VIEWPORT_QUERY).matches
+      ) {
+        return;
+      }
+      reveal();
+      if (kind === "collaborators") {
+        requestAnimationFrame(() => reachInPanel(`${SIDEBAR_COLLABORATORS} button`, focus));
+        if (source === "automatic" && !focus.signal.aborted) {
+          hold(SIDEBAR_COLLABORATORS, FOCUS_FRAMES);
+        }
+      } else if (source === "reader") {
+        requestAnimationFrame(() => reachInPanel(SIDEBAR_HISTORY, focus));
+      } else if (turnId !== undefined && !open) {
+        const turn = `${SIDEBAR_HISTORY} article[data-history-item="${CSS.escape(turnId)}"][aria-current="true"]`;
+        requestAnimationFrame(() =>
+          reachAddressedTurn(`${turn} a[data-history-time]`, focus, followSignal)
+        );
+      }
+    },
+    [open, reveal]
+  );
+  return (
+    <HistoryPanel
+      collaboratorsRow={SIDEBAR_COLLABORATORS}
+      historyTarget={SIDEBAR_HISTORY}
+      issue={issue}
+      open={open}
+      reveal={openSidebar}
+      showNewest
+      state={state}
+    />
+  );
+}
+
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
+  const drawer = useMarginDrawer();
+  const openDetailsAt = useOpenDetailsAt();
+  const openDetails = useCallback(
+    ({ focus, kind, source, waiting }: PanelLanding, hold: HoldLandedPlace) => {
+      if (source === "reader") {
+        if (kind === "collaborators") {
+          openDetailsAt("collaborators");
+        } else {
+          drawer?.setOpen(true, "reader");
+          requestAnimationFrame(() => reachInPanel(`${DETAILS_PANEL} ${HISTORY_REGION}`, focus));
+        }
+        return;
+      }
+      if (drawer === undefined) return;
+      const expired = focus.signal.aborted;
+      if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+        if (expired && !drawer.closedByReader()) drawer.page?.leaveFocusOnNextOpen();
+        drawer.setOpen(true, "automatic");
+      }
+      if (kind !== "collaborators" || waiting === undefined) return;
+      requestAnimationFrame(() =>
+        onceInPanel(
+          DETAILS_COLLABORATORS,
+          () => {
+            openDetailsAt("collaborators", false, { focus, reveal: waiting.signal });
+            if (!focus.signal.aborted) hold(DETAILS_COLLABORATORS, FOCUS_FRAMES);
+          },
+          DRAWING_FRAMES,
+          waiting,
+          false
+        )
+      );
+    },
+    [drawer, openDetailsAt]
+  );
+  return (
+    <HistoryPanel
+      collaboratorsRow={DETAILS_COLLABORATORS}
+      historyTarget={`${DETAILS_PANEL} ${HISTORY_REGION}`}
+      issue={issue}
+      open={drawer?.open}
+      openingFocus={drawer?.open === false ? detailsOpeningFocus : undefined}
+      reveal={openDetails}
+      scrollBoundary={DETAILS_PANEL}
+      showNewest={false}
+      state={state}
+    />
+  );
+}
+
+function HistoryPanel({
+  collaboratorsRow,
+  historyTarget,
+  issue,
+  open,
+  openingFocus,
+  reveal,
+  scrollBoundary,
+  showNewest,
+  state,
+}: DetailsMoreProps & {
+  readonly collaboratorsRow: string;
+  readonly historyTarget: string;
+  readonly open: boolean | undefined;
+  readonly openingFocus?: (into: Element) => boolean;
+  readonly reveal: (landing: PanelLanding, hold: HoldLandedPlace) => void;
+  readonly scrollBoundary?: string;
+  readonly showNewest: boolean;
+}): ReactNode {
   const location = useLocation();
   const { hash, pathname, search } = location;
   const following = useFollowing();
@@ -267,10 +401,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
-  const drawer = useMarginDrawer();
-  const openDetails = drawer?.setOpen;
-  const openDetailsAt = useOpenDetailsAt();
-  const holdLandedPlace = useLandedPlaceHold(drawer?.open);
+  const collaboratorsControl = `${collaboratorsRow} button`;
+  const holdLandedPlace = useLandedPlaceHold(open, scrollBoundary);
   const addressActs = useFollowingReaderActs();
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
@@ -294,55 +426,54 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       commandedAddress.current = undefined;
       if (command.address === `${pathname}${search}${hash}`) return;
     }
-    if (!opensPanel || openDetails === undefined) return;
+    if (!opensPanel) return;
+    const followSignal = addressActs.current?.signal;
     const landing = watchAddress(
       (into) =>
         isPageMainFocus(into) ||
-        detailsDestination(
+        panelDestination(
           into,
-          opensCollaborators ? `${COLLABORATORS_ROW} button` : HISTORY_IN_DETAILS,
-          drawer?.open === false
+          opensCollaborators ? collaboratorsControl : historyTarget,
+          openingFocus
         ),
-      addressActs.current?.signal
+      followSignal
     );
-    const expired = landing.signal.aborted;
-    if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
-      if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
-      openDetails(true, "automatic");
-    }
-    if (opensCollaborators) {
-      const waiting = new AbortController();
-      addressWait.current = waiting;
-      requestAnimationFrame(() =>
-        onceInDetails(
-          COLLABORATORS_ROW,
-          () => {
-            openDetailsAt("collaborators", false, { focus: landing, reveal: waiting.signal });
-            if (!landing.signal.aborted) holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-          },
-          DRAWING_FRAMES,
-          waiting,
-          false
-        )
-      );
-    }
+    addressWait.current?.abort();
+    const waiting = new AbortController();
+    addressWait.current = waiting;
+    reveal(
+      {
+        focus: landing,
+        followSignal,
+        kind: opensCollaborators ? "collaborators" : "activity",
+        source: "automatic",
+        ...(item === undefined ? {} : { turnId: item.id }),
+        waiting,
+      },
+      holdLandedPlace
+    );
   }, [
     addressActs,
-    drawer,
+    collaboratorsControl,
     following,
-    holdLandedPlace,
     hash,
+    historyTarget,
+    holdLandedPlace,
+    item,
     location,
-    openDetails,
-    openDetailsAt,
+    openingFocus,
     opensCollaborators,
     opensPanel,
     pathname,
+    reveal,
     search,
     watchAddress,
   ]);
-  const drawsHistory = drawer?.open === true || opensHistory;
-  const open = drawer === undefined || drawer.open;
+  const [showAll, setShowAll] = useState(false);
+  const drawsHistory = opensHistory || (showNewest ? showAll : open === true);
+  useEffect(() => {
+    if (showNewest && opensHistory) setShowAll(true);
+  }, [opensHistory, showNewest]);
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
   const visitMark = useRef<{ readonly issue: string; readonly seq: number } | undefined>(undefined);
   const held = visitMark.current?.issue === issue.key ? visitMark.current : undefined;
@@ -357,15 +488,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t v",
       label: CONTROL_LABELS.open_history,
       run: () => {
-        const landing = watchChord((into) =>
-          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
-        );
+        const landing = watchChord((into) => panelDestination(into, historyTarget, openingFocus));
         const address = buildIssuePath({ key: issue.key, kind: "activity" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
         navigate(address);
-        openDetails?.(true, "reader");
-        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
-        holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
+        reveal({ focus: landing, kind: "activity", source: "reader" }, holdLandedPlace);
+        holdLandedPlace(historyTarget, DRAWING_FRAMES);
       },
     },
     {
@@ -376,9 +504,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       run: () => {
         const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
         commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        openDetailsAt("collaborators");
+        const landing = watchChord((into) =>
+          panelDestination(into, collaboratorsControl, openingFocus)
+        );
+        reveal({ focus: landing, kind: "collaborators", source: "reader" }, holdLandedPlace);
         navigate(address);
-        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+        holdLandedPlace(collaboratorsRow, FOCUS_FRAMES);
       },
     },
   ]);
@@ -395,7 +526,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       ) : null}
       {drawsHistory ? (
         <>
-          {open ? (
+          {open !== false ? (
             <>
               <LegionBlock issueKey={issue.key} />
               <LegionRunsFollower issueKey={issue.key} />
@@ -407,11 +538,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
             fold={fold}
             issue={issue}
             item={item}
-            open={open}
+            mayLand={showNewest ? () => addressActs.current?.signal.aborted !== true : undefined}
+            open={open !== false}
             state={state}
             visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
           />
         </>
+      ) : showNewest ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={() => setShowAll(true)} state={state} />
       ) : null}
     </>
   );
@@ -452,7 +586,7 @@ function AddressedHistoryTurn({
   return null;
 }
 
-function onceInDetails(
+function onceInPanel(
   selector: string,
   then: (found: HTMLElement) => void,
   left = DRAWING_FRAMES,
@@ -463,15 +597,15 @@ function onceInDetails(
   const found = document.querySelector<HTMLElement>(selector);
   if (found === null || (drawn && found.closest("[hidden]") !== null)) {
     if (left > 0)
-      requestAnimationFrame(() => onceInDetails(selector, then, left - 1, landing, drawn));
+      requestAnimationFrame(() => onceInPanel(selector, then, left - 1, landing, drawn));
     else landing?.abort();
     return;
   }
   then(found);
 }
 
-function reachInDetails(selector: string, landing: AbortController): void {
-  onceInDetails(
+function reachInPanel(selector: string, landing: AbortController): void {
+  onceInPanel(
     selector,
     (found) => {
       landing.abort();
@@ -483,17 +617,49 @@ function reachInDetails(selector: string, landing: AbortController): void {
   );
 }
 
-function detailsDestination(into: Node, target: string, opening: boolean): boolean {
+function reachAddressedTurn(
+  selector: string,
+  landing: AbortController,
+  followSignal: AbortSignal | undefined
+): void {
+  if (landing.signal.aborted) return;
+  const focus = () => {
+    const control = document.querySelector<HTMLElement>(selector);
+    if (control === null || control.closest("[hidden]") !== null || landing.signal.aborted) return;
+    landing.abort();
+    focusForFollowing(followSignal, control, { preventScroll: true });
+    if (document.activeElement === control) placeInView(control, { block: "nearest" });
+  };
+  const sidebar = document.querySelector(ISSUE_SIDEBAR_SELECTOR)?.closest("aside");
+  const observer = new MutationObserver(focus);
+  observer.observe(sidebar ?? document.body, {
+    attributeFilter: ["aria-current", "hidden"],
+    childList: true,
+    subtree: true,
+  });
+  landing.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  focus();
+}
+
+function detailsOpeningFocus(into: Element): boolean {
   return (
-    into instanceof Element &&
-    ((opening &&
-      (into.matches(`aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"]`) ||
-        detailsDialogOpeningFocus(into))) ||
-      into === document.querySelector(target))
+    into.matches(`${DETAILS_PANEL} [data-testid="details-close"]`) ||
+    detailsDialogOpeningFocus(into)
   );
 }
 
-function useLandedPlaceHold(open: boolean | undefined): (target: string, frames: number) => void {
+function panelDestination(
+  into: Node,
+  target: string,
+  openingFocus?: (into: Element) => boolean
+): boolean {
+  return (
+    into instanceof Element &&
+    (openingFocus?.(into) === true || into === document.querySelector(target))
+  );
+}
+
+function useLandedPlaceHold(open: boolean | undefined, boundary?: string): HoldLandedPlace {
   const release = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (open === false) release.current?.();
@@ -503,13 +669,13 @@ function useLandedPlaceHold(open: boolean | undefined): (target: string, frames:
   return useCallback(
     (target: string, frames: number) => {
       release.current?.();
-      release.current = drawn ? holdLandedPlace(target, frames) : undefined;
+      release.current = drawn ? holdLandedPlace(target, frames, boundary) : undefined;
     },
-    [drawn]
+    [boundary, drawn]
   );
 }
 
-function holdLandedPlace(target: string, frames: number): () => void {
+function holdLandedPlace(target: string, frames: number, boundary?: string): () => void {
   let frame = 0;
   let stop: (() => void) | undefined;
   let landed: Element | undefined;
@@ -533,22 +699,24 @@ function holdLandedPlace(target: string, frames: number): () => void {
     }
     document.removeEventListener(HISTORY_HEADING_LANDED_EVENT, noteLanding);
     if (!focused) return;
-    const details = control.closest(`aside[${DETAILS_ATTRIBUTE}]`);
+    const panel = boundary === undefined ? null : control.closest(boundary);
     const scroller = scrollingAncestor(control);
-    if (
-      scroller === null ||
-      scroller === details ||
-      (details !== null && !details.contains(scroller))
-    ) {
+    if (panel !== null && (scroller === null || scroller === panel || !panel.contains(scroller))) {
       return;
     }
+    const root = scroller ?? document.scrollingElement ?? document.documentElement;
+    const scrollEvents = scroller ?? window;
+    const scrollView = () => {
+      const height = scrollportHeight(scroller);
+      return scroller?.getBoundingClientRect() ?? { top: 0, bottom: height, height };
+    };
     let kept: number | null = null;
     let claim: (() => void) | undefined;
     const keepTop = () => {
       const at = control.getBoundingClientRect();
-      kept = overlaps(at, scroller.getBoundingClientRect()) ? at.top : null;
+      kept = overlaps(at, scrollView()) ? at.top : null;
       if (kept !== null) {
-        claim ??= claimBox(scroller, release);
+        claim ??= claimBox(root, release);
         return;
       }
       claim?.();
@@ -561,7 +729,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
       own.move(before, whereTheReaderIs(scroller));
     };
     const landing = control.getBoundingClientRect();
-    const view = scroller.getBoundingClientRect();
+    const view = scrollView();
     if (landed !== undefined && control.contains(landed)) {
       const drift = landed.getBoundingClientRect().top - view.top;
       if (drift !== 0) scrollOwn(drift);
@@ -572,7 +740,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
     keepTop();
     let watched: ReadonlySet<Element> = new Set();
     const watch = () => {
-      const now = watchedIn(control, scroller);
+      const now = watchedIn(control, root);
       rewatch(sizes, watched, now);
       watched = now;
     };
@@ -587,12 +755,12 @@ function holdLandedPlace(target: string, frames: number): () => void {
       if (drift !== 0) scrollOwn(drift);
     });
     const scrolled = () => {
-      if (!own.take(scroller.scrollTop)) keepTop();
+      if (!own.take(whereTheReaderIs(scroller))) keepTop();
     };
     watch();
     control.addEventListener("focusout", release);
     control.addEventListener(HISTORY_HEADING_LANDED_EVENT, keepTop);
-    scroller.addEventListener("scroll", scrolled, { passive: true });
+    scrollEvents.addEventListener("scroll", scrolled, { passive: true });
     stop = () => {
       own.end();
       claim?.();
@@ -600,7 +768,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
       sizes.disconnect();
       control.removeEventListener("focusout", release);
       control.removeEventListener(HISTORY_HEADING_LANDED_EVENT, keepTop);
-      scroller.removeEventListener("scroll", scrolled);
+      scrollEvents.removeEventListener("scroll", scrolled);
     };
   };
   frame = requestAnimationFrame(() => {

@@ -201,6 +201,7 @@ function renderOutlineHeader(shown: IssueDetails) {
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
   answerRequests(
+    http.get(`/api/v1/issues/${shown.key}/subscribers`, () => Response.json([])),
     http.get("/api/v1/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -29,7 +29,8 @@ import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { primarySpec } from "../../api/issue-cache";
+import { issueAsksQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type {
   ApprovalGateLine,
   ArtifactReview,
@@ -45,6 +46,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { ReviewGroup } from "../issue/sidebar/ReviewGroup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -53,9 +55,11 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
+import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
-import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { HeaderSlot } from "./slots/header";
+import { SidebarSlot } from "./slots/sidebar";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -186,6 +190,9 @@ function stubHeader(
 
 function answerHeaderReads(): void {
   answerRequests(
+    http.get("/api/v1/issues/:key/subscribers", () => Response.json([])),
+    http.get("/api/v1/projects/CORE/architecture-sources", () => Response.json([])),
+    http.get("/api/v1/issues/CORE-1/events", () => Response.json([])),
     http.get("/api/v1/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
@@ -205,12 +212,57 @@ function answerHeaderReads(): void {
 
 beforeEach(answerHeaderReads);
 
-function HeaderAlone(): ReactNode {
+function HeaderHost({ sidebar = false }: { sidebar?: boolean }): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   const read = useQuery(issueQuery(route?.key));
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const [editing, setEditing] = useState(false);
+  const openParent = useCallback(() => setEditing(true), []);
   if (route === undefined || read.data === undefined) return null;
-  return <HeaderSlot issue={read.data} route={route} />;
+  if (!sidebar) return <HeaderSlot issue={read.data} route={route} />;
+  return (
+    <FollowingReaderActsProvider>
+      <HeaderSlot issue={read.data} onOpenParent={openParent} route={route} />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setBox} />
+      <SidebarSlot
+        issue={read.data}
+        onParentEditing={setEditing}
+        parentEditing={editing}
+        sidebarOpen
+        place={{ box, report: null }}
+        revealSidebar={() => undefined}
+        route={route}
+      />
+    </FollowingReaderActsProvider>
+  );
+}
+
+function renderWithSidebar(path = "/issues/CORE-1", client = headerClient()) {
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return render(headerTree(path, client, undefined, true));
+}
+
+// The Code group needs the project's default repository. Isolate Review so a
+// project read for a gate is observable even when Code already has the answer.
+function renderWithReview() {
+  return renderHeader(
+    "/issues/CORE-1/conversation",
+    headerClient(),
+    <NoTooltips>
+      <ReviewGroup
+        approvalActionsOn={undefined}
+        documentArtifact={primarySpec(stubbedIssue)}
+        issue={stubbedIssue}
+      />
+    </NoTooltips>
+  );
+}
+
+async function settledReview(): Promise<HTMLElement> {
+  const review = await screen.findByTestId("issue-review");
+  await waitFor(() => expect(review.querySelector("[data-approval-loading]")).toBeNull());
+  return review;
 }
 
 function headerClient(): QueryClient {
@@ -224,10 +276,15 @@ function IssueScope(): null {
   return null;
 }
 
-function headerTree(path: string, queryClient: QueryClient, inMain?: ReactNode): ReactNode {
+function headerTree(
+  path: string,
+  queryClient: QueryClient,
+  inMain?: ReactNode,
+  sidebar = false
+): ReactNode {
   const routes = (
     <Routes>
-      <Route path="/issues/:key/*" element={<HeaderAlone />} />
+      <Route path="/issues/:key/*" element={<HeaderHost sidebar={sidebar} />} />
     </Routes>
   );
   return (
@@ -254,48 +311,43 @@ function renderHeader(path = "/issues/CORE-1", queryClient = headerClient(), inM
   return render(headerTree(path, queryClient, inMain));
 }
 
-function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
+function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient, sidebar = false) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return renderAtBrowserEntry(
     path,
     <QueryClientProvider client={queryClient}>
       <KeymapProvider>
         <IssueScope />
-        <HeaderAlone />
+        <HeaderHost sidebar={sidebar} />
       </KeymapProvider>
     </QueryClientProvider>
   );
 }
 
-async function openIssueActions(): Promise<void> {
-  const user = userEvent.setup();
-  const control = await screen.findByRole("button", { name: "Issue actions" });
-  if (control.getAttribute("aria-expanded") !== "true") {
-    await user.click(control);
-  }
-}
-
 test("the header follows issue and user-state cache updates after a preset-only address change", async () => {
   const restore = stubHeader(issue);
   const queryClient = headerClient();
-  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
+  const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient, true);
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
-    await openIssueActions();
+    expect(within(await settledReview()).getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
 
     view.follow("/issues/CORE-1/spec");
     act(() => {
       queryClient.setQueryData(issueQuery(issue.key).queryKey, {
         ...issue,
-        primary_artifact_id: "",
+        artifacts: [
+          {
+            ...issue.artifacts[0],
+            approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+          },
+        ],
         title: "Review the updated spec",
       });
     });
     await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
-    await openIssueActions();
     expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
     act(() => {
       queryClient.setQueryData(userStateQuery().queryKey, {
@@ -303,6 +355,8 @@ test("the header follows issue and user-state cache updates after a preset-only 
       });
     });
     await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue });
+    const review = within(await settledReview());
+    expect(await review.findByRole("button", { name: "Awaiting approval" })).toBeVisible();
     expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -320,28 +374,27 @@ test("the header updates whose turn when a human clarification is latest", async
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
+    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you · 1");
     act(() => {
+      const asks = [
+        {
+          ...openIssueAsk,
+          last_reply: {
+            author: { id: "alice", kind: "user" as const },
+            created_at: "2026-09-11T01:00:00Z",
+          },
+          waiting_on: "agent" as const,
+        },
+      ];
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
-        open_asks: [
-          {
-            ...openIssueAsk,
-            last_reply: {
-              author: { id: "alice", kind: "user" },
-              created_at: "2026-09-11T01:00:00Z",
-            },
-            waiting_on: "agent",
-          },
-        ],
+        open_asks: asks,
       });
-      queryClient.setQueryData(
-        ["asks", "CORE-1", "open"],
-        queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.open_asks
-      );
+      queryClient.setQueryData(["asks", "CORE-1", "open"], asks);
+      queryClient.setQueryData(issueAsksQuery("CORE-1").queryKey, asks);
     });
     await waitFor(() =>
-      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents (1)")
+      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents · 1")
     );
   } finally {
     view.unmount();
@@ -444,7 +497,7 @@ async function drawCountOfTwo(path: string) {
         <KeymapProvider>
           <IssueScope />
           <Routes>
-            <Route path="/issues/:key/*" element={<HeaderAlone />} />
+            <Route path="/issues/:key/*" element={<HeaderHost />} />
           </Routes>
           <Address />
           <Back />
@@ -454,7 +507,7 @@ async function drawCountOfTwo(path: string) {
   );
   try {
     const count = await screen.findByTestId("issue-whose-turn");
-    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you · 2"));
     return { count, restore, view };
   } catch (error) {
     view.unmount();
@@ -540,7 +593,7 @@ test("a preset switch draws the header's properties line no more", async () => {
   const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
   try {
     const count = await screen.findByTestId("issue-whose-turn");
-    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you · 2"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const drawn = draws.mock.calls.length;
     view.follow("/issues/CORE-1/spec");
@@ -564,11 +617,14 @@ test("the header keeps state actions available while approval awaits", async () 
     ],
     open_asks: [approvalAsk()],
   });
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderWithSidebar("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
+    expect(screen.getByRole("button", { name: "Issue actions" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).toHaveAttribute("aria-pressed", "false");
 
@@ -577,9 +633,8 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    await openIssueActions();
+    expect(within(await settledReview()).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(await settledReview()).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
   } finally {
     view.unmount();
@@ -591,7 +646,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
   { approval: null, artifact_id: null, step: "criteria" },
 ];
 
-test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
+test("Review draws each gated step with just one control for the primary document", async () => {
   const spec = {
     ...issue.artifacts[0],
     approval: { carries_version: null, latest_version: 1, state: "awaiting" },
@@ -606,11 +661,11 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     open_asks: [approvalAsk()],
   });
   const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderWithReview();
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = await settledReview();
     const steps = await within(stateActions).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -632,7 +687,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
   }
 });
 
-test("the header draws the steps of a root whose parent is in another project", async () => {
+test("Review draws the steps of a root whose parent is in another project", async () => {
   const restore = stubHeader({
     ...issue,
     approval_gate: [
@@ -642,11 +697,11 @@ test("the header draws the steps of a root whose parent is in another project", 
     parent: "OTHR-6",
   });
   const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderWithReview();
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = await settledReview();
     const steps = await within(stateActions).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -661,7 +716,7 @@ test("the header draws the steps of a root whose parent is in another project", 
   }
 });
 
-test("the header keeps the primary document's chip when no gated step reviews it", async () => {
+test("Review keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubHeader({
     ...issue,
     approval_gate: unwrittenSteps,
@@ -674,11 +729,11 @@ test("the header keeps the primary document's chip when no gated step reviews it
     open_asks: [approvalAsk()],
   });
   const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderWithReview();
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = await settledReview();
     const steps = await within(stateActions).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -687,8 +742,8 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ).toEqual(["criteria"]);
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(await settledReview()).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(await settledReview()).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
     expect(listProjects).not.toHaveBeenCalled();
   } finally {
@@ -709,7 +764,6 @@ test("the header marks the issue pin when it is pinned", async () => {
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = await screen.findByRole("button", { name: "Unpin issue" });
     expect(pin).toHaveAttribute("aria-pressed", "true");
   } finally {
@@ -758,7 +812,6 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = within(view.container).getByRole("button", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
@@ -792,7 +845,6 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = within(view.container).getByRole("button", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
@@ -864,8 +916,6 @@ test("a keyboard Retry of the refused pin leaves the focus on Issue actions once
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    act(() => within(view.container).getByRole("button", { name: "Issue actions" }).focus());
-    await user.keyboard("{Enter}");
     const pin = await within(view.container).findByRole("button", { name: "Pin issue" });
     act(() => pin.focus());
     await user.keyboard("{Enter}");
@@ -923,7 +973,6 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(false);
-    await openIssueActions();
     await user.click(within(view.container).getByRole("button", { name: "Pin issue" }));
     await waitFor(() =>
       expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(true)
@@ -950,12 +999,12 @@ test("the header keeps an unrequested draft approval passive", async () => {
       },
     ],
   });
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderWithSidebar("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(
-      within(screen.getByTestId("issue-state-actions")).getByText(CONTROL_LABELS.not_requested)
+      within(await settledReview()).getByText(CONTROL_LABELS.not_requested)
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draft" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve$/ })).not.toBeInTheDocument();
@@ -983,36 +1032,39 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     expect(rows(await openChoices(user, openStatus))).not.toContain("Done");
     await user.keyboard("{Escape}");
 
-    await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    await openIssueActions();
-    expect((screen.getByRole("button", { name: "Closing…" }) as HTMLButtonElement).disabled).toBe(
-      true
-    );
+    const closing = await screen.findByRole("button", { name: "Closing…" });
+    expect(closing).toHaveAttribute("aria-disabled", "true");
+    expect(closing).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(patchIssue).toHaveBeenCalledTimes(1);
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
       await closeSave.promise;
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Issue actions" })).toHaveFocus()
+    );
     const closedStatus = screen.getByRole("combobox", { name: "Status" });
     expect(closedStatus).toHaveAttribute("aria-disabled", "true");
     expect(closedStatus).toHaveTextContent(/^Done$/);
     await user.click(closedStatus);
     expect(closedStatus).toHaveAttribute("aria-expanded", "false");
 
-    await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    await openIssueActions();
-    expect((screen.getByRole("button", { name: "Reopening…" }) as HTMLButtonElement).disabled).toBe(
-      true
-    );
+    const reopening = await screen.findByRole("button", { name: "Reopening…" });
+    expect(reopening).toHaveAttribute("aria-disabled", "true");
+    expect(reopening).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(patchIssue).toHaveBeenCalledTimes(2);
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
       await reopenSave.promise;
@@ -1096,7 +1148,7 @@ test("the approval chip's keys press its own actions, and only while those take 
   });
   const answered = Promise.withResolvers<ArtifactReview>();
   const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
-  const view = renderHeader();
+  const view = renderWithSidebar();
   const bothApply = () =>
     ["approve", "request-changes"].map(
       (id) => appKeymap.describe().find((key) => key.scope === "issue" && key.id === id)?.enabled
@@ -1104,7 +1156,7 @@ test("the approval chip's keys press its own actions, and only while those take 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
+    const stateActions = await settledReview();
     const approve = await within(stateActions).findByRole("button", { name: "Approve v2" });
     const requestChanges = within(stateActions).getByRole("button", { name: "Request changes" });
     const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
@@ -1196,11 +1248,13 @@ test("Shift+P is off while the pin's write is out", async () => {
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = screen.getByRole("button", { name: CONTROL_LABELS.pin_issue });
     await user.click(pin);
     await waitFor(() =>
-      expect(pin, "the pin is not disabled while its write is out").toBeDisabled()
+      expect(pin, "the pin is not disabled while its write is out").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
     );
     expect(screen.getByRole("button", { name: CONTROL_LABELS.issue_actions })).toHaveAttribute(
       "aria-expanded",
@@ -1239,29 +1293,31 @@ test("s is off while the status select is aria-disabled", async () => {
 
 const CHANGE_REASON = "Name the rollback path.";
 
-function awaitingApprovalIssue(): IssueDetails {
-  return {
-    ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
-      },
-    ],
-    open_asks: [approvalAsk()],
+// Only the secondary document loses both actions after an answer. The primary
+// document still offers Request changes after approval.
+function reviewIssue(state: "awaiting" | "approved" | "changes_requested"): IssueDetails {
+  const approval = {
+    carries_version: null,
+    latest_version: 1,
+    state,
+    ...(state === "awaiting" ? {} : { version: 1 }),
   };
-}
-
-function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
+    primary_artifact_id: "primary-spec",
+    approval_gate: [{ approval, artifact_id: "artifact-1", step: "criteria" }],
     artifacts: [
+      { ...issue.artifacts[0], id: "primary-spec" },
       {
         ...issue.artifacts[0],
-        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+        approval,
+        primary: false,
+        name: "verification.md",
+        slug: "verification",
+        ref_key: "CORE-1/verification",
       },
     ],
-    open_asks: [],
+    open_asks: state === "awaiting" ? [approvalAsk()] : [],
   };
 }
 
@@ -1283,7 +1339,7 @@ const changeRequest: ArtifactReview = {
 async function openRequestChanges(
   user: UserEvent
 ): Promise<{ readonly dialog: HTMLElement; readonly stateActions: HTMLElement }> {
-  const stateActions = await screen.findByTestId("issue-state-actions");
+  const stateActions = await settledReview();
   const requestChanges = await within(stateActions).findByRole("button", {
     name: "Request changes",
   });
@@ -1296,7 +1352,7 @@ async function openRequestChanges(
   return { dialog, stateActions };
 }
 
-function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
+function reviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
   return within(stateActions)
     .queryAllByRole("button")
@@ -1309,7 +1365,7 @@ function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
 
 function documentChip(stateActions: HTMLElement): HTMLElement {
   const chip = stateActions.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
-  if (chip === null) throw new Error("the header draws no approval chip for the document");
+  if (chip === null) throw new Error("Review draws no approval chip for the document");
   return chip;
 }
 
@@ -1317,12 +1373,12 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   readonly createArtifactReview: Mock<typeof api.createArtifactReview>;
   readonly restore: () => void;
 } {
-  let read = awaitingApprovalIssue();
+  let read = reviewIssue("awaiting");
   const restoreHeader = stubHeader(read);
   const getIssue = spyOn(api, "getIssue").mockImplementation(async () => read);
   const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
     await landing;
-    read = answeredApprovalIssue("changes_requested");
+    read = reviewIssue("changes_requested");
     stubbedIssue = read;
     return changeRequest;
   });
@@ -1339,11 +1395,11 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
 test("a change request sent by Enter on the dialog's submit leaves the focus on the document's chip", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    expect(reviewActions(stateActions).length).toBe(2);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1355,7 +1411,7 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
+    await waitFor(() => expect(reviewActions(stateActions)).toEqual([]));
     await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
   } finally {
     view.unmount();
@@ -1366,11 +1422,11 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
 test("a change request sent by Ctrl+Enter in the dialog's text box leaves the focus on the document's chip", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    expect(reviewActions(stateActions).length).toBe(2);
     const reason = within(dialog).getByRole("textbox", { name: "Reason" });
     expect(reason).toHaveFocus();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1382,7 +1438,7 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
+    await waitFor(() => expect(reviewActions(stateActions)).toEqual([]));
     await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
   } finally {
     view.unmount();
@@ -1394,12 +1450,12 @@ test("a change request closed by Escape while its write is out leaves the focus 
   const user = userEvent.setup();
   const landing = Promise.withResolvers<void>();
   const { createArtifactReview, restore } = answerChangeRequest(landing.promise);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
+    expect(reviewActions(stateActions).length).toBe(2);
+    const requestChanges = reviewActions(stateActions).find((action) =>
       ACTION_WORDS["request-changes"].test(action.textContent ?? "")
     );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
@@ -1424,7 +1480,7 @@ test("a change request closed by Escape while its write is out leaves the focus 
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+    await waitFor(() => expect(reviewActions(stateActions)).toEqual([]));
     await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
@@ -1438,21 +1494,21 @@ test.each(["Cancel", "Escape"])(
   "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip",
   async (shutBy) => {
     const user = userEvent.setup();
-    const restore = stubHeader(awaitingApprovalIssue());
+    const restore = stubHeader(reviewIssue("awaiting"));
     const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
+    const view = renderWithSidebar("/issues/CORE-1", queryClient);
 
     try {
       const { dialog, stateActions } = await openRequestChanges(user);
-      expect(headerReviewActions(stateActions).length).toBe(2);
+      expect(reviewActions(stateActions).length).toBe(2);
       act(() => {
         queryClient.setQueryData<IssueDetails>(
           ["issue", "CORE-1"],
-          answeredApprovalIssue("approved")
+          reviewIssue("approved")
         );
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+      await waitFor(() => expect(reviewActions(stateActions)).toEqual([]));
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1477,16 +1533,18 @@ test.each(["waits on the reader", "is answered"])(
   "Status keeps the focus and says that it cannot be used as the issue turns closed while the document's request %s, and the chip takes nothing",
   async (request) => {
     const open =
-      request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
+      request === "is answered" ? reviewIssue("approved") : reviewIssue("awaiting");
     const restore = stubHeader(open);
     const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
+    const view = renderWithSidebar("/issues/CORE-1", queryClient);
 
     try {
-      const stateActions = await screen.findByTestId("issue-state-actions");
-      const status = within(stateActions).getByRole("combobox", { name: "Status" });
+      const stateActions = await settledReview();
+      const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+        name: "Status",
+      });
       const chip = documentChip(stateActions);
-      expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
+      expect(reviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -1507,7 +1565,7 @@ test.each(["waits on the reader", "is answered"])(
   }
 );
 
-test("Tab goes past the Status of a closed issue, from Reopen to Priority", async () => {
+test("Tab from Issue actions skips the closed Status and reaches Priority", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
   const view = renderHeader();
@@ -1516,8 +1574,9 @@ test("Tab goes past the Status of a closed issue, from Reopen to Priority", asyn
     const stateActions = await screen.findByTestId("issue-state-actions");
     const status = within(stateActions).getByRole("combobox", { name: "Status" });
     expect(status).toHaveAttribute("aria-disabled", "true");
-    await user.click(screen.getByRole("button", { name: "Issue actions" }));
-    act(() => screen.getByRole("button", { name: "Reopen into Backlog" }).focus());
+    const actions = screen.getByRole("button", { name: "Issue actions" });
+    act(() => actions.focus());
+    expect(actions).toHaveFocus();
     await user.tab();
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
@@ -1591,7 +1650,7 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
     expect(stops).not.toContain(heading);
     const edit = editTitleButton();
     expect(stops).toContain(edit);
-    expect(edit).toHaveAccessibleName(CONTROL_LABELS.edit_title);
+    expect(edit).toHaveAccessibleName("Edit title");
     expect(edit).toHaveAccessibleDescription(issue.title);
     expect(edit).toHaveAttribute("type", "button");
     expect(edit.textContent).toBe("");
@@ -1702,14 +1761,14 @@ test("a closed issue's title is its heading alone, with no Edit title", async ()
 });
 
 // If this test fails because it is brittle, delete it.
-test("a press a drag takes leaves the title clamped once Enter ends the edit", async () => {
+test("the title stays whole when a drag takes the press and Enter ends the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("line-clamp-2");
     const { editor } = await openTitleEditor(user);
     // sends for it, in its order, with no mouseup.
     fireEvent.pointerDown(editor, { button: 0, isPrimary: true, pointerType: "mouse" });
@@ -1720,7 +1779,7 @@ test("a press a drag takes leaves the title clamped once Enter ends the edit", a
     expect(editor).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("line-clamp-2");
   } finally {
     view.unmount();
     restore();
@@ -1728,7 +1787,7 @@ test("a press a drag takes leaves the title clamped once Enter ends the edit", a
 });
 
 // If this test fails because it is brittle, delete it.
-test("a press that ends the edit and turns into a drag leaves the title clamped once the drag ends", async () => {
+test("the title stays whole after a press ends the edit and turns into a drag", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
@@ -1746,12 +1805,11 @@ test("a press that ends the edit and turns into a drag leaves the title clamped 
     await waitFor(() =>
       expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
     );
-    // The press is down, so the title is held whole for now.
     expect(heading.className).not.toContain("line-clamp-2");
     fireEvent.dragStart(link);
     fireEvent.pointerCancel(link, { button: 0, isPrimary: true, pointerType: "mouse" });
     fireEvent.dragEnd(link);
-    await waitFor(() => expect(heading.className).toContain("line-clamp-2"));
+    await waitFor(() => expect(heading.className).not.toContain("line-clamp-2"));
   } finally {
     link.remove();
     view.unmount();
@@ -1760,14 +1818,14 @@ test("a press that ends the edit and turns into a drag leaves the title clamped 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a right press whose context menu takes its release leaves the title clamped once Enter ends the edit", async () => {
+test("the title stays whole when a context menu takes the release and Enter ends the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("line-clamp-2");
     const { editor } = await openTitleEditor(user);
     // without a pointerup, and moves the focus as its pointer goes down.
     fireEvent.pointerDown(document.body, { button: 2, isPrimary: true, pointerType: "mouse" });
@@ -1776,7 +1834,7 @@ test("a right press whose context menu takes its release leaves the title clampe
     expect(editor).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("line-clamp-2");
   } finally {
     view.unmount();
     restore();
@@ -1784,7 +1842,7 @@ test("a right press whose context menu takes its release leaves the title clampe
 });
 
 // If this test fails because it is brittle, delete it.
-test("a tap that ends the edit holds the title whole until its click", async () => {
+test("the title stays whole before and after the click that ends the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
@@ -1807,7 +1865,7 @@ test("a tap that ends the edit holds the title whole until its click", async () 
     // The tap's mouseup and click, which the browser sends after its mousedown.
     fireEvent.mouseUp(outside, { button: 0 });
     fireEvent.click(outside);
-    await waitFor(() => expect(heading.className).toContain("line-clamp-2"));
+    await waitFor(() => expect(heading.className).not.toContain("line-clamp-2"));
   } finally {
     outside.remove();
     view.unmount();
@@ -2879,7 +2937,7 @@ test.each([
 test("the actions group closes once Tab takes the focus out of it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const control = await screen.findByRole("button", { name: "Issue actions" });
@@ -2925,7 +2983,7 @@ async function openIssueActionsByKey(user: UserEvent): Promise<{
 test("the actions group stays open as Shift+Tab takes the focus from its first action back to its control", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { control } = await openIssueActionsByKey(user);
@@ -2941,7 +2999,7 @@ test("the actions group stays open as Shift+Tab takes the focus from its first a
 test("the actions group stays open as the window loses the focus from one of its actions", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { control, first: action } = await openIssueActionsByKey(user);
@@ -2957,7 +3015,7 @@ test("the actions group stays open as the window loses the focus from one of its
 test("the actions group closes once a focus moved by code goes to a control outside it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { control, group } = await openIssueActionsByKey(user);
@@ -2977,7 +3035,7 @@ test("the actions group closes once a focus moved by code goes to a control outs
 test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const view = renderHeader();
+  const view = renderWithSidebar();
 
   try {
     const { control, first } = await openIssueActionsByKey(user);
@@ -3040,7 +3098,6 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(patchIssue).not.toHaveBeenCalled();
@@ -3181,7 +3238,6 @@ test("a close whose dry run is refused for another reason says why, and the stat
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
@@ -3208,7 +3264,6 @@ test("a status pick while a close's dry run is out shows at once, and both are w
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
     await pickIn(user, () => status, "Needs review");
@@ -3236,11 +3291,16 @@ test("a status pick while a close's dry run is out shows at once, and both are w
 });
 
 test("the header links the issue's pull request by its number and its state", async () => {
-  for (const [state, word] of [
-    ["open", PULL_REQUEST_STATE_WORDS.open],
-    ["merged", PULL_REQUEST_STATE_WORDS.merged],
-    ["closed", PULL_REQUEST_STATE_WORDS.closed],
-  ] as const) {
+  for (const state of ["open", "merged", "closed"] as const) {
+    answerRequests(
+      http.get("/api/github/rest/repos/cybermonklabs/legion/pulls/5545", () =>
+        Response.json({
+          title: "Restore the integration",
+          state: state === "merged" ? "closed" : state,
+          merged: state === "merged",
+        })
+      )
+    );
     const url = `https://github.com/cybermonklabs/legion/pull/5545`;
     const restore = stubHeader({
       ...issue,
@@ -3267,15 +3327,12 @@ test("the header links the issue's pull request by its number and its state", as
       const link = links[0];
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
-      expect(link).toHaveTextContent(word);
-      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
-      const progress = within(line).getByTestId("issue-progress-children");
-      const count = within(line).getByTestId("issue-whose-turn");
+      await waitFor(() => expect(link).toHaveTextContent("Restore the integration"));
+      expect(link).toHaveTextContent(state);
+      const priority = within(line).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      const count = await within(line).findByTestId("issue-whose-turn");
       expect(
-        assignee.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
-      expect(
-        link.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
+        priority.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(link.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     } finally {
@@ -3440,10 +3497,9 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   const sizes = installResizeObserver();
   const room = { width: 480 };
   const layout = layOutLabels(room);
-  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
-  const view = renderHeader();
+  const view = labelLine();
   try {
-    const box = await screen.findByTestId("issue-header-labels");
+    const box = view.draw(TWENTY_LABELS);
     sizes.resize(box);
     expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
       count: "+15 labels",
@@ -3476,7 +3532,6 @@ test("with 20 labels the line draws no chip it hides and the count names every c
     );
   } finally {
     view.unmount();
-    restore();
     layout.restore();
     sizes.restore();
   }
@@ -3629,27 +3684,6 @@ function labelLine(): LabelLine {
       return view.getByTestId("issue-header-labels");
     },
     clear: () => view.rerender(<div data-testid="issue-state-actions" />),
-    unmount: () => view.unmount(),
-  };
-}
-
-function headerLabelLine(): LabelLine {
-  const view = render(<div />);
-  let restoreReads: (() => void) | undefined;
-  return {
-    draw: (labels) => {
-      const nextIssue = { ...issue, labels: [...labels] };
-      restoreReads = stubHeader(nextIssue);
-      const client = headerClient();
-      client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-      client.setQueryData(["issue", "CORE-1"], nextIssue);
-      view.rerender(headerTree("/issues/CORE-1", client));
-      return view.getByTestId("issue-header-labels");
-    },
-    clear: () => {
-      view.rerender(<div />);
-      restoreReads?.();
-    },
     unmount: () => view.unmount(),
   };
 }
@@ -3842,11 +3876,9 @@ async function expectLabelsFitAfterInFrameChange() {
   const room = { width: 150, narrowWhenDrawn: 0 };
   const layout = layOutLabels(room);
   const shortLabels = ["api", "web", "docs"];
-  const restore = stubHeader({ ...issue, labels: shortLabels });
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
+  const view = labelLine();
   try {
-    const box = await screen.findByTestId("issue-header-labels");
+    const box = view.draw(shortLabels);
     const setRoom = (width: number) => {
       room.width = width;
       sizes.resize(box);
@@ -3978,12 +4010,7 @@ async function expectLabelsFitAfterInFrameChange() {
     await expectAfterTwoFrames(8, oneChip);
 
     room.width = 480;
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        labels: [...TWENTY_LABELS],
-      });
-    });
+    view.draw(TWENTY_LABELS);
     expect(await nextReadingFrame(), "the box should report again even at the same width").toBe(
       true
     );
@@ -4025,12 +4052,7 @@ async function expectLabelsFitAfterInFrameChange() {
     performance.clearMeasures(LABELS_MEASURE);
     room.width = 150;
     room.narrowWhenDrawn = 45;
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        labels: shortLabels,
-      });
-    });
+    view.draw(shortLabels);
     await nextReadingFrame();
     expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
     expect(labelsHidden(), "the first break hides the box for another reading").toBe(true);
@@ -4047,7 +4069,6 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
   } finally {
     view.unmount();
-    restore();
     layout.restore();
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
@@ -4091,7 +4112,7 @@ for (const drive of ["stub", "depth"] as const) {
 }
 
 test("the header draws its one label whole, and narrowed to 30 px hides it for a second reading that moves the box to the next row", async () => {
-  const host = headerLabelLine();
+  const host = labelLine();
   const drawnWhole = (boxRow: number): LabelGridLine => ({
     boxInvisible: false,
     boxRow,

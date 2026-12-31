@@ -27,12 +27,11 @@ import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
-import { ConversationTab } from "../conversation/ConversationTab";
 import type { TreeViewName } from "../conversation-tree/views/TreeView";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
@@ -66,6 +65,8 @@ import {
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+import { IssueReferencedBy } from "./IssueReferencedBy";
+import { ISSUE_SIDEBAR_SELECTOR, SidebarFold, useIssueSidebar } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -75,6 +76,12 @@ import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
+// The Spec view does not need Conversation's composer or replies until that tab opens.
+const ConversationTab = React.lazy(() =>
+  import("../conversation/ConversationTab").then(({ ConversationTab }) => ({
+    default: ConversationTab,
+  }))
+);
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
@@ -152,8 +159,10 @@ const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin iss
 const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
 function usableControl(selector: string): HTMLElement | null {
-  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null || node.matches('[aria-disabled="true"]')) {
+  const node =
+    document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ??
+    document.querySelector(ISSUE_SIDEBAR_SELECTOR)?.querySelector<HTMLElement>(selector);
+  if (node == null || node.closest("[hidden]") !== null) {
     return null;
   }
   const refused =
@@ -345,6 +354,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  const { revealSidebar, setSidebarOpen, sidebarFolds, sidebarOpen } = useIssueSidebar();
   const theBoxThatScrollsIt = useCallback(
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
@@ -490,7 +501,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issue.isError || state.isError) {
+  if ((issue.isError && issue.data === undefined) || (state.isError && state.data === undefined)) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
@@ -504,7 +515,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
+  if (
+    (issue.isPending && issue.data === undefined) ||
+    (state.isPending && state.data === undefined) ||
+    landing?.kind === "pending" ||
+    waitsOnThreads
+  ) {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -582,9 +598,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}
+        onRevealSidebar={revealSidebar}
         priorityWrite={priorityWrite}
+        sidebar={sidebar}
+        sidebarFolded={!sidebarOpen}
         state={issueState}
       />
+      {sidebarFolds ? (
+        <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
+      ) : null}
+      {issue.isError ? (
+        <QueryError
+          message="Could not refresh the issue properties."
+          onRetry={() => void issue.refetch()}
+          retrying={issue.isFetching}
+        />
+      ) : null}
       <IssueTabs
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
@@ -614,6 +643,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           ) : undefined
         }
       />
+      <div className="grid min-w-0 grid-cols-1 items-start gap-x-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+      <div className="min-w-0 xl:col-start-1 xl:row-start-1">
       <div
         aria-hidden={activeTab !== "dashboard"}
         aria-labelledby="issue-dashboard-tab"
@@ -701,18 +732,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               />
             </React.Suspense>
           ) : (
-            <ConversationTab
-              issueArtifacts={issueArtifacts}
-              focusItemId={conversationFocusItemId}
-              {...(conversationHandoffId === undefined
-                ? {}
-                : { focusItemId: conversationHandoffId })}
-              isClosed={isClosed}
-              issueKey={issueKey}
-              onFirstPlacement={forgetConversationScroll}
-              state={state.data}
-              visible={activeTab === "conversation"}
-            />
+            <React.Suspense fallback={null}>
+              <ConversationTab
+                issueArtifacts={issueArtifacts}
+                focusItemId={conversationFocusItemId}
+                {...(conversationHandoffId === undefined
+                  ? {}
+                  : { focusItemId: conversationHandoffId })}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onFirstPlacement={forgetConversationScroll}
+                state={state.data}
+                visible={activeTab === "conversation"}
+              />
+            </React.Suspense>
           )
         ) : null}
       </div>
@@ -814,6 +847,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+      </div>
+      </div>
+      {sidebarFolds ? null : (
+        <aside
+          aria-label="Issue properties"
+          className={`min-w-0 border-t pt-4 [overflow-anchor:none] xl:col-start-2 xl:row-start-1 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-4 ${borderDefault}`}
+          data-issue-sidebar-slot=""
+          hidden={!sidebarOpen}
+          ref={setSidebar}
+        />
+      )}
+      <div className="min-w-0 xl:col-start-1">
+        <IssueReferencedBy issue={issue.data} />
+      </div>
       </div>
     </section>
   );

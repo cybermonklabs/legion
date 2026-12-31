@@ -1343,6 +1343,8 @@ export const POINTER_KINDS = [
   "triggered_by",
   "constrained_by",
   "prevented_by",
+  "duplicate_of",
+  "filed_from",
 ] as const satisfies readonly PointerInput["kind"][];
 
 export const POINTER_ACTIONS = [

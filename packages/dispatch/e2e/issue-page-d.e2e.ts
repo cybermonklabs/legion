@@ -13,7 +13,8 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
-import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
+import { expectMark, marginCard, markSpan } from "./editor";
+import { acrossABreakpoint, nextFrames, openAt, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -44,6 +45,7 @@ import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
+import { commentWithBody } from "./margin-helpers";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -57,7 +59,7 @@ The view row is one line at every width.
 :::
 `;
 
-const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
+const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads" | "graph">, number>> = {
   conversation: 0,
   decisions: 0,
   plan: 0,
@@ -533,7 +535,7 @@ test("the controls are toggles with an address each, and the t chords reach them
       );
       if (preset === "dashboard" || preset === "conversation") continue;
       if (preset === "threads") {
-        await expect(presetCount(page, preset), "Threads draws a count").toHaveCount(0);
+        await expect(presetCount(page, preset), `${preset} draws a count`).toHaveCount(0);
         continue;
       }
       await expect(presetCount(page, preset)).toHaveText(String(SEEDED_COUNTS[preset]));
@@ -608,7 +610,9 @@ test("the controls are toggles with an address each, and the t chords reach them
         addressOf(key, view)
       );
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
-      if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
+      if (view === "conversation" || SEEDED_COUNTS[view] > 0) {
+        await expectViewTookFocus(page);
+      }
     }
     await focusThePage(page);
     await page.keyboard.press("t");
@@ -1210,9 +1214,8 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
   });
 });
 
-// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
-// If this test fails because it is brittle, delete it.
-test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
+// SLOW(>=2s): seeds sixty requirements and changes the reader in another tab.
+test("another tab's issue.page choice keeps the phone sidebar and references without scrolling @webkit", async ({
   browser,
 }) => {
   await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
@@ -1238,16 +1241,41 @@ test("another tab's issue.page choice closes phone Details on the body without s
     await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
     await nextFrames(page);
     await expect(main, "the persistent opener took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
+    await expect(page.locator("[data-issue-references]")).toHaveCount(1);
+    await expect(page.locator("[data-issue-sidebar]")).toHaveCount(1);
     const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
-    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
+    await expect(dialog).toHaveCount(0);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     expect(
       await scroller.evaluate((box) => box.scrollTop),
       "the scroll comparison started at the top"
     ).toBeGreaterThan(0);
+    const flow = await page.evaluateHandle(() => {
+      const changes: Array<{
+        anchor: string;
+        reader: string;
+        range: number;
+        top: number;
+      }> = [];
+      const observe = () => {
+        const view = document.documentElement;
+        const next = {
+          anchor: view.style.overflowAnchor,
+          reader: document.querySelector("[data-issue-page]") === null ? "tabs" : "outline",
+          range: view.scrollHeight - view.clientHeight,
+          top: view.scrollTop,
+        };
+        const previous = changes.at(-1);
+        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push(next);
+      };
+      observe();
+      new MutationObserver(observe).observe(document.documentElement, {
+        attributeFilter: ["style"], attributes: true, childList: true, subtree: true,
+      });
+      addEventListener("scroll", observe);
+      return changes;
+    });
     await choice.uncheck();
     await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
     await expect(
@@ -1260,11 +1288,303 @@ test("another tab's issue.page choice closes phone Details on the body without s
       await opener.evaluate((element) => element.isConnected),
       "the host swap disconnected the saved opener"
     ).toBe(true);
-    await expectStillOnBody(
-      page,
-      offsets,
-      before,
-      "another tab replaced the open phone margin host"
+    await expect(page.locator("[data-issue-references]")).toHaveCount(1);
+    await expect(page.locator("[data-issue-sidebar]")).toHaveCount(1);
+    await nextFrames(page);
+    const after = await offsets();
+    console.log("PHONE_SWAP", JSON.stringify({ before, after, flow: await flow.jsonValue() }));
+    expect(before.window[1]).toBe(400);
+    expect(after, "the page or a box scrolled during a same-entry swap").toEqual(before);
+    await expect(main).toBeFocused();
+    await page.mouse.move(200, 500);
+    await page.mouse.wheel(0, 120);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(400);
+    await expect.poll(() => scroller.evaluate((box) => (box as HTMLElement).style.overflowAnchor)).toBe("");
+  });
+});
+
+
+test("another tab's issue.page choice keeps a nested scrolled thread, live draft and expanded sidebar footer @webkit", async ({ browser }, info) => {
+  test.slow();
+  await phase(browser, async () => {
+    await createProject({ key: "CRM", name: "Margin reader" });
+    const parent = await createIssue({ project: "CRM", title: "Architecture", spec: "Read the margin carefully." });
+    const child = await createIssue({ project: "CRM", title: "Detail", parent: parent.key });
+    const thread = await createComment(parent.key, { body: "Which reader?", anchor: { artifact: "spec", quote: "margin" } });
+    const reply = await createComment(parent.key, { body: "Both readers. " + "Coverage of the actual scroll container. ".repeat(80), reply_to: thread.id });
+    return { key: parent.key, child: child.key, root: thread.id, reply: reply.id };
+  }, async (page, { key, child, root, reply }) => {
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await gotoIssue(page, `/issues/${key}/spec?comment=${root}`);
+    const second = await page.context().newPage();
+    await second.goto("/settings");
+    const choice = second.getByRole("checkbox", { name: "New issue page", exact: true });
+    await expect(choice).toBeChecked();
+    await page.bringToFront();
+    const footer = page.locator("[data-issue-references]");
+    const toggle = footer.getByRole("button", { name: /^Referenced by/ });
+    await toggle.click();
+    await expect(footer.getByText(child, { exact: false }).first()).toBeVisible();
+    const thread = page.getByTestId(`margin-comment-${root}`);
+    await expect(thread).toBeVisible();
+    if (await thread.getAttribute("aria-expanded") !== "true") {
+      await thread.getByRole("button", { expanded: false }).first().click();
+    }
+    const field = thread.getByRole("textbox", { name: "Reply" });
+    const draft = "Still editing in the same thread";
+    await field.fill(draft);
+    await expect(thread.getByText(/^Both readers\./).first()).toBeVisible();
+    await field.click({ trial: true });
+    const clear = () => field.evaluate((box) => {
+      const rect = box.getBoundingClientRect();
+      return [0.15, 0.5, 0.85].every((x) => box.contains(document.elementFromPoint(rect.left + rect.width * x, rect.top + rect.height / 2)));
+    });
+    expect(await clear(), "something covers the live reply field").toBe(true);
+    await page.screenshot({ path: info.outputPath("outline-thread-clear.png") });
+    const margin = page.locator("#review-margin");
+    const before = await margin.evaluate((node) => {
+      node.scrollTop = 140;
+      return node.scrollTop;
+    });
+    expect(before).toBeGreaterThan(0);
+    await nextFrames(page);
+    expect(await margin.evaluate((node) => node.scrollTop), "the margin moved before the reader swap").toBe(before);
+    for (const outline of [false, true]) {
+      const previous = await footer.elementHandle();
+      await choice.setChecked(outline);
+      await expect(issuePage(page)).toHaveCount(outline ? 1 : 0);
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(footer.getByText(child, { exact: false }).first()).toBeVisible();
+      expect(await previous.evaluate((node) => node.isConnected)).toBe(false);
+      await expect(thread).toHaveAttribute("aria-expanded", "true");
+      await expect(field).toHaveValue(draft);
+      await expect(thread.getByText(/^Both readers\./).first()).toBeVisible();
+      await nextFrames(page);
+      const after = await margin.evaluate((node) => node.scrollTop);
+      console.log("NESTED_SIDEBAR_SWAP", { outline, root, reply, before, after });
+      expect(after).toBe(before);
+      await margin.hover();
+      await page.mouse.wheel(0, 200);
+      await expect.poll(() => margin.evaluate((node) => node.scrollTop)).toBeGreaterThan(before);
+      await margin.evaluate((node, value) => { node.scrollTop = value; }, before);
+      await nextFrames(page);
+      expect(await margin.evaluate((node) => node.scrollTop)).toBe(before);
+    }
+    await field.click({ trial: true });
+    expect(await clear()).toBe(true);
+  });
+});
+
+async function seedReaderLinks() {
+  await createProject({ key: "JMP", name: "Reader navigation" });
+  const issue = await createIssue({
+    project: "JMP",
+    spec: "Read the first section, then the second section.",
+    title: "Read both sections",
+  });
+  const child = await createIssue({ parent: issue.key, project: "JMP", title: "Check the links" });
+  const source = await createIssue({
+    project: "JMP",
+    spec: "Open this passage when following the reference.",
+    title: "The citing document",
+  });
+  const entry = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "first" },
+    body: "First section thread",
+  });
+  const other = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "second" },
+    body: "Second section thread",
+  });
+  const cited = await createComment(source.key, {
+    anchor: { artifact: "spec", quote: "passage" },
+    body: `Compare dispatch://${issue.key} before editing.`,
+  });
+  return { child, cited, entry, issue, other, source };
+}
+
+async function switchToTabs(page: Page, { entry, issue }: Awaited<ReturnType<typeof seedReaderLinks>>) {
+  await page.setViewportSize({ height: 800, width: 1600 });
+  await gotoIssue(page, `/issues/${issue.key}/spec?comment=${entry.id}`);
+  const settings = await page.context().newPage();
+  await settings.goto("/settings");
+  const choice = settings.getByRole("checkbox", { exact: true, name: "New issue page" });
+  await expect(choice).toBeChecked();
+  await page.bringToFront();
+  const footer = page.locator("[data-issue-references]");
+  const disclosure = footer.getByRole("button", { name: /^Referenced by/ });
+  await disclosure.click();
+  await expect(footer.getByRole("region", { name: "Referenced by" })).toBeVisible();
+  const original = page.url();
+  await choice.uncheck();
+  await expect(issuePage(page)).toHaveCount(0);
+  await expect(page).toHaveURL(original);
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  return { choice, disclosure, footer, original };
+}
+
+// SLOW(>=2s): navigate through real backlink records and browser history on each reader.
+test("a footer jump after changing readers opens its own target and resets on Back @webkit", async ({
+  browser,
+}) => {
+  test.slow();
+  await phase(browser, seedReaderLinks, async (page, seed) => {
+    const { child, cited, entry, issue, source } = seed;
+    const { choice, disclosure, footer, original } = await switchToTabs(page, seed);
+    const title = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
+    const review = page.getByTestId("margin-sheet");
+    const origin = review.getByTestId(`margin-comment-${entry.id}`);
+    await expect(origin).toBeVisible();
+    const link = footer.locator(`a[href*="/issues/${source.key}/comments/${cited.id}"]`);
+    await expect(link).toHaveCount(1);
+    await expect(link).toContainText(source.key);
+    await link.click();
+    await expect(title).toHaveText(source.title);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(`/issues/${source.key}/spec`);
+    await expect.poll(() => new URL(page.url()).searchParams.get("comment")).toBe(cited.id);
+    const target = review.getByTestId(`margin-comment-${cited.id}`);
+    await expect(target).toHaveAttribute("aria-current", "true");
+    await expect(target).toBeInViewport();
+    await expect(target).toContainText("before editing.");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(footer.getByRole("region")).toHaveCount(0);
+    console.log("FOOTER_LINK", page.url(), cited.id);
+    await page.goBack();
+    await expect(page).toHaveURL(original);
+    await expect(title).toHaveText(issue.title);
+    await expect(origin).toHaveAttribute("aria-current", "true");
+    await expect(origin).toBeInViewport();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    console.log("FOOTER_BACK", page.url(), entry.id);
+    await choice.check();
+    await expect(issuePage(page)).toHaveCount(1);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await disclosure.click();
+    const childLink = footer.getByRole("link", { name: `Child issue · ${child.key}` });
+    await childLink.click();
+    await expect(title).toHaveText(child.title);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await page.goBack();
+    await expect(page).toHaveURL(original);
+    await expect(title).toHaveText(issue.title);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await disclosure.click();
+    await expect(childLink).toBeVisible();
+    await expect(link).toBeVisible();
+    console.log("OUTLINE_BACK", page.url(), child.key);
+  });
+});
+
+// SLOW(>=2s): load a real document and save a reply to a different mark after the swap.
+test("a mark after changing readers focuses its own thread and accepts a reply @webkit", async ({
+  browser,
+}) => {
+  test.slow();
+  await phase(browser, seedReaderLinks, async (page, seed) => {
+    const { entry, issue, other } = seed;
+    const { disclosure, original } = await switchToTabs(page, seed);
+    if (!other.anchor) throw new Error("Missing mark for the second section");
+    const card = marginCard(page, other.id);
+    await expect(marginCard(page, entry.id)).toBeVisible();
+    await expect(card).not.toHaveAttribute("aria-current", "true");
+    await expectMark(page, other.anchor.mark_id, "second");
+    await markSpan(page, other.anchor.mark_id).click();
+    await expect(card).toHaveAttribute("aria-current", "true");
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await expect(card).toBeInViewport();
+    await expect(card).toContainText(other.body);
+    await expect(marginCard(page, entry.id)).not.toHaveAttribute("aria-current", "true");
+    await expect(page).toHaveURL(original);
+    const form = card.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Reply" });
+    const reply = "Confirm the second section only.";
+    await field.fill(reply);
+    const saved = page.waitForResponse((response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/comments`
     );
+    await form.getByRole("button", { exact: true, name: "Send" }).click();
+    expect((await saved).status()).toBe(201);
+    const posted = await commentWithBody(issue.key, undefined, reply);
+    expect(posted.reply_to).toBe(other.id);
+    expect(posted.anchor).toBeNull();
+    await expect(card.getByText(reply, { exact: true })).toBeVisible();
+    await expect(field).toHaveValue("");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    console.log("MARK_REPLY", { first: entry.id, second: other.id, posted: posted.id });
+  });
+});
+
+// SLOW(>=2s): make enough real threads to leave the linked one well above the reader.
+test("switching readers leaves an offscreen linked card where the reader put it @webkit", async ({
+  browser,
+}) => {
+  test.slow();
+  await phase(browser, async () => {
+    await createProject({ key: "OUT", name: "Review position" });
+    const quotes = Array.from({ length: 20 }, (_, index) => `Passage ${index + 10}.`);
+    const issue = await createIssue({
+      project: "OUT",
+      title: "Return to a different passage",
+      spec: ["Beginning.", ...quotes].join("\n\n"),
+    });
+    for (const quote of quotes) {
+      await createComment(issue.key, { body: `Read ${quote}`, anchor: { artifact: "spec", quote } });
+    }
+    const linked = await createComment(issue.key, {
+      body: "Linked card at the beginning",
+      anchor: { artifact: "spec", quote: "Beginning." },
+    });
+    return { issue, linked };
+  }, async (page, { issue, linked }) => {
+    await page.setViewportSize({ height: 800, width: 1600 });
+    await gotoIssue(page, `/issues/${issue.key}/spec?comment=${linked.id}`);
+    const settings = await page.context().newPage();
+    await settings.goto("/settings");
+    const toggle = settings.getByRole("checkbox", { name: "New issue page", exact: true });
+    await expect(toggle).toBeChecked();
+    await page.bringToFront();
+    const margin = page.locator("#review-margin");
+    const linkedCard = page.getByTestId(`margin-comment-${linked.id}`);
+    await expect(linkedCard).toBeVisible();
+    await expect(margin.locator("[data-margin-item]")).toHaveCount(21);
+    await margin.hover();
+    await page.mouse.wheel(0, 960);
+    await expect.poll(() => margin.evaluate((el) => el.scrollTop)).toBeGreaterThan(650);
+    await nextFrames(page);
+    const top = await margin.evaluate((el) => el.scrollTop);
+    await expect(linkedCard).not.toBeInViewport();
+    const locations = await page.evaluateHandle(() => {
+      const moves: { before: number; after: number }[] = [];
+      const original = Element.prototype.scrollTo;
+      Element.prototype.scrollTo = function (this: Element, ...args: unknown[]) {
+        const before = this.scrollTop;
+        Reflect.apply(original, this, args);
+        if (this.id === "review-margin") moves.push({ before, after: this.scrollTop });
+      };
+      return moves;
+    });
+    // Drive the same native method once, then clear the control before changing readers.
+    await margin.evaluate((el) => el.scrollTo({ top: el.scrollTop - 10 }));
+    expect(await locations.jsonValue()).toEqual([{ before: top, after: top - 10 }]);
+    await margin.evaluate((el, value) => { el.scrollTop = value; }, top);
+    await nextFrames(page);
+    await locations.evaluate((moves) => moves.splice(0));
+    await toggle.uncheck();
+    await expect(issuePage(page)).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Document editor" })).toBeVisible();
+    await expect(margin.locator("[data-margin-item]")).toHaveCount(21);
+    await expect(linkedCard).toBeVisible();
+    await nextFrames(page);
+    await nextFrames(page);
+    const after = await margin.evaluate((el) => el.scrollTop);
+    const moves = await locations.jsonValue();
+    console.log("OFFSCREEN_CARD", JSON.stringify({ top, after, moves, root: linked.id }));
+    expect(moves.filter(({ before, after }) => before !== after), "a route scrolled the margin during the swap").toEqual([]);
+    expect(after).toBe(top);
+    await expect(linkedCard).not.toBeInViewport();
+    await margin.hover();
+    await page.mouse.wheel(0, -200);
+    await expect.poll(() => margin.evaluate((el) => el.scrollTop)).toBeLessThan(top);
   });
 });

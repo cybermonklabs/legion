@@ -158,7 +158,7 @@ export function ViewPlanSlot({
   return (
     <NoTooltips>
       {}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      <div className="isolate mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}

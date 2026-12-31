@@ -344,6 +344,80 @@ for (const from of ["outline", "tabs"] as const) {
   });
 }
 
+for (const from of ["outline", "tabs"] as const) {
+  test(`a scrolled swap from ${from} suspends native anchoring until the reader acts`, async () => {
+    const root = document.documentElement;
+    const prior = root.style.getPropertyValue("overflow-anchor");
+    const priority = root.style.getPropertyPriority("overflow-anchor");
+    root.style.setProperty("overflow-anchor", "auto", "important");
+    const page = swappedPage({ from });
+    try {
+      page.move(400);
+      page.storedChoice();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+      await page.frames.run();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+      await page.frames.run();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+      window.dispatchEvent(new Event("wheel"));
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+      expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+      expect(page.offset()).toBe(400);
+    } finally {
+      page.close();
+      if (prior === "") root.style.removeProperty("overflow-anchor");
+      else root.style.setProperty("overflow-anchor", prior, priority);
+    }
+  });
+}
+
+test("a second swap and navigation restore the root's native anchoring", async () => {
+  const root = document.documentElement;
+  const prior = root.style.getPropertyValue("overflow-anchor");
+  const priority = root.style.getPropertyPriority("overflow-anchor");
+  root.style.setProperty("overflow-anchor", "auto", "important");
+  const page = swappedPage();
+  try {
+    page.move(400);
+    page.storedChoice();
+    await page.frames.run();
+    page.storedChoice("outline");
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    await page.frames.run();
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    page.navigate("/issues/CORE-2?tab=spec");
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+    expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+  } finally {
+    page.close();
+    if (prior === "") root.style.removeProperty("overflow-anchor");
+    else root.style.setProperty("overflow-anchor", prior, priority);
+  }
+});
+
+test("unmounting during a swap restores the root's native anchoring", () => {
+  const root = document.documentElement;
+  const prior = root.style.getPropertyValue("overflow-anchor");
+  const priority = root.style.getPropertyPriority("overflow-anchor");
+  root.style.setProperty("overflow-anchor", "auto", "important");
+  const page = swappedPage();
+  let closed = false;
+  try {
+    page.move(400);
+    page.storedChoice();
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    page.close();
+    closed = true;
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+    expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+    expect(page.frames.asked()).toEqual([]);
+  } finally {
+    if (!closed) page.close();
+    if (prior === "") root.style.removeProperty("overflow-anchor");
+    else root.style.setProperty("overflow-anchor", prior, priority);
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a shorter destination keeps its range until its own content covers the reader's place", async () => {
   const page = swappedPage();
@@ -631,3 +705,33 @@ test("a lazy initial address still gives ViewStage its initial row", async () =>
     page.close();
   }
 });
+
+for (const action of ["wait", "wheel", "navigate"] as const) {
+  test(`the new margin gains its scroll range after the swap (${action})`, async () => {
+    const page = swappedPage();
+    const margin = document.createElement("aside");
+    margin.id = "review-margin";
+    page.main.after(margin);
+    let y = 960;
+    const available = () => page.main.dataset.frame === "true" || margin.childElementCount > 0;
+    Object.defineProperty(margin, "scrollTop", {
+      get: () => (available() ? y : 0),
+      set: (value: number) => { y = available() ? value : 0; },
+    });
+    try {
+      expect(margin.scrollTop).toBe(960);
+      page.storedChoice();
+      expect(margin.scrollTop).toBe(0);
+      y = 0;
+      if (action === "wheel") margin.dispatchEvent(new Event("wheel", { bubbles: true }));
+      if (action === "navigate") page.navigate("/issues/CORE-2");
+      margin.append(document.createElement("div"));
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      await page.frames.run();
+      expect(margin.scrollTop).toBe(action === "wait" ? 960 : 0);
+    } finally {
+      margin.remove();
+      page.close();
+    }
+  });
+}

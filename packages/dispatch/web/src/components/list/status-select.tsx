@@ -45,7 +45,7 @@ export function StatusSelect({
           aria-label={label}
           render={
             <button
-              className={`${CONTROL_TARGET} ${HEADER_TOUCH_ROOM} inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold inset-ring inset-ring-current refused:cursor-not-allowed ${statusTone(status)}`}
+              className={`${CONTROL_TARGET} ${HEADER_TOUCH_ROOM} inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold inset-ring inset-ring-current pointer-coarse:h-9 refused:cursor-not-allowed ${statusTone(status)}`}
               data-list-form="outline"
               data-list-part="status"
               type="button"

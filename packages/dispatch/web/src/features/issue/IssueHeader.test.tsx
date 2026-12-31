@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   hashKey,
   QueryClient,
@@ -9,6 +9,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -19,11 +20,13 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails, sidebarRow } from "../../__tests__/issue-details";
+import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { answerRequests } from "../../__tests__/network";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -50,8 +53,9 @@ import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
 import type { StepEntry } from "./gated-steps";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -114,6 +118,15 @@ const details: IssueDetails = {
   takeable_at: null,
 };
 
+beforeEach(() => {
+  answerIssuePageReads(() => undefined);
+  answerRequests(
+    http.get("/api/v1/issues/:key", ({ params }) => Response.json({ ...details, key: params.key })),
+    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    http.get("/api/v1/users", () => Response.json([]))
+  );
+});
+
 const PAGE_TEXT = "The issue's description";
 
 const closedDetails: IssueDetails = {
@@ -127,15 +140,7 @@ type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) 
 function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
   if (issue === undefined) return null;
-  return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={isClosed}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={stateForIssue(undefined, issue.key)}
-    />
-  );
+  return <HeaderWithSidebar isClosed={isClosed} issue={issue} />;
 }
 
 function header(drawn: IssueDetails = details): {
@@ -402,14 +407,14 @@ test("a title pasted on two lines into the middle of the old one leaves the care
   }
 });
 
-test("the title's heading takes no Tab stop and opens no editor when pressed", async () => {
+test("the title opens its editor on click without adding a second Tab stop", async () => {
   const { unmount, user } = header();
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: base.title });
     expect(heading).not.toHaveAttribute("tabindex");
     await user.click(heading);
     await afterFrameAndTasks();
-    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Issue title" })).toHaveFocus();
   } finally {
     unmount();
   }
@@ -493,13 +498,7 @@ function Header({
   shown?: IssueDetails;
 }): ReactNode {
   return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={shown.closed_at !== null}
-      issue={shown}
-      priorityWrite={idlePriorityWrite}
-      state={state}
-    />
+    <HeaderWithSidebar isClosed={shown.closed_at !== null} issue={shown} state={state} />
   );
 }
 
@@ -634,7 +633,7 @@ test.each([
   let notifications: HeldNotifications | undefined;
   try {
     const control = view.q.getByRole("button", {
-      name: name === "Release" ? `Release the claim on ${issue.key}` : name,
+      name: name === "Release" ? /^Release the claim on CORE-1/ : name,
     });
     act(() => control.focus());
     await view.user.keyboard("{Enter}");
@@ -654,7 +653,7 @@ test.each([
     expect(document.activeElement).toBe(
       name === "Reopen issue"
         ? view.q.getByRole("button", { name: /^Copy issue key CORE-1/ })
-        : view.q.getByRole("button", { name: name === "Release" ? "Edit labels" : "Details" })
+        : view.q.getByRole("button", { name: name === "Release" ? "Messages default to no route" : "More" })
     );
   } finally {
     notifications?.tell();
@@ -695,10 +694,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   let notifications: HeldNotifications | undefined;
   try {
-    const details = view.q.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") === "false") await view.user.click(details);
-    await view.user.click(await view.q.findByRole("button", { name: "Subscribers: 1" }));
-    const opener = view.q.getByRole("button", { name: "Unsubscribe" });
+    const opener = await openSubscribers(view.user);
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
@@ -717,7 +713,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     notifications.tell();
     await afterFrameAndTasks();
     expect(opener).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(view.q.getByRole("link", { name: "Add one in Settings" }));
+    expect(document.activeElement).toBe(view.q.getByRole("button", { name: "More" }));
   } finally {
     notifications?.tell();
     await act(async () => {
@@ -742,9 +738,8 @@ const planner: Subscriber = {
 };
 
 async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
-  const details = screen.getByRole("button", { name: "Details" });
-  if (details.getAttribute("aria-expanded") === "false") await user.click(details);
-  await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
+  await user.click(screen.getByRole("button", { name: "More" }));
+  await user.click(await screen.findByRole("button", { name: "Agents following 1" }));
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
 
@@ -781,9 +776,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
     resumeReads();
     await waitFor(() => expect(opener).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(
-      view.q.queryByRole("link", { name: "Add one in Settings" })
-    );
+    expect(view.q.getByRole("button", { name: "More" })).toHaveFocus();
   } finally {
     resumeReads();
     stopFixup();
@@ -831,7 +824,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
     });
     await tick(2_000);
     expect(
-      document.activeElement === view.q.queryByRole("link", { name: "Add one in Settings" }),
+      document.activeElement === view.q.queryByRole("button", { name: "More" }),
       `Focus was ${document.activeElement?.tagName}`
     ).toBe(true);
     expect(opener).not.toBeInTheDocument();
@@ -882,7 +875,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
     await afterFrameAndTasks();
     expect(opener).not.toBeInTheDocument();
     expect(
-      document.activeElement === view.q.queryByRole("link", { name: "Add one in Settings" }),
+      document.activeElement === view.q.queryByRole("button", { name: "More" }),
       `Focus was ${document.activeElement?.tagName}`
     ).toBe(true);
   } finally {
@@ -955,7 +948,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await afterFrameAndTasks();
     expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(view.q.getByRole("button", { name: "Details" }));
+    expect(document.activeElement).toBe(view.q.getByRole("button", { name: "More" }));
   } finally {
     notifications?.tell();
     await act(async () => saved.resolve(answer));
@@ -991,13 +984,14 @@ test("a choice of the parent-status question that lands with no answer hands the
     if (!input.include_children && !input.unlink_children) throw conflict;
     return fixtureAnswer("dry-run");
   });
+  const getIssue = spyOn(api, "getIssue").mockImplementation(async () => {
+    if (drawn !== shown) await reread.promise;
+    return drawn;
+  });
   function Page() {
     const { data } = useQuery({
       initialData: shown,
-      queryFn: async () => {
-        if (drawn !== shown) await reread.promise;
-        return drawn;
-      },
+      queryFn: () => api.getIssue(issue.key),
       queryKey: ["issue", issue.key],
     });
     return (
@@ -1030,7 +1024,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(
-      document.activeElement === view.q.getByRole("button", { name: "Details" }),
+      document.activeElement === view.q.getByRole("button", { name: "More" }),
       `Focus was ${document.activeElement?.tagName}`
     ).toBe(true);
   } finally {
@@ -1040,6 +1034,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     });
     view.unmount();
     stopFixup();
+    getIssue.mockRestore();
     requests.mockRestore();
   }
 });
@@ -1170,7 +1165,7 @@ test("Release keeps the focus while the claim is released", async () => {
     <Header shown={{ ...issue, claim: sessionClaim }} state={unpinnedState} />
   );
   try {
-    const name = `Release the claim on ${issue.key}`;
+    const name = `Release the claim on ${issue.key} so another agent can take the issue`;
     await pressHeld(view.user, view.q.getByRole("button", { name }), {
       name,
       sent: () => release.mock.calls.length,
@@ -1237,8 +1232,7 @@ test.each([
   const view = renderHeldPatch();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
-    const details = view.q.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
+    await openIssueDetails(view.user);
     const button = view.q.getByRole("button", { name: opener });
     act(() => button.focus());
     await view.user.keyboard("{Enter}");
@@ -1290,8 +1284,7 @@ test.each([
   const view = renderHeldPatch();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
-    const details = view.q.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
+    await openIssueDetails(view.user);
     act(() => view.q.getByRole("button", { name: opener }).focus());
     await view.user.keyboard("{Enter}");
     const box = view.q.getByRole("textbox", { name: field });
@@ -1448,13 +1441,11 @@ test.each([
   async (name, opener, field, value, again) => {
     const view = renderHeldPatch();
     try {
-      await openIssueDetails(view.user);
+      const sidebar = await openIssueDetails(view.user);
       await view.user.click(view.q.getByRole("button", { name: opener }));
       await view.user.type(view.q.getByRole("textbox", { name: field }), `${value}{Enter}`);
       await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
-      await view.user.click(
-        within(view.q.getByTestId("issue-details")).getByRole("button", { name: again })
-      );
+      await view.user.click(within(sidebar).getByRole("button", { name: again }));
       const save = view.q.getByRole("button", { name });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(save).toHaveAttribute("aria-busy", "true");
@@ -1495,21 +1486,12 @@ test.each([
   }
 );
 
-test.each([
-  [639, "Close"],
-  [640, "Close issue"],
-])("at %d px wide, Close issue draws the words %s", async (width, words) => {
-  const { happyDOM } = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-  };
-  const was = window.innerWidth;
-  happyDOM.setViewport({ width });
+test("the compact Close control is still named Close issue", async () => {
   const view = renderHeldPatch();
   try {
-    expect(view.q.getByRole("button", { name: "Close issue" }).textContent).toBe(words);
+    expect(view.q.getByRole("button", { name: "Close issue" })).toHaveAccessibleName("Close issue");
   } finally {
     await view.finish();
-    happyDOM.setViewport({ width: was });
   }
 });
 
@@ -1635,13 +1617,13 @@ const claimedDetails: IssueDetails = {
 };
 
 test.each(["click", "Enter"] as const)(
-  "Release pressed by %s keeps the focus while its release is out, and hands it to Edit labels once the claim has gone",
+  "Release pressed by %s keeps focus until the claim goes and hands it to the next sidebar control",
   async (press) => {
     const released = Promise.withResolvers<Issue>();
     const release = spyOn(api, "releaseIssueClaim").mockReturnValue(released.promise);
     const { unmount, user } = header(claimedDetails);
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const name = "Release the claim on CORE-1";
+    const name = "Release the claim on CORE-1 so another agent can take the issue";
     try {
       const button = await screen.findByRole<HTMLButtonElement>("button", { name });
       if (press === "click") await user.click(button);
@@ -1660,7 +1642,7 @@ test.each(["click", "Enter"] as const)(
       await act(async () => released.resolve({ ...base, claim: null }));
       await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
       await afterFrameAndTasks();
-      expect(focusedControl()).toBe("button Edit labels");
+      expect(focusedControl()).toBe("button Messages default to no route");
     } finally {
       stopFocusFixup();
       unmount();
@@ -1699,7 +1681,6 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
     }
   } finally {
     view.unmount();
-    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 
@@ -1787,19 +1768,16 @@ test.each([
         ? first.promise
         : Promise.resolve(referencedByPageAt(node, edges, query.offset))
     );
-    const getReferencedByCount = spyOn(api, "getReferencedByCount").mockReturnValue(
-      counted.promise
-    );
-    const { unmount, user } = header();
+    const getReferencedByCount = spyOn(api, "getReferencedByCount").mockReturnValue(counted.promise);
+    const view = renderHeader(new QueryClient(), <IssueReferencedBy issue={details} />);
     try {
-      const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
-      const control = within(row).getByRole("button", { name: "Referenced by" });
+      const control = screen.getByRole("button", { name: "Referenced by" });
       expect(control.textContent).toBe("Referenced by");
       expect(control).toHaveAttribute("aria-expanded", "false");
       expect(getReferencedByPage, "the closed list was read").not.toHaveBeenCalled();
       expect(getReferencedByCount, "the closed list was counted").not.toHaveBeenCalled();
 
-      await user.click(control);
+      await view.user.click(control);
       const list = await screen.findByRole("region", { name: "Referenced by" });
       expect(control).toHaveAttribute("aria-expanded", "true");
       expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
@@ -1807,27 +1785,29 @@ test.each([
 
       await act(async () => first.resolve(referencedByPageAt(node, edges, 0)));
       await waitFor(() => expect(getReferencedByCount).toHaveBeenCalledTimes(1));
-      expect(getReferencedByCount.mock.calls[0]?.[0].surface).toBe("header");
-      if (count > 20) {
-        await user.click(await within(list).findByRole("button", { name: "Show more" }));
-      }
-      await waitFor(() =>
-        expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count)
-      );
+      expect(getReferencedByCount.mock.calls[0]?.[0].surface).toBe("details");
+      const citations = () => within(list).queryAllByText(/^Citing comment \d+\.$/);
+      await waitFor(() => expect(citations()).toHaveLength(Math.min(count, 20)));
       expect(control, "the count read is out").toHaveAccessibleName("Referenced by");
 
       await act(async () => counted.resolve({ count }));
       await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
       expect(control.textContent).toBe(`Referenced by (${count})`);
+      if (count > 20) {
+        const more = await within(list).findByRole("button", { name: /^Show more \( *1 left\)$/ });
+        await view.user.click(more);
+        await waitFor(() => expect(citations()).toHaveLength(count));
+        expect(getReferencedByPage.mock.calls[1]?.[0].offset).toBe(20);
+      }
     } finally {
-      unmount();
+      view.unmount();
       getReferencedByPage.mockRestore();
       getReferencedByCount.mockRestore();
     }
   }
 );
 
-test("Details holds Due date directly after Repository, and a closed issue's is disabled", async () => {
+test("the sidebar keeps Due date with the child counts and refuses edits on closed issues", async () => {
   for (const isClosed of [false, true]) {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1839,24 +1819,12 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     };
     const view = renderHeader(
       client,
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={isClosed}
-        issue={dated}
-        priorityWrite={idlePriorityWrite}
-        state={unpinnedState}
-      />
+      <HeaderWithSidebar isClosed={isClosed} issue={dated} state={unpinnedState} />
     );
     try {
-      const rows = [
-        ...view.q.getByTestId("issue-details").querySelectorAll("dl > [data-testid]"),
-      ].map((row) => row.getAttribute("data-testid"));
-      expect(rows).toContain("issue-details-repository");
-      expect(rows.indexOf("issue-details-due-date")).toBe(
-        rows.indexOf("issue-details-repository") + 1
-      );
-      const row = view.q.getByTestId("issue-details-due-date");
-      expect(row.querySelector("dt")?.textContent).toBe("Due date");
+      const sidebar = await openIssueDetails(view.user);
+      const row = sidebarRow(sidebar, "Due date");
+      expect(row.previousElementSibling).toBe(sidebarRow(sidebar, "All under it"));
       const box = within(row).getByLabelText(dueDateControlName(issue.key));
       expect(box).toHaveValue("2026-12-03");
       const clear = within(row).getByRole("button", {
