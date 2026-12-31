@@ -44,6 +44,7 @@ go_library(
 go_test(
     name = "events_test",
     srcs = [
+        "broker_hooks_test.go",
         "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",
@@ -52,6 +53,7 @@ go_test(
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",
+        "horizon_hooks_test.go",
         "horizon_lag_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",

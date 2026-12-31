@@ -19,28 +19,36 @@ type horizonHooks struct {
 	beforeOwnRunAwaited      func()
 }
 
-func (h *horizonHooks) observationBoundaryRead() {
+func (h *horizonHooks) afterObservationBoundaryForTest() {
 	if h.afterObservationBoundary != nil {
 		h.afterObservationBoundary()
 	}
 }
 
-func (h *horizonHooks) observationParked() {
+func (h *horizonHooks) afterObservationParkedForTest() {
 	if h.afterObservationParked != nil {
 		h.afterObservationParked()
 	}
 }
 
-func (h *horizonHooks) observationStarted() {
+func (h *horizonHooks) afterObservationStartedForTest() {
 	if h.afterObservationStarted != nil {
 		h.afterObservationStarted()
 	}
 }
 
-func (h *horizonHooks) ownRunAwaited() {
+func (h *horizonHooks) beforeOwnRunAwaitedForTest() {
 	if h.beforeOwnRunAwaited != nil {
 		h.beforeOwnRunAwaited()
 	}
+}
+
+func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
+
+func (s *Stream[T]) SubscriberCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.subscribers)
 }
 
 // DialForTest has the relay's listener connect through dial. Call it before the first Subscribe, as
