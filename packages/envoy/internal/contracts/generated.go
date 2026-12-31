@@ -668,6 +668,13 @@ const JSONRequestMaxBytes = 1048576
 const MarkdownDocumentMaxBytes = 1048576
 const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type"
 
+// DocumentTooLarge starts the refusal of a write that makes a document too large to store, and
+// NoIssue, with the key after it, is the refusal of an issue key that no issue has. Generated from
+// DOCUMENT_TOO_LARGE and NO_ISSUE in packages/contracts so the server's refusals and the
+// `dispatch` command, which knows them by these words, cannot drift apart.
+const DocumentTooLarge = "document too large to store"
+const NoIssue = "no issue "
+
 // TextRefusalHeader is the response header the markdown round trips put on their refusal of a
 // text for the text alone, whatever the refusal's status: a mark, with one value, that says the
 // answer is the refusal of the text (writeTextRefusal), so a client reads only that it is there.
