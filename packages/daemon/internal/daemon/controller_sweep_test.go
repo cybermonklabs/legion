@@ -32,6 +32,14 @@ func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, erro
 func (liveTrees) ReadIssueHome(context.Context, string, string) (runtime.IssueHome, error) {
 	return runtime.IssueHome{}, nil
 }
+
+func (s liveTrees) ActOnIssueHome(ctx context.Context, project, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
+	home, err := s.ReadIssueHome(ctx, project, issue)
+	if err != nil {
+		return err
+	}
+	return act(ctx, home)
+}
 func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	return token != "" && token == s.live, nil
 }
