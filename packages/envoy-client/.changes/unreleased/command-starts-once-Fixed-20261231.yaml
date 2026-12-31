@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The look for an earlier start of a person's command and the save of the new one are one step of the
+  record store, so two processes on one conversation do not both run it.
+  The start can name its process, and a copy is not answered as not known while the host says that this
+  process still works, or where the result of its attempt was saved before its own start was refused.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8612
