@@ -271,17 +271,18 @@ func addressedRoles(event model.Event) []string {
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		add(payloadString(event.Payload, "route"))
+		issue, _ := issueOf(event)
+		add(textOf(issue.Route))
 	case "message.created", "message.answered":
-		add(payloadString(event.Payload, "target"))
+		message, _ := messageOf(event)
+		add(textOf(message.Target))
 	case "comment.created", "comment.edited":
-		values, _ := event.Payload.(map[string]any)
-		mentions, _ := values["mentions"].([]any)
-		for _, mention := range mentions {
-			add(payloadString(mention, "target"))
+		comment, _ := commentOf(event)
+		for _, mention := range comment.Mentions {
+			add(mention.Target)
 		}
 	case "ask.answered":
-		for _, target := range payloadStrings(event.Payload, "named_targets") {
+		for _, target := range namedTargets(event) {
 			add(target)
 		}
 	}
@@ -327,8 +328,8 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 	if !strings.HasPrefix(event.Type, "comment.") {
 		return "", "", false
 	}
-	id = payloadString(event.Payload, "id")
-	return graphstore.KindComment, id, id != ""
+	about, _ := commentOf(event)
+	return graphstore.KindComment, about.ID, about.ID != ""
 }
 
 // mentionReached is the delivery a comment.delivery receipt states: the comment its attempt
@@ -341,12 +342,12 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 // attempt to answered states nothing new. The session is trimmed as graphstore.QueueReached
 // trims it, so the tuple points at the node that settle made.
 func mentionReached(event model.Event) (comment, session string, ok bool) {
-	if event.Type != "comment.delivery" || !model.DeliveryTaken(payloadString(event.Payload, "state")) {
+	receipt, err := model.CommentDeliveryEvent.Payload(event)
+	if err != nil || !model.DeliveryTaken(receipt.State) {
 		return "", "", false
 	}
-	comment = payloadString(event.Payload, "comment_id")
-	session = strings.TrimSpace(payloadString(event.Payload, "session_id"))
-	return comment, session, comment != "" && session != ""
+	session = strings.TrimSpace(textOf(receipt.SessionID))
+	return receipt.CommentID, session, receipt.CommentID != "" && session != ""
 }
 
 // sessionsInARole are the sessions the mention receipts among events reached, the attempts the

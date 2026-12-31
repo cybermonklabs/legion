@@ -131,12 +131,14 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
 	}
-	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: noHeadRecord{}, atFirst: func() {}}
+	held := windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
+	refused := errors.New("the test refuses the first read")
+	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{refused}, then: held, atFirst: func() {}}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
 	before, _ := projectionSeries(t, registry)
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(err, errMergedHeadCINotKept) {
-		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, errMergedHeadCINotKept)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(joined(err), refused) {
+		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, refused)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])

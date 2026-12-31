@@ -153,13 +153,6 @@ func (p *Pool) WritersInMemoryForTest() int {
 	return len(waiting)
 }
 
-// WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
-// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock while its
-// opening runs, and each that BeginInTurn opens. The last call's report is the one in force.
-func WatchOwnerLocksForTest(report func(TurnSighting)) {
-	watchedTurns.Store(&turnWatch{report: report})
-}
-
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {
@@ -231,4 +224,10 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 		return nil
 	}
 	return p.pool.AcquireAllIdle(ctx)
+}
+
+// SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
+// transaction, the look for the session and the record. The session is the first argument of the last two.
+func SessionUseStatementsForTest() (limit, known, record string) {
+	return limitSessionUse, sessionKnown, recordSessionUse
 }

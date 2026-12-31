@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -167,5 +168,92 @@ func TestUnderOneSchemaRunsWorkOnceMoreAfterAnInstall(t *testing.T) {
 	})
 	if !errors.Is(err, ErrSchemaChangedTwice) || runs != 2 {
 		t.Errorf("work two installs overtook ran %d times and answered %v, want two runs and %v", runs, err, ErrSchemaChangedTwice)
+	}
+}
+
+// A build creates an element from the later of two versions: the one that the store gives and the
+// one that this build's manifest gives. A store that gives an earlier one opens no creation, so a
+// migration leaves alone each number that a running build serves, and a store that gives a later
+// one still puts the creation off.
+func TestAnElementIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testing.T) {
+	built := BuiltSchemaVersion()
+	own := func(_, own int) int { return own }
+	later := func(int, int) int { return built + 2 }
+	creating := func(t *testing.T, creatableSince func(since, own int) int) BlockSchema {
+		t.Helper()
+		var value BlockSchema
+		if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+			t.Fatalf("decode the embedded manifest: %v", err)
+		}
+		normalizeVersions(&value)
+		for index := range value.Types {
+			typ := &value.Types[index]
+			typ.CreatableSince = creatableSince(typ.Since, typ.CreatableSince)
+			for index := range typ.Attributes {
+				attr := &typ.Attributes[index]
+				attr.CreatableSince = creatableSince(attr.Since, attr.CreatableSince)
+				if attr.IssueTreeCreatableSince > 0 {
+					attr.IssueTreeCreatableSince = creatableSince(1, attr.IssueTreeCreatableSince)
+				}
+				for choice, versions := range attr.ChoiceVersions {
+					versions.CreatableSince = creatableSince(versions.Since, versions.CreatableSince)
+					attr.ChoiceVersions[choice] = versions
+				}
+			}
+		}
+		return value
+	}
+	encoded := func(t *testing.T, value BlockSchema) string {
+		t.Helper()
+		text, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode a block schema: %v", err)
+		}
+		return string(text)
+	}
+	for _, row := range []struct {
+		name         string
+		stored, want func(since, own int) int
+	}{
+		{"the store creates each element as soon as it is read", func(since, _ int) int { return since }, own},
+		{"the store creates each element from this build's version", own, own},
+		{"the store creates each element from a later version", later, later},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored := creating(t, row.stored)
+			before := encoded(t, stored)
+			if err := installStoreManifest(t, stored); err != nil {
+				t.Fatalf("install the store's schema: %v", err)
+			}
+			if after := encoded(t, stored); after != before {
+				t.Errorf("the install changed its caller's value to\n%s\nfrom\n%s", after, before)
+			}
+			want := creating(t, row.want)
+			if served := encoded(t, active.Load().schema); served != encoded(t, want) {
+				t.Errorf("the installed schema is\n%s\nwant\n%s", served, encoded(t, want))
+			}
+			for _, typ := range want.Types {
+				created := typ.CreatableSince <= built
+				if got := creatable(Element{Kind: TypedBlockElement, Name: typ.Name}); got != created {
+					t.Errorf("typed block %s is creatable: %t, want %t", typ.Name, got, created)
+				}
+				if !created && len(typ.Parents) == 0 {
+					if _, err := ParseForWrite(":::"+typ.Name+"{#staged}\nBody.\n:::\n", nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "but cannot write it yet") {
+						t.Errorf("a write that makes the staged typed block %s = %v, want it refused", typ.Name, err)
+					}
+				}
+				for _, attr := range typ.Attributes {
+					element := Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name}
+					if got, want := creatable(element), attr.CreatableSince <= built; got != want {
+						t.Errorf("%s is creatable: %t, want %t", element, got, want)
+					}
+					if attr.IssueTreeCreatableSince > 0 {
+						if got, want := CanIntroduceQualifiedPlanNeed(), attr.IssueTreeCreatableSince <= built; got != want {
+							t.Errorf("a need into another issue can be introduced: %t, want %t", got, want)
+						}
+					}
+				}
+			}
+		})
 	}
 }

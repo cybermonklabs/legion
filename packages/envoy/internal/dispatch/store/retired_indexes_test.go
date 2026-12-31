@@ -369,7 +369,7 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	claim("issue", "graph_tuples_repeat_key")
 	claim("value", "graph_tuples_repeat_key")
 
-	const down = "20261230182000_graph_tuples_repeat_key.down.sql"
+	const down = "20261231003000_graph_tuples_repeat_key.down.sql"
 	conn := connectForTest(t, ctx, store)
 	var refused *pgconn.PgError
 	if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) || refused.Code != pgerrcode.RaiseException {

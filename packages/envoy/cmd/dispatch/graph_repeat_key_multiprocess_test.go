@@ -25,7 +25,7 @@ import (
 
 const (
 	smallRepeatKey        = "graph_tuples_repeat_key"
-	smallRepeatKeyVersion = 20261230182000
+	smallRepeatKeyVersion = 20261231003000
 
 	statementsOfTheReleaseBefore = "testdata/graph_tuples_sent_by_67_0_0/"
 

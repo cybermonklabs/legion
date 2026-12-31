@@ -1037,7 +1037,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 		rig.Issue.Key).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.LockProjectIssueDependenciesForTest(t.Context(), held, project); err != nil {
+	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
 	waiters := func(backend int) int {
@@ -1071,7 +1071,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	case response := <-bAnswer:
 		apitest.WantStatus(t, "the second issue's take while the first is locked", response, http.StatusOK)
 	case <-time.After(3 * time.Second):
-		t.Fatal("the second issue could not take while the first issue and project dependency lock were held")
+		t.Fatal("the second issue could not take while the first issue and the dependency lock were held")
 	}
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1100,8 +1100,8 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 			if err := store.LockOwner(t.Context(), held, owner); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := store.TryLockOwners(t.Context(), rig.Database.Pool, owner); err != nil || len(got) != 0 {
-				t.Fatalf("checkout lock probe with issue locked = %v, %v, want a refused lock", got, err)
+			if free, err := apitest.IssueOwnerIsFree(t.Context(), rig.Database, rig.Issue.Key); err != nil || free {
+				t.Fatalf("checkout lock probe with issue locked = %v, %v, want a refused lock", free, err)
 			}
 			if err := held.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -1109,8 +1109,8 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 			var headReads atomic.Int32
 			setHead := func(head string) {
 				rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, r *http.Request) {
-					if got, err := store.TryLockOwners(r.Context(), rig.Database.Pool, owner); err != nil || !slices.Equal(got, []store.Owner{owner}) {
-						t.Errorf("checkout lock probe inside GitHub read = %v, %v, want the issue lock available", got, err)
+					if free, err := apitest.IssueOwnerIsFree(r.Context(), rig.Database, rig.Issue.Key); err != nil || !free {
+						t.Errorf("checkout lock probe inside GitHub read = %v, %v, want the issue lock available", free, err)
 						http.Error(w, "issue already locked", http.StatusInternalServerError)
 						return
 					}

@@ -265,7 +265,7 @@ func requireExternalCloseMerge(t *testing.T, f testserver.TaskSettlementFixture,
 			head, pull.PullRepositoryID, pull.PullRequestID, f.Issue.Key, err)
 	}
 	var event externalCloseEvent
-	var payload delivery.PullRequestFinalizedEventPayload
+	var payload model.PullRequestFinalizedEventPayload
 	var mergedAt time.Time
 	if err := f.Database.Pool.QueryRow(t.Context(), `
 		select e.id, e.seq, e.created_at, e.payload, h.merged_at
@@ -274,7 +274,7 @@ func requireExternalCloseMerge(t *testing.T, f testserver.TaskSettlementFixture,
 		Scan(&event.id, &event.seq, &event.at, &payload, &mergedAt); err != nil {
 		t.Fatalf("read the protected finalization of %s#%d: %v", pull.Repo, pull.Number, err)
 	}
-	want := delivery.PullRequestFinalizedEventPayload{
+	want := model.PullRequestFinalizedEventPayload{
 		Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Head: apitest.TaskWorkflowHead, Merge: apitest.MergeCommit,
 		State: "merged", Base: "main", Protected: true,
 	}

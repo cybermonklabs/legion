@@ -54,6 +54,7 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	if calls := dispatch.Calls(); calls != 1 {
 		t.Fatalf("three checks inside the cache's thirty seconds asked Dispatch %d times, want 1: the cached answer is what was judged", calls)
 	}
+	r.awaitKept(t)
 	if _, _, kept, found := standingUntil(t, st, ada); !found || kept == nil || !kept.Equal(deadline) {
 		t.Fatalf("person_standing for %s keeps the deadline %v (found %t), want %v", ada, kept, found, deadline)
 	}
@@ -170,6 +171,8 @@ func TestHoldGateRequiresADeadlineUnderIAP(t *testing.T) {
 	if until, err := plain.gate.CheckUntil(ctx, bob); err != nil || !until.IsZero() {
 		t.Fatalf("CheckUntil(%s) without RequireDeadline, from the not-held answer naming no deadline = %v, %v; want served with no deadline", bob, until, err)
 	}
+	iap.awaitKept(t)
+	plain.awaitKept(t)
 
 	dispatch.SetDown(true)
 	iap.clock.Advance(projectaccess.CacheTTL)
@@ -214,6 +217,7 @@ func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	if err := first.gate.Check(ctx, bob); !isHeld(err) {
 		t.Fatalf("Check(%s) at the first gate = %v, want hold.ErrHeld", bob, err)
 	}
+	first.awaitKept(t)
 	dispatch.SetDown(true)
 
 	second := newRigWith(dispatch.URL, dispatch.Account, openStore(t, databaseURL), true)

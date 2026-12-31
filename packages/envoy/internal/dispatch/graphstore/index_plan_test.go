@@ -1644,7 +1644,7 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 			name: repeatIndex, table: "graph_tuples", unique: true,
 			keys: "source_event, " + repeatDigest(""), predicate: "source_event <> 0",
 		},
-		migration: "20261230182000_graph_tuples_repeat_key.up.sql",
+		migration: "20261231003000_graph_tuples_repeat_key.up.sql",
 	},
 }
 
