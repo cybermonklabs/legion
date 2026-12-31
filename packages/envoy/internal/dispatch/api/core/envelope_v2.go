@@ -34,10 +34,10 @@ const SessionOrderText = "sort=-last_seen (the default) lists the newest heartbe
 	"those. A heartbeat moves a session in the order of last_seen, so a reader of several pages in that order can " +
 	"miss a session. Such a reader sends sort=session_id, and for each next page after=<the last session_id it was " +
 	"answered>. after keeps the sessions whose session_id is above it in byte order; it may name a session that has " +
-	"left or never was, and the page then starts at the first session_id above it. total counts the whole list with " +
-	"no after, and with one only the sessions after it, so the last page is the one that holds as many items as its " +
-	"total; an offset beside after counts from it. An after with no sort or another one, sort=-session_id included, " +
-	"is 400 INVALID_QUERY. "
+	"left or never was, and the page then starts at the first session_id above it. total is the number of sessions in " +
+	"the list, also with after, so the last page is the one with fewer items than its limit, and after a full last " +
+	"page the next one is empty. A reader sends either after or offset: after with an offset above 0, with no sort " +
+	"or with another one, sort=-session_id included, is 400 INVALID_QUERY. "
 
 type SessionListQuery struct {
 	PageQuery `dispatch:"private"`
@@ -46,8 +46,14 @@ type SessionListQuery struct {
 }
 
 func (query SessionListQuery) CheckPosition() error {
-	if query.After != nil && query.Sort != (QuerySort{Field: "session_id"}) {
+	if query.After == nil {
+		return nil
+	}
+	if query.Sort != (QuerySort{Field: "session_id"}) {
 		return Errorf(apicode.InvalidQuery, "after reads the order of sort=session_id alone: send sort=session_id beside it")
+	}
+	if query.Offset > 0 {
+		return Errorf(apicode.InvalidQuery, "after and offset each say where the page starts: send one of them")
 	}
 	return nil
 }
@@ -60,10 +66,13 @@ func SessionPage[T any](newestFirst []T, query SessionListQuery, sessionID func(
 	if query.Sort.Descending == byID {
 		slices.Reverse(rows)
 	}
+	total := len(rows)
 	if query.After != nil {
 		rows = slices.DeleteFunc(rows, func(row T) bool { return sessionID(row) <= *query.After })
 	}
-	return PageOf(rows, query.PageQuery)
+	page := PageOf(rows, query.PageQuery)
+	page.Total = total
+	return page
 }
 
 const IncludedPageMax = 20

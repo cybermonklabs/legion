@@ -507,7 +507,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		{apitest.SightOutsider, "", seenSession, 2},
 		{apitest.SightControl, "", apitest.SightHiddenSession, 3},
 		{apitest.SightOutsider, apitest.SightHiddenSession, seenSession, 2},
-		{apitest.SightOutsider, seenSession, impostorSession, 1},
+		{apitest.SightOutsider, seenSession, impostorSession, 2},
 	} {
 		target := "/api/v2/agents?sort=session_id&limit=1&after=" + row.after
 		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, row.login)

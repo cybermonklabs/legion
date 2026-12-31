@@ -2547,25 +2547,36 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 		for _, read := range []struct {
 			name, query string
 			want        []string
-			total       int
 		}{
-			{"no sort", "", newestFirst, 5},
-			{"no sort, a second page", "limit=2&offset=2", newestFirst[2:4], 5},
-			{"the default by its name", "sort=-last_seen", newestFirst, 5},
-			{"the default reversed", "sort=last_seen", reversed(newestFirst), 5},
-			{"by id", "sort=session_id", byID, 5},
-			{"by id reversed", "sort=-session_id", reversed(byID), 5},
-			{"by id, a second page", "sort=session_id&limit=2&offset=2", byID[2:4], 5},
-			{"an empty after", "sort=session_id&after=", byID, 5},
-			{"total counts the sessions after the position", "sort=session_id&after=ses_B&limit=1", byID[1:2], 4},
-			{"after names no session", "sort=session_id&after=ses_aa", byID[2:], 3},
-			{"an offset counts from the position", "sort=session_id&after=ses_a&limit=1&offset=1", byID[3:4], 3},
-			{"after the last session", "sort=session_id&after=ses_e", nil, 0},
+			{"no sort", "", newestFirst},
+			{"no sort, a second page", "limit=2&offset=2", newestFirst[2:4]},
+			{"the default by its name", "sort=-last_seen", newestFirst},
+			{"the default reversed", "sort=last_seen", reversed(newestFirst)},
+			{"by id", "sort=session_id", byID},
+			{"by id reversed", "sort=-session_id", reversed(byID)},
+			{"by id, a second page", "sort=session_id&limit=2&offset=2", byID[2:4]},
+			{"an empty after", "sort=session_id&after=", byID},
+			{"by id, a page after a session", "sort=session_id&after=ses_B&limit=1", byID[1:2]},
+			{"after names no session", "sort=session_id&after=ses_aa", byID[2:]},
+			{"after beside an offset of 0", "sort=session_id&after=ses_a&limit=1&offset=0", byID[2:3]},
+			{"the page after a full last page", "sort=session_id&after=ses_e&limit=5", nil},
 		} {
 			t.Run(resource+", "+read.name, func(t *testing.T) {
 				target := "/api/v2" + path + "?" + read.query
-				if page, ids := lists.page(t, target); !slices.Equal(ids, read.want) || page.Total != read.total {
-					t.Errorf("GET %s holds %v of %d, want %v of %d", target, ids, page.Total, read.want, read.total)
+				if page, ids := lists.page(t, target); !slices.Equal(ids, read.want) || page.Total != len(byID) {
+					t.Errorf("GET %s holds %v of %d, want %v of %d", target, ids, page.Total, read.want, len(byID))
+				}
+			})
+		}
+		for _, limit := range []int{2, len(byID)} {
+			t.Run(fmt.Sprintf("%s, read to its end in pages of %d", resource, limit), func(t *testing.T) {
+				var held []string
+				for last, full := "", true; full && len(held) <= len(byID); last = held[len(held)-1] {
+					_, ids := lists.page(t, fmt.Sprintf("/api/v2%s?sort=session_id&limit=%d&after=%s", path, limit, last))
+					held, full = append(held, ids...), len(ids) == limit
+				}
+				if !slices.Equal(held, byID) {
+					t.Errorf("the pages hold %v, want %v", held, byID)
 				}
 			})
 		}
@@ -2576,6 +2587,7 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			"sort=last_seen&after=ses_a":              apicode.InvalidQuery,
 			"sort=-session_id&after=ses_a":            apicode.InvalidQuery,
 			"sort=session_id&after=ses_a&after=ses_B": apicode.InvalidQuery,
+			"sort=session_id&after=ses_a&offset=1":    apicode.InvalidQuery,
 			"sort=title":                              apicode.InvalidQuery,
 			"sort=session_id&before=ses_a":            apicode.QueryKeyUnknown,
 		} {
@@ -2643,11 +2655,11 @@ func TestAHeartbeatBetweenTwoPagesHidesNoSessionInTheOrderOfTheIDs(t *testing.T)
 			lists.leave("ses_a")
 			lists.leave("ses_b")
 			lists.beat("ses_0", 7)
-			if page, ids := lists.page(t, target+"&after=ses_b"); !slices.Equal(ids, []string{"ses_c", "ses_d"}) || page.Total != 3 {
-				t.Errorf("the page after ses_b holds %v of %d, want ses_c and ses_d of 3", ids, page.Total)
+			if page, ids := lists.page(t, target+"&after=ses_b"); !slices.Equal(ids, []string{"ses_c", "ses_d"}) || page.Total != 4 {
+				t.Errorf("the page after ses_b holds %v of %d, want ses_c and ses_d of 4", ids, page.Total)
 			}
-			if page, ids := lists.page(t, target+"&after=ses_d"); !slices.Equal(ids, []string{"ses_e"}) || page.Total != 1 {
-				t.Errorf("the page after ses_d holds %v of %d, want ses_e, all of the last page", ids, page.Total)
+			if page, ids := lists.page(t, target+"&after=ses_d"); !slices.Equal(ids, []string{"ses_e"}) || page.Total != 4 {
+				t.Errorf("the page after ses_d holds %v of %d, want ses_e, the last of 4", ids, page.Total)
 			}
 		})
 	}
