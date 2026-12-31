@@ -769,7 +769,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
 			edited := false
 			sh.onForkRead = func() {
 				if edited {
@@ -890,7 +890,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
-			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
 			reload := func() {
 				closeDocumentRoom(t, service, artifactID)
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -1007,7 +1007,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID, sh := newRenderReuseService(t)
+			service, artifactID, sh := newSeededRenderReuseServiceTo(t, nil)
 			m := sh.measure()
 			var ops []func(ctx context.Context) error
 			for _, op := range test.ops {
