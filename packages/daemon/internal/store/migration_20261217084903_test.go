@@ -150,10 +150,6 @@ func checkWaysBackLeaveTheReleaseBefore(t *testing.T, rolledBack *Store, head []
 		}
 	}
 	for line := range made {
-		if table := shapeTable(line); table != "" && !stays[table] {
-			delete(want, line)
-			continue
-		}
 		if _, call, ok := strings.Cut(line, " EXECUTE FUNCTION "); ok && strings.HasPrefix(line, "trigger ") {
 			if name, _, _ := strings.Cut(call, "("); !functions[name] {
 				delete(want, line)
