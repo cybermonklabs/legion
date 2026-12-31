@@ -201,7 +201,6 @@ func TestAnAskThreadPageKeepsItsValidatorUntilAThreadMoves(t *testing.T) {
 	}
 }
 
-// snapshotThreads are the threads of an issue that a member reads while the project can be taken from them.
 type snapshotThreads struct {
 	askThreads
 	rig *testserver.PrivateProjectRig
