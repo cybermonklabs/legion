@@ -887,6 +887,22 @@ YAML
         run: |
           skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
           docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:test-$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
+  sign_test_images:
+    needs: publish_test_images
+    if: >-
+      always() && needs.publish_test_images.result == 'success' &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      attestations: write
+      id-token: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
 YAML
   cat > "$dir/aws-provider.yaml" <<'YAML'
 name: AWS provider
@@ -1473,7 +1489,7 @@ check "names the signer trigger restriction" "$(contains "$out" 'producer may on
 
 echo "case: the test publisher accepts a build on another ref"
 root=$(fixture release-test-branch)
-mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main'" "github.event.workflow_run.head_branch != ''"
+mutate "$root/$LISTENER" $'github.event.workflow_run.head_branch == \'main\' &&\n' $'github.event.workflow_run.head_branch != \'\' &&\n'
 run_check "$root"
 check "refuses a non-main producer" "$(is "$status" 1)"
 check "names the missing main guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.head_branch == 'main'")"
@@ -2358,7 +2374,7 @@ check "names the key outside a step that pushes" \
 echo "case: the test image publisher takes only a successful manual build from this repository"
 for missing in path conclusion head_repository head_branch event; do
   root=$(fixture "test-image-no-$missing")
-  guard=$(grep -F "github.event.workflow_run.$missing" "$root/$LISTENER")
+  guard=$(grep -F -m1 "github.event.workflow_run.$missing" "$root/$LISTENER")
   if [[ $guard == *' &&' ]]; then
     mutate "$root/$LISTENER" "$guard"$'\n' ''
   else
@@ -2375,7 +2391,7 @@ check "rejects a publisher without the workflow_run event guard" "$(is "$status"
 check "names the missing workflow_run event guard" "$(contains "$out" "^::error::$LISTENER:[0-9]*: job 'publish_test_images' top-level condition lacks github.event_name == 'workflow_run'")"
 
 root=$(fixture test-image-alternative-event)
-mutate "$root/$LISTENER" "github.event.workflow_run.event == 'workflow_dispatch'" "github.event.workflow_run.event == 'workflow_dispatch' || true"
+mutate "$root/$LISTENER" "      github.event.workflow_run.event == 'workflow_dispatch'" "      github.event.workflow_run.event == 'workflow_dispatch' || true"
 run_check "$root"
 check "rejects an alternative event with exit 1" "$(is "$status" 1)"
 check "rejects a top-level alternative" "$(contains "$out" 'must use a conjunction')"
@@ -2392,6 +2408,30 @@ mutate "$root/$LISTENER" $'      actions: read\n      packages: write\n    cache
 run_check "$root"
 check "rejects Git release permission in the test image publisher" "$(is "$status" 1)"
 check "names the excess scope" "$(contains "$out" "job 'publish_test_images' must hold registry write and artifact read only")"
+
+echo "case: the signer of the test images states their source and nothing else"
+signer=$'    permissions:\n      attestations: write\n      id-token: write\n    cache-mode: none\n'
+root=$(fixture test-image-signer-scope)
+mutate "$root/$LISTENER" "$signer" "${signer/id-token: write/id-token: write$'\n'      packages: write}"
+run_check "$root"
+check "rejects registry write in the signer" "$(is "$status" 1)"
+check "names the signer's excess scope" "$(contains "$out" "job 'sign_test_images' must hold the signing scopes only")"
+statement=$'        with:\n          predicate-type: https://github.com/${{ github.repository }}/test-image/v1\n'
+planted=0
+for provenance in '' $'        with:\n          predicate-type: https://slsa.dev/provenance/v1\n' \
+  $'        env:\n          STATEMENT_TYPE: https://slsa.dev/provenance/v1\n        with:\n          predicate-type: ${{ env.STATEMENT_TYPE }}\n'; do
+  planted=$((planted + 1))
+  root=$(fixture "test-image-signer-provenance-$planted")
+  mutate "$root/$LISTENER" "$statement" "$provenance"
+  run_check "$root"
+  check "rejects a build provenance for a test image" "$(is "$status" 1)"
+  check "names the statement the signer may make" "$(contains "$out" "job 'sign_test_images' may only sign a statement of the type")"
+done
+root=$(fixture test-image-signer-event)
+mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event" "github.event.workflow_run.event"
+run_check "$root"
+check "rejects a signer without the branch guard" "$(is "$status" 1)"
+check "names the signer's missing guard" "$(contains "$out" "job 'sign_test_images' top-level condition lacks github.event.workflow_run.head_branch")"
 
 root=$(fixture test-image-calls-signer)
 mutate "$root/$RELEASE" "github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.envoy_image_build.result" \
