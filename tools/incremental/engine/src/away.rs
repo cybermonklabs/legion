@@ -321,9 +321,14 @@ pub fn found(notes: &Path, root: &Path) -> Result<Vec<Found>> {
         if !is_private || !private.starts_with(root) {
             continue;
         }
+        let now = match which(&private) {
+            Ok(now) => Some(now),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            // Nobody can tell what lies there now, so the note stays for the next engine.
+            Err(_) => continue,
+        };
         // Where the last move is not whole in the note, it was never made.
         let last = parts[1..].chunks(3).rfind(|moves| moves.len() == 3);
-        let now = which(&private).ok();
         match last {
             Some([at, ours, _]) if now.as_ref().is_none_or(|now| now.as_bytes() != *ours) => {
                 if now.is_some() {
