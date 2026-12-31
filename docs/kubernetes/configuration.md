@@ -897,7 +897,10 @@ The daemon refuses to boot with the block when its runtime tells it no callers (
 ### Removing the block, and rolling back
 
 A daemon that boots with no `caller_records` block deletes the records of its project one time, in the background, within 30 seconds, with its own in-cluster credentials.
-It logs one line with the number of records it deleted, or one line that tells why it deleted none, and it does not try again.
+When it deletes records, it logs one line with their number.
+When it cannot delete them, it logs one line that tells why.
+When it finds no record, it logs nothing.
+It does not try again.
 Thus, when you remove the block, no record keeps a class that the daemon no longer updates.
 Without this deletion, the record of a pod whose issue left P0 after the removal would stay `high` until the pod ended, because the gateway reads the record before the mark.
 If the block named a `kubeconfig` for another cluster, this deletion cannot reach those records: delete them with the command below.
