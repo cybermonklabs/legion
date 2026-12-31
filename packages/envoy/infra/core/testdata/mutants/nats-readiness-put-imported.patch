@@ -1,15 +1,15 @@
 # nats-readiness-put-imported: ROLE also imports the readiness key's write.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role/put
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/put
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/first-hold/role/put
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/role/put
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -354,6 +354,7 @@
- 
- 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+@@ -419,6 +419,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 +	b.service(holder(fanoutStream), RoleAccount, kvKeys+native.FanoutBucket+"."+bus.FanoutReadinessKey, Response{})
  
  	targets := catchupTargets()
