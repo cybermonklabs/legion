@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -47,7 +48,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
 	runner.startJob(jobDeliveryResume, func() {
-		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], func(ctx context.Context) error {
+		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], func(ctx context.Context) error {
 			if state.passkeys != nil {
 				if err := state.passkeys.SweepUninvited(ctx); err != nil {
 					slog.Warn("dispatch: passkey access recheck failed", "error", err)
