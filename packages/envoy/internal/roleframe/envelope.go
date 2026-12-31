@@ -31,7 +31,7 @@ func declaredEnvelopeFields() (byName map[string]int, byFold map[string]string) 
 func SingleEnvelopeFields(data []byte) error {
 	seen := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := TopLevelJSONFields(TrimBOM(data), func(token, _ []byte) {
+	_, err := topLevelJSONFields(TrimBOM(data), func(token, _ []byte) {
 		key := JSONKey(token)
 		if key == "__proto__" {
 			prototype = true

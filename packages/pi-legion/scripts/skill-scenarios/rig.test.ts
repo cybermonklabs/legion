@@ -1528,7 +1528,7 @@ test.skipIf(withoutPython)(
         "  '')",
         '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
         `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_MACHINE_ID|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
-        `    echo 'msg="dispatch: listening"' "addr=127.0.0.1:$DISPATCH_PORT"`,
+        `    echo '{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:'"$DISPATCH_PORT"'"}'`,
         "    ;;",
         "  *) exit 2 ;;",
         "esac",
