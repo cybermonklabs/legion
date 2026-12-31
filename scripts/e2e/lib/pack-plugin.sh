@@ -28,18 +28,20 @@ if [ -n "${ENVOY_PAIR:-}" ]; then
   pair=$root/scripts/e2e/testdata/envoy-pair
   case "$ENVOY_PAIR/$package" in
   */pi-legion | old/pi-envoy) cp "$pair/image-$package.tgz" "$out/$package.tgz" ;;
-  new11/pi-envoy | new12/pi-envoy)
+  i11/pi-envoy | new12/pi-envoy)
     t=$(mktemp -d)
     curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$t/plugin.tgz" \
       https://github.com/cybermonklabs/legion/releases/download/pi-envoy-v39.0.1/sjawhar-pi-envoy-39.0.1.tgz
     printf '%s  %s\n' 881291085ca1ef824941d887faaa559ad9ebf3dcfdef177387eda0ac0425642e "$t/plugin.tgz" | sha256sum --check --strict >&2
     tar -xzf "$t/plugin.tgz" -C "$t"
-    [ "$(grep -o 'ENVOY_PLUGIN_INTERFACE_VERSION=12;' "$t/package/dist/envoy.js" | wc -l)" = 1 ]
-    [ "$ENVOY_PAIR" = new12 ] || sed -i 's/ENVOY_PLUGIN_INTERFACE_VERSION=12;/ENVOY_PLUGIN_INTERFACE_VERSION=11;/' "$t/package/dist/envoy.js"
+    if [ "$ENVOY_PAIR" = i11 ]; then
+      sed -i -f "$pair/pi-envoy-interface-11.sed" "$t/package/dist/envoy.js"
+      printf '%s  %s\n' 74dcecee39215fa334305172ffa278d5d350f9b2bd90e0c272fa6ecf3931853e "$t/package/dist/envoy.js" | sha256sum --check --strict >&2
+    fi
     tar -C "$t" -czf "$out/$package.tgz" package
     rm -rf "$t"
     ;;
-  *) refuse "ENVOY_PAIR is $ENVOY_PAIR; it is old, new11 or new12" ;;
+  *) refuse "ENVOY_PAIR is $ENVOY_PAIR; it is old, i11 or new12" ;;
   esac
   said="$me: ENVOY_PAIR=$ENVOY_PAIR handed out $package $(tar -xOzf "$out/$package.tgz" package/package.json | jq -r .version) interface $(tar -xOzf "$out/$package.tgz" "package/dist/${package#pi-}.js" | grep -oE 'ENVOY_PLUGIN_INTERFACE_VERSION ?= ?[0-9]+' | grep -oE '[0-9]+$' | sort -u | tr '\n' ' ')"
   echo "$said" >&2
