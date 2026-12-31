@@ -153,9 +153,6 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 - **The Postgres channels.**
   Room state and query traffic uses the room bus alone: Dispatch neither sends nor listens on `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer` or `dispatch_issue_open_changed`.
   Room coordination reads no membership from `pg_stat_activity` and opens no dedicated PostgreSQL sender connection.
-  Each process admits at most 32 conditional edits of a document, counts only its own requests, and runs one at a time.
-  It answers the next one `429 EDIT_QUEUE_FULL`.
-  This version neither reads nor writes the table `doc_conditional_edit_queue`, which stays because the bridge still counts its own edits there.
   The migrated schema has neither the `issues_open_notify` trigger nor its function.
   A close or reopen written by SQL alone reaches the rooms through their stored-state reread.
 

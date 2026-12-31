@@ -765,4 +765,12 @@ begin;
 select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
 select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
+
+-- 6a84389c867c internal/dispatch/delivery/change_mover.go:23, the change log's lock, which a move of
+-- the waiting changes tries
+begin;
+select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
+\echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
+select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

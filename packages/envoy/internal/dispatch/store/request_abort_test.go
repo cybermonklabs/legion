@@ -952,7 +952,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 // a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
 // of its own, the end of the session or of the connection. The request's client leaves at that moment.
 // Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
-// same error stays, since nothing is stored.
+// same error stays, since nothing is stored. The transaction rolls back to a savepoint first, as a
+// lock wait on a connection that has not prepared it does.
 //
 // Control: noteCommitStored that notes nothing, and each stored row answers its error.
 func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
@@ -996,6 +997,12 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 					return err
 				}
 				defer func() { _ = tx.Rollback(context.Background()) }()
+				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
+				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return err
+					}
+				}
 				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
 					return err
 				}
@@ -1004,7 +1011,6 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 						return errors.New("a division by zero left the transaction usable")
 					}
 				}
-				fault.Arm(commitfaulttest.ErrorAfter, "")
 				return tx.Commit(ctx)
 			})
 			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
@@ -1509,6 +1515,7 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 		"relay":                   pool.relay.Load(),
 		"compaction":              pool.compaction,
 		"horizon":                 pool.horizon,
+		"event-wakes":             pool.eventWakes,
 		"text-trees":              pool.textTrees,
 		"index-builds":            pool.indexBuilds,
 		"github-graphql-bulk":     pool.githubGraphQLBulk,
@@ -1735,6 +1742,7 @@ var abortInventory = map[string]struct {
 	"outbox":                  {noRequestStatement, "the events outbox's scan and its publisher hold (outbox.Outbox.Run)"},
 	"relay":                   {noRequestStatement, "the delivery relay, on the outbox intent pass's context (api.Background.RelayIntent)"},
 	"compaction":              {noRequestStatement, "document compaction: its sweep, its queue and the rooms' close, on contexts of their own"},
+	"event-wakes":             {noRequestStatement, "the read of the event log's newest id (events.LogWaker), on the process's context"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
 	"index-builds":            {noRequestStatement, "the background index builds of a worker process: the owed, the search and the meaning-vector index build, each with its lock watch"},
 	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
@@ -1801,6 +1809,7 @@ func openEveryPool(t *testing.T, pool *Pool) {
 		"relay":        pool.OpenRelay,
 		"compaction":   func() error { _, err := pool.Compaction(); return err },
 		"horizon":      func() error { _, err := pool.Horizon(); return err },
+		"event-wakes":  func() error { _, err := pool.EventWakes(); return err },
 		"text-trees":   func() error { _, err := pool.TextTrees(); return err },
 		"index-builds": func() error { _, err := pool.IndexBuilds(); return err },
 		"github-graphql-bulk": func() error {

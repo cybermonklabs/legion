@@ -118,6 +118,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"room appends":      {refusal: "Acquire from the room appends pool", count: counting(t, pool.RoomAppends)},
 		"compaction":        {refusal: "Acquire from the compaction pool", count: counting(t, pool.Compaction)},
 		"event horizon":     {refusal: "Acquire from the event horizon pool", count: counting(t, pool.Horizon)},
+		"event wakes":       {refusal: "Acquire from the event wakes pool", count: counting(t, pool.EventWakes)},
 		"lease":             {refusal: "Acquire from the lease pool", count: counting(t, lease.Pool)},
 		"registry":          {refusal: "Acquire from the registry pool", count: counting(t, registry)},
 		"health": {serves: migrated, refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
@@ -128,7 +129,6 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"GitHub targeted GraphQL": {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
 		"listener: hub":           {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
 		"listener: event relay":   {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
-		"listener: delivery hub":  {refusal: "Dedicated", count: listener(store.DeliveryHubListenerApplicationName)},
 		"listener: outbox LISTEN": {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
 	}
 	for _, listed := range store.PoolTable() {

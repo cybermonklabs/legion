@@ -13,10 +13,9 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
-	RelayListenerApplicationName       = "dispatch-event-relay"
-	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
-	OutboxListenerApplicationName      = "dispatch-outbox-listen"
-	ListenerApplicationPrefix          = "dispatch-listener "
+	RelayListenerApplicationName  = "dispatch-event-relay"
+	OutboxListenerApplicationName = "dispatch-outbox-listen"
+	ListenerApplicationPrefix     = "dispatch-listener "
 )
 
 type PoolRow struct {
@@ -41,6 +40,7 @@ const (
 	healthRetirement
 	registryPool
 	horizonPool
+	eventWakesPool
 	roomsPool
 	roomAppendsPool
 	compactionPool
@@ -55,7 +55,6 @@ const (
 	indexBuildsPool
 	hubListener
 	relayListener
-	deliveryHubListener
 	outboxListener
 	poolKindCount
 )
@@ -66,6 +65,7 @@ var poolTable = [poolKindCount]PoolRow{
 	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
 	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry"},
 	horizonPool:               {Name: "event horizon", Roles: roles.Set(roles.API | roles.Worker), Configurable: true, Setting: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: horizonPoolSize, Floor: 1, Field: "horizon", logKey: "event_horizon", applicationName: "dispatch-horizon"},
+	eventWakesPool:            {Name: "event wakes", Roles: roles.All, Default: eventWakesPoolSize, Field: "eventWakes", applicationName: "dispatch-event-wakes"},
 	roomsPool:                 {Name: "rooms", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOMS", Default: RoomsPoolSize, Floor: 1, Field: "rooms", logKey: "rooms", applicationName: roomsApplicationName},
 	roomAppendsPool:           {Name: "room appends", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: roomAppendsPoolSize, Floor: 1, Field: "roomAppends", logKey: "room_appends", applicationName: roomAppendsApplicationName},
 	compactionPool:            {Name: "compaction", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_COMPACTION", Default: compactionPoolSize, Floor: 1, Field: "compaction", logKey: "compaction", applicationName: compactionApplicationName},
@@ -80,7 +80,6 @@ var poolTable = [poolKindCount]PoolRow{
 	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
 	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
 	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
-	deliveryHubListener:       {Name: "listener: delivery hub", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: DeliveryHubListenerApplicationName},
 	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
 }
 
@@ -275,8 +274,6 @@ func listenerKind(name string) (poolKind, bool) {
 		return hubListener, true
 	case name == RelayListenerApplicationName:
 		return relayListener, true
-	case name == DeliveryHubListenerApplicationName:
-		return deliveryHubListener, true
 	case name == OutboxListenerApplicationName:
 		return outboxListener, true
 	default:

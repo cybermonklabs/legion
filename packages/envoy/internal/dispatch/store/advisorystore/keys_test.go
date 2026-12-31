@@ -241,6 +241,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &WorkflowTaskAttemptKeysFill:
 		return LockWorkflowTaskAttemptKeysFill()
 	case &DeliveryChangeLog:
+		if mode == Tried {
+			take := TryDeliveryChangeLog()
+			try, _ := take.Fragment()
+			return take.Embed(`select ` + try)
+		}
 		return LockDeliveryChangeLog()
 	case &LegionObservations:
 		return LockLegionObservations()

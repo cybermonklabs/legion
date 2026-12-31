@@ -93,11 +93,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 	<-p.Exited
 }
 
-func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
-	return p.startProcessSettling(t, env, 0)
-}
-
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
@@ -5990,55 +5985,6 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		if len(resumed) != 1 {
 			t.Fatalf("the processes' settlement resumptions armed the document's owed settlement %d times in one %v period, want once across both processes:\n%s",
 				len(resumed), period, strings.Join(resumed, "\n"))
-		}
-	})
-
-	t.Run("A refuses its 33rd conditional edit of a document with 429 EDIT_QUEUE_FULL while B admits its own", func(t *testing.T) {
-		issueKey, artifactID := pair.a.createIssueIn(t, project, "Queued on A", "alpha")
-		_, token := pair.a.textAndToken(t, artifactID)
-		gate := lockIssue(t, pair.database, issueKey)
-		body := editBody(t, "alpha", "beta", token, false)
-		type outcome struct {
-			answer httpAnswer
-			err    error
-		}
-		const sent = 33
-		throughA := make(chan outcome, sent)
-		for range sent {
-			go func() {
-				answer, err := pair.a.trySend(http.MethodPost, editPath(artifactID), body, asUser("alice"))
-				throughA <- outcome{answer, err}
-			}()
-		}
-		refused := testwait.Receive(t, "A to refuse one of 33 conditional edits while the other 32 wait", throughA)
-		if refused.err != nil || refused.answer.status != http.StatusTooManyRequests || refused.answer.code() != "EDIT_QUEUE_FULL" {
-			t.Fatalf("the conditional edit past A's 32 answered %v, %v, want 429 EDIT_QUEUE_FULL", refused.answer, refused.err)
-		}
-
-		throughB := pair.b.requestInBackground(http.MethodPost, editPath(artifactID), body, asUser("alice"))
-		reading := testwait.ReadingContext(t)
-		testwait.UntilBeforeAnswer(t, "B's conditional edit to wait for the issue beside A's first", "B's conditional edit", throughB.answered, func() (int, bool) {
-			waiting, err := storetest.LockWaiters(reading, gate)
-			if err != nil {
-				t.Fatalf("read the edits that wait for the issue: %v", err)
-			}
-			return waiting, waiting >= 2
-		})
-		if early := len(throughA); early != 0 {
-			t.Errorf("%d more of A's conditional edits answered while the issue was held, want the 32 to wait", early)
-		}
-
-		if err := gate.Rollback(context.Background()); err != nil {
-			t.Fatalf("release the issue: %v", err)
-		}
-		if answer := throughB.await(t, "B's conditional edit", pair.b); answer.status == http.StatusTooManyRequests {
-			t.Errorf("B's conditional edit answered %v, want it admitted beside A's full queue", answer)
-		}
-		for range sent - 1 {
-			admitted := testwait.Receive(t, "a conditional edit that A admitted to answer", throughA)
-			if admitted.err != nil || admitted.answer.status == http.StatusTooManyRequests {
-				t.Errorf("a conditional edit within A's 32 answered %v, %v, want no refusal of the queue", admitted.answer, admitted.err)
-			}
 		}
 	})
 

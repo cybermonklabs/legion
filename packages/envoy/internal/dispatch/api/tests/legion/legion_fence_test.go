@@ -1862,7 +1862,6 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	rig := newFenceRigOn(t, testserver.TestServerOptions{Clock: fake, Settle: time.Hour})
-	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	requireFenceAnswer(t, "the raise to 3", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	daemon := apitest.DaemonSessionOf(fenceTestProject)
 
@@ -1968,65 +1967,44 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 		map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 2})
 }
 
-// TestARefusedConditionalEditLeavesItsQueueAsItWas: a conditional edit that a raise refuses after
-// its admission leaves this process's count of the document's queued edits as it stood before the
-// admission. FENCEA's daemon edits a document with a precondition at FENCEA/2; at the seam after
-// its admission (docs' AfterConditionalEditAdmissionForTest) the count is 1, and the fence is
-// raised from 2 to 3 before the edit goes on, so the edit's own transaction is refused at its step:
-// the edit answers 409 STALE_EPOCH, the document is as it was, and the count is back to none. The
-// same edit at the fence's own epoch, 3, is then stored in one transaction: its admission has none.
-func TestARefusedConditionalEditLeavesItsQueueAsItWas(t *testing.T) {
+// TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack: FENCEA's daemon edits a document
+// with a precondition at FENCEA/2 (POST /api/v1/artifacts/{id}/edits). Held after the first check,
+// the fence is raised from 2 to 3, so the edit's one transaction, which has its turn at the
+// document, is refused at its step: the edit answers 409 STALE_EPOCH and the document is as it
+// was. An edit of the same document at 3 is then stored, which waits for ever behind a refused
+// edit that kept its turn.
+func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	t.Parallel()
-	var rig *fenceRig
-	var watchAdmission atomic.Bool
-	atAdmission := make(chan int, 1)
-	resume := make(chan struct{})
-	goOn := sync.OnceFunc(func() { close(resume) })
-	rig = newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour, AfterConditionalEditAdmission: func(artifactID string) {
-		if !watchAdmission.CompareAndSwap(true, false) {
-			return
-		}
-		atAdmission <- rig.Deps.Docs.(*docs.Service).QueuedConditionalEditsForTest(artifactID)
-		<-resume
-	}})
-	t.Cleanup(goOn)
+	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
-	documents := rig.Deps.Docs.(*docs.Service)
 	edit := func(epoch int64, with string) *http.Request {
-		t.Helper()
 		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),
 		})
 	}
-	if before := documents.QueuedConditionalEditsForTest(notes); before != 0 {
-		t.Fatalf("before the edit, this process counts %d queued edits of the document, want none", before)
-	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	checks := rig.checkCounts(t)
-	watchAdmission.Store(true)
+	reached, release := rig.check.arm(t)
 	edited := rig.sent(edit(2, "refused"))
-	if admitted := testwait.Receive(t, "the seam after the conditional edit's admission", atAdmission); admitted != 1 {
-		t.Fatalf("at the seam after its admission, this process counts %d queued edits of the document, want the admitted edit's 1", admitted)
-	}
-	requireFenceAnswer(t, "the raise to 3 after the edit's admission", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
-	goOn()
+	testwait.Receive(t, "the conditional edit to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the edit is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+	release()
 	requireFenceRefusal(t, "the conditional edit once the fence stands at 3", testwait.Receive(t, "the conditional edit", edited),
 		http.StatusConflict, contracts.StaleEpochCode, "")
 	if text := apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Markdown; text != "before\n" {
 		t.Errorf("the refused edit left the document %q, want %q as before it", text, "before\n")
 	}
-	if after := documents.QueuedConditionalEditsForTest(notes); after != 0 {
-		t.Errorf("after the refused edit, this process counts %d queued edits of the document, want none, as before its admission", after)
-	}
-	rig.requireChecksCounted(t, "the conditional edit refused after its admission", checks,
-		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+	rig.requireChecksCounted(t, "the refused conditional edit", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 	checks = rig.checkCounts(t)
-	apitest.WantStatus(t, "the daemon's conditional edit at the fence", rig.Serve(edit(3, "control")), http.StatusOK)
-	rig.requireChecksCounted(t, "the daemon's conditional edit at the fence", checks,
-		map[string]int64{"request/passed": 1, "transaction/passed": 1})
+	stored := testwait.Receive(t, "the edit at the fence, behind the refused one", rig.sent(edit(3, "after")))
+	apitest.WantStatus(t, "the daemon's conditional edit at the fence", stored, http.StatusOK)
+	rig.requireChecksCounted(t, "the daemon's conditional edit at the fence", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1})
+	if text := apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Markdown; text != "after\n" {
+		t.Errorf("after the edit at the fence the document is %q, want %q", text, "after\n")
+	}
 }
 
 // TestAStaleEpochAtCommitIsAnsweredOnce: a keyed daemon write whose commit the fence refuses

@@ -25,8 +25,7 @@ type DocsTestOptions struct {
 	DocumentRoomIdle      time.Duration
 	Rooms                 roombus.Transport
 
-	AfterConditionalEditAdmission func(artifactID string)
-	AfterSettleVersionWrite       func(room string) error
+	AfterSettleVersionWrite func(room string) error
 }
 
 func DocsTestPersistence(options DocsTestOptions, database *store.Store) docs.VersionedStore {
@@ -54,9 +53,6 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 }
 
 func DocsTestServiceHooks(options DocsTestOptions, service *docs.Service) {
-	if options.AfterConditionalEditAdmission != nil {
-		service.AfterConditionalEditAdmissionForTest(options.AfterConditionalEditAdmission)
-	}
 	if options.AfterSettleVersionWrite != nil {
 		service.AfterSettleVersionWriteForTest(options.AfterSettleVersionWrite)
 	}
