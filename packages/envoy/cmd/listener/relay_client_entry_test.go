@@ -334,8 +334,8 @@ func TestAnEntrysDoneAfterTheEdgesSettlementCountsItsCompletion(t *testing.T) {
 	requireOrderAt(t, s, 6, orderCounts{sent: 2, redelivered: 1, received: 1, done: 1, refused: 1, refusal: withheldProjectNotHeld, roleReceipts: 1, acks: 2})
 }
 
-// The copy after an edge's nak must count as redelivered for a withheld answer, but in nak for
-// a bare Envoy-Relay-Withheld mark.
+// The copy after an edge's nak must count as redelivered, for a withheld answer and for a bare
+// Envoy-Relay-Withheld mark, with which a socket gives a frame back and which counts nothing itself.
 func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -346,7 +346,7 @@ func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 		{"withheld by Envoy-Relay-Answer", withheldTo(0, bus.RelayReplyNak, withheldNotInProject),
 			orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldNotInProject, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
 		{"marked by Envoy-Relay-Withheld alone", markedTo(0, bus.RelayReplyNak),
-			orderCounts{sent: 2, nak: 1, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
+			orderCounts{sent: 2, redelivered: 1, consumerNaks: 1, awaiting: 1, oldestOwed: time.Hour}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -547,7 +547,8 @@ func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 // A copy that a session's nak asked for, and that the relay's run had pulled when its message left
 // the record with no acknowledgement, counts in nak and not as a redelivery, whatever dropped the
 // message. A nak of such a copy asks for the next one again, whichever way it comes, except an
-// edge's refusal of a whole copy; one after an acknowledgement does not.
+// edge's refusal of a whole copy or its bare mark, neither of which counts as a nak; one after an
+// acknowledgement does not.
 func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
 	t.Parallel()
 	completedLate := []orderEvent{
@@ -573,7 +574,7 @@ func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
 		{"naked alone, swept, naked again", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak)}, 0},
 		{"naked alone, swept, then acknowledged", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyDone)}, 1},
 		{"naked alone, swept, then acknowledged by another path", naked, orderSwept, 2, false, []orderEvent{{kind: orderAckedOutOfBand}}, 1},
-		{"naked alone, swept, naked again through an edge that only marks it", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), markedTo(1, bus.RelayReplyNak)}, 0},
+		{"naked alone, swept, given back by an edge's bare mark", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), markedTo(1, bus.RelayReplyNak)}, 1},
 		{"naked alone, swept, its notice naked through an edge that withholds it", naked, orderSwept, 3, true, []orderEvent{frameCopy(1, 2), tooLargeCopy(1), publishCopy(1), withheldNoticeNak}, 0},
 		{"naked alone, swept, its whole copy withheld by an edge", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), withheldTo(1, bus.RelayReplyNak, withheldNotInProject)}, 1},
 	} {

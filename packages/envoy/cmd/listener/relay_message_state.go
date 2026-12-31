@@ -168,7 +168,7 @@ func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecor
 		default:
 			m.refusedLocked(identity, token.copied, reason)
 		}
-	case reply == bus.RelayReplyNak:
+	case reply == bus.RelayReplyNak && refused:
 		m.nakLocked(identity, token, live)
 	case reply == bus.RelayReplyDone && m.countingLocked(record, identity):
 		m.noticeSettledLocked(record, identity, token.copied)
