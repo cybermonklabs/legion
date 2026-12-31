@@ -1,6 +1,6 @@
-# rest.sh: what each statement of a past-time search reads, with four controls, and then the past-time tests at the answer reference, main 3925a28f
+# rest.sh: HEAD_IS=<head> [WORK="<breaks of the rows that a statement reads>"] [WHOLE=1: the past-time tests at the head] [BREAKS="<breaks>"]. A break of the text of a document is put to the routes, each other one to the search
 set -uo pipefail
-J=000b42949e34e932e0edb1091dacf236b98873b3; M=3925a28f2ea5b16ffe32d2d57276a4db87199bb4; [ "$(git rev-parse HEAD)" = $J ] || { echo NOT THE HEAD; exit 71; }
+J=${HEAD_IS:?name the head}; M=3925a28f2ea5b16ffe32d2d57276a4db87199bb4; [ "$(git rev-parse HEAD)" = $J ] || { echo NOT THE HEAD; exit 71; }
 git cat-file -e "$M^{commit}" 2>/dev/null || git fetch -q --no-tags origin main || git fetch -q --no-tags https://github.com/cybermonklabs/legion.git main
 M=$(git rev-parse "$M^{commit}") || exit 71
 KIT=/work/tmp/kit; mkdir -p /work/out; [ -s $KIT/controls16.py ] || exit 71
@@ -16,8 +16,9 @@ tests() { local n=$1 want=$2 q rx l; shift 2; for q in "$@"; do rx=${RX:-$(grep 
   grep -qaE 'build failed|no tests to run' $l && { echo "PROVES NOTHING $n $q"; bad=1; }; [ $want = any ] || [ $rc = 0 ] || bad=1; done; }
 T=packages/envoy/internal/dispatch/api/tests/search/z_tester_words_test.go; cp $KIT/z_tester_words_test.go $T
 export RX='^(TestZTesterEachStatementOfASearchAtACutReadsNoAskOrMessageItsTextsDoNotReach|TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach|TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue)$'
-tests head pass api/tests/search api/tests/routes
-for n in ${WORK:-every-message-read every-message-read-whole every-ask-read every-ask-read-whole}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search; git checkout -q HEAD -- .; done
+[ -z "${WORK:-}" ] || tests head pass api/tests/search api/tests/routes
+for n in ${WORK:-}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search; git checkout -q HEAD -- .; done
 rm -f $T; unset RX
-for n in ${BREAKS:-}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; tests $n any api/tests/search api/tests/routes; git checkout -q HEAD -- .; done
+[ -z "${WHOLE:-}" ] || tests head-whole pass api/tests/search api/tests/routes
+for n in ${BREAKS:-}; do python3 $KIT/controls16.py $n || { bad=1; git checkout -q HEAD -- .; continue; }; echo "BREAK $n: $(git diff --stat | tail -1)"; case $n in text-*|head-routes) q=api/tests/routes;; *) q=api/tests/search;; esac; tests $n any $q; git checkout -q HEAD -- .; done
 echo "REST_DONE unexpected=$bad"; exit $bad

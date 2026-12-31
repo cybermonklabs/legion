@@ -7,6 +7,13 @@ A=D+'docs/copied_asks.go'
 ISS="ofItsOwner = ` and a.issue_key = $3`"; PRO="ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`"
 NEAR="            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `"
 C={
+ 'texts-join-their-issues':[(S,"""    cross join lateral (select (select k.issues from text_issues_by_key k) -> ` + row + `.issue_key as at_cut offset 0) held
+    cross join lateral (select held.at_cut ->> 0 as project_key, held.at_cut ->> 1 as title, held.at_cut ->> 2 as status,
+                               (held.at_cut ->> 3)::timestamptz as updated_at) i`""","""    left join lateral (select x.*, x.key as at_cut from text_issues x where x.key = ` + row + `.issue_key) held on true
+    cross join lateral (select held.project_key, held.title, held.status, held.updated_at) i`""")],
+ 'issue-time-to-the-millisecond':[(S,"(held.at_cut ->> 3)::timestamptz as updated_at","date_trunc('milliseconds', (held.at_cut ->> 3)::timestamptz) as updated_at")],
+ 'issue-of-no-title-without-one':[(S,"held.at_cut ->> 1 as title","nullif(held.at_cut ->> 1, '') as title")],
+ 'message-of-no-issue-kept':[(S,"m.kind = 'message' and held.at_cut is not null","m.kind = 'message'",2)],
  'one-arm-by-index':[(B,NEAR,"            from ` + map[bool]string{true: `(select x.id, x.covers, x.embedding <=> $9::vector as distance from public.embeddings x where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + ` and (` + project + `::text is null or x.project_key = ` + project + `) order by x.embedding <=> $9::vector)`, false: `public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector)`}[kind == \"message_block\"] + ` e` + filter + `")],
  'function-by-index':[(F,"(x.embedding <=> p_query) + 0","x.embedding <=> p_query",2)],
  'function-walks-as-of-old':[(F,"(x.embedding <=> p_query) + 0","x.embedding <=> p_query",2),(F,"order by x.embedding <=> p_query, x.id","order by x.embedding <=> p_query"),(F,"  set work_mem = '32MB'","  set work_mem = '32MB'\n  set enable_sort = off\n  set enable_seqscan = off\n  set hnsw.iterative_scan = 'relaxed_order'")],
