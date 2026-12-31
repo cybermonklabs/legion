@@ -91,6 +91,12 @@ func (s *Postgres) DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWr
 	return nil
 }
 
+// LandOwnWriteAsker keeps landedSeq on the record of asker's write. On a record that names a
+// requester, written under its request key, it is the sequence of the write's last event as
+// Dispatch's answer to that write names it, and intake reads it so. On a record that names none,
+// which intake reads no landing on, the outbox keeps a sequence at which Dispatch shows the issue at
+// the record's status past its reading: Dispatch's answer to the write, or a retry's read that finds
+// the status. That says the write's effect stands, not which event made it.
 func (s *Postgres) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, landedSeq int64) error {
 	if landedSeq <= asker.ReadingSeq {
 		return fmt.Errorf("land the status write of %s at sequence %d: Dispatch answered sequence %d, no event past the reading", asker.Issue, asker.ReadingSeq, landedSeq)
@@ -102,6 +108,9 @@ func (s *Postgres) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWr
 	return nil
 }
 
+// OwnWriteLanded reports whether a record of the daemon's own write of issue to status, read at or
+// after readFrom, has landed: Dispatch showed the issue at that status past the record's reading, so
+// an observation made at readFrom or before is older than the write's effect.
 func OwnWriteLanded(ctx context.Context, s Store, tx pgx.Tx, issue, status string, readFrom int64) (bool, error) {
 	askers, err := s.OwnWriteAskersBelow(ctx, tx, issue, math.MaxInt64)
 	if err != nil {

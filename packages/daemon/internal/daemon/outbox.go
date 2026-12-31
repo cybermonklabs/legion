@@ -1478,10 +1478,10 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	err := r.ownWrite(ctx, row, read, payload.Status, person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
 		if person == "" {
 			written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
-			if err == nil {
-				r.landUnkeyedWrite(ctx, row, asker, payload.Status, written)
+			if err != nil {
+				return err
 			}
-			return err
+			return r.landUnkeyedWrite(ctx, asker, payload.Status, written)
 		}
 		written, err := r.dispatch.SetStatusAtKeyed(ctx, read, payload.Status, asker.Operation)
 		if err != nil {
@@ -1501,9 +1501,13 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	return true, nil
 }
 
-func (r *outbox) landUnkeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker, status string, written dispatch.Issue) {
+// landUnkeyedWrite keeps on the record of a write sent with no key the sequence Dispatch answers, or
+// the one past the reading where the answer names none. An error keeps the row: its retry reads the
+// issue at the status and lands the record then (landEarlierReadings), so the row never finishes
+// with a write Dispatch took and no landing for admission to read.
+func (r *outbox) landUnkeyedWrite(ctx context.Context, asker record.OwnWriteAsker, status string, written dispatch.Issue) error {
 	if r.pool == nil || asker.ReadingSeq < 1 || (written.Status != "" && written.Status != status) {
-		return
+		return nil
 	}
 	landed := max(written.LastSeq, asker.ReadingSeq+1)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
@@ -1511,44 +1515,101 @@ func (r *outbox) landUnkeyedWrite(ctx context.Context, row record.OutboxRow, ask
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.LandOwnWriteAsker(ctx, tx, asker, landed)
 	}); err != nil {
-		r.log.Warn("outbox could not record that Dispatch took its status write; a listing read before it may queue the write again",
-			"row", row.ID, "issue", row.Issue, "sequence", asker.ReadingSeq, "landed", landed, "error", err)
+		return fmt.Errorf("record that Dispatch took the status write of %s at sequence %d: %w", asker.Issue, asker.ReadingSeq, err)
 	}
+	return nil
 }
 
 func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, status string) (dispatch.Issue, error) {
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-	if err == nil && issue.Status == status {
-		r.landEarlierReadings(ctx, row, status, issue)
+	if err != nil || issue.Status != status {
+		return issue, err
 	}
-	return issue, err
+	return issue, r.landEarlierReadings(ctx, row, status, issue)
 }
 
-func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) {
+// landEarlierReadings lands the records this row's earlier attempts left below read, once Dispatch
+// shows the issue at their status. A record with no requester lands at read's sequence: Dispatch
+// shows the row's status past its reading, which is all admission and the approval gate read from it
+// (record.OwnWriteLanded); intake reads no landing on such a record. A record that names a requester
+// was written under its request key, and intake reads its landing as the sequence of that write's
+// last event, so the row asks Dispatch for its write's own answer again under the same key
+// (recoverKeyedWrite). Any error keeps the row, so it never finishes ahead of these landings.
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
 	if r.pool == nil || read.LastSeq < 1 {
-		return
+		return nil
 	}
 	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
+	var earlier []record.OwnWriteAsker
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, read.LastSeq, err)
+	}
+	type landing struct {
+		asker record.OwnWriteAsker
+		at    int64
+	}
+	var landings []landing
+	for _, asker := range earlier {
+		if asker.Operation != operation || asker.Status != status || asker.LandedSeq > 0 {
+			continue
+		}
+		at := read.LastSeq
+		if asker.Requester != "" {
+			var err error
+			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
+				return err
+			}
+		}
+		if at > asker.ReadingSeq {
+			landings = append(landings, landing{asker: asker, at: at})
+		}
+	}
+	if len(landings) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
 	defer cancel()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		earlier, err := r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
-		if err != nil {
-			return err
-		}
-		for _, asker := range earlier {
-			if asker.Operation != operation || asker.Requester != "" || asker.Status != status || asker.LandedSeq > 0 {
-				continue
-			}
-			if err := r.records.LandOwnWriteAsker(ctx, tx, asker, read.LastSeq); err != nil {
+		for _, landing := range landings {
+			if err := r.records.LandOwnWriteAsker(ctx, tx, landing.asker, landing.at); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		r.log.Warn("outbox could not record that Dispatch shows the issue at the status of its earlier attempts; a listing read before them may queue the write again",
-			"row", row.ID, "issue", row.Issue, "status", status, "sequence", read.LastSeq, "error", err)
+		return fmt.Errorf("record that Dispatch shows %s at %s past the readings of this row's earlier attempts: %w", row.Issue, status, err)
 	}
+	return nil
+}
+
+// recoverKeyedWrite sends an earlier attempt's keyed write again, as that attempt sent it, and
+// returns the sequence Dispatch's answer names, or 0 where Dispatch never took the write. Dispatch's
+// keyed layer answers a key it took with the stored answer of its first request; a write that never
+// reached Dispatch runs now at its old reading, which Dispatch refuses as changed. A key Dispatch took
+// with no stored answer leaves the record to the issue's events, which settle it. An answer that does
+// not settle the key, such as one whose first request still runs, keeps the row for a retry; its
+// error is not wrapped, since it refuses no write of the row's own and must not finish the row.
+func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
+	answered, err := r.dispatch.SetStatusAtKeyed(ctx, dispatch.Issue{Key: asker.Issue, LastSeq: asker.ReadingSeq}, asker.Status, asker.Operation)
+	if err == nil {
+		if answered.Status != "" && answered.Status != asker.Status {
+			return 0, nil
+		}
+		return answered.LastSeq, nil
+	}
+	switch verdict := dispatch.VerdictOf(err); {
+	case dispatch.Kept(err) || verdict == dispatch.Refused:
+		return 0, nil
+	case verdict == dispatch.Committed:
+		r.log.Warn("outbox status write's key is committed with no answer; the issue's events settle its record",
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "error", storetext.FarSideError(err.Error()))
+		return 0, nil
+	}
+	return 0, fmt.Errorf("read again the keyed status write of %s at sequence %d: %v", asker.Issue, asker.ReadingSeq, err)
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
