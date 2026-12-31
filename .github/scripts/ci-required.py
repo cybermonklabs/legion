@@ -82,7 +82,7 @@ DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
-                'check_biome_design_test', 'dispatch_broker_role_test'},
+                'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
