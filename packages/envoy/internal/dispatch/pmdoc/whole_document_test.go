@@ -11,7 +11,7 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 	if err != nil {
 		return nil, err
 	}
-	return valid.MoveBlock(blockID, target, after)
+	return valid.MoveBlock(blockID, target, after, nil)
 }
 
 func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
@@ -67,7 +67,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false)
+	return readElement(e, readLiveText, 1, false, nil)
 }
 
 func RefuseMisreadDocument(doc *Node) error {

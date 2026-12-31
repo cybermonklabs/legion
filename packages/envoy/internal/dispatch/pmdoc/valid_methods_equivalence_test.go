@@ -19,7 +19,7 @@ func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
 		name string
 		got  func() error
 	}{
-		{"MoveBlock", func() error { _, err := zero.MoveBlock("b", Range{}, true); return err }},
+		{"MoveBlock", func() error { _, err := zero.MoveBlock("b", Range{}, true, nil); return err }},
 		{"FindHeading", func() error { _, err := zero.FindHeading("title", nil); return err }},
 		{"DeleteTableRow", func() error { _, err := zero.DeleteTableRow("b", 0); return err }},
 		{"DeleteTableColumn", func() error { _, err := zero.DeleteTableColumn("b", 0); return err }},

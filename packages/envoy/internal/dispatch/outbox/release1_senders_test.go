@@ -381,11 +381,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	outbox := New(deps)
 	outbox.clock = timers
 	atRest := restReading(t, outbox)
-	restingHook := outbox.afterServeWait
-	outbox.afterServeWait = func() {
-		restingHook()
-		holderWaits.Add(1)
-	}
+	addBeforeServeWait(t, outbox, func() { holderWaits.Add(1) })
 	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {

@@ -52,7 +52,7 @@ func BenchmarkMoveBlock(b *testing.B) {
 	target := Range{From: 0, To: nodeSize(doc.Children[0])}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := valid.MoveBlock(blockID, target, true); err != nil {
+		if _, err := valid.MoveBlock(blockID, target, true, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
