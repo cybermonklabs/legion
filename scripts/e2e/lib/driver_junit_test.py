@@ -119,6 +119,15 @@ class DriverReportTest(unittest.TestCase):
         self.assertIsNotNone(cases[0].find("skipped"))
         self.assertIsNotNone(cases[1].find("failure"))
 
+    def test_keeps_a_failed_run_failed_when_every_report_passed(self):
+        self.record("TestEarlier")
+        self.record("TestLater")
+        result = self.publish(37)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        cases = list(ET.parse(self.output).iter("testcase"))
+        self.assertEqual([case.get("name") for case in cases], ["TestEarlier", "TestLater"])
+        self.assertFalse([outcome for case in cases for outcome in case if outcome.tag in ("failure", "error")])
+
     def test_keeps_the_original_failure_when_the_last_child_left_no_xml(self):
         self.record("TestEarlier")
         with self.ledger.open("a", encoding="utf-8") as stream:
