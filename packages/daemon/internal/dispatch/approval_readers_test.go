@@ -96,14 +96,19 @@ func (s *replayServer) serve(body []byte) []sentRequest {
 
 func withEveryReview(t *testing.T, body []byte, change func(review map[string]any)) []byte {
 	t.Helper()
-	var reviews []map[string]any
-	if err := json.Unmarshal(body, &reviews); err != nil {
+	var page struct {
+		Items  []map[string]any `json:"items"`
+		Total  int              `json:"total"`
+		Limit  int              `json:"limit"`
+		Offset int              `json:"offset"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
 		t.Fatalf("decode the review list: %v", err)
 	}
-	for _, review := range reviews {
+	for _, review := range page.Items {
 		change(review)
 	}
-	changed, err := json.Marshal(reviews)
+	changed, err := json.Marshal(page)
 	if err != nil {
 		t.Fatalf("encode the review list: %v", err)
 	}
@@ -125,7 +130,7 @@ type approvalRead struct {
 
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
-	answers := approvalReaderAnswers(t, "v1-artifact.json")
+	answers := approvalReaderAnswers(t, "v2-artifact.json")
 	scenarios := slices.Sorted(maps.Keys(answers))
 	if want := []string{"awaiting", "carried", "changes_requested", "draft", "own", "plan_review", "stale"}; !slices.Equal(scenarios, want) {
 		t.Fatalf("the captured artifact reads are %v, want %v", scenarios, want)
@@ -173,8 +178,8 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 				t.Fatalf("the captured %s read names no document id: %v", scenario, err)
 			}
 			approval, request := read(t, document.ID, answers[scenario])
-			if request.Method != http.MethodGet || request.Path != "/api/v1/artifacts/"+document.ID || request.Query != "" || request.BodyBytes != 0 {
-				t.Fatalf("the read sent %+v, want GET /api/v1/artifacts/%s with no query and no body", request, document.ID)
+			if request.Method != http.MethodGet || request.Path != "/api/v2/artifacts/"+document.ID || request.Query != "" || request.BodyBytes != 0 {
+				t.Fatalf("the read sent %+v, want GET /api/v2/artifacts/%s with no query and no body", request, document.ID)
 			}
 			if headers := slices.Sorted(maps.Keys(request.Headers)); !slices.Equal(headers, allowed) {
 				t.Fatalf("the read sent the headers %v (%+v), want exactly %v", headers, request.Headers, allowed)
@@ -248,7 +253,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 
 func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
-	answers := approvalReaderAnswers(t, "v1-reviews.json")
+	answers := approvalReaderAnswers(t, "v2-reviews.json")
 	scenarios := slices.Sorted(maps.Keys(answers))
 	if want := []string{"carried", "changes_requested", "own", "plan_review"}; !slices.Equal(scenarios, want) {
 		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
@@ -280,13 +285,15 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
-			var listed []struct {
-				ArtifactID string `json:"artifact_id"`
+			var listed struct {
+				Items []struct {
+					ArtifactID string `json:"artifact_id"`
+				} `json:"items"`
 			}
-			if err := json.Unmarshal(answers[scenario], &listed); err != nil || len(listed) == 0 || listed[0].ArtifactID == "" {
+			if err := json.Unmarshal(answers[scenario], &listed); err != nil || len(listed.Items) == 0 || listed.Items[0].ArtifactID == "" {
 				t.Fatalf("the captured %s list names no document: %v", scenario, err)
 			}
-			id := listed[0].ArtifactID
+			id := listed.Items[0].ArtifactID
 			provenance := withEveryReview(t, answers[scenario], func(review map[string]any) {
 				review["carried_from_version"] = nil
 				if reason, _ := review["reason"].(string); reason == carriedReason {
@@ -306,8 +313,8 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 					t.Fatalf("%s: read the approval before version %d of %s: %v", name, w.before, id, err)
 				}
 				for _, request := range server.serve(nil) {
-					if request.Method != http.MethodGet || request.Path != "/api/v1/artifacts/"+id+"/reviews" || request.Query != "" {
-						t.Fatalf("%s: the client sent %+v, want GET /api/v1/artifacts/%s/reviews with no query", name, request, id)
+					if request.Method != http.MethodGet || request.Path != "/api/v2/artifacts/"+id+"/reviews" || request.Query != "limit=200&offset=0" {
+						t.Fatalf("%s: the client sent %+v, want GET /api/v2/artifacts/%s/reviews for its first page", name, request, id)
 					}
 				}
 				if !reflect.DeepEqual(reviews, w.reviews) || approved != w.approved || !reflect.DeepEqual(passed, w.passed) {
