@@ -455,7 +455,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		if lastAnswer == 0 {
 			t.Fatal("the backfill stored no answers on the notification stream")
 		}
-		bootReadsAwait(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
+		testwait.Until(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
 			info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 			if err != nil {
 				return err.Error(), false
