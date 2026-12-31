@@ -95,6 +95,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.RoleService && natsCredential.Source() != natsauth.SourceServiceToken {
+		return bootReads{}, fmt.Errorf("role_service: true needs the daemon's own service token, by %s or %s: the auth service gives the rights to the role service to that token alone", natsauth.ServiceTokenFileKey, natsauth.ServiceTokenFileVariable)
+	}
 	if r.nats, err = chooseNATSConnection(natsCredential, r.paneNatsUser); err != nil {
 		return bootReads{}, err
 	}
