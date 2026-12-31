@@ -53,13 +53,14 @@ func (s *Server) GuardDisplayAnswer(handler http.HandlerFunc) http.HandlerFunc {
 
 type displaySchemaWriter struct {
 	http.ResponseWriter
-	server    *Server
-	request   *http.Request
-	state     *texttrees.DisplaySchemaState
-	repeats   bool
-	began     bool
-	overtaken bool
-	failure   error
+	heldCodedRefusal `dispatch:"private"`
+	server           *Server
+	request          *http.Request
+	state            *texttrees.DisplaySchemaState
+	repeats          bool
+	began            bool
+	overtaken        bool
+	failure          error
 }
 
 func (w *displaySchemaWriter) accept() bool {
@@ -87,6 +88,7 @@ func (w *displaySchemaWriter) accept() bool {
 func (w *displaySchemaWriter) WriteHeader(status int) {
 	if w.accept() {
 		w.began = status >= http.StatusOK
+		w.passOn(w.ResponseWriter)
 		w.ResponseWriter.WriteHeader(status)
 	}
 }

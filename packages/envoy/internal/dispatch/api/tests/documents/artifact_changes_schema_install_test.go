@@ -3,10 +3,14 @@
 package documents_test
 
 import (
+	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -44,5 +48,34 @@ func TestAHistoryPreviewInstallsOvertakeComparesUnderOneSchema(t *testing.T) {
 				t.Errorf("the preview across the installs answered\n  %+v\nwant the last schema's\n  %+v", changes, want)
 			}
 		})
+	}
+}
+
+// The route answers as it does with no install once two installs have each overtaken a run of its
+// comparison.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAChangeSetReadTwoInstallsOvertakeAnswersAsAReadWithNone(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	const text = "A paragraph that both versions hold.\n"
+	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"\nA paragraph of the later version.\n")
+	read := func() string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
+		apitest.RequireTaken(t, "the change-set read", response, http.StatusOK)
+		return response.Body.String()
+	}
+	want := read()
+	runs := apitest.InstallAtSchemaRun(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	got := read()
+	if runs.Load() < 3 {
+		t.Fatalf("the read ran %d times, want a third run after its second install", runs.Load())
+	}
+	if got != want {
+		t.Errorf("the read two installs overtook answered\n  %s\nwant what a read with no install answers\n  %s", got, want)
 	}
 }

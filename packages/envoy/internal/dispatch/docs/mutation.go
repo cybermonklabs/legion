@@ -1385,6 +1385,10 @@ const (
 	readCommitted
 )
 
+func (mode documentReadMode) holdsCommittedWrites() bool {
+	return mode == readCommitted || mode == readRenderedWithAsks
+}
+
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	return s.readDocumentMode(ctx, artifactID, readRendered)
 }
@@ -1425,7 +1429,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if live == nil {
 		return nil, nil, false, nil
 	}
-	if !s.roomHoldsHead(live, stored) || mode == readCommitted && s.cursorOf(live).lacksPublish() {
+	if !s.roomHoldsHead(live, stored) || mode.holdsCommittedWrites() && s.cursorOf(live).lacksPublish() {
 		tree, err := s.treeBehindHead(ctx, artifactID, live)
 		return nil, tree, true, err
 	}
