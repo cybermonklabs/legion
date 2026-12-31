@@ -75,9 +75,7 @@ type liveWrite struct {
 	touchedChildren    bool
 	scope              *blockWorkScope
 	wholeWork          int
-	wholeCauses        []string
 	forkTreeReads      uint64
-	loadWhole          bool
 	loadCounted        bool
 }
 
