@@ -714,12 +714,13 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		ends  agentruntest.Outcome
-		stops bool
+		stops string
 		later []string
 	}{
 		"the turn ends well":                      {later: []string{"What came in before this message, at the very end of your turn"}},
 		"the turn fails, and the new try sees it": {ends: agentruntest.Overloaded(), later: []string{"This is a new try."}},
-		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stops: true},
+		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stops: "Do it."},
+		"a person stops the next turn":            {stops: "And now?", later: []string{"And now?"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -730,7 +731,11 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				r.launch()
 				finish := make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() != "Do it." {
+					switch turn.Text() {
+					case "Do it.":
+					case "And now?":
+						return turn.Hold()
+					default:
 						s.unseen.Store(false)
 						return turn.Reply("BGW7A3F")
 					}
@@ -744,11 +749,19 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				pass(time.Minute)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r, "job:call_1")
-				if tc.stops {
-					r.stopTurn(r.running())
+				if tc.stops == "And now?" {
+					s.unread.Store(true)
+					close(finish)
 					pass(time.Second)
+					r.turn("m-2", tc.stops).next()
 				}
-				close(finish)
+				if tc.stops != "" {
+					r.stopTurn(r.running())
+					pass(time.Minute)
+				}
+				if !s.unread.Swap(false) {
+					close(finish)
+				}
 				pass(time.Hour)
 				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
 				wantShown(t, r, result, 1)

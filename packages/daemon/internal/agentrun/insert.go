@@ -326,15 +326,15 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 
 // given tells the clients of an item that the program got in this turn under this ID, and looks for it. When it went
 // inside the turn, the end of the turn without it says that it is not in the conversation. When the conversation has
-// it and a person stopped the turn, the next turn reads it, and none starts for it. A quiet item is the block before
-// the turn's own prompt.
+// it and a person stopped that turn or the last one, the next turn reads it, and none starts for it. A quiet item is
+// the block before the turn's own prompt.
 func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	went := time.Now()
 	r.seek(it, func() bool {
 		over := !t.runs()
 		r.mu.Lock()
-		steps, stopped := r.steps, t.stopped
+		steps, stopped := r.steps, r.personStopped()
 		r.mu.Unlock()
 		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
 		saved := there && (shown.Read || it.quiet || !inside || over && stopped)
