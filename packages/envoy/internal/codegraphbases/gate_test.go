@@ -517,8 +517,6 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 			{name: "index missing", failure: "index"},
 			{name: "base missing", failure: "usable"},
 			{name: "stale commit", failure: "lag"},
-			{name: "entry withdrawn", failure: "withdrawn"},
-			{name: "withdrawal list", failure: "withdrawn"},
 			{name: "wrong index hash", failure: "engine"},
 			{name: "wrong index repository ID", failure: "repository ID"},
 			{name: "missing publication timestamp", failure: "publishedAt"},
@@ -569,13 +567,6 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 					entry.Created = older.Created.Add(time.Second)
 					entry.PublishedAt = older.PublishedAt.Add(time.Second)
 					fixture.index(t, badBucket, gateRepo, gateTestIndex(older, entry))
-				case "entry withdrawn":
-					entry.Withdrawn = true
-					fixture.index(t, badBucket, gateRepo, gateTestIndex(entry))
-				case "withdrawal list":
-					index := gateTestIndex(entry)
-					index.Withdrawn = []string{entry.Generation}
-					fixture.index(t, badBucket, gateRepo, index)
 				case "wrong index hash":
 					index := gateTestIndex(entry)
 					index.Engine.Hash = gateOtherHash
@@ -672,7 +663,7 @@ func checkGateLine(t *testing.T, lines []string, prefix, detail string) {
 
 func TestReadyFallsBackWithinOneIndex(t *testing.T) {
 	gateTestRegistration(t)
-	for _, failure := range []string{"withdrawn", "missing manifest", "missing database"} {
+	for _, failure := range []string{"missing manifest", "missing database"} {
 		t.Run(failure, func(t *testing.T) {
 			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
 			for _, bucket := range gateBuckets {
@@ -684,8 +675,6 @@ func TestReadyFallsBackWithinOneIndex(t *testing.T) {
 				index := gateTestIndex(older, newer)
 				if bucket == gateBuckets["west"] {
 					switch failure {
-					case "withdrawn":
-						index.Withdrawn = []string{newer.Generation}
 					case "missing manifest":
 						delete(fixture.objects, gateObjectKey{bucket, newer.Manifest.Object, "20"})
 					case "missing database":
@@ -766,8 +755,12 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 				}
 			}
 			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
+			withdrawals, err := store.ReadWithdrawals(t.Context(), gateBuckets, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, bucket := range gateBuckets {
-				entry, err := store.NewestUsable(t.Context(), bucket, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
+				entry, err := store.NewestUsable(t.Context(), bucket, gateRepo, gateRepositoryIDs[gateRepo], gateHash, withdrawals)
 				if tc.reason == "" {
 					if err != nil || entry.Generation != gateNewer {
 						t.Errorf("NewestUsable in %s = %q, %v, want %q", bucket, entry.Generation, err, gateNewer)
@@ -824,7 +817,7 @@ func TestReadyFailsAtExactCutoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, age := range []time.Duration{time.Hour - time.Nanosecond, time.Hour} {
-		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age))
+		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age), Withdrawals{})
 		if (err != nil) != (age == time.Hour) {
 			t.Errorf("readiness at lag %s returned %v", age, err)
 		}
