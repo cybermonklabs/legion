@@ -22,9 +22,11 @@ import (
 // A plan task's serves names a requirement of its own issue's conversation tree, or of an issue
 // above it, beside a requirement block, and the document keeps the address as written. This build
 // refuses a write that adds such an address; the test switch for staged writes
-// (pmdoc.CreateStagedForTest) lets it, as the next release will. A requirement of another issue,
-// one of an issue under it, one of another project, one no node holds and one that is deleted are
-// refused in the same words, which name the address and the issue. A task's citations of the spec
+// (pmdoc.CreateStagedForTest) lets it, as the next release will. The issue above may be another
+// project's, as for a requirement block, and then the writer must be able to read it. A requirement
+// of an issue that is not above, also of another project, one of an issue under it, one no node
+// holds, one that is deleted and one of an issue above that the writer may not read are refused in
+// the same words, which name the address and the issue. A task's citations of the spec
 // read past the node and keep the block. With the switch off again, a pointer the same task already
 // holds stands, also once its requirement is deleted.
 //
@@ -55,6 +57,9 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	child := keyOf(apitest.WantStatus(t, "an issue under it",
 		newIssue(map[string]string{"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue}), http.StatusCreated))
 	elsewhere := apitest.CreateInteractionIssue(t, rig.handler, "ELSE", "A tree of another project", "Its spec.\n")
+	above := requirementOf(elsewhere.Key)
+	across := keyOf(apitest.WantStatus(t, "an issue under one of another project",
+		newIssue(map[string]string{"project": "TREE", "title": "A tree under another project's", "spec": "Its spec.\n", "parent": elsewhere.Key}), http.StatusCreated))
 	deleted := rig.requirement("alice", rig.source())
 	rig.write("delete a requirement", "alice", nodeOp("delete", deleted))
 
@@ -62,16 +67,16 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	work := func(serves ...string) string {
 		return ":::requirement{#r1}\nA requirement of the document.\n:::\n\n" + apitest.PlanTaskServing("t1", strings.Join(serves, " "))
 	}
-	uploadTo := func(issue, markdown string) *httptest.ResponseRecorder {
+	uploadAs := func(login, issue, markdown string) *httptest.ResponseRecorder {
 		t.Helper()
 		documents := "/api/v1/issues/" + issue + "/artifacts"
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, documents, map[string]any{
 			"name": "work.md", "content": markdown, "precondition": apitest.UploadBaseNamed(t, rig.handler, documents, "work.md"),
-		}, "alice")
+		}, login)
 	}
 	upload := func(markdown string) *httptest.ResponseRecorder {
 		t.Helper()
-		return uploadTo(rig.issue, markdown)
+		return uploadAs("alice", rig.issue, markdown)
 	}
 	refused := func(name string, response *httptest.ResponseRecorder, words ...string) string {
 		t.Helper()
@@ -96,7 +101,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	for name, address := range map[string]string{
 		"a requirement of another issue":     requirementOf(sibling),
 		"a requirement of an issue under it": requirementOf(child),
-		"a requirement of another project":   requirementOf(elsewhere.Key),
+		"a requirement of another project":   above,
 		"a requirement no node holds":        "dispatch://requirement/" + uuid.NewString(),
 		"a deleted requirement":              deleted.Address,
 	} {
@@ -131,9 +136,20 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	}
 
 	apitest.WantStatus(t, "a plan of the issue under it serving a requirement of the issue's tree",
-		uploadTo(child, apitest.PlanTaskServing("t1", ours.Address)), http.StatusCreated)
+		uploadAs("alice", child, apitest.PlanTaskServing("t1", ours.Address)), http.StatusCreated)
 	apitest.WantStatus(t, "a new issue two levels under it whose spec serves a requirement of the issue's tree",
 		newIssue(map[string]string{"project": "TREE", "title": "A tree two levels under it", "spec": apitest.PlanTaskServing("t1", ours.Address), "parent": child}), http.StatusCreated)
+	apitest.WantStatus(t, "a plan serving a requirement of the issue above, which is another project's",
+		uploadAs("bob", across, apitest.PlanTaskServing("t1", above)), http.StatusCreated)
+	apitest.SeedExec(t, rig.database, "make the other project alice's own", `update projects set owner = 'alice', visibility = 'private' where key = 'ELSE'`)
+	apitest.WantStatus(t, "one whose writer reads the private project of the issue above",
+		uploadAs("alice", across, apitest.PlanTaskServing("t2", above)), http.StatusCreated)
+	hidden := refused("one whose writer may not read it", uploadAs("bob", across, apitest.PlanTaskServing("t3", above)), above, across)
+	unknown := "dispatch://requirement/" + uuid.NewString()
+	missing := refused("one that no node holds", uploadAs("bob", across, apitest.PlanTaskServing("t3", unknown)), unknown, across)
+	if strings.ReplaceAll(hidden, above, "<address>") != strings.ReplaceAll(missing, unknown, "<address>") {
+		t.Errorf("a requirement the writer may not read is refused with %q, want the words of one that no node holds, %q", hidden, missing)
+	}
 
 	restore()
 	apitest.WantStatus(t, "a new version, with the switch off, that keeps the pointer the same task holds", upload(work(block, ours.Address)+"\nMore words.\n"), http.StatusCreated)

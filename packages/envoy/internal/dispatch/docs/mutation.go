@@ -683,7 +683,12 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return "", nil, err
 		}
-		held, err := graphstore.RequirementsOfIssues(ctx, tx, append([]string{address.IssueKey}, ancestors...), ids)
+		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
+		readable, err := refs.ReadableIssues(ctx, tx, caller, ancestors)
+		if err != nil {
+			return "", nil, err
+		}
+		held, err := graphstore.RequirementsOfIssues(ctx, tx, append([]string{address.IssueKey}, readable...), ids)
 		return address.IssueKey, held, err
 	}); err != nil {
 		return err

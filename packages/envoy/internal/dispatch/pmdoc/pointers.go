@@ -172,8 +172,8 @@ func requirementNodePointers(tree *Node) []requirementNodePointer {
 // new one, as it refuses a qualified need, unless the process creates what the next release creates
 // (CreateStagedForTest); the next release drops that condition. Past it, resolve is given the ids of
 // the new nodes, once, and answers the issue of the document written and the ids among them of the
-// requirements of that issue's conversation tree or of an issue above it. A node resolve does not
-// hold is refused in the same words whatever the reason.
+// requirements of that issue's conversation tree or of an issue above it, of whichever project, that
+// the writer may read. A node resolve does not hold is refused in the same words whatever the reason.
 func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue string, held map[string]bool, err error)) error {
 	named := make(map[[2]string]struct{})
 	for _, pointer := range requirementNodePointers(prior) {
