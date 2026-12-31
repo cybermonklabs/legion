@@ -585,3 +585,38 @@ func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testi
 		t.Fatalf("declarations = %v, %v; want the current repository's accepted empty inventory", inventory, err)
 	}
 }
+
+// A second complete list of the same tree that omits a declaration the first held is a conflict,
+// not a removal: the check stays declared and neither report passes it there. A later commit whose
+// tree changed the declaring file and whose list omits the declaration returns the check to agent
+// evidence.
+func TestAnOmissionAtTheSameTreeIsAConflict(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	withInventory := func(r Report, tree, blob string, declares bool) Report {
+		declarations := `[]`
+		if declares {
+			declarations = fmt.Sprintf(`[{"test_id": %q, "file": "checks/BUILD.bazel", "checks": [{"issue": %q, "block": %q, "revision": %d}]}]`, testA, issue, block, revision)
+		}
+		r.Payload = []byte(fmt.Sprintf(`{"inventory": {"tree": %q, "files": [{"path": "checks/BUILD.bazel", "blob": %q}], "declarations": %s}}`, tree, blob, declarations))
+		return r
+	}
+	declared := func(candidates []Basis, want ...string) {
+		t.Helper()
+		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, candidates)
+		if err != nil || !slices.Equal(declarations[block], want) {
+			t.Fatalf("declarations at %s = %v, %v; want check %s with %v", candidates[0].commit, declarations, err, block, want)
+		}
+	}
+	insert(t, db, withInventory(report(merge, "main", 50, 1), "tree-1", "blob-1", true), binding(testA, "pass", revision))
+	wantState(t, db, MainAt(repo, merge), "pass")
+	insert(t, db, withInventory(report(merge, "main", 50, 2), "tree-1", "blob-1", false))
+	declared([]Basis{MainAt(repo, merge)}, testA)
+	if answer := wantState(t, db, MainAt(repo, merge), "unknown"); answer.Reason == "" {
+		t.Fatalf("the conflict gives no reason: %+v", answer)
+	}
+
+	insert(t, db, withInventory(report(group, "main", 60, 1), "tree-2", "blob-2", false))
+	declared([]Basis{MainAt(repo, group), MainAt(repo, merge)})
+	wantState(t, db, MainAt(repo, group), "none")
+}
