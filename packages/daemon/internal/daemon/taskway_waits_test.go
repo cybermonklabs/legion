@@ -364,18 +364,30 @@ func TestAnAgentThatWaitedHearsOfItsTaskWhenItsProcessIsReplaced(t *testing.T) {
 	}
 }
 
-func TestAWaitOfTheFirstTurnStandsWhileTheLaunchersStateIsLate(t *testing.T) {
+func TestAWaitStandsWhileTheLaunchersStateIsLate(t *testing.T) {
 	t.Parallel()
-	rig := newAskedRig(t)
-	rig.beginsTurn("turn-1")
-	rig.savesEnd("turn-1", rig.saysItWaits("wait-1", true))
-	rig.passes(time.Minute)
-	rig.wantWaits(t, "while the state still shows the ended turn", "wait-1")
-	rig.says("", "turn-1")
-	rig.passes(time.Hour)
-	rig.wantWaits(t, "after the state came", "wait-1")
-	rig.wantRests(t, "after the state came", true)
-	rig.wantHeard(t, "after the state came", 0, 0)
+	for name, ended := range map[string][]string{"the first turn ended": {"turn-1"}, "two turns ended": {"turn-1", "turn-2"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			rig.beginsTurn("turn-1")
+			for _, turn := range ended[:len(ended)-1] {
+				rig.savesEnd(turn, nil)
+			}
+			last := ended[len(ended)-1]
+			rig.savesEnd(last, rig.saysItWaits("wait-1", true))
+			rig.passes(time.Minute)
+			rig.wantWaits(t, "while the state still shows the first turn", "wait-1")
+			rig.says("", last)
+			rig.passes(time.Hour)
+			rig.wantWaits(t, "after the state came", "wait-1")
+			rig.wantRests(t, "after the state came", true)
+			rig.wantHeard(t, "after the state came", 0, 0)
+			rig.beginsTurn("turn-3")
+			rig.passes(time.Minute)
+			rig.wantWaits(t, "in the next turn")
+		})
+	}
 }
 
 func TestAWaitOfATurnThatEndsWhileTheDaemonLooksStands(t *testing.T) {
