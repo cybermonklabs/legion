@@ -187,7 +187,7 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// No listener refuses a deliberate message: a recipient that cannot take this task natively,
 			// because it is not live, takes no native task, or shares no project with the sender, gets it
 			// by ordinary delivery, as the send route stores a message for any session that is not gone.
-			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly)
+			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly, deadline)
 			return
 		}
 		d.serveTaskCall(ctx, w, logger, request, binding, project, checkOnly, deadline)
@@ -213,8 +213,9 @@ func taskPartition(sender, recipient []string) (string, bool) {
 // same call finds it. A call whose native offer the recipient took, or could still take, is never
 // sent again as a message. A check sends only a task whose native offer expired with no claim: the
 // sender's tool retries only by check, and a claim after expiry is refused, so the recipient can get
-// the text only from this message. A check with no earlier call sends nothing.
-func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, project string, checkOnly bool) {
+// the text only from this message. A check with no earlier call sends nothing. The call holds the task
+// while it sends, so a repeat or check of the same call that arrives meanwhile sends nothing.
+func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, project string, checkOnly bool, deadline time.Time) {
 	hash := sha256.Sum256([]byte(request.SourceSession + "\x00" + request.CallID))
 	id := hex.EncodeToString(hash[:])
 	taskID, key := taskIDPrefix+id, project+"."+id
@@ -251,6 +252,17 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 		writeJSONError(w, http.StatusNotFound, "no matching previous native task")
 		return
 	}
+	// Hold the task by compare-and-set before sending it: a repeat or check of the same call that reads
+	// the hold answers that the outcome is not known yet, as for an open offer, and one that wrote first
+	// makes this write fail. The hold lapses at this call's deadline, so a call that stopped before it
+	// wrote its answer leaves the task to the next check.
+	hold := claim
+	hold.ExpiresAt = deadline.UnixNano()
+	held, err := writeTaskClaim(ctx, store, key, hold, revision)
+	if err != nil {
+		writeTaskUnknown(w, taskID)
+		return
+	}
 	body, _ := json.Marshal(listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: request.SourceSession, Message: request.Message, IdempotencyKey: taskID,
@@ -263,11 +275,16 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	answer := &taskSendAnswer{header: http.Header{}}
 	sendHandler(d, logger).ServeHTTP(answer, send)
 	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
+		// Nothing was sent, so release the hold: the next repeat or check tries again at once.
+		hold.ExpiresAt = 0
+		if _, err := writeTaskClaim(ctx, store, key, hold, held); err != nil {
+			logger.Warn("listener could not release a task it failed to send as a message", slog.String("task_id", taskID))
+		}
 		answer.relay(w)
 		return
 	}
 	claim.Answer = listenerwire.TaskSentAsMessage
-	if err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
+	if _, err := writeTaskClaim(ctx, store, key, claim, held); err != nil {
 		logger.Warn("listener could not keep the answer of a task sent as a message", slog.String("task_id", taskID))
 	}
 	writeTaskAnswer(w, request.TargetSession, taskID, claim.Answer)
@@ -359,10 +376,9 @@ func readTaskClaim(ctx context.Context, store bus.KeyValue, key string) (taskCla
 	return claim, got.Revision(), err
 }
 
-func writeTaskClaim(ctx context.Context, store bus.KeyValue, key string, claim taskClaim, revision uint64) error {
+func writeTaskClaim(ctx context.Context, store bus.KeyValue, key string, claim taskClaim, revision uint64) (uint64, error) {
 	body, _ := json.Marshal(claim)
-	_, err := store.UpdateWithin(ctx, key, body, revision)
-	return err
+	return store.UpdateWithin(ctx, key, body, revision)
 }
 
 func taskOfferSubject(project, offerID string) string {
@@ -433,7 +449,7 @@ func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter,
 		writeTaskUnknown(w, taskID)
 		return
 	}
-	if err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
+	if _, err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
 		if bus.IsCASConflict(err) {
 			saved, _, readErr := readTaskClaim(ctx, store, key)
 			if readErr == nil && saved.RequestHash != claim.RequestHash {
@@ -619,7 +635,7 @@ func (d *listenerDeps) receiveTask(ctx context.Context, w http.ResponseWriter, s
 }
 
 func commitRecipientTask(ctx context.Context, w http.ResponseWriter, store bus.KeyValue, key, taskID string, claim taskClaim, revision uint64) bool {
-	if err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
+	if _, err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
 		if bus.IsCASConflict(err) {
 			writeJSONError(w, http.StatusConflict, "native task claim changed")
 		} else {
