@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -775,10 +777,15 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		BeforeBoot: func(rig *idleWakeRig) {
 			initialRequests = rig.watchStarts()
 			seedMoveBackWorkflows(rig)
+			queueMoveBackArchitectTask(rig, rig.issue("lead"))
 		},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
+		// A root architect that runs its issue's imported task itself: an earlier release queued the task's start for
+		// it, as the import's queued-start test records (recordImportedQueuedStart). The move back must start it once
+		// and leave it the task it held.
+		idleRigSeed{name: "lead", roles: []claim.Role{claim.RoleArchitect}},
 	)
 	legion := buildLegion(t)
 	m := &projectMove{rig: rig}
@@ -952,6 +959,42 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	if !nativeReturned(now) {
 		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
 	}
+	heldArchitects := 0
+	for _, issue := range rig.issues {
+		token := rig.token(issue)
+		first, held := initialLaunches[token]
+		if !held || !claim.IsTreeArchitect(issue.role, issue.key, issue.tree) {
+			continue
+		}
+		heldArchitects++
+		team, teamErr := st.TaskTeamRun(t.Context(), issue.key)
+		launches, err := st.TaskLaunches(t.Context(), issue.key, moveBackTaskKey)
+		var live []store.SavedTaskLaunch
+		for _, launch := range launches {
+			if launch.Attempt != first.Attempt || launch.TeamRun != first.TeamRun || launch.Claim != token || launch.Session != first.Session {
+				t.Errorf("after the move back the task of %s has the launch %+v, want each launch in the attempt %s of team %s on its claim and session %q",
+					token, launch, first.Attempt, first.TeamRun, first.Session)
+			}
+			if launch.EndedAt == nil {
+				live = append(live, launch)
+			}
+		}
+		var others int
+		otherErr := rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+			where issue = $1 and (task_key <> $2 or attempt <> $3::uuid or team_run <> $4::uuid)`,
+			issue.key, moveBackTaskKey, first.Attempt, first.TeamRun).Scan(&others)
+		if teamErr != nil || err != nil || otherErr != nil || team != first.TeamRun || len(live) != 1 || live[0].Launch <= first.Launch ||
+			others != 0 {
+			t.Errorf("after the move back the root architect %s holds task custody of team %q (%v), launches %+v (%v), %d of them live, and %d launches of another task, attempt or team (%v); want team %s, its one task %s in attempt %s, and one live launch after launch %d",
+				token, team, teamErr, launches, err, len(live), others, otherErr, first.TeamRun, moveBackTaskKey, first.Attempt, first.Launch)
+		} else {
+			t.Logf("after the move back the root architect %s still holds task %s attempt %s of team %s: launch %d live on session %q",
+				token, moveBackTaskKey, first.Attempt, team, live[0].Launch, live[0].Session)
+		}
+	}
+	if heldArchitects != 1 {
+		t.Errorf("%d root architects held a native task before the release, want the one the setup gives a task", heldArchitects)
+	}
 	if names := rig.second.sandboxNames(); len(names) != 0 {
 		t.Errorf("the second cluster holds %v after the boot, want none", names)
 	}
@@ -967,6 +1010,62 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 			t.Errorf("%s had positional implementation requests before release %v and on boot 2 %v, want native custody alone",
 				issue.key, firstRequests[key], afterRequests[key])
 		}
+	}
+}
+
+// queueMoveBackArchitectTask gives the root architect of issue the start of its issue's retained task, queued before
+// the boot's import: a queued delivery of the retained run on the architect's claim, which the import's legacy capture
+// holds as the V34 upgrade captures it (to_jsonb of the claim's pending_task_deliveries row), so the task roster runs
+// the imported task on that claim (importedQueuedTaskDelivery) and not on the task agent's.
+func queueMoveBackArchitectTask(r *idleWakeRig, issue idleRigIssue) {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	st := openOutboxStore(t, r.pool)
+	token := r.token(issue)
+	if !claim.IsTreeArchitect(issue.role, issue.key, issue.tree) {
+		t.Fatalf("the premise: %s is the root architect of %s", token, issue.key)
+	}
+	architect, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read the root architect %s before boot: found %t, %v", token, found, err)
+	}
+	run := roleEntryRun(t, r.pool, issue.key, claim.RoleImplementer)
+	if run.Claim != token || run.Kept.ID == "" {
+		t.Fatalf("the retained run of %s = %+v, want an open run of %s", issue.key, run, token)
+	}
+	delivery := supervise.Delivery{ID: "move-back-" + issue.key + "-queued-start", Task: "Implement " + issue.key + ".",
+		Phase: phase.Implementing, Generation: 1, Entry: 1, Role: claim.RoleImplementer, PlanTask: moveBackTask,
+		QueuedAt: time.Now().UTC()}
+	if _, err := st.PutClaimAndDelivery(ctx, architect, delivery); err != nil {
+		t.Fatalf("queue the retained task's start for %s: %v", token, err)
+	}
+	var queuedRow bool
+	if err := r.pool.QueryRow(ctx, `select exists (select from pending_task_deliveries where claim_token = $1 and delivery_id = $2
+		and queued_at is not null and delivered_at is null and confirmed_at is null)`, token, delivery.ID).Scan(&queuedRow); err != nil || !queuedRow {
+		t.Fatalf("the queued start of %s is not stored as queued and unsent: %t, %v", token, queuedRow, err)
+	}
+	// The prepared basis the fixture staged holds no deliveries; the V34 upgrade's capture adds them like this
+	// (20261228153458_task_workflow_imports.up.sql).
+	tag, err := r.pool.Exec(ctx, `update task_workflow_imports set legacy = legacy || jsonb_build_object('deliveries',
+			coalesce((select jsonb_agg(to_jsonb(d) order by d.claim_token)
+				from pending_task_deliveries d join claims c on c.token = d.claim_token where c.issue = $1), '[]'))
+		where issue = $1 and payload is null`, issue.key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("stage the V34 import of %s with the queued start: %v, %d rows", issue.key, err, tag.RowsAffected())
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, r.pool, issue.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := source.QueuedTaskRuns(issue.key)
+	if got := queued[run.Kept.ID]; err != nil || len(queued) != 1 || got.ID != delivery.ID || got.Claim != string(token) {
+		t.Fatalf("the staged import of %s queues %+v, %v; want delivery %s of %s for attempt %s; staged runs %+v, deliveries %+v",
+			issue.key, queued, err, delivery.ID, token, run.Kept.ID, source.Runs, source.Deliveries)
 	}
 }
 
