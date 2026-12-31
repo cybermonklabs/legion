@@ -165,6 +165,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			if t.Failed() {
 				t.FailNow()
 			}
+			if tree.name == "listed child of an open parent" {
+				apitest.SetIssueStatus(t, rig.Handler, parent, "done")
+			}
 			closed := []string{child}
 			if under != parent {
 				closed = append(closed, under)
