@@ -40,6 +40,7 @@ import {
   plansCountPath,
   plansPath,
   repositoryParser,
+  servedToday,
 } from "./dispatch-fixtures";
 import { artifactSlug } from "./dispatch-model";
 import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
@@ -440,6 +441,26 @@ test.each([
     expect(problems(old.replace("/v1/", "/v2/"))).toBeUndefined();
   }
 );
+
+test("a case's reads of documents on /api/v2 are the routes that a case keeps, and it may answer none of them itself", () => {
+  const text = "/api/v2/artifacts/art-21?include=text%2Cblocks";
+  const kept = "/api/v1/artifacts/art-21/text?blocks=true";
+  expect(
+    RebuildCase.parse({
+      ...planningKase,
+      dispatchReads: [text, "/api/v2/projects/DEMO/artifacts?issue=none&limit=200&offset=200"],
+    }).dispatchReads
+  ).toEqual([kept, "/api/v1/projects/DEMO/artifacts?unlinked=true"]);
+  const answering = (path: string) =>
+    RebuildCase.safeParse({
+      ...planningKase,
+      world: { ...planningKase.world, dispatch: [{ path, body: "{}" }] },
+    }).error?.issues;
+  expect(answering(text)).toMatchObject([
+    { path: ["world", "dispatch"], message: expect.stringContaining(`GET ${kept}`) },
+  ]);
+  expect(answering(kept)).toBeUndefined();
+});
 
 // If this test fails because it is brittle, delete it.
 test("rebuild reads Dispatch as of the case's time", async () => {
@@ -1464,6 +1485,7 @@ test.each(["stage", "run"] as const)(
 // If this test fails because it is brittle, delete it.
 test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and refuses a wrong cut", async () => {
   const absentPath = `${issuePath}/artifacts`;
+  const absentRequest = `${absentPath.replace("/v1/", "/v2/")}?limit=200&offset=0`;
   const forbiddenPath = `${issuePath}/events`;
   const wrongCutPath = `${issuePath}/messages`;
   const outagePath = `${issuePath}/asks`;
@@ -1472,7 +1494,7 @@ test("rebuild keeps a 404 at the cut, refuses other non-answers with status, and
   const env = await brokerDispatchFixture(kept.dir, (route, headers) => {
     if (route === issuePath) return Response.json(issue, { headers });
     if (route === commentsPath) return Response.json([before], { headers });
-    if (route === absentPath)
+    if (route === absentRequest)
       return Response.json(
         { error: "not found" },
         {
@@ -2039,7 +2061,7 @@ async function planningDispatch(
     const route = `${url.pathname}${url.search}`;
     const answer = absent.includes(route)
       ? undefined
-      : { ...planningWorld(cut === null), ...world }[route];
+      : servedToday({ ...planningWorld(cut === null), ...world }, route);
     if (answer === undefined) {
       return Response.json({ error: "not found", code: "NOT_FOUND" }, { status: 404 });
     }
@@ -2105,6 +2127,28 @@ const planningReads = [
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
 ];
+
+const listed = (issue: string) => `/api/v2/issues/${issue}/artifacts?limit=200&offset=0`;
+const versionsOf = (id: string) => `/api/v2/artifacts/${id}/versions?limit=200&offset=0`;
+const sentDocumentReads: Readonly<Record<string, readonly string[]>> = {
+  "/api/v1/issues/DEMO-21/artifacts": [
+    listed("DEMO-21"),
+    versionsOf("art-21"),
+    versionsOf("art-22"),
+  ],
+  "/api/v1/issues/DEMO-20/artifacts": [listed("DEMO-20"), versionsOf("art-20")],
+  "/api/v1/issues/DEMO-22/artifacts": [listed("DEMO-22")],
+  "/api/v1/issues/DEMO-1/artifacts": [listed("DEMO-1")],
+  "/api/v1/artifacts/art-21/text": ["/api/v2/artifacts/art-21?include=text"],
+  "/api/v1/artifacts/art-21/text?blocks=true": [
+    "/api/v2/artifacts/art-21?include=text%2Cblocks",
+  ],
+  "/api/v1/artifacts/art-22/versions/1": ["/api/v2/artifacts/art-22/versions/1"],
+  "/api/v1/artifacts/art-20/text": ["/api/v2/artifacts/art-20?include=text"],
+  "/api/v1/artifacts/art-20/text?blocks=true": [
+    "/api/v2/artifacts/art-20?include=text%2Cblocks",
+  ],
+};
 
 // If this test fails because it is brittle, delete it.
 test("rebuild requires world.pull and world.anchors at every moment but planning, and takes the planning members at planning alone", () => {
@@ -2223,10 +2267,20 @@ const CATCH_UP_ACTS = [
   { issue: "DEMO-22", document: "plan-md", version: 2 },
   { issue: "DEMO-21", document: "plan-md", version: 1 },
 ];
-const ACTS_WRITTEN: Readonly<Record<string, string>> = {
-  "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2": "2026-12-01T00:05:00Z",
-  "/api/v1/issues/DEMO-21/artifacts/plan-md/versions/1": "2026-12-01T00:00:00.000001Z",
+const ACT_DOCUMENTS: Readonly<Record<string, string>> = {
+  "/api/v2/issues/DEMO-22/artifacts": "plan-22",
+  "/api/v2/issues/DEMO-21/artifacts": "plan-21",
 };
+const ACTS_WRITTEN: Readonly<Record<string, string>> = {
+  "/api/v2/artifacts/plan-22/versions/2": "2026-12-01T00:05:00Z",
+  "/api/v2/artifacts/plan-21/versions/1": "2026-12-01T00:00:00.000001Z",
+};
+const ACT_READS = [
+  "/api/v2/issues/DEMO-22/artifacts?include_deleted=true&slug=plan-md&limit=200&offset=0",
+  "/api/v2/artifacts/plan-22/versions/2",
+  "/api/v2/issues/DEMO-21/artifacts?include_deleted=true&slug=plan-md&limit=200&offset=0",
+  "/api/v2/artifacts/plan-21/versions/1",
+];
 
 function catchUpKase(owner = "DEMO-20", at = CATCH_UP_AT): RebuildCase {
   return RebuildCase.parse({
@@ -2272,6 +2326,14 @@ function presentDispatch(history: readonly Observed[], read: string[]) {
   return async (_env: Environment, route: string) => {
     read.push(route);
     const url = new URL(route, "http://dispatch.invalid");
+    const document = ACT_DOCUMENTS[url.pathname];
+    if (document !== undefined) {
+      const items = [
+        { id: `${document}-named`, slug: "plan-md-2", name: "plan-md" },
+        { id: document, slug: "plan-md", name: "plan.md" },
+      ];
+      return { status: 200, body: JSON.stringify({ items, total: items.length }) };
+    }
     const written = ACTS_WRITTEN[url.pathname];
     if (written !== undefined) {
       return {
@@ -2633,7 +2695,7 @@ test("rebuild stages a catch-up case at the microsecond before its earliest act,
       present: refused.presentReads,
       captures: refused.captures,
       fetches: refused.fetches,
-    }).toEqual({ present: Object.keys(ACTS_WRITTEN), captures: [], fetches: [] });
+    }).toEqual({ present: ACT_READS, captures: [], fetches: [] });
   }
 });
 
@@ -2696,6 +2758,15 @@ const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][
         : answer,
     observationsRoute("tree", 2),
     "answered no rows at offset 2, short of its total of 10",
+  ],
+  [
+    "no document at the slug of an act",
+    (url, answer) =>
+      url.pathname === "/api/v2/issues/DEMO-21/artifacts"
+        ? { status: 200, body: JSON.stringify({ items: [], total: 0 }) }
+        : answer,
+    "/api/v2/issues/DEMO-21/artifacts?include_deleted=true&slug=plan-md",
+    "answered 0 documents, none of them the act's plan-md",
   ],
 ];
 
@@ -3962,16 +4033,20 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
       staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
     },
   });
-  expect(production.requests).toEqual(planningReads.map((route) => sentPlansRoute(route) ?? route));
+  expect(production.requests).toEqual(
+    planningReads.flatMap(
+      (route) => sentDocumentReads[route] ?? [sentPlansRoute(route) ?? route]
+    )
+  );
   expect(production.trades).toEqual([
     ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
     ["read", null, production.env.DISPATCH_SESSION_ID],
   ]);
   expect(production.asked).toEqual([
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-20/text",
-    "/api/v1/artifacts/art-20/text",
+    "/api/v2/artifacts/art-21",
+    "/api/v2/artifacts/art-21",
+    "/api/v2/artifacts/art-20",
+    "/api/v2/artifacts/art-20",
   ]);
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
