@@ -711,8 +711,7 @@ func reviewCommitDate(headers []byte) uint64 {
 func reviewCommitParents(format reviewFormat, oid string, body []byte) ([]string, error) {
 	digits := 2 * format.bytes
 	treeLine, parentLine := len("tree ")+digits+1, len("parent ")+digits+1
-	var buffer [32]byte
-	id := buffer[:format.bytes]
+	id := make([]byte, format.bytes)
 	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(id, body[len("tree "):treeLine-1]) {
 		return nil, fmt.Errorf("review commit %s does not open with its tree", oid)
 	}

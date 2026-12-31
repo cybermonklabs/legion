@@ -112,7 +112,12 @@ func (s *server) refuseUploadToAClosedIssue(route core.ApiRoute, handler http.Ha
 		if !ok {
 			return
 		}
-		readable, refusal := s.closedOwnerRefusal(r.Context(), s.Deps.Store.Pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
+		pool, err := s.ReadyPool()
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		readable, refusal := s.closedOwnerRefusal(r.Context(), pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
 		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
 		}
@@ -167,7 +172,7 @@ func (s *server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer 
 		if err != nil {
 			return false, err
 		}
-		if !core.ViewerReads(reads, project) {
+		if !reads.Reads(project) {
 			return false, nil
 		}
 	}
@@ -325,8 +330,4 @@ func artifactWriteRow(ctx context.Context, q core.Queryer, id string, markWrite 
 		return locked, err
 	}
 	return locked, core.ArtifactDeletedError(locked)
-}
-
-func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	s.RunTestHookEverywhere(w, r, core.TestHookCall{Hook: core.HookQuiesceDocuments})
 }

@@ -94,7 +94,7 @@ func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		err = errors.New("view.kind " + strconv.Quote(kind) + " takes no resume")
 	}
 	if err != nil {
-		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+err.Error()))
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame's resume: "+core.JSONFaultText(err)))
 		return
 	}
 	held := socket.Subs[sub]
@@ -112,14 +112,14 @@ func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if kind == core.LegionBoardView {
+		if core.LegionLiveView(kind) {
 			readerEpoch = s.SocketAccess.Epoch()
 			caller = socket.Caller
 			var viewer model.Viewer
 			viewer, err = s.ViewerOf(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)

@@ -38,7 +38,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const ABSENCE_MARGIN_MS = 150;
@@ -330,7 +330,8 @@ test("releasing a recipient while the secondary button is held ends the broadcas
     const point = await pressRecipient(page, checkbox);
     await page.mouse.down({ button: "right" });
     const before = await page.evaluate(() => window.scrollY);
-    const top = () => checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
     const beforeTop = await top();
     try {
       await page.mouse.move(point.x + 80, point.y);
@@ -903,11 +904,14 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
-    const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedReadAnswer = nextMessageRead(page);
-    await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    let queuedMessage: Message;
+    let queuedReadAnswer: Promise<Response>;
     try {
+      const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
+      queuedReadAnswer = nextMessageRead(page);
+      void queuedReadAnswer.catch(() => undefined);
+      await dialog.getByRole("button", { name: "Send" }).click();
+      queuedMessage = (await (await queuedAnswer).json()) as Message;
       await expect
         .poll(
           async () => {
@@ -918,6 +922,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
           { message: "the server never settled the message", timeout: 20_000 }
         )
         .not.toBe("pending");
+      await expect
+        .poll(reads.count, { message: "the hold caught no read of the message by the page" })
+        .toBeGreaterThan(0);
     } finally {
       await reads.release();
     }

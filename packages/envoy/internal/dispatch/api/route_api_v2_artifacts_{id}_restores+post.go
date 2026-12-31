@@ -37,5 +37,6 @@ var routePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.Rou
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
 			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

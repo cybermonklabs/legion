@@ -3,7 +3,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 
 	"net/http"
@@ -13,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 var AnswerNotModifiedForTest = AnswerNotModified
 
@@ -44,16 +40,6 @@ var AttachEventTreesForTest = AttachEventTrees
 func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	return BindRequestKeyRecovery[T](ctx, tx, point)
 }
-
-var BrokerAccountRefusalsForTest = brokerAccountRefusals
-
-type BrokerCallForTest = BrokerCall
-
-var BrokerLookupCallForTest = BrokerLookupCall
-
-const BrokerNotFoundCodeForTest = brokerNotFoundCode
-
-type BrokerRefusalV2ForTest = brokerRefusalV2
 
 const CallerArtifactDeleteForTest = CallerArtifactDeleteForAPI
 
@@ -142,8 +128,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -167,14 +151,7 @@ type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
-func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
-
 var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
-
-type KeyedAnswerFieldsForTest struct {
-	Request *http.Request
-	W       http.ResponseWriter
-}
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
@@ -186,7 +163,13 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = markCISupersession
+
+const MaxEventIDsForTest = MaxEventIDs
+
+const ModuleAPIForTest = ModuleAPI
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
@@ -202,19 +185,17 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
 }
 
-func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
-}
-
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
+}
+
+func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
+	return &RouteRef{Module: f.Module, Row: f.Row}
 }
 
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
-
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
@@ -234,8 +215,6 @@ func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
-var RequestWithViewerForTest = RequestWithViewer
-
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
 func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
@@ -245,6 +224,11 @@ var ResolvesForTest = Resolves
 const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
+
+type RouteRefFieldsForTest struct {
+	Module string
+	Row    bool
+}
 
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
@@ -259,6 +243,10 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery
+
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
 
@@ -278,15 +266,11 @@ const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
 
-type UserIssueStateForTest = UserIssueState
-
 var V2AsOfForTest = v2AsOf
 
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
-
-const VersionCacheControlForTest = VersionCacheControl
 
 var WholeDurationUnitsForTest = WholeDurationUnits
 

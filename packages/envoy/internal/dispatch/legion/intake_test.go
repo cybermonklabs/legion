@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1548,8 +1550,17 @@ func TestAnEventLeavesEveryFieldItDoesNotNameAsItWas(t *testing.T) {
 	want["INFRA-1/phase"] = `"implementing"`
 	want["INFRA-1/claim.planner"] = `null`
 	want["INFRA-1/claim.implementer"] = `"launching"`
-	want["/admission"] = `{"cap": 3, "active": ["INFRA-1"]}`
-	if after := currentValues(t, rig.database, "INFRA"); !maps.Equal(after, want) {
+	delete(want, "/admission")
+	after := currentValues(t, rig.database, "INFRA")
+	admission := AdmissionOf([]byte(after["/admission"]))
+	if admission == nil || admission.Cap == nil || *admission.Cap != 3 ||
+		!slices.Equal(admission.Active, []string{"INFRA-1"}) ||
+		len(admission.Waiting) != 0 || len(admission.Held) != 0 ||
+		len(admission.Trees) != 0 || len(admission.Blocked) != 0 {
+		t.Errorf("admission after its event = %+v, want cap 3, active INFRA-1 and empty waiting, held, trees and blockers", admission)
+	}
+	delete(after, "/admission")
+	if !maps.Equal(after, want) {
 		t.Errorf("legion_current = %v, want %v: each event moves the fields it names and leaves the tree, the slot, the architect's claim and the settings as the read left them", after, want)
 	}
 	if written := len(observations(t, rig.database, "INFRA")) - rows; written != 4 {
@@ -3213,10 +3224,12 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 // the bytes the message carried, and Postgres's jsonb refuses it as no JSON (SQLSTATE 22P02, class
 // 22, a data exception). The refusal is logged with the project, the sequences and the SQLSTATE,
 // the message is finished, and one whole read of the project (ReadReasonRefused) puts its rows at
-// the daemon's state. INFRA's next message is applied after it, and LINUX's message, published
-// behind the refused one, is applied meanwhile.
+// the daemon's state, so the message's acknowledgement writes an ack line. INFRA's next message is
+// applied after it, and LINUX's message, published behind the refused one, is applied meanwhile.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	rig := newIntakeRig(t)
 	infra := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	linux := newFakeDaemon(t, daemonState("LINUX", 20, planning("LINUX")))
@@ -3232,10 +3245,12 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 		"waitingOn":{"kind":"ask","detail":"which name"}}`))
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
+	refused := rig.lastStreamSeq()
 	rig.publish("LINUX", change(21, "LINUX-1", moved("phase", "implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
 
+	awaitStateAckLines(t, lines, refused, []string{"legion ack 1"})
 	refusal := rig.awaitLogRecords(refusedLine, 1)
 	var sqlstate string
 	if len(refusal) == 1 {

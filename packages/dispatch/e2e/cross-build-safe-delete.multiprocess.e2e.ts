@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
-import { createIssue, createIssueArtifact, createProject } from "./api";
+import { createIssue, createIssueArtifact, createProject, getIssueArtifactText } from "./api";
 import { sameBuildStoreSuffix } from "./configurations";
 import {
   alreadyOpenEditor,
@@ -23,8 +23,10 @@ import {
   capableSocket,
   expectReadOnlyUpdateRefused,
   note,
+  type PageScope,
   pageScopeIn,
   paragraphEdit,
+  type RegistryRow,
   readInstalledBuilds,
   resetCrossBuild,
   sampleUntil,
@@ -42,7 +44,7 @@ import {
 import { registeredInstance } from "./process-control";
 import { sql } from "./psql";
 import { setSafeDeleteSwitches, storedHolds } from "./safe-delete";
-import { liveWindowSeconds, manifestNumbers } from "./schema-admission";
+import { liveWindowSeconds, manifestNumbers, readLiveFleet } from "./schema-admission";
 import { type Browser, expect, test } from "./test";
 import { decodeFrame } from "./witness/doc-wire";
 import { frameOf, manifestOf, type RoomProbe } from "./witness/room-probe";
@@ -142,16 +144,22 @@ interface CrossProcessSample {
   readonly stored: boolean;
 }
 
-async function crossProcessDocument(title: string): Promise<string> {
+interface StoreProbeDocument {
+  readonly id: string;
+  readonly since: number;
+}
+
+async function crossProcessDocument(title: string): Promise<StoreProbeDocument> {
   const onA = { process: "a" } as const;
   await createProject({ key: "XP", name: "Cross process" }, onA);
   const issue = await createIssue({ project: "XP", title }, onA);
-  const { artifact } = await createIssueArtifact(
-    issue.key,
-    { content: `# ${title}\n\nWritten before the edit.\n`, name: title },
-    onA
+  const content = `# ${title}\n\nWritten before the edit.\n`;
+  const { artifact } = await createIssueArtifact(issue.key, { content, name: title }, onA);
+  const { markdown } = await getIssueArtifactText(issue.key, artifact.slug, onA);
+  expect(markdown.trimEnd(), "the stored fixture contains a heading and plain text").toBe(
+    content.trimEnd()
   );
-  return artifact.id;
+  return { id: artifact.id, since: 1 };
 }
 
 async function readStoreFleet() {
@@ -177,14 +185,21 @@ async function readStoreFleet() {
   return { installed, ...(await attributedFleet(installed)) };
 }
 
-async function storeSocketQueries() {
+function registryKey({ instance, commit, schema_version, schema_creatable }: RegistryRow): string {
+  return `${instance} ${commit} ${schema_version}/${schema_creatable}`;
+}
+
+async function storeSocketQueries(document: StoreProbeDocument) {
   const { installed, fleet, attributed } = await readStoreFleet();
   const writable = {
     version: Math.max(...fleet.map(({ schema_version }) => schema_version)),
     creatable: Math.min(...fleet.map(({ schema_creatable }) => schema_creatable)),
   };
   const native = { a: manifestNumbers(manifestOf("a")), b: manifestNumbers(manifestOf("b")) };
-  const nativeScope = { a: pageScopeIn(native.a, fleet), b: pageScopeIn(native.b, fleet) };
+  const nativeScope = {
+    a: pageScopeIn(native.a, fleet, document.since),
+    b: pageScopeIn(native.b, fleet, document.since),
+  };
   const inputs = JSON.stringify({
     installed: installed.map(({ process, instance, commit, pair }) => ({
       process,
@@ -193,12 +208,15 @@ async function storeSocketQueries() {
       pair,
     })),
     attributed,
+    documentSince: document.since,
     writable,
     native,
     nativeScope,
   });
   note("store socket schema", inputs);
-  expect(pageScopeIn(writable, fleet), `the raw writer's scope for ${inputs}`).toBe("read-write");
+  expect(pageScopeIn(writable, fleet, document.since), `the raw writer's scope for ${inputs}`).toBe(
+    "read-write"
+  );
   return {
     writerQuery: {
       ...capableSocket,
@@ -206,7 +224,22 @@ async function storeSocketQueries() {
       schema_creatable: String(writable.creatable),
     },
     nativeScope,
+    registry: fleet.map(registryKey).sort(),
   };
+}
+
+function storeProbe(
+  browser: Browser,
+  target: DispatchProcess,
+  id: string,
+  registry: readonly string[],
+  query: Readonly<Record<string, string>>,
+  scope: PageScope = "read-write"
+): Promise<RoomProbe> {
+  return syncedProbe(browser, target, id, query, scope, async () => {
+    const live = (await readLiveFleet(sql)).map(registryKey).sort();
+    expect(live, `the live registry before the store probe on ${target} opens`).toEqual(registry);
+  });
 }
 
 async function sendUpdate(
@@ -282,6 +315,7 @@ async function expectNativeUpdateRefused(
   browser: Browser,
   target: DispatchProcess,
   id: string,
+  registry: readonly string[],
   witnesses: Readonly<Record<string, RoomProbe>>,
   freshQuery?: Readonly<Record<string, string>>
 ): Promise<void> {
@@ -290,7 +324,7 @@ async function expectNativeUpdateRefused(
   const own: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   try {
-    const sender = await syncedProbe(browser, target, id, capableSocket, "readonly");
+    const sender = await storeProbe(browser, target, id, registry, capableSocket, "readonly");
     own.push(sender);
     const update = paragraphEdit(sender.state(), `Edit R ${randomUUID()}`);
     const held = await holdDocumentLock(id, Date.now() + 60_000);
@@ -298,7 +332,7 @@ async function expectNativeUpdateRefused(
     await sendUpdate(sender, id, update);
     const sockets: Record<string, RoomProbe> = { sender, ...witnesses };
     if (freshQuery !== undefined) {
-      const freshOnB = await syncedProbe(browser, "b", id, freshQuery);
+      const freshOnB = await storeProbe(browser, "b", id, registry, freshQuery);
       own.push(freshOnB);
       sockets.freshOnB = freshOnB;
     }
@@ -337,22 +371,24 @@ test(`safe delete: store across processes: held append: no socket on B receives 
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});
-  const id = await crossProcessDocument("Held append");
-  const { writerQuery, nativeScope } = await storeSocketQueries();
+  const document = await crossProcessDocument("Held append");
+  const { id } = document;
+  const { writerQuery, nativeScope, registry } = await storeSocketQueries(document);
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   try {
-    const writer = await syncedProbe(browser, "a", id, writerQuery);
+    const writer = await storeProbe(browser, "a", id, registry, writerQuery);
     opened.push(writer);
-    const capableOnB = await syncedProbe(browser, "b", id, writerQuery);
+    const capableOnB = await storeProbe(browser, "b", id, registry, writerQuery);
     opened.push(capableOnB);
-    const earlierOnB = await syncedProbe(browser, "b", id, {}, nativeScope.b);
+    const earlierOnB = await storeProbe(browser, "b", id, registry, {}, nativeScope.b);
     opened.push(earlierOnB);
     if (nativeScope.a === "readonly") {
       await expectNativeUpdateRefused(
         browser,
         "a",
         id,
+        registry,
         { writer, capableOnB, earlierOnB },
         writerQuery
       );
@@ -364,7 +400,7 @@ test(`safe delete: store across processes: held append: no socket on B receives 
     gate = await holdDocumentLock(id, Date.now() + 60_000);
     const sentAt = Date.now();
     await sendUpdate(writer, id, edit);
-    const freshOnB = await syncedProbe(browser, "b", id, writerQuery);
+    const freshOnB = await storeProbe(browser, "b", id, registry, writerQuery);
     opened.push(freshOnB);
     const roomOfBHeldE = freshOnB.holds(edit);
     const onB = { capableOnB, earlierOnB, freshOnB };
@@ -436,20 +472,25 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});
-  const id = await crossProcessDocument("Receipt on B");
-  const { writerQuery, nativeScope } = await storeSocketQueries();
+  const document = await crossProcessDocument("Receipt on B");
+  const { id } = document;
+  const { writerQuery, nativeScope, registry } = await storeSocketQueries(document);
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   let resetFailureHook = false;
   try {
-    const replayer = await syncedProbe(browser, "b", id, writerQuery);
+    const replayer = await storeProbe(browser, "b", id, registry, writerQuery);
     opened.push(replayer);
-    const capableOnB = await syncedProbe(browser, "b", id, writerQuery);
+    const capableOnB = await storeProbe(browser, "b", id, registry, writerQuery);
     opened.push(capableOnB);
-    const earlierOnB = await syncedProbe(browser, "b", id, {}, nativeScope.b);
+    const earlierOnB = await storeProbe(browser, "b", id, registry, {}, nativeScope.b);
     opened.push(earlierOnB);
     if (nativeScope.b === "readonly") {
-      await expectNativeUpdateRefused(browser, "b", id, { replayer, capableOnB, earlierOnB });
+      await expectNativeUpdateRefused(browser, "b", id, registry, {
+        replayer,
+        capableOnB,
+        earlierOnB,
+      });
     } else {
       note("read-only update", `not sent: this fleet admits ${builds.b}'s own page read-write`);
     }

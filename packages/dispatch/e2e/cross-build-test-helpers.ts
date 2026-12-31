@@ -200,9 +200,10 @@ export async function syncedProbe(
   target: DispatchProcess,
   artifactId: string,
   query: Readonly<Record<string, string>> = {},
-  scope: PageScope = "read-write"
+  scope: PageScope = "read-write",
+  beforeOpen?: () => Promise<void>
 ): Promise<RoomProbe> {
-  const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
+  const probe = await openRoomProbe(browser, target, artifactId, "alice", query, beforeOpen);
   const name = `the raw socket on ${target}${query.web_capabilities === undefined ? "" : " with the capability"}`;
   try {
     await expect

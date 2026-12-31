@@ -39,6 +39,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
+import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -365,6 +366,9 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       "An explicit ask anchor needs an exact quote or an existing ask mark.",
     ]);
   }
+  const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
   const question = await writePictures(owner, askQuestionWithRef(args));
   const askInput = {
     question,
@@ -374,12 +378,16 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(under === undefined ? {} : { under }),
+    ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
   const ask =
     resolved?.owner.kind === "project"
       ? await client.artifactAsk(resolved.artifact.id, askInput)
       : await client.ask(issue(), askInput);
+  refuseUnplacedAsk(ask, under, respondsTo);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
@@ -403,7 +411,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,
@@ -412,6 +420,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       ].join("\n"),
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
+        ...(ask.under === undefined ? {} : { under: ask.under }),
         ...(ask.advice === undefined ? {} : { advice: ask.advice }),
       },
     },

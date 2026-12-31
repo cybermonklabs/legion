@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 func AnswerHoldingsIdsForTest(v *answerHoldings) []string { return v.ids }
 
 var AnswerHoldingsOfForTest = answerHoldingsOf
@@ -38,9 +35,9 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedCommitErrorForTest = boundedCommitError
 
-var BoundedTransactionForTest = boundedTransaction
+var BoundedTransactionForTest = core.BoundedTransaction
 
-type CheckResultRecordedForTest = checkResultRecorded
+type CallerWriterForTest = callerWriter
 
 var CliBindingStepsForTest = cliBindingSteps
 
@@ -60,9 +57,15 @@ type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
 
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
+
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
+
+const SignInCommitAgeForTest = signInCommitAge
 
 var DeniedStepForTest = deniedStep
 
@@ -87,7 +90,21 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
+
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -102,6 +119,14 @@ func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { ret
 type InvocationRefusalWriterForTest = invocationRefusalWriter
 
 func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
@@ -122,6 +147,8 @@ var LiveSocketPathForTest = liveSocketPath
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -175,9 +202,15 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
+
+const PendingDefinitionForTest = pendingDefinition
 
 type PendingMessageDeliveryFieldsForTest struct {
 	Resolved ResolvedMention
@@ -227,6 +260,8 @@ var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
 
+type ResolvedCheckForTest = resolvedCheck
+
 var RouteFromPolicyForTest = routeFromPolicy
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
@@ -270,6 +305,8 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
+
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
@@ -278,7 +315,13 @@ var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+
 var ServerKeyLeaseForTest = (*server).keyLease
+
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
+var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
@@ -293,6 +336,10 @@ var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessC
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
+
+var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
+
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
 var ServerResolverOfForTest = (*server).resolverOf
 
@@ -310,13 +357,27 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
+
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
 var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
 
@@ -366,6 +427,13 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -373,6 +441,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
@@ -383,5 +453,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews

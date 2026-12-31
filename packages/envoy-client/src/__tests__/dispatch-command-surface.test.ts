@@ -230,6 +230,23 @@ function answerFor(
       );
     }
   }
+  if (
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "node-operations" &&
+    method === "POST"
+  ) {
+    const sent = JSON.parse(String(body)) as {
+      ops: { op: string; kind?: string; node?: string }[];
+    };
+    return response({
+      nodes: sent.ops.map((operation, index) => ({
+        address: operation.node ?? `dispatch://${operation.kind}/${UUID}`,
+        state: operation.op === "delete" ? "gone" : "proposed",
+        revision: String(41 + index),
+      })),
+    });
+  }
   if (segments[2] === "issues" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
       return response(
@@ -571,6 +588,8 @@ const writeCommands = [
   "dispatch_lens",
   "dispatch_finding",
   "dispatch_risk",
+  "dispatch_requirement",
+  "dispatch_check",
   "dispatch_constraint",
   "dispatch_pointer",
   "dispatch_state",
@@ -578,6 +597,32 @@ const writeCommands = [
   "dispatch_premortem_convert",
   "dispatch_api",
 ] as const;
+
+const requirementRef = `dispatch://requirement/${UUID}`;
+const checkRef = `dispatch://check/${OTHER_UUID}`;
+const askSource = `dispatch://${ISSUE}/ask/${UUID}`;
+
+const conversationEdits = [
+  {
+    tool: "dispatch_requirement",
+    args: { issue: ISSUE, node: requirementRef, revision: "41", text: "Keep each row." },
+  },
+  { tool: "dispatch_requirement", args: { issue: ISSUE, node: requirementRef, under: askSource } },
+  { tool: "dispatch_requirement", args: { issue: ISSUE, node: requirementRef, delete: true } },
+  {
+    tool: "dispatch_check",
+    args: {
+      issue: ISSUE,
+      node: checkRef,
+      revision: "41",
+      serves: [requirementRef],
+      under: requirementRef,
+      when: "after_merge",
+      text: "Count the rows after the merge.",
+    },
+  },
+  { tool: "dispatch_check", args: { issue: ISSUE, node: checkRef, delete: true } },
+];
 
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
@@ -642,6 +687,7 @@ const writeVariants = [
       body: JSON.stringify({ kind: "company", title: "A priority" }),
     },
   },
+  ...conversationEdits,
 ];
 
 // If this test fails because it is brittle, delete it.
@@ -764,6 +810,72 @@ const askRef = `dispatch://${ISSUE}/ask/${UUID}`;
 const commentRef = `dispatch://${ISSUE}/comment/${UUID}`;
 
 const refusals: readonly RefusalCase[] = [
+  {
+    tool: "dispatch_requirement",
+    call: "create with no source",
+    args: { issue: ISSUE, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "source that is no exchange of the issue",
+    args: { issue: ISSUE, under: `dispatch://${ISSUE}/spec#b-r1`, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "revision with no node",
+    args: { issue: ISSUE, under: askSource, text: "Keep each row.", revision: "41" },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "node that is a check",
+    args: { issue: ISSUE, node: checkRef, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "node with no edit",
+    args: { issue: ISSUE, node: requirementRef },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "delete beside an edit",
+    args: { issue: ISSUE, node: requirementRef, delete: true, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "before_merge with no negative control",
+    args: { issue: ISSUE, serves: [requirementRef], text: "Count the rows." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "create with no served requirement",
+    args: { issue: ISSUE, under: askSource, text: "Count the rows.", negative_control: "Drop one." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "served address that is no requirement",
+    args: { issue: ISSUE, serves: [checkRef], text: "Count the rows.", negative_control: "Drop one." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "under a requirement it does not serve",
+    args: {
+      issue: ISSUE,
+      serves: [requirementRef],
+      under: `dispatch://requirement/${OTHER_UUID}`,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
+  {
+    tool: "dispatch_check",
+    call: "a requirement served twice",
+    args: {
+      issue: ISSUE,
+      serves: [requirementRef, requirementRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
   {
     tool: "dispatch_ask",
     call: "artifact with no anchor",
@@ -1033,6 +1145,10 @@ describe("the Dispatch command surface", () => {
     }
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
+    }
+    for (const edit of conversationEdits) {
+      const changes = Object.keys(edit.args).filter((name) => name !== "issue" && name !== "node");
+      runs.push(await runCommand(edit.tool, `edit: ${changes.join(" ")}`, edit.args));
     }
     runs.sort(compare);
     const record = { runs };

@@ -7,51 +7,60 @@ import {
   crossBuildSpec,
   type Listing,
   rowsOfListing,
-  sameBuildStoreTitle,
+  sameBuildStoreSuffix,
   titleSeparator,
 } from "./configurations";
 import type { Row } from "./shard-split";
 
-type Selection = readonly [label: string, cases: readonly string[]];
+type Selection = readonly [label: string, rows: readonly Row[]];
 
-function caseOf(file: string, title: string): string {
+function caseOf({ file, title }: Pick<Row, "file" | "title">): string {
   return `${file}${titleSeparator}${title}`;
 }
 
 export function assertCasePartition(
-  declared: readonly string[],
+  fleet: string,
+  declared: readonly Row[],
   selections: readonly Selection[]
 ): void {
-  if (declared.length === 0) throw new Error("Playwright listed no cross-build cases");
+  if (declared.length === 0) throw new Error(`${fleet}: Playwright listed no cross-build cases`);
+  const problems: string[] = [];
+  const remaining = new Set<string>();
+  for (const row of declared) {
+    const name = caseOf(row);
+    if (remaining.has(name)) problems.push(`Unfiltered listing repeated case: ${name}`);
+    if (!row.runs) problems.push(`Unfiltered listing marks case as skipped: ${name}`);
+    remaining.add(name);
+  }
   const owners = new Map<string, string[]>();
-  for (const [label, titles] of selections) {
-    for (const title of titles) {
-      const labels = owners.get(title) ?? [];
+  for (const [label, rows] of selections) {
+    for (const row of rows) {
+      const name = caseOf(row);
+      if (!row.runs) {
+        problems.push(`${label} selected a skipped case: ${name}`);
+        continue;
+      }
+      const labels = owners.get(name) ?? [];
       labels.push(label);
-      owners.set(title, labels);
+      owners.set(name, labels);
     }
   }
 
-  const remaining = new Set(declared);
-  const problems: string[] = [];
-  if (remaining.size !== declared.length) problems.push("Playwright listed repeated case titles");
-  let single = 0;
-  let multiple = 0;
-  for (const [title, labels] of owners) {
-    if (!remaining.delete(title)) {
-      problems.push(`Undeclared: ${title}`);
-    } else if (labels.length === 1) {
-      single++;
-    } else {
-      multiple++;
-      problems.push(`Selected more than once: ${title} (${labels.join(", ")})`);
+  for (const [name, labels] of owners) {
+    if (!remaining.delete(name)) {
+      problems.push(`Undeclared: ${name}`);
+    } else if (labels.length > 1) {
+      problems.push(`Selected more than once: ${name} (${labels.join(", ")})`);
     }
   }
-  for (const title of remaining) problems.push(`Unselected: ${title}`);
-  console.log(
-    `Cross-build titles by owner count: ${remaining.size} zero, ${single} one, ${multiple} multiple`
-  );
-  if (problems.length > 0) throw new Error(problems.join("\n"));
+  for (const name of remaining) problems.push(`No runnable selection: ${name}`);
+  if (problems.length > 0) throw new Error(`${fleet}:\n${problems.join("\n")}`);
+
+  for (const [label, rows] of selections) {
+    console.log(`${label}: ${rows.length} cases listed as runnable`);
+    for (const row of rows) console.log(`  ${caseOf(row)}`);
+  }
+  console.log(`${fleet}: ${declared.length} cases each listed as runnable by exactly one label`);
 }
 
 type Phase = readonly [
@@ -93,8 +102,12 @@ function readPhases(encoded: string | undefined): readonly Phase[] {
 
 type SpecGroup = readonly [specs: readonly string[], env: Readonly<Record<string, string>>];
 
+const sameTreeSpecs: readonly string[] = [crossBuildSpec, crossBuildSafeDeleteSpec];
+
+const sameTreeSafeDeleteCases = 4;
+
 const expectedSpecGroups: readonly SpecGroup[] = [
-  [[crossBuildSpec, crossBuildSafeDeleteSpec], {}],
+  [sameTreeSpecs, {}],
   [[crossBuildPageCapabilitySpec], { DISPATCH_E2E_PAGE_COMPATIBILITY: "1" }],
 ];
 
@@ -144,10 +157,11 @@ async function list(
       env: {
         ...process.env,
         DISPATCH_E2E_PROCESSES: "2",
+        DISPATCH_E2E_EMBEDDER: "1",
+        DISPATCH_E2E_DASHBOARD_SHARD: "",
+        DISPATCH_E2E_PAGE_COMPATIBILITY: "",
         DISPATCH_E2E_BINARY_B: "",
         DISPATCH_E2E_WEB_DIST_B: "",
-        DISPATCH_E2E_DASHBOARD_SHARD: undefined,
-        DISPATCH_E2E_PAGE_COMPATIBILITY: undefined,
         TEST_UNDECLARED_OUTPUTS_DIR: undefined,
         XML_OUTPUT_FILE: undefined,
         ...env,
@@ -171,7 +185,7 @@ async function listCrossBuild(
   specs: readonly string[],
   filters: readonly string[],
   env: NodeJS.ProcessEnv
-): Promise<readonly string[]> {
+): Promise<Row[]> {
   const stdout = await list(
     label,
     ["--reporter=json", ...specs.map((spec) => `e2e/${spec}`), ...filters],
@@ -181,11 +195,11 @@ async function listCrossBuild(
   const strays = rows.filter(({ file }) => !specs.includes(file));
   if (strays.length > 0) {
     throw new Error(
-      `${label} listed rows of files it was not given: ${strays.map(({ file, title }) => caseOf(file, title)).join("; ")}`
+      `${label} listed rows of files it was not given: ${strays.map(caseOf).join("; ")}`
     );
   }
   if (rows.length === 0) throw new Error(`${label} selected no cases`);
-  return rows.map(({ file, title }) => caseOf(file, title));
+  return rows.map(({ expectedStatus, ...row }) => ({ ...row, runs: expectedStatus !== "skipped" }));
 }
 
 async function listDashboardShards(
@@ -200,21 +214,18 @@ async function listDashboardShards(
   const assignments = JSON.parse(await readFile(assignmentFile, "utf8")) as (Row & {
     shard: number;
   })[];
-  if (new Set(assignments.map(({ shard }) => shard)).size !== total)
-    throw new Error(`Playwright did not list rows across all ${total} regular dashboard shards`);
+  const runnableShards = new Set(assignments.filter(({ runs }) => runs).map(({ shard }) => shard));
+  if (runnableShards.size !== total) {
+    throw new Error(
+      `Playwright did not list runnable rows across all ${total} regular dashboard shards`
+    );
+  }
   const crossBuild = assignments.filter(({ file }) => specs.includes(file));
   return Array.from({ length: total }, (_, index) => {
     const shard = index + 1;
     return [
       `e2e_multiprocess_dashboard_${shard}`,
-      crossBuild
-        .filter((assignment) => assignment.shard === shard)
-        .map(({ file, title }) =>
-          caseOf(
-            file,
-            title.replaceAll("this tree's build (Dispatch B)", "the previous build (Dispatch B)")
-          )
-        ),
+      crossBuild.filter((assignment) => assignment.shard === shard),
     ];
   });
 }
@@ -225,7 +236,6 @@ if (import.meta.main) {
   if (!Number.isInteger(shards) || shards < 2)
     throw new Error("Bazel must supply the dashboard shard count");
   assertPhasesWithinSpecGroups(phases);
-  const specs = [...new Set(expectedSpecGroups.flatMap(([groupSpecs]) => groupSpecs))].sort();
 
   const fixture = await mkdtemp(join(tmpdir(), "dispatch-cross-build-roster-"));
   try {
@@ -235,22 +245,34 @@ if (import.meta.main) {
       ...env,
       DISPATCH_E2E_BINARY_B: listingBinaryB,
     });
-    const declared = (
+    const mixed = (
       await Promise.all(
         expectedSpecGroups.map(([groupSpecs, env]) =>
-          listCrossBuild(`unfiltered ${groupSpecs.join(" ")}`, groupSpecs, [], withBuildB(env))
+          listCrossBuild(
+            `unfiltered previous-release ${groupSpecs.join(" ")}`,
+            groupSpecs,
+            [],
+            withBuildB(env)
+          )
         )
       )
     ).flat();
-    const sameBuild = await listCrossBuild(
-      "store cases with both servers from this tree",
-      specs,
-      ["--grep", sameBuildStoreTitle.source],
+    const sameTree = await listCrossBuild(
+      `unfiltered same-tree ${sameTreeSpecs.join(" ")}`,
+      sameTreeSpecs,
+      [],
       {}
     );
-    if (sameBuild.length !== 2) {
+    const sameTreeStore = sameTree.filter(({ title }) => title.endsWith(sameBuildStoreSuffix));
+    if (sameTreeStore.length !== 2) {
       throw new Error(
-        `Playwright listed ${sameBuild.length} store cases with both servers from this tree, expected 2: ${sameBuild.join("; ")}`
+        `Playwright listed ${sameTreeStore.length} store cases with both servers from this tree, expected 2: ${sameTreeStore.map(caseOf).join("; ")}`
+      );
+    }
+    const sameTreeSafeDelete = sameTree.filter(({ file }) => file === crossBuildSafeDeleteSpec);
+    if (sameTreeSafeDelete.length !== sameTreeSafeDeleteCases) {
+      throw new Error(
+        `Playwright listed ${sameTreeSafeDelete.length} ${crossBuildSafeDeleteSpec} cases with both servers from this tree, expected ${sameTreeSafeDeleteCases}: ${sameTreeSafeDelete.map(caseOf).join("; ")}`
       );
     }
 
@@ -258,7 +280,8 @@ if (import.meta.main) {
       process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? fixture,
       "dashboard-shards.json"
     );
-    const regular = await listDashboardShards(shards, assignments, specs);
+    const regular = await listDashboardShards(shards, assignments, sameTreeSpecs);
+    assertCasePartition("Same-tree dashboard shards", sameTree, regular);
     const release = await Promise.all(
       phases.map(
         async ([label, flag, pattern, phaseSpecs, env]): Promise<Selection> => [
@@ -267,11 +290,21 @@ if (import.meta.main) {
         ]
       )
     );
-    const selections: Selection[] = [...release, ...regular];
-    assertCasePartition([...declared, ...sameBuild], selections);
-    for (const [label, cases] of selections) console.log(`${label}: ${cases.length}`);
+    assertCasePartition("Previous-release labels", mixed, release);
+    const previousStore = release.find(([label]) => label === "e2e_cross_build_previous_store");
+    const previousStoreCases = new Set(previousStore?.[1].map(caseOf));
+    const missingRefusals = sameTreeStore
+      .map(({ file, title }) =>
+        caseOf({ file, title: title.slice(0, -sameBuildStoreSuffix.length) })
+      )
+      .filter((name) => !previousStoreCases.has(name));
+    if (missingRefusals.length > 0) {
+      throw new Error(
+        `Previous-release store lacks mixed refusal cases:\n${missingRefusals.join("\n")}`
+      );
+    }
     console.log(
-      `${declared.length + sameBuild.length} cases of ${specs.join(", ")} each selected once across ${release.length} release labels and ${regular.length} regular dashboard shards`
+      "Listing checks declarations and shard assignment. Runtime skips require a browser run."
     );
   } finally {
     await rm(fixture, { recursive: true, force: true });

@@ -49,9 +49,10 @@ type ConfUser struct {
 
 // ConfUsers reads every user of authConf, a file that Render wrote: the users of authorization.users,
 // then those of each accounts.<name>.users, the accounts in sorted order and each list's users in the
-// text's order. An absent permission is nil. The deny digest, the reads and the snapshot comparison take
-// their users from it alone, so it must read what nats-server does. It takes a text that
-// natslayout.PrepareConf takes, and in it only the keys that Render writes, each in its own spelling:
+// text's order. An absent permission is nil. The deny digest and the snapshot comparison take their users
+// from it, and the reads from ConfUsersAndCallout, which reads the same ones, so it must read what
+// nats-server does. It takes a text that natslayout.PrepareConf takes, and in it only the keys that
+// Render writes and natslayout.FileEntryKey, which the component adds, each in its own spelling:
 // nats-server reads other names for some of them, such as sub for subscribe, and keeps either of two
 // that it finds.
 func ConfUsers(authConf []byte) ([]ConfUser, error) {
@@ -89,8 +90,13 @@ func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
 		return renderedConf{}, err
 	}
 	var read renderedConf
-	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
+	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey, natslayout.FileEntryKey); err != nil {
 		return renderedConf{}, err
+	}
+	if entry, ok := read.metadata[natslayout.FileEntryKey]; ok {
+		if text, _ := plain(entry).(string); !natslayout.IsFileEntry(text) {
+			return renderedConf{}, fmt.Errorf("auth.conf: server_metadata's %s is not a ConfigMap's name and a hash", natslayout.FileEntryKey)
+		}
 	}
 	noAuthUser, ok := plain(top["no_auth_user"]).(string)
 	if top["no_auth_user"] != nil && !ok {

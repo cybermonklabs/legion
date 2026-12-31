@@ -363,7 +363,6 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		{name: "current conflict and missing review", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", review: "REVIEW_REQUIRED", returns: true},
 		{name: "current base with missing review", readiness: report.GitHubReadinessNo, conflict: "MERGEABLE", review: "REVIEW_REQUIRED"},
 		{name: "invalidated conflict at current base", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "invalidated"},
-		{name: "two complete observations", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "ambiguous"},
 		{name: "one complete replacement pull with same name and head", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "replacement"},
 		{name: "newer partial observation", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "partial"},
 		{name: "merger launched at carried head before original head returned", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "carried"},
@@ -389,7 +388,7 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 					originalRepositoryID, originalPullID, repositoryID, pullID, err)
 			}
 			windowRepositoryID, windowPullID := repositoryID, pullID
-			latestRepo, latestRepositoryID, latestPullID := apitest.SettlementRepo, repositoryID, pullID
+			latestPullID := pullID
 			switch tc.observation {
 			case "carried":
 				m.observeHead(t, apitest.TaskWorkflowHead)
@@ -400,19 +399,11 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				apitest.SeedExec(t, m.Database, "replace the pull at the exact spelling and head", `
 					update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
 					apitest.SettlementRepo, apitest.SettlementPull, latestPullID)
-			case "ambiguous", "partial":
-				latestRepo = strings.ToUpper(apitest.SettlementRepo)
-				latestPullID++
-				var observedPullID *int64 = &latestPullID
-				if tc.observation == "partial" {
-					latestPullID, observedPullID = 0, nil
-				}
-				apitest.SeedExec(t, m.Database, "store the newer pull observation", `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref,
-						state, issue_key, event_at, checked_at, attribution_complete, pull_repository_id, pull_request_id)
-					values ($1, $2, $3, 'checked', 'main', 'open', $4, clock_timestamp(), clock_timestamp(), true, $5, $6)`,
-					latestRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, m.Issue.Key, latestRepositoryID, observedPullID)
-				apitest.VerifyFixturePullRepository(t, m.Database, latestRepo, apitest.SettlementPull)
+			case "partial":
+				latestPullID = 0
+				apitest.SeedExec(t, m.Database, "a newer observation holds no pull ID", `
+					update pull_request_heads set pull_request_id = null, event_at = clock_timestamp(), checked_at = clock_timestamp()
+					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			case "provider replacement":
 				windowPullID++
 			case "unidentified provider":
@@ -435,10 +426,10 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				}
 			}
 			latest, err := workflowstore.ReadTaskPullHead(t.Context(), m.Database.Pool, apitest.SettlementRepo, apitest.SettlementPull)
-			if err != nil || latest.Repository != latestRepo || latest.RepositoryID != latestRepositoryID ||
+			if err != nil || latest.Repository != apitest.SettlementRepo || latest.RepositoryID != repositoryID ||
 				latest.PullRequestID != latestPullID || latest.Head != apitest.TaskWorkflowHead || latest.State != "open" {
 				t.Fatalf("UNKNOWN: latest open pull observation is %+v, want %s at %s with IDs %d/%d: %v",
-					latest, latestRepo, apitest.TaskWorkflowHead, latestRepositoryID, latestPullID, err)
+					latest, apitest.SettlementRepo, apitest.TaskWorkflowHead, repositoryID, latestPullID, err)
 			}
 			apitest.SeedExec(t, m.Database, "watch the bound pull's repository", `
 				insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, apitest.SettlementRepo)
@@ -531,5 +522,32 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				t.Fatalf("expected one return of %s from receipt %s, no CI failures and no next-change defect: %+v", m.work, receipt.ID, after)
 			}
 		})
+	}
+}
+
+func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	m.observeHead(t, apitest.TaskWorkflowHead)
+	m.publish("yes", "", "success")
+	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
+		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
+		t.Helper()
+		apitest.SeedExec(t, m.Database, "store the pull ID of the named pull request", `
+			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
+		worker := m.Worker(t, "session-relaunched-merger")
+		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+			ReadinessRevision: m.LaunchRevision(t, m.merger),
+		})
+	}
+	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 }

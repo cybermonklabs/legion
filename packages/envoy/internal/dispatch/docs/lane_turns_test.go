@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +75,7 @@ func TestARetryDueDuringWokeRunsBeforeQueuedWork(t *testing.T) {
 	}
 }
 
-func TestOnePendingSweepPerWorker(t *testing.T) {
+func TestRereadAsksLeaveOnePendingPassThatClosesEachRemovedRoomOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
@@ -81,7 +84,7 @@ func TestOnePendingSweepPerWorker(t *testing.T) {
 	const issue = "DOC-1"
 	var rooms [3]string
 	for i := range rooms {
-		room := createIssueDocument(t, database, 1, "# Reconnect sweep\n")
+		room := createIssueDocument(t, database, 1, "# Reread pass\n")
 		if err := service.warmLiveDocument(ctx, room); err != nil {
 			t.Fatalf("load room %s: %v", room, err)
 		}
@@ -89,49 +92,61 @@ func TestOnePendingSweepPerWorker(t *testing.T) {
 		rooms[i] = room
 	}
 	if got := len(service.residentLoadedRooms()); got != len(rooms) {
-		t.Fatalf("resident rooms before the reconnects = %d, want %d", got, len(rooms))
+		t.Fatalf("resident rooms before the asks = %d, want %d", got, len(rooms))
 	}
 
-	earlierOnly, inEverySweep, laterOnly := rooms[0], rooms[1], rooms[2]
-	lane, _ := roomRemovalTestLane(t, service)
+	earlierOnly, inEveryAsk, laterOnly := rooms[0], rooms[1], rooms[2]
 	markDocumentDeleted(t, database, issue, earlierOnly)
-	markDocumentDeleted(t, database, issue, inEverySweep)
-	lane.handler.connected(ctx)
-	if got := len(lane.queue); got != 1 {
-		t.Fatalf("queued continuations after the first reconnect = %d, want 1", got)
+	markDocumentDeleted(t, database, issue, inEveryAsk)
+	service.Reread()
+	if got := len(service.roomReread.asked); got != 1 {
+		t.Fatalf("pending passes after the first ask = %d, want 1", got)
 	}
 	if err := restoreDocument(ctx, database, issue, earlierOnly); err != nil {
-		t.Fatalf("restore the room only the first reconnect sees as deleted: %v", err)
+		t.Fatalf("restore the room only the first ask sees as deleted: %v", err)
 	}
-	lane.handler.connected(ctx)
+	service.Reread()
 	markDocumentDeleted(t, database, issue, laterOnly)
-	lane.handler.connected(ctx)
+	service.Reread()
 	markDocumentDeleted(t, database, issue, earlierOnly)
-	if got := len(lane.queue); got != 1 {
-		t.Fatalf("three reconnects must leave one queued continuation, got %d", got)
+	if got := len(service.roomReread.asked); got != 1 {
+		t.Fatalf("three asks must leave one pending pass, got %d", got)
 	}
+	<-service.roomReread.asked
 
-	for remaining := len(rooms) - 1; remaining >= 0; remaining-- {
-		work := lane.pop()
-		if work == nil {
-			t.Fatalf("the sweep ended with %d of its rooms still open", remaining+1)
+	started := time.Now()
+	current, err := service.readResidentRooms(ctx)
+	if err != nil {
+		t.Fatalf("read the resident rooms for the pending pass: %v", err)
+	}
+	due := make(map[string]int, len(rooms))
+	for remaining := len(rooms) - 1; len(current) > 0; remaining-- {
+		room := current[0]
+		current = current[1:]
+		work, owed := service.roomWorkOf(room, started)
+		if !owed || !work.removed {
+			t.Fatalf("the pass owes room %s %+v (due %v), want its removal", room.Room, work, owed)
 		}
-		work(ctx)
+		due[room.Room]++
+		service.roomReread.perform(ctx, roomWorkKey{room: room.Room}, work)
 		if got := len(service.residentLoadedRooms()); got != remaining {
-			t.Fatalf("resident rooms after a sweep turn = %d, want %d", got, remaining)
+			t.Fatalf("resident rooms after a removal of the pass = %d, want %d", got, remaining)
 		}
 	}
 	for _, room := range rooms {
+		if due[room] != 1 {
+			t.Errorf("the pass owed room %s's removal %d times, want once", room, due[room])
+		}
 		if service.srv.GetDoc(room) != nil {
-			t.Errorf("the reconnect sweep left room %s open", room)
+			t.Errorf("the pass left room %s open", room)
 		}
 	}
-	if got := len(lane.queue); got != 0 {
-		t.Fatalf("the sweep left %d extra continuations after visiting all %d distinct rooms", got, len(rooms))
+	if got := len(service.roomReread.asked); got != 0 {
+		t.Fatalf("the pass left %d further passes pending after it read all %d rooms", got, len(rooms))
 	}
 }
 
-func TestTheIssueStateWorkerHandlesOneDocumentPerTurn(t *testing.T) {
+func TestRemovalWorkDoesNotWaitForAnIssuesDocuments(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
@@ -140,72 +155,59 @@ func TestTheIssueStateWorkerHandlesOneDocumentPerTurn(t *testing.T) {
 	for i := range rooms {
 		rooms[i] = createIssueDocument(t, database, 1, "# Issue state\n")
 	}
+	removed := createIssueDocument(t, database, 2, "# Removed\n")
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	if err := service.warmLiveDocument(ctx, removed); err != nil {
+		t.Fatalf("load the room of the document to remove: %v", err)
+	}
+	waitForLandedAppends(t, service, removed)
+	markDocumentDeleted(t, database, "DOC-2", removed)
 	writeIssueClosed(t, database, issue, true)
 
-	var handler roomSyncHandler
-	var notified func(context.Context, string)
-	for _, candidate := range newRoomSync(service).handlers() {
-		for _, channel := range candidate.channels {
-			if channel.name == issueOpenChangedChannel {
-				handler, notified = candidate, channel.notified
-			}
+	unloaded := make(chan struct{})
+	var unloadOnce sync.Once
+	unload := service.srv.OnUnloadDocument
+	service.srv.OnUnloadDocument = func(ctx context.Context, room string) {
+		unload(ctx, room)
+		if room == removed {
+			unloadOnce.Do(func() { close(unloaded) })
 		}
 	}
-	if notified == nil {
-		t.Fatal("no callback is registered for issue state notifications")
-	}
-
+	var mu sync.Mutex
 	visits := make(map[string]int, len(rooms))
-	turnsWithDocuments := make(map[int]struct{}, len(rooms))
-	turn, documents, retryAfter := 0, 0, -1
+	firstVisit := make(chan struct{})
+	removedDuringFirst := make(chan bool, 1)
 	service.beforeWakeRecords = func(room string) {
+		mu.Lock()
 		visits[room]++
-		turnsWithDocuments[turn] = struct{}{}
-		documents++
-	}
-	handler.nextWake = func() time.Duration {
-		turn++
-		if documents != 0 && retryAfter == -1 {
-			return -time.Nanosecond
-		}
-		return 0
-	}
-	handler.woke = func(context.Context) { retryAfter = documents }
-	lane := newRoomSyncLane(handler)
-	if handler.attach != nil {
-		handler.attach(lane)
-	}
-
-	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(testwait.Context(t)))
-	defer cancel()
-	lane.push(func(ctx context.Context) { notified(ctx, issue) })
-	var stopWhenDrained func(context.Context)
-	checks, drained := 0, false
-	stopWhenDrained = func(context.Context) {
-		if len(lane.queue) == 0 {
-			drained = true
-			cancel()
+		first := len(visits) == 1 && visits[room] == 1
+		mu.Unlock()
+		if !first {
 			return
 		}
-		checks++
-		if checks > len(rooms)+1 {
-			t.Fatal("the issue-state worker kept queuing work after all document turns were due")
+		close(firstVisit)
+		select {
+		case <-unloaded:
+			removedDuringFirst <- true
+		case <-time.After(10 * time.Second):
+			removedDuringFirst <- false
 		}
-		lane.push(stopWhenDrained)
-	}
-	lane.push(stopWhenDrained)
-	lane.run(ctx)
-	if !drained {
-		t.Fatal("the issue-state lane stopped before its queued work was drained")
 	}
 
-	if retryAfter != 1 {
-		t.Errorf("a retry must run between the first two documents; it ran after %d documents (-1 means it did not run)", retryAfter)
+	runRoomWork(t, service)
+	service.roomReread.issueChanged(ctx, issue)
+	testwait.Receive(t, "the issue's work to reach its first document", firstVisit)
+	service.roomReread.roomRemoved(ctx, removed)
+	if !testwait.Receive(t, "the issue's first document to end its wait", removedDuringFirst) {
+		t.Fatal("the removal of another issue's room waited for the closed issue's documents")
 	}
-	if documents != len(rooms) || len(turnsWithDocuments) != len(rooms) {
-		t.Errorf("the issue-state worker handled %d documents in %d turns, want %d documents in %d turns",
-			documents, len(turnsWithDocuments), len(rooms), len(rooms))
-	}
+	testwait.Until(t, "the issue's work to visit each of its documents", func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(visits), len(visits) == len(rooms)
+	})
+	mu.Lock()
+	defer mu.Unlock()
 	for _, room := range rooms {
 		if got := visits[room]; got != 1 {
 			t.Errorf("issue-state visits to %s = %d, want 1", room, got)

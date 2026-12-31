@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,18 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
-// request to the page, its identity read and its document socket, and gets exactly the authority
-// the API gives that token: the identity read names the token's owner, each answer to it, a
-// refusal and the document socket's 101 included, names the token's expiry in
-// Dispatch-Token-Expires, the document socket opens read-write for a token that writes and
-// read-only for a read-only one, a page write passes the login check when the owner pressed it, a
-// token without the person scope opens neither, a cookie beside the bearer decides nothing, a
-// revoked token's sockets close at their next heartbeat, a broker token's spent proof is refused as
-// everywhere else, a document of a project the owner cannot see is refused to the bearer as to the
-// owner's cookie, and a socket of either closes at its next heartbeat once the owner loses the
-// document's project. The people sign in as production signs them in, through the sign-in issuer's
-// code flow, and the tokens are minted through the route a person mints one on.
 func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Parallel()
 
@@ -516,6 +505,42 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 	})
 }
 
+// GET /auth/whoami classifies its bearer once, so a previous shared token is warned of once a
+// request, alone and beside the owner's cookie, which the bearer outranks. The process remembers
+// PreviousTokenCallers callers and warns of each once in its window, so the row fills that memory
+// first: a caller past it is warned of at each classification, which is what counts them.
+//
+// Control: pageLogin resolving a personal token before it asks for the page's caller, which
+// classifies the bearer again, warns twice in both rows.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the warning is written to.
+func TestAPagesPreviousSharedTokenIsWarnedOfOnceARequest(t *testing.T) {
+	const previous = "previous-shared-token"
+	tokens := sharedAgentTokens(t, "current-shared-token "+previous)
+	rig := newAgentBearerRigWithCheck(t, nil, agentBearerHeartbeat, func(options *AppContextOptions) { options.AgentTokens = tokens })
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	for caller := range auth.PreviousTokenCallers {
+		request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
+		request.Header.Set("User-Agent", "remembered-"+strconv.Itoa(caller))
+		auth.MatchesSharedAgentToken(request, previous, tokens)
+	}
+	for agent, cookie := range map[string]*http.Cookie{"alone": nil, "beside-a-cookie": rig.owner} {
+		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", previous, nil)
+		request.Header.Set("User-Agent", agent)
+		if cookie != nil {
+			request.AddCookie(cookie)
+		}
+		if response := rig.serve(request); response.Code != http.StatusUnauthorized {
+			t.Errorf("whoami under a previous shared token %s answered %d %s, want 401: it is no person's", agent, response.Code, response.Body.String())
+		}
+		warned := linesHolding(strings.Join(linesHolding(logged.String(), "with a previous shared agent token"), "\n"), " user_agent="+agent+" ")
+		if len(warned) != 1 {
+			t.Errorf("whoami under a previous shared token %s warned of it %d times, want once: %q", agent, len(warned), warned)
+		}
+	}
+}
+
 // An authorized HTTP edit queues for the document lock before a refused socket edit
 // does, so its own transaction meets the refused update while flushing the room.
 func TestLiveEditRetriesAfterFlushingARefusedSocketUpdate(t *testing.T) {
@@ -734,7 +759,7 @@ func newAgentBearerRig(t *testing.T, clk clock.Clock) *agentBearerRig {
 	return newAgentBearerRigWithCheck(t, clk, agentBearerHeartbeat)
 }
 
-func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Duration) *agentBearerRig {
+func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Duration, configure ...func(*AppContextOptions)) *agentBearerRig {
 	t.Helper()
 	database := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -766,7 +791,7 @@ func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Durati
 		t.Fatalf("build the broker token verifier: %v", err)
 	}
 
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   sessions,
@@ -777,7 +802,11 @@ func newAgentBearerRigWithCheck(t *testing.T, clk clock.Clock, check time.Durati
 		Store:        database,
 		BrokerTokens: verifier,
 		Lifetime:     t.Context(),
-	}))
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -969,7 +998,7 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 }
 
 func (rig *agentBearerRig) documentURL(document string) string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 }
 
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {

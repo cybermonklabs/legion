@@ -209,7 +209,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 			status int
 		}{
 			{"/api/v1", http.StatusOK},
-			{"/api/v1/no-such-route", http.StatusNotFound},
+			{"/api/v1/no-such-route", http.StatusGone},
 			{"/api/v1/../v2/issues", http.StatusTemporaryRedirect},
 			{"/api/v20", http.StatusNotFound},
 			{"/healthz", http.StatusOK},

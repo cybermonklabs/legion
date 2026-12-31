@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func requireRefusedAtCut(t *testing.T, what string, answer apitest.AsOfAnswer, status int, code string) {
@@ -326,6 +329,137 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
+// another document of its issue, or of its project where neither is on an issue, names the ask it
+// copies, open as it was then, though the ask was answered since.
+func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
+	issue := apitest.CreateInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
+	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
+		source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
+		apitest.AwaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
+		var wave string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1`, source).Scan(&wave); err != nil {
+			t.Fatalf("read the ask of the source on %s: %v", owner, err)
+		}
+		copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
+		apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`state="open" copied_from="`+wave+`"`), nil)
+		testserver.SettleServed(t, served)
+		cut := apitest.DatabaseCut(t, database)
+		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
+		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
+		asks := apitest.AskLines(apitest.DecodeBody[struct {
+			Asks []model.TextAsk `json:"asks"`
+		}](t, then).Asks)
+		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
+			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
+		}
+	}
+}
+
+// TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
+// document of its issue and leaves no event. The text at a cut before the move shows the ask in the
+// document that its newest event names, and in a copy of that document.
+func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})
+	issue := apitest.CreateInteractionIssue(t, handler, "MOVE", "A block that moves", "")
+	owner := "/api/v1/issues/" + issue.Key
+	source := apitest.UploadDocument(t, handler, owner, "source.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
+	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, source, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
+	copied := apitest.UploadDocument(t, handler, owner, "copy.md", testserver.DocumentMarkdown(t, handler, source)).Artifact.ID
+	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`state="open" copied_from="`+wave+`"`), nil)
+	apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
+	apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+	testserver.SettleServed(t, served)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	if tag, err := database.Pool.Exec(t.Context(), `update asks set block_artifact_id = $2, block_id = 'moved' where id = $1`, wave, issue.PrimaryArtifactID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the ask's block: %v, %v", tag, err)
+	}
+	shows := func(document, want string) {
+		t.Helper()
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		asks := apitest.AskLines(apitest.DecodeBody[struct {
+			Asks []model.TextAsk `json:"asks"`
+		}](t, then).Asks)
+		if then.Code != http.StatusOK || !strings.Contains(asks, want) {
+			t.Errorf("the text at the cut: status=%d with these asks, want %s:\n%s", then.Code, want, asks)
+		}
+	}
+	shows(source, `#wave state="answered"`)
+	shows(copied, `#wave state="answered"`)
+	shows(copied, `copied_from="`+wave+`"`)
+}
+
+// TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,
+// and the text of a copy of that document on the same issue, read at a cut no more rows of any table
+// once another project has more asks, issues and documents, some of each before the cut and some
+// after it, and write no temporary file. The issue has 300 asks of its own that no document holds.
+// The first count is of a database that already holds as many of each as are added. A count may rise
+// by less than half a group: the planner can look a document up by its issue in place of its id,
+// which reads the issue's other document too.
+func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
+	t.Parallel()
+	recorder := &testserver.EventReads{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
+	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
+	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
+	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
+	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
+	testserver.SettleServed(t, served)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(askedQuestions, issue.Key, 300, apitest.DatabaseClock(t, database).Add(-time.Hour), "asks-here", false)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	want := map[string]string{
+		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+	}
+	read := func(target string) apitest.RowsRead {
+		t.Helper()
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut)
+		if !strings.Contains(took.Answer, want[target]) {
+			t.Fatalf("GET %s as of the cut answers other asks than %s: %s", target, want[target], took.Answer)
+		}
+		if took.Temporary > 0 {
+			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
+		}
+		return took
+	}
+	const added = 1000
+	newest := 1
+	apitest.RequireNoMoreWork(t, slices.Sorted(maps.Keys(want)), added/2, read, func() {
+		t.Helper()
+		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+			first, last := newest+1, newest+added
+			newest = last
+			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
+			apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
+				[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+				apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, from}}, keys),
+				[]apitest.CutBulkStatement{
+					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
+					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
+					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
+				}))
+		}
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {

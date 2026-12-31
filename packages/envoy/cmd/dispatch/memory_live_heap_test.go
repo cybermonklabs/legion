@@ -3,11 +3,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -18,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const liveHeapGCPercent = 5
@@ -156,29 +152,13 @@ func TestBlockIndexPassInFindsEachLineOfThePass(t *testing.T) {
 	t.Parallel()
 	trace := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->%s9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
 	inside := func(logged string) string { return strings.Replace(trace, "%s", logged, 1) }
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-	}{
-		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler},
-	} {
-		write := func(at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
-			var written bytes.Buffer
-			record := slog.NewRecord(at, level, message, 0)
-			record.AddAttrs(attrs...)
-			if err := form.handler(&written).Handle(context.Background(), record); err != nil {
-				t.Fatalf("%s: write %q: %v", form.name, message, err)
-			}
-			return written.String()
-		}
+	for _, form := range serverLogForms {
 		opened := time.Now()
-		tick := write(opened.Add(time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
-		failed := write(opened.Add(time.Second), slog.LevelError, "dispatch: block index reconciliation", slog.String("error", "context deadline exceeded"))
-		skipped := write(opened.Add(time.Second), slog.LevelError, "dispatch: block index skipped a document it could not index", slog.String("document", "INFRA-1/spec"), slog.String("error", "unknown node"))
-		before := write(opened.Add(-time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
-		other := write(opened.Add(time.Second), slog.LevelInfo, "dispatch: listening", slog.String("addr", "127.0.0.1:8766"))
+		tick := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
+		failed := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index reconciliation", slog.String("error", "context deadline exceeded"))
+		skipped := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index skipped a document it could not index", slog.String("document", "INFRA-1/spec"), slog.String("error", "unknown node"))
+		before := form.line(t, opened.Add(-time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
+		other := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: listening", slog.String("addr", "127.0.0.1:8766"))
 		for _, row := range []struct {
 			what, window string
 			found        bool

@@ -511,6 +511,22 @@ async function staleReconnectEarlierInput(browser: Browser): Promise<void> {
   try {
     await setDocumentDeleteFlag("a", "on");
     await page.clock.install();
+    await page.addInitScript((documentId) => {
+      window.WebSocket = new Proxy(window.WebSocket, {
+        construct(target, args, newTarget) {
+          const url = new URL(String(args[0]), window.location.href);
+          if (
+            url.host !== window.location.host ||
+            url.pathname !== `/ws/doc/${documentId}` ||
+            url.searchParams.has("delete_count")
+          ) {
+            return Reflect.construct(target, args, newTarget);
+          }
+          url.searchParams.set("delete_count", "0");
+          return Reflect.construct(target, [url.toString(), ...args.slice(1)], newTarget);
+        },
+      });
+    }, document.id);
     const transport = await documentTransport(page);
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
     let beforeDeleteText: APIResponse | undefined;
@@ -632,7 +648,7 @@ async function staleReconnectEarlierInput(browser: Browser): Promise<void> {
         ({ openedAt, path, upstream }) =>
           upstream === "a" &&
           openedAt >= restoredAt &&
-          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+          new URL(path, baseUrl).searchParams.get("delete_count") === "0"
       );
     await expect
       .poll(
@@ -641,7 +657,7 @@ async function staleReconnectEarlierInput(browser: Browser): Promise<void> {
           await page.clock.fastForward(RECONNECT_SPREAD_MS);
           return false;
         },
-        { message: "Dispatch A sees a count-0 socket after the restore", timeout: 8_000 }
+        { message: "Dispatch A sees delete_count=0 after the restore", timeout: 8_000 }
       )
       .toBe(true);
     await page.waitForTimeout(3_000);

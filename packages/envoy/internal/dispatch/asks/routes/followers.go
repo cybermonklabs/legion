@@ -162,31 +162,39 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 	if caller.Actor.Act == nil {
 		itself.Act = nil
 	}
-	if FollowerActsAsPerson(itself, err, caller.Credential.Holds(model.ScopePerson), session) {
-		person, ok := h.person(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		if err := h.Kit.MayNameSession(r.Context(), person, session); err != nil {
-			h.Kit.Refuse(w, r, err)
-			return model.Actor{}, false
-		}
-		return h.actingSession(w, r, person, supplied)
-	}
-	if err == nil && itself.ID != session {
-		err = errFollowerOfAnotherSession
-	}
+	asPerson, err := FollowerActsAsPerson(itself, err, caller.Credential.Holds(model.ScopePerson), session)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
-	h.Kit.ChargeWriter(r, charged, supplied)
-	return itself, true
+	if !asPerson {
+		if err := h.Kit.ChargeWriter(r, charged, supplied); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
+		return itself, true
+	}
+	person, ok := h.person(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if err := h.Kit.MayNameSession(r.Context(), person, session); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
+	}
+	return h.actingSession(w, r, person, supplied)
 }
 
-// FollowerActsAsPerson says that a change of the follower session is its person's: the credential holds the
-// person scope, and the caller is not that session itself. unnamed is why the request names no session to
-// act as, or nil.
-func FollowerActsAsPerson(itself model.Actor, unnamed error, holdsPerson bool, session string) bool {
-	return holdsPerson && (unnamed != nil || itself.ID != session)
+// FollowerActsAsPerson says whether a change of the follower session is its person's or the session's
+// own, and refuses one that is neither. unnamed is why the request names no session to act as, or nil.
+func FollowerActsAsPerson(itself model.Actor, unnamed error, holdsPerson bool, session string) (bool, error) {
+	switch {
+	case unnamed == nil && itself.ID == session:
+		return false, nil
+	case holdsPerson:
+		return true, nil
+	case unnamed != nil:
+		return false, unnamed
+	}
+	return false, errFollowerOfAnotherSession
 }

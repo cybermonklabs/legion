@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,7 +58,7 @@ func (s *Server) RestoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 	return s.AskUses().RestoreOfDocument(ctx, tx, ledger, lock, artifact, open, actor)
 }
 
-func (s *Server) SweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
+func (s *Server) SweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []asks.Ask, actor model.Actor) {
 	if err := s.AskUses().SweepClosed(ctx, asking.ClosedIssue{Key: issueKey, Withdrawn: withdrawn, Hold: holdClosedIssue(issueKey)}, actor); err != nil {
 		s.Log().Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}

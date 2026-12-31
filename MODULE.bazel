@@ -88,6 +88,7 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
         "//tools:__subpackages__",
@@ -157,12 +158,35 @@ baseline_history_repository(
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
+
+go_deps.module(
+    path = "go.ate.dev/substrate",
+    version = "v0.0.0-20261222091443-ef10c1dfc027",
+)
+go_deps.archive_override(
+    patch_strip = 1,
+    patches = ["//patches:substrate-fork-sources.patch"],
+    path = "go.ate.dev/substrate",
+    sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
+    strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
+    urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
+)
+go_deps.module(
+    path = "github.com/spiffe/go-spiffe/v2",
+    sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
+    version = "v2.8.1",
+)
+
 go_deps.gazelle_override(
     directives = [
         "gazelle:build_file_name BUILD.bazel",
         "gazelle:proto disable",
     ],
     path = "github.com/envoyproxy/protoc-gen-validate",
+)
+go_deps.gazelle_override(
+    directives = ["gazelle:proto disable"],
+    path = "go.ate.dev/substrate",
 )
 go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
@@ -193,7 +217,11 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:nats-server-stamp.patch"],
+    path = "github.com/nats-io/nats-server/v2",
+)
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -269,6 +297,7 @@ use_repo(
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
     "com_github_spf13_viper",
+    "com_github_spiffe_go_spiffe_v2",
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
@@ -286,6 +315,7 @@ use_repo(
     "com_google_cloud_go_kms",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
+    "dev_ate_go_substrate",
     "in_gopkg_evanphx_json_patch_v4",
     "in_gopkg_yaml_v3",
     "io_k8s_api",
@@ -543,6 +573,7 @@ change_base(
         "packages/envoy/internal/logtest/",
         "packages/envoy/internal/prtext/",
         "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testcleanup/",
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
@@ -659,17 +690,11 @@ dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
-dispatch_release_sources.release(
-    name = "dispatch_owner_source",
-    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-    include_pi_shared = True,
-)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
     "dispatch_issue_create_source",
-    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",

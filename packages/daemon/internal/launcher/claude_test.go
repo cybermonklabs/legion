@@ -870,7 +870,7 @@ func (r *runKeeperRig) keeper(conversation string) *claudeKeeper {
 
 func (r *runKeeperRig) opens(k *claudeKeeper) func(conversation string) {
 	daemon := &agentDaemon{m: &manager{role: "tester"}, generation: 1,
-		active: &child{generation: 1, keeper: k, agentStarted: make(chan struct{}), runEnded: make(chan struct{})}}
+		active: &child{generation: 1, keeper: k, runEnded: make(chan struct{})}}
 	return func(conversation string) { daemon.Changed(agentrun.State{Conversation: conversation}) }
 }
 
@@ -1135,7 +1135,9 @@ func pgxRows(t *testing.T, r *runKeeperRig) *pgx.Conn {
 
 func (r *runKeeperRig) claimedKeeper(conversation, claim string, generation uint64) *claudeKeeper {
 	r.t.Helper()
-	k, err := agentKeeper(r.order(conversation), r.env, "", r.log)
+	command := r.order(conversation)
+	command.Claim, command.Generation = claim, generation
+	k, err := agentKeeper(command, r.env, "", r.log)
 	if err != nil || k == nil {
 		r.t.Fatalf("the keeper of a run under a claim: %v, %v", k != nil, err)
 	}
@@ -1145,15 +1147,6 @@ func (r *runKeeperRig) claimedKeeper(conversation, claim string, generation uint
 		r.t.Fatal(err)
 	}
 	return k
-}
-
-func (r *runKeeperRig) takeClaim(k *claudeKeeper, claim string, generation uint64) {
-	r.t.Helper()
-	fence := ompsessions.KeeperFence{Claim: claim, Session: k.session, Generation: generation, Owner: "the launcher that took the claim"}
-	files := ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path}
-	if _, err := ompsessions.AcquireKeeper(context.Background(), r.conn, fence, files, nil, nil); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 func (r *runKeeperRig) wantNoRow(path, when string) {
@@ -1167,6 +1160,95 @@ func (r *runKeeperRig) wantNoRow(path, when string) {
 	}
 }
 
+func TestAClaimTakenBeforeTheFirstConversationPreventsEverySave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		opened, saved bool
+	}{
+		{name: "no conversation opened"},
+		{name: "first conversation opened but not saved", opened: true},
+		{name: "first conversation saved but not reported", opened: true, saved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-before-first", 1)
+			first := r.file(claudeSession)
+			write(t, first, "{\"n\":1}\n", time.Now())
+			if tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			if tc.saved {
+				r.save(k)
+				r.wantRow(first, "{\"n\":1}\n", "before the other launcher opens")
+			}
+			r.claimedKeeper("", "role-before-first", 2)
+			held := r.row(first)
+			if !tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			for range 2 {
+				appendTo(t, first, "{\"n\":2}\n")
+				r.save(k)
+				if tc.saved {
+					r.wantRow(first, held, "after an independent launcher opened the higher generation")
+				} else {
+					r.wantNoRow(first, "after an independent launcher opened the higher generation")
+				}
+			}
+			if !k.stale {
+				t.Error("the keeper did not stop saving for the rest of the generation")
+			}
+		})
+	}
+}
+
+func TestAnOrderedConversationOfANewLauncherTakesTheWholeClaim(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	old := r.claimedKeeper("", "ordered-takeover", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(old)(claudeSession)
+	r.save(old)
+	next := r.claimedKeeper(nextClaudeSession, "ordered-takeover", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the ordered replacement saves")
+	held := r.row(r.file(claudeSession))
+	appendTo(t, r.file(claudeSession), "{\"old\":2}\n")
+	r.save(old)
+	r.wantRow(r.file(claudeSession), held, "after the replacement opened a different ordered conversation")
+}
+
+func TestAHigherGenerationInTheSamePodSavesItsOwnConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-pod", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	next := r.claimedKeeper("", "same-pod", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.opens(next)(nextClaudeSession)
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the higher generation starts in the same pod")
+}
+
+func TestTheSameGenerationAndOwnerCanOpenTheClaimAgain(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	again := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(nextClaudeSession), "{\"n\":2}\n", time.Now())
+	r.opens(again)(nextClaudeSession)
+	r.save(again)
+	r.wantRow(r.file(nextClaudeSession), "{\"n\":2}\n", "after the same generation and owner open again")
+}
+
 func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
@@ -1178,7 +1260,7 @@ func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards
 	r.save(k)
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-c", 2)
+	r.claimedKeeper("", "role-c", 2)
 	held := r.row(first)
 	appendTo(t, first, "{\"n\":2}\n")
 	write(t, second, "{\"m\":1}\n", time.Now())
@@ -1208,7 +1290,7 @@ func TestALauncherWhoseClaimWasTakenReturnsToNoConversationItLeft(t *testing.T) 
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-d", 2)
+	r.claimedKeeper("", "role-d", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")
 	opens(claudeSession)
@@ -1283,17 +1365,26 @@ func TestUnderAClaimEachConversationKeepsTheSourceListOfItsOwnTranscript(t *test
 	r.wantList(second, keeperOrderSourceLine(3), "once the keeper returned to the first conversation")
 }
 
+func (r *runKeeperRig) keptEarlier(claim, list string) (transcript string) {
+	r.t.Helper()
+	transcript = r.file(claudeSession)
+	if list != "" {
+		write(r.t, ompsessions.KeeperSourcesPath(transcript), list, time.Now())
+	}
+	write(r.t, transcript, "{\"n\":1}\n", time.Now())
+	k := r.claimedKeeper("", claim, 1)
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantRow(transcript, "{\"n\":1}\n", "after the earlier generation")
+	r.wantList(transcript, list, "after the earlier generation")
+	return transcript
+}
+
 func TestUnderAClaimTheSourceListOfAConversationThatAnEarlierGenerationSavedStillGrows(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
-	first := r.file(claudeSession)
+	first := r.keptEarlier("role-f", keeperOrderSourceLine(1))
 	list := ompsessions.KeeperSourcesPath(first)
-	write(t, list, keeperOrderSourceLine(1), time.Now())
-	write(t, first, "{\"n\":1}\n", time.Now())
-	earlier := r.claimedKeeper("", "role-f", 1)
-	r.opens(earlier)(claudeSession)
-	r.save(earlier)
-	r.wantList(first, keeperOrderSourceLine(1), "after the earlier generation")
 
 	k := r.claimedKeeper("", "role-f", 2)
 	appendTo(t, list, keeperOrderSourceLine(2))
@@ -1309,31 +1400,200 @@ func TestUnderAClaimTheSourceListOfAConversationThatAnEarlierGenerationSavedStil
 	}
 }
 
-func TestANewConnectionReadsTheSourceListOfAConversationTheKeeperLeftAgain(t *testing.T) {
+func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(t *testing.T) {
+	t.Parallel()
+	saved := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+	for _, tc := range []struct{ name, local, unsaved, want string }{
+		{"no list", "", "", saved},
+		{"a list without its last entry", keeperOrderSourceLine(1), "", saved},
+		{"no list beside words that were not saved", "", "{\"n\":2}\n", saved + string(ompsessions.KeeperIncompleteSources(claudeSession))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			first := r.keptEarlier("role-h", saved)
+			list := ompsessions.KeeperSourcesPath(first)
+			if err := os.Remove(list); err != nil {
+				t.Fatal(err)
+			}
+			if tc.local != "" {
+				write(t, list, tc.local, time.Now())
+			}
+			appendTo(t, first, tc.unsaved)
+			k := r.claimedKeeper("", "role-h", 2)
+			r.opens(k)(claudeSession)
+			r.save(k)
+			r.wantList(first, tc.want, "once the next generation turned to the conversation")
+		})
+	}
+}
+
+func TestUnderAClaimATurnToASavedConversationKeepsTheSourceThatThePluginIsWriting(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)
-	k := r.claimedKeeper("", "role-g", 1)
-	opens := r.opens(k)
-	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	saved := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+	first := r.keptEarlier("role-i", saved)
 	list := ompsessions.KeeperSourcesPath(first)
-	write(t, list, keeperOrderSourceLine(1)+keeperOrderSourceLine(2), time.Now())
-	write(t, first, "{\"n\":1}\n", time.Now())
-	opens(claudeSession)
-	write(t, ompsessions.KeeperSourcesPath(second), keeperOrderSourceLine(3), time.Now())
-	write(t, second, "{\"m\":1}\n", time.Now())
-	opens(nextClaudeSession)
+	write(t, list, keeperOrderSourceLine(1), time.Now())
+	plugin, err := os.OpenFile(list, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plugin.Close()
+	k := r.claimedKeeper("", "role-i", 2)
+	r.opens(k)(claudeSession)
 	r.save(k)
-	r.wantList(first, keeperOrderSourceLine(1)+keeperOrderSourceLine(2), "before the connection ended")
+	r.wantList(first, saved, "once the next generation turned to the conversation")
+	if _, err := plugin.WriteString(keeperOrderSourceLine(3)); err != nil {
+		t.Fatal(err)
+	}
+	r.save(k)
+	r.wantList(first, saved+keeperOrderSourceLine(3), "once the plugin wrote to the list that it had opened before the turn")
+}
 
-	if err := ompsessions.Replace(context.Background(), r.conn, list, int64(len(r.row(list))), []byte(keeperOrderSourceLine(1)), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.conn.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+func TestUnderAClaimASavedConversationWhoseSourcesNoStartNamedIsNotMarkedIncomplete(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.keptEarlier("role-j", "")
+	k := r.claimedKeeper("", "role-j", 2)
+	r.opens(k)(claudeSession)
 	r.save(k)
-	r.wantList(first, keeperOrderSourceLine(1)+keeperOrderSourceLine(2), "after a new connection reached a database that had lost a line")
-	r.wantList(second, keeperOrderSourceLine(3), "after a new connection reached a database that had lost a line")
+	r.wantList(first, "", "once the next generation turned to the conversation")
+	write(t, ompsessions.KeeperSourcesPath(first), keeperOrderSourceLine(1), time.Now())
+	r.save(k)
+	r.wantList(first, keeperOrderSourceLine(1), "once a start of the conversation named its sources")
+}
+
+func (r *runKeeperRig) loseSecondSource(transcript string) {
+	r.t.Helper()
+	list := ompsessions.KeeperSourcesPath(transcript)
+	if err := ompsessions.Replace(context.Background(), r.conn, list, int64(len(r.row(list))), []byte(keeperOrderSourceLine(1)), time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestANewConnectionReadsTheSourceListOfAConversationTheKeeperLeftAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		reopened, returns bool
+	}{
+		{"the keeper dials another connection", false, false},
+		{"the server ends the connection", true, false},
+		{"the server ends the connection and the keeper returns", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-g", 1)
+			opens := r.opens(k)
+			first, second := r.file(claudeSession), r.file(nextClaudeSession)
+			ofFirst := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+			write(t, ompsessions.KeeperSourcesPath(first), ofFirst, time.Now())
+			write(t, first, "{\"n\":1}\n", time.Now())
+			opens(claudeSession)
+			write(t, ompsessions.KeeperSourcesPath(second), keeperOrderSourceLine(3), time.Now())
+			write(t, second, "{\"m\":1}\n", time.Now())
+			opens(nextClaudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "before the connection ended")
+
+			r.loseSecondSource(first)
+			held := k.conn
+			if tc.reopened {
+				endOtherConnections(t, pgxRows(t, r))
+			} else if err := k.conn.Close(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.returns {
+				opens(claudeSession)
+			}
+			r.save(k)
+			r.wantList(first, ofFirst, "after the keeper reached a database that had lost a line")
+			r.wantList(second, keeperOrderSourceLine(3), "after the keeper reached a database that had lost a line")
+			if (k.conn == held) != tc.reopened {
+				t.Errorf("the keeper still holds the connection that ended: %t, want %t", k.conn == held, tc.reopened)
+			}
+		})
+	}
+}
+
+func TestAConversationLeftAfterItsConnectionWasReopenedReadsItsSourceListAgain(t *testing.T) {
+	t.Parallel()
+	const records = "{\"r\":1}\n"
+	for _, tc := range []struct {
+		name    string
+		reopens func(r *runKeeperRig, k *claudeKeeper)
+	}{
+		{"by the save of another file", func(r *runKeeperRig, k *claudeKeeper) {
+			write(r.t, k.record.path, `{"count":1}`, time.Now())
+			r.save(k)
+		}},
+		{"by the answer to a requested save", func(r *runKeeperRig, k *claudeKeeper) {
+			if reply := k.answer(context.Background(), recordRequest(k, records)); reply.Kind != keeperCommitted {
+				r.t.Fatalf("the saved records after the server ended the connection = %+v", reply)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-k", 1)
+			opens := r.opens(k)
+			first := r.file(claudeSession)
+			ofFirst := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+			write(t, ompsessions.KeeperSourcesPath(first), ofFirst, time.Now())
+			write(t, first, "{\"n\":1}\n", time.Now())
+			write(t, r.records(claudeSession), records, time.Now())
+			opens(claudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "before the connection ended")
+
+			r.loseSecondSource(first)
+			endOtherConnections(t, pgxRows(t, r))
+			tc.reopens(r, k)
+			if k.conn.Reopened() == 0 {
+				t.Fatal("the connection was not opened again before the keeper left the conversation")
+			}
+			write(t, r.file(nextClaudeSession), "{\"m\":1}\n", time.Now())
+			opens(nextClaudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "once the keeper left the conversation")
+		})
+	}
+}
+
+func (r *runKeeperRig) records(session string) string {
+	return filepath.Join(r.state, agentConfigDir, "envoy-host-records-"+session+".ndjson")
+}
+
+func TestAConversationTheKeeperReturnsToReadsItsRecordsBackOnAReopenedConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-l", 1)
+	opens := r.opens(k)
+	const saved = "{\"r\":1}\n"
+	for _, session := range []string{claudeSession, nextClaudeSession} {
+		write(t, r.file(session), "{\"n\":1}\n", time.Now())
+		write(t, r.records(session), saved, time.Now())
+		opens(session)
+		r.save(k)
+		if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperCommitted {
+			t.Fatalf("the saved records of the conversation %s = %+v", session, reply)
+		}
+	}
+	path := r.records(claudeSession)
+	row := r.row(path)
+	if err := ompsessions.Replace(ctx, r.conn, path, int64(len(row)), []byte(strings.Replace(row, "1", "9", 1)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	endOtherConnections(t, pgxRows(t, r))
+	if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperCommitted {
+		t.Fatalf("the saved records of the current conversation after the server ended the connection = %+v", reply)
+	}
+	opens(claudeSession)
+	r.save(k)
+	if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperUnavailable {
+		t.Errorf("records that the table no longer holds, once the keeper returned to their conversation = %+v, want them refused", reply)
+	}
 }
 
 func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing.T) {
@@ -1350,7 +1610,7 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-b", 2)
+	r.claimedKeeper("", "role-b", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")
 	appendTo(t, second, "{\"m\":2}\n")
