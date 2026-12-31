@@ -46,10 +46,15 @@ function serverRefusal(text: string): Error {
   return ProtocolHandler.toError(text)
 }
 
-function notices(notifier: FakeNotifier, heading: string): string[] {
+function notices(notifier: Pick<FakeNotifier, "notifications">, heading: string): string[] {
   return notifier.notifications
     .filter((written) => written.eventId === undefined && written.content.includes(heading))
     .map((written) => written.content)
+}
+
+function registrationNotices(notifier: FakeNotifier, heading: string): string[] {
+  const notifications = notifier.notifications.filter(({ line }) => line?.of !== "records")
+  return notices({ notifications }, heading)
 }
 
 function noticeNames(notifier: FakeNotifier): string[] {
@@ -280,7 +285,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
       () =>
         registered.includes(NEXT) &&
         second.subscriptions.has(deliverSubject(NEXT)) &&
-        notices(notifier, "Envoy inbound restored").length === 1,
+        registrationNotices(notifier, "Envoy inbound restored").length === 1,
       {
         each: () => jest.advanceTimersByTime(1),
         state: () =>
@@ -294,8 +299,8 @@ test("a connection closed for good between a /clear's deregistration and its reg
       },
     )
     expect(moves).toEqual(["second"])
-    expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
-    expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
+    expect(registrationNotices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+    expect(registrationNotices(notifier, "Envoy inbound restored")).toHaveLength(1)
   } finally {
     await session.shutdown()
   }
@@ -630,7 +635,9 @@ test.each([
       }),
     )
     const told = () =>
-      ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
+      ["unavailable", "restored"].map(
+        (word) => registrationNotices(notifier, `Envoy inbound ${word}`).length,
+      )
     const passes = (what: string, isOver: () => boolean) =>
       turnsUntil(what, isOver, {
         each: () => jest.advanceTimersByTime(1),
