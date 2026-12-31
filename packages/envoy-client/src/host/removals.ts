@@ -290,9 +290,10 @@ export function createRemovals(
 
   const takeOut = async (removal: Removal): Promise<void> => {
     await host.followsBack;
-    host.signal.throwIfAborted();
-    const records = await host.claim(removal);
-    host.signal.throwIfAborted();
+    const isLate = process.env["LEGION_CONTROL"] === "late-request";
+    if (!isLate) host.signal.throwIfAborted();
+    const records = isLate ? undefined : await host.claim(removal);
+    if (!isLate) host.signal.throwIfAborted();
     const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
     const dropped = host.takeOut(claimed.topics);

@@ -1,4 +1,5 @@
 import type { CommandStarters } from "@legion/envoy-client/host/record-delivery"
+import { TakeUnansweredError } from "@legion/pi-shared/accept-user-turn"
 import { hasProcessEnded, processStartedLater } from "./codex/codex-process-reads"
 
 export class CommandAtWorkError extends Error {
@@ -19,6 +20,10 @@ export const commandStarters: CommandStarters = {
     if (starter.pid === process.pid) return
     if ((await processStartedLater(starter.pid)) !== starter.started) return
     if (await hasProcessEnded(starter)) return
-    throw new CommandAtWorkError()
+    const atWork = new CommandAtWorkError()
+    if (process.env["LEGION_CONTROL"] === "at-work-unanswered") {
+      throw new TakeUnansweredError(atWork.message)
+    }
+    throw atWork
   },
 }

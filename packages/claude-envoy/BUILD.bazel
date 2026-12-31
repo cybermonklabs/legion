@@ -894,3 +894,27 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_at_work_unanswered",
+    size = "small",
+    srcs = ["tests/claude-left-command.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'while another terminal runs a command'"],
+    env = {"LEGION_CONTROL": "at-work-unanswered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_request",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'only after the session was left'"],
+    env = {"LEGION_CONTROL": "late-request"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
