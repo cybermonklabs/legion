@@ -477,7 +477,7 @@ func (event namingEvent) check(t *testing.T, where, row string, sees bool) {
 	}
 }
 
-func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
@@ -504,7 +504,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
-	rows = []namingEvent{
+	rows := []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "an issue that a document names", document: f.Seen.Document, kind: "artifact.version", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "a question on a hidden document", kind: "references.published",
@@ -551,6 +551,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		answer("an answer to a message to a hidden agent, edited", "message.edited", hiddenMessage, []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a hidden agent, which wrote to a visible one for a person", "message.answered",
 			plantMessageBy(t, f, f.HiddenSession, "person:alice", "session:"+seen), []string{words}, nil, `"reply_block":null`),
+		answer("an answer to a hidden agent, which wrote to a visible one in its own name", "message.answered",
+			plantMessage(t, f, "session:"+f.HiddenSession, "session:"+seen), []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a message to a visible agent", "message.answered", plantMessage(t, f, "person:alice", "session:"+seen), nil, []string{words}, ""),
 		{plantedEvent{name: "an actor whose event names no project", kind: "comment.edited", actor: agent}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
@@ -559,21 +561,35 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		{plantedEvent{name: "an author in the payload", kind: "comment.created", payload: map[string]any{"author": placed}}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of a document's event", document: f.Seen.Document, kind: "artifact.renamed", actor: agent}, nil, []string{f.HiddenSession}, ""},
 	}
+	for index := range rows {
+		row := &rows[index]
+		if row.document == "" && !row.direct {
+			row.issue = f.Seen.Issue
+		}
+		if row.payload == nil {
+			row.payload = map[string]any{}
+		}
+	}
+	return rows
+}
+
+func plantNamingRows(t *testing.T, f *testserver.SightFixture, rows []namingEvent) {
+	t.Helper()
 	planted := make([]plantedEvent, len(rows))
 	for index, row := range rows {
 		planted[index] = row.plantedEvent
-		if row.document == "" && !row.direct {
-			planted[index].issue = f.Seen.Issue
-		}
-		if row.payload == nil {
-			planted[index].payload = map[string]any{}
-		}
 	}
-	after = apitest.EventHead(t, f.Rig.Database)
 	plantEvents(t, f, planted)
 	for index := range rows {
 		rows[index].plantedEvent = planted[index]
 	}
+}
+
+func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+	t.Helper()
+	rows = namingEventsOf(t, f)
+	after = apitest.EventHead(t, f.Rig.Database)
+	plantNamingRows(t, f, rows)
 	return rows, after
 }
 
