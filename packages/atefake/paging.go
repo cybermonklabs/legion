@@ -1,7 +1,6 @@
 package atefake
 
 import (
-	"errors"
 	"slices"
 	"sort"
 
@@ -10,8 +9,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
-
-var errInvalidPageToken = errors.New("invalid page token")
 
 type listing struct {
 	kind     resourceKind
