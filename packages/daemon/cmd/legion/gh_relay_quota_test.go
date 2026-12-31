@@ -212,7 +212,7 @@ func TestLegionGhQuotaWritesTheRulesNonRateKind(t *testing.T) {
 			}
 			wantQuotaReceipt(t, nonRate[0], map[string]any{
 				"msg": "github_quota_non_rate_refusal", "source": "response", "installation": "101", "resource": row.resource,
-				"status": float64(row.status), "kind": row.kind, "request_id": requestID,
+				"status": float64(row.status), "kind": row.kind, "request_id": requestID, "caller": "legion_gh:api", "method": method,
 			})
 		})
 	}
