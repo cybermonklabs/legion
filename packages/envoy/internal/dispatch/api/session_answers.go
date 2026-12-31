@@ -37,8 +37,13 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
-// its own person. A refusal says that the session exists and works for somebody else, so a session
-// out of the caller's sight is not refused but answered hidden, and the read lists nothing.
+// its own person. A refusal says that the session exists and works for somebody else, so where the
+// session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
+// A credential that is neither refused nor recorded gets no hidden for such a session: the list
+// itself leaves everything out.
+//
+// The owner is read before the sight, because a broker's request commits the place of its session
+// before the session's owner: a session whose owner stands is judged with its place.
 //
 // A personal token that gets the answers is recorded as a use of the session. One with the person
 // scope gets the answers of another person's session too: that read only looks at the agent and is

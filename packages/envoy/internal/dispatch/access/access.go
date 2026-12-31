@@ -240,10 +240,11 @@ func EveryProjectClause(viewerParam string) string {
 // private and the viewer does not see it: the projects whose ownership of a repository is to hide it
 // from the viewer, in a read a later slice adds. It probes the projects primary key once per row: its
 // `exists` ends in `offset 0`, without which Postgres hashes every private project once per
-// statement in its place.
+// statement in its place. It names public.projects, so a statement bound at a cut judges the row by
+// the projects of the present.
 func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 	return clause("HiddenPrivateProjectClause", `(not `+ProjectClause(keyExpr, viewerParam)+` and exists (
-		select from projects hiding where hiding.key = (`+keyExpr+`) and hiding.visibility = 'private'
+		select from public.projects hiding where hiding.key = (`+keyExpr+`) and hiding.visibility = 'private'
 		offset 0))`)
 }
 
