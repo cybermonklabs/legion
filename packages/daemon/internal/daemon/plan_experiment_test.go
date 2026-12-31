@@ -165,13 +165,21 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 				t.Fatalf("%s, drawn into %s with its owner's plan given before it started, runs the plan %+v; want a plan of the source %s and the group %s",
 					child.Key, arm.group, selected.Plan, arm.source, arm.group)
 			}
+			want := 0
+			if arm.told {
+				want = 1
+			}
 			var told []record.Notice
 			testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
 				told = writtenNotices(t, r.pool, child.Key, "plan-not-taken")
-				return len(told) != 0 || !arm.told
+				return len(told) >= want
 			})
-			if got := len(told) == 1 && told[0].Role == claim.RoleArchitect; got != arm.told {
-				t.Fatalf("the plan-not-taken notices of %s = %+v; want one to the architect: %v", child.Key, told, arm.told)
+			testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool {
+				told = writtenNotices(t, r.pool, child.Key, "plan-not-taken")
+				return len(told) > want
+			})
+			if len(told) != want || want == 1 && told[0].Role != claim.RoleArchitect {
+				t.Fatalf("the plan-not-taken notices of %s = %+v; want exactly %d, each to the architect", child.Key, told, want)
 			}
 		})
 	}
