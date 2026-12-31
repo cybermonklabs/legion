@@ -76,7 +76,7 @@ const LoginLife = 900 * time.Second
 // that logins that began together need not end together, and it draws nothing in a token's last two
 // minutes, where a client that renews early would sign in again and again. A service's keeper counts
 // each login's end from here, so it logs in again before the shortest login ends whether or not the
-// hub draws. A callout that draws takes its shortest draw from this function, so the two agree.
+// hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
 func ShortestCalloutLife(left time.Duration) time.Duration {
 	if left < 2*time.Minute {
 		return left
@@ -85,12 +85,13 @@ func ShortestCalloutLife(left time.Duration) time.Duration {
 }
 
 // ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
-// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on the same token or
-// a later one: the hub ends each login at most LoginLife after it began however long the token lives,
-// and NATS renews no login on a live connection. The keeper draws the moment anew for each login, from
-// the last two fifths of the wait until then, so that two copies of a service whose tokens end
-// together do not stay in step and lose their connections together. From the drawn moment the keeper
-// probes once a second until the hub admits a token or the connection logs in again.
+// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on a token that
+// expires no sooner than its own: the hub ends each login at most LoginLife after it began however
+// long the token lives, and NATS renews no login on a live connection. The keeper draws the moment
+// anew for each login, from the last two fifths of the wait until then, so that two copies of a
+// service whose tokens end together do not stay in step and lose their connections together. From
+// the drawn moment the keeper probes once a second until the hub admits a token or the connection
+// logs in again.
 const ServiceLoginRenewBefore = 2 * time.Minute
 
 const servicePoll = time.Second
@@ -226,7 +227,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 			mine = c.presentedFor(since, c.clk().Now())
 			continue
 		}
-		relogged, live = c.admitLater(ctx, nc, connected, loggedIn, expiry)
+		relogged, live = c.admitLater(ctx, nc, connected, expiry)
 		if !live {
 			return
 		}
@@ -237,16 +238,14 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	}
 }
 
-func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status,
-	loggedIn, expiry time.Time) (relogged, live bool) {
-	ends := c.loginEnd(loggedIn, expiry)
+func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status, expiry time.Time) (relogged, live bool) {
 	usable := func() bool { return nc.Status() == nats.CONNECTED }
 	for {
 		if !usable() {
 			live := awaitLogin(ctx, connected)
 			return live, live
 		}
-		again := ends.Before(expiry) && c.clk().Now().Before(expiry.Add(-ServiceRenewBefore))
+		again := c.clk().Now().Before(expiry.Add(-ServiceRenewBefore))
 		if token, err := c.reader.Read(); err == nil {
 			if offered, err := expiryOf(token); err == nil && (offered.After(expiry) || again && offered.Equal(expiry)) &&
 				usable() && probe(nc, c.user, token) == nil {

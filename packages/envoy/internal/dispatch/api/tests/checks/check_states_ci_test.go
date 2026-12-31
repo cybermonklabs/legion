@@ -2376,11 +2376,11 @@ func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64
 // listener's record before its suite completes, and the record watch marks ACME-1 for that write,
 // which leaves the record held for the suite; the suite completes, the listener's summary loop
 // publishes its settlement of #70, and the intake leaves a second mark of ACME-1
-// (handleChecksEnvelope). The settle that follows publishes k3 at H1 yes, from ci, with the CI
+// (eventApply.settlement). The settle that follows publishes k3 at H1 yes, from ci, with the CI
 // case success, and leaves no mark; a settle whose transaction fails keeps the marks. A settlement of
 // a pull request no issue holds, or of one that is not open, leaves no mark. The server's GitHub
 // stand-in logs no request. Its cases that publish a state fail at a settler that appends no
-// check.state_changed; with handleChecksEnvelope marking nothing, it fails at the settlement's mark.
+// check.state_changed; with eventApply.settlement marking nothing, it fails at the settlement's mark.
 func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *ciSettlementRig {
@@ -2767,7 +2767,7 @@ func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id
 //     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
 //
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
-// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 3
+// settler that appends no check.state_changed; with eventApply.settlement marking nothing, cases 3
 // to 4a fail at their settlement's mark.
 // If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
@@ -3931,7 +3931,7 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 //     mark, and the settle publishes k3 no for fail while GitHub still answers 500.
 //   - (c) GitHub answers the failure: the verify pass marks the record verified and the listener
 //     settles it. Neither the verify pass nor the record watch marks beyond the rerun's write, so
-//     ACME-1's two marks are the rerun's and the settlement's (handleChecksEnvelope), and the
+//     ACME-1's two marks are the rerun's and the settlement's (eventApply.settlement), and the
 //     settle publishes k3 no for fail.
 //
 // The server's stand-in logs no request. It fails at a settler that appends no
