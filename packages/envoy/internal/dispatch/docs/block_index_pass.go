@@ -47,7 +47,7 @@ type storedText int
 
 const (
 	textSame storedText = iota
-	// textStored is the document of the version itself, read from the stored edits.
+	// textStored is the document of the version itself, from the stored edits or from its own text.
 	textStored
 	// textRespelled is the version's document in the spelling of another renderer.
 	textRespelled
@@ -591,7 +591,8 @@ type versionRendering struct {
 //
 // Where no stored edit after the version changed the text, the open page holds the version, and it is
 // often in memory. Else the stored edits up to the version's end give its document while somebody
-// types on.
+// types on. Where neither holds it and no settlement will write another version, the version's own
+// text gives it.
 func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
 	pass.artifactID, pass.schema = artifactID, pmdoc.ServedSchema()
 	var stored versionRendering
@@ -615,6 +616,11 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 			err = s.readPage(ctx, &pass, stored)
 		}
 		if err != nil {
+			return preparedPass{}, false, err
+		}
+	}
+	if pass.text == textAhead && !pass.pending {
+		if err := s.readStoredVersion(ctx, q, &pass, stored); err != nil {
 			return preparedPass{}, false, err
 		}
 	}
@@ -682,4 +688,25 @@ func (s *Service) readStoredEdits(ctx context.Context, q store.Queryer, pass *pr
 	}
 	pass.text, pass.markdown, pass.blocks = textStored, document.markdown, document.blocks
 	return true, nil
+}
+
+// readStoredVersion takes the document of the newest version from the version's own text, with the
+// ids that the document read or the index holds for the same words. It leaves pass as it is where
+// this build cannot read that text: an index with no blocks would take away the rows that stand.
+func (s *Service) readStoredVersion(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+	indexed, err := indexedBlocks(ctx, q, pass.artifactID)
+	if err != nil {
+		return err
+	}
+	markdown, blocks := "", []pmdoc.BlockOffset(nil)
+	if err = pmdoc.AdmitDeclared(stored.declared, stored.markdown); err == nil {
+		markdown, blocks, err = closedVersionBlocks(stored.markdown, pass.markdown, pass.blocks, indexed)
+	}
+	if err != nil {
+		s.log().Warn("dispatch: block index cannot read back the text of the document's latest version",
+			"artifact", pass.artifactID, "version", pass.version, "error", LoggedError(err))
+		return nil
+	}
+	pass.text, pass.markdown, pass.blocks = textStored, markdown, blocks
+	return nil
 }

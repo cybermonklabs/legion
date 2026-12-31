@@ -1742,6 +1742,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
   A batch commits only while the block schema that its pass began to read under is still served; after an install the document stays owed, and the next pass writes again each block that the new schema spells otherwise.
+  A document can hold another text than its newest version with no settlement due, since an earlier release took the words of an answer out of it or its renderer wrote a backslash twice.
+  The pass then indexes the version's own text (`readStoredVersion`), and a block whose words neither the document nor the index holds has no row until the next version.
   A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
   An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
