@@ -578,13 +578,14 @@ func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
 // needs: the view's own for the list of what is due and for the objects that gave up, and one that
 // refuses writes to the gaps for the note of a gap's reads. The same pass publishes the stored answer
 // and reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool
-// closed no connection for it. One WARN and the counter name the read. The gauge of the objects that
-// gave up keeps its value, no object is reported twice, and no gap is marked. A gap whose mark is
-// missing has none of its statuses read, or their 24 hours would count from the gap. The next pass does
-// what was left. The pass is shorter than the time after which PostgreSQL ends the idle holder of the
-// lock. Controls: one of the reads has no limit; the context's end stands in for the statement's limit;
-// the gauge falls to 0, or the seen objects are forgotten, after a read that ran out of time; the
-// statuses of an unmarked gap are read.
+// closed no connection for it. One WARN and the counter name the read. In the last row both reads of
+// the view run out in one pass, as they do in every pass over a large enough record. The gauge of the
+// objects that gave up keeps its value, no object is reported twice, and no gap is marked. A gap whose
+// mark is missing has none of its statuses read, or their 24 hours would count from the gap. The next
+// pass does what was left. The pass is shorter than the time after which PostgreSQL ends the idle
+// holder of the lock. Controls: one of the reads has no limit; the context's end stands in for the
+// statement's limit; the gauge falls to 0, or the seen objects are forgotten, after a read that ran out
+// of time; the statuses of an unmarked gap are read.
 func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	t.Parallel()
 	const (
@@ -596,18 +597,21 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	)
 	lost, unsettled, held := runRead(2), runRead(1001), statusRead(headSHA(761), "ci/old")
 	for _, row := range []struct {
-		name, read, lock  string
-		afterPublish      bool
-		reads, left       []string
-		gaveUp, gaveUpLog int
-		marked            int
+		name, lock             string
+		slow                   []string
+		fromPublish, toPublish bool
+		reads, left            []string
+		gaveUp, gaveUpLog      int
+		marked                 int
 	}{
-		{name: "the list of what is due", read: readOfDue, lock: viewLock,
+		{name: "the list of what is due", slow: []string{readOfDue}, lock: viewLock, toPublish: true,
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the note of a gap's reads", read: readOfGapReads, lock: gapsLock,
+		{name: "the note of a gap's reads", slow: []string{readOfGapReads}, lock: gapsLock, toPublish: true,
 			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the objects that gave up", read: readOfGaveUp, lock: viewLock, afterPublish: true,
+		{name: "the objects that gave up", slow: []string{readOfGaveUp}, lock: viewLock, fromPublish: true,
 			reads: []string{lost, unsettled, held}, gaveUp: 1, marked: 1},
+		{name: "both reads of the view", slow: []string{readOfDue, readOfGaveUp}, lock: viewLock,
+			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -633,18 +637,23 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			rig.quietRunGivenUp(3002)
 
 			failures, closed := rig.logs.Lines(`"level":"ERROR"`), rig.closedConnections()
-			rig.step.needsReads.limits = map[string]time.Duration{row.read: limit}
+			rig.step.needsReads.limits = map[string]time.Duration{}
+			for _, read := range row.slow {
+				rig.step.needsReads.limits[read] = limit
+			}
 			var release func()
-			if !row.afterPublish {
+			if !row.fromPublish {
 				release = rig.hold(row.lock)
 			}
 			unlock := sync.OnceFunc(func() {
 				rig.holds("while the lock stands", waitsForALock, 0)
 				release()
 			})
-			atPublish := unlock
-			if row.afterPublish {
+			atPublish := func() {}
+			if row.fromPublish {
 				atPublish = sync.OnceFunc(func() { release = rig.hold(row.lock) })
+			} else if row.toPublish {
+				atPublish = unlock
 			}
 			rig.step.publishRefused = func() error { atPublish(); return nil }
 			got := rig.passAt(rig.at(5), pass)
@@ -665,9 +674,13 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 				t.Errorf("the pool closed %d connections, want none", after-closed)
 			}
 			lines := rig.logs.Lines("ran out of time")
-			if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"level":"WARN"`) ||
-				!strings.Contains(lines, fmt.Sprintf(`"read":%q,"limit_seconds":%g`, row.read, limit.Seconds())) {
-				t.Errorf("the pass logged %q, want one WARN with the read %s and its limit", lines, row.read)
+			if n := len(row.slow); strings.Count(lines, "\n") != n || strings.Count(lines, `"level":"WARN"`) != n {
+				t.Errorf("the pass logged %q, want one WARN for each of %q", lines, row.slow)
+			}
+			for _, read := range row.slow {
+				if !strings.Contains(lines, fmt.Sprintf(`"read":%q,"limit_seconds":%g`, read, limit.Seconds())) {
+					t.Errorf("the pass logged %q, want the read %s and its limit", lines, read)
+				}
 			}
 			rig.wantGaveUp("after the slow read", row.gaveUp, row.gaveUpLog)
 			rig.holds("after the slow read", marked, row.marked)
@@ -681,7 +694,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			rig.wantGaveUp("after the next pass", 2, 1)
 			rig.holds("after the next pass", marked, 1)
 			for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
-				rig.wantTimeouts(read, read == row.read)
+				rig.wantTimeouts(read, slices.Contains(row.slow, read))
 			}
 		})
 	}
