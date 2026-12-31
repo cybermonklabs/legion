@@ -752,7 +752,7 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	rig.waitDeadLetter(ended)
 	rig.waitPassed(role, ended.sequence)
 	sweepAgain(t, cfg, sweep)
-	walkedIn := sweep.stream
+	walkedIn := sweep.leader.Stream
 	if sweep.from != held.sequence {
 		t.Fatalf("the walk starts at %d after the pass that read role %s's cursor past its copy, want %d, the held copy", sweep.from, role, held.sequence)
 	}
@@ -771,8 +771,8 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	for i := 0; i < 3 && len(rig.deadLetters(sender, ended.item.EventID)) == 0; i++ {
 		sweepAgain(t, cfg, sweep)
 	}
-	if sweep.stream != walkedIn {
-		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.stream, walkedIn)
+	if sweep.leader.Stream != walkedIn {
+		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.leader.Stream, walkedIn)
 	}
 	rig.waitDeadLetter(ended)
 	rig.waitPassed(role, ended.sequence)

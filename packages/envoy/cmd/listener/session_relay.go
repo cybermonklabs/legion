@@ -2494,7 +2494,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if start.Requeued > 0 {
 		came, err := pull.AwaitRequeued(ctx, start)
 		if err == nil && came < start.Requeued && run.requeueRepeats < relayRequeueRepeats {
-			missing := m.notReturned(ctx, sessionID, start, came)
+			missing := start.Requeued
+			if came > 0 {
+				missing = m.notReturned(ctx, sessionID, start, came)
+			}
 			if ctx.Err() != nil {
 				return relayEnded
 			}

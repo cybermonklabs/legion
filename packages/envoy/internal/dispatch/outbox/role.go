@@ -477,7 +477,7 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // its end (sendChains), and a claim that lands between the two leaves the copy on a lane with a
 // live holder and nothing draining it: that claim's own drain read the lane before the copy was
 // on it and ended (cmd/listener/role_keep.go, drainKeptRole), and nothing walks it again until
-// the listener's sweep, up to its interval later (sweepKeptRoleLanes), while the issue's next
+// the listener's sweep, up to its interval later (startKeptRoleSweep), while the issue's next
 // event resolves that holder live and is forwarded straight to it. The holder
 // would be handed event N + 1 minutes before event N. The listener closes the same race at its
 // own keep, by starting a handover after every one of them (keepForNextHolder); the outbox is

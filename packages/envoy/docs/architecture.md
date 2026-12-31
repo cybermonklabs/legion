@@ -79,7 +79,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A restart keeps the consumer and has the server put back every message that awaits an acknowledgement, whichever process it was delivered to: it sets the consumer's `AckWait` to `requeueAckWait`, waits `requeueWait`, and sets `AckWait` back (`bus.SessionConsumers.RestartAtFloor`), and nats-server then delivers those messages before any new one, in the order they reached its queue.
   Before the relay hands on the first of them, its pull waits for the count that the restart's second update answered and puts those that came in stream order (`bus.SessionPull.AwaitRequeued`), since the server's queue holds a message that an ending relay returned before one that it could not return.
   One that comes later than `requeuedNextWait` after the one before it keeps the server's order.
-  Where fewer come than the restart put back, the relay asks the server how many of them can still be missing (`bus.SessionConsumers.NotReturned`): one that was delivered since and is still on its way is not.
+  Where none of them comes, the relay asks nothing and counts each as missing, since an ending listener can pull one after the server has put it back.
+  Where some come and others do not, the relay asks the server how many can still be missing (`bus.SessionConsumers.NotReturned`): one that was delivered since and is still on its way is not.
   The server counts what awaits an acknowledgement and does not say which messages those are, so a late acknowledgement of an earlier delivery can leave open whether a missing message or one that came was confirmed; a message that can be missing counts as missing, since the relay has handed on none yet.
   The first such message, which the server does name, does not settle it: the leader of a replicated consumer counts an acknowledgement at once, and names the first message by what its replicas have stored.
   Where the server does not answer that question either, the relay logs it at WARN and counts each message that did not come, and it ends where its own context has ended.
@@ -3010,9 +3011,8 @@ old, names the role whose lane holds it at WARN (`listener kept role sweep's wal
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
 its end, whose messages the start rests on the stream still held after the lane heads, and whose
-context did not end, so copies walked with no pass counted are passes that failed or were cut off, or
-walks made while no sweep ran. A walk that
-finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
+context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk
+that finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
 claims: a walk reads the record before each copy and goes on only while it names the holder the walk
@@ -3315,7 +3315,9 @@ walks found: by lane, each copy that they read, and for each walk the stretch th
 message that it runs to and the leader that it reads from. A drain takes the first copy on its lane past
 its cursor from there, at any moment of a walk (`nextKeptCopyOn`). Where none is listed, it looks for a
 later copy from where the walks that join its cursor got to, while the stream holds the message that they
-run to.
+run to. A walk can join the cursor only through a stretch that the drain searched for itself. Such a walk
+counts only while the stream also holds the message that this search rests on: after the stream lost its
+newest messages, others can stand in that stretch.
 
 After the listener's start and after each change of the stream's leader no walk stands, and each claimed
 or returning role that has more than one copy left on its lane has the same stretch before it. So a drain
@@ -3340,9 +3342,11 @@ already. A drain that asks from further on waits for the same walk. For one that
 the loop reads the missing stretch before it goes on. It does so between two searches of the walk under
 way, the sweep's own walk too, so a drain never waits until the sweep has read its backlog. The sweep's
 walk then goes on from its own place and reads each message of its stretch itself, since its next start
-rests on every copy there. A walk that fails keeps what it has passed. The message that a walk runs to can
-leave at the end of its keep. So each later walk for the drains reads back the ends of the former ones: a
-walk whose end stands rests on the new end from then on, and the stretch of any other one is read again.
+rests on every copy there. A walk that fails keeps what it has passed. One of the sweep's, failed or not,
+takes the place of each former walk that got no further, so walks that fail again and again do not pile up.
+The message that a walk runs to can leave at the end of its keep. So each later walk for the drains reads
+back the ends of the former ones: a walk whose end stands rests on the new end from then on, and the
+stretch of any other one is read again.
 
 The sweep works beside the loop, one pass at a time, and the loop never waits for it. A pass waits where
 `roleKeepSweepHandovers` of its handovers are under way, and one of them can take minutes, while a drain can
@@ -3358,6 +3362,7 @@ A drain searches for itself, for `keptSearchMessages` kept messages at a time, i
   disk that search takes longer.
 - The last walk failed under a leader that still leads, or two in a row could not begin. The drains go on
   from where the walk stopped, however far the next copy lies, and ask for another walk after each search.
+- The leader was slow twice to say that it leads, so no walk counts for the drain (below).
 - A walk has passed the lane's newest copy and did not see it. Another walk would not see it either, so the
   drain's next search goes on from its own place and not from the end of a walk (`bus.KeptSearch.Alone`).
 
@@ -3371,16 +3376,18 @@ had made none, it starts a second later, and so does each walk that is woken rig
 restart with several changes of the leader starts no walk for each of them. A leader that is slow to answer
 is asked again and does not count as another one: a question to the stream can wait behind a search.
 
-Each of these searches is one `bus.Client.NextKeptOfAnyRole`. The listener sends one at a time
-(`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several. That does not
-make one search shorter: a publish still waits for the longest one. A drain waits for the search that is
-out, then for those that asked before it, and never for the whole of a walk. The turn covers one request
+Each of these searches is one `bus.Client.NextKeptOfAnyRole`. Each listener, a host's too, sends one at a
+time (`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several. That does
+not make one search shorter: a publish still waits for the longest one. A drain waits for the search that
+is out, then for those that asked before it, and never for the whole of a walk. The turn covers one request
 and its answer. It is not held while a search waits for its connection. A wait for the turn ends with the
-caller's context, and a search gets the client's ten seconds from the moment it has its turn. Such a search
-is sent once, since nats-server runs each one that it gets. It keeps its turn until its answer or the end
-of those ten seconds. It does so also where its caller has left or its connection was lost, since the
-server can still be at work on it. So after a lost connection the next search can wait that long. A search
-that takes the server longer can still run beside the next one.
+caller's context, and with the connection that the search would go out on: a drain that holds a lock then
+fails at once (`bus.WithLockHeld`), and any other one waits for a connection and then for its turn again. A
+search gets the client's ten seconds from the moment it has its turn. Such a search is sent once, since
+nats-server runs each one that it gets. It keeps its turn until its answer or the end of those ten seconds.
+It does so also where its caller has left or its connection was lost, since the server can still be at work
+on it. So after a lost connection the next search can wait that long. A search that takes the server longer
+can still run beside the next one.
 
 Dispatch's outbox searches with no turns. The handovers behind the keeps of one role in a batch share five
 seconds of reading (`keptHandoverBound`), and the read of the next expiry notice has two seconds
@@ -3396,8 +3403,12 @@ was recovered can hold a message again that had left it, so a new identity of th
 leader, also where one server holds its only copy and gives no time for its term.
 
 Who leads and how many messages the lane holds are questions that a short search can go without, so each
-ends after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
-leader inside it goes unseen. A drain with a long stretch before it asks again.
+ends after one second. A search with no answer goes on from the cursor and keeps no progress, and a
+change of leader inside it goes unseen. A drain with a long stretch before it asks a second time. After a
+second slow answer it searches for itself, however far the next copy lies and with no limit of kept
+messages: with no leader's name it keeps no progress, so a search that ended at a limit would begin at
+the same place again. For the same reason that limit holds for no search under a leader that gives no
+name.
 
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read

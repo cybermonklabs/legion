@@ -135,6 +135,32 @@ func TestARelayRestartsAgainWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *tes
 	}
 }
 
+func TestARelayRestartsAgainWhereAnEndingListenerPulledTheMessagePutBack(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_pulled_after_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	request := &heldFirstRequest{asking: make(chan struct{}), resumed: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(request.resumed) })
+	t.Cleanup(resume)
+	rig.deps.consumers.consumers.SetPullObserver(request)
+	var asked atomic.Int32
+	rig.deps.consumers.consumers.SetRequeueFault(func() bool { asked.Add(1); return false })
+	rig.relays.setOwned(true)
+
+	testwait.Receive(t, "the relay's first pull request after its restart", request.asking)
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	resume()
+
+	requireFrames(t, standIn.receive(t, 1), held)
+	if times := asked.Load(); times != 2 {
+		t.Fatalf("the relay asked the server %d times to put the message back, want 2: another listener pulled it after the first, so only a second brings it before the ack wait of %s has passed", times, bus.SessionConsumerAckWait)
+	}
+}
+
 func TestARelayRestartsOnceWhereAnUnconfirmedMessageArrivesSlowly(t *testing.T) {
 	t.Parallel()
 	const size = 256 << 10

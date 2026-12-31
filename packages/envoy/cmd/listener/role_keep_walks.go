@@ -335,16 +335,21 @@ func (w *keptWalks) finish(walk *keptCopyWalk) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.unbegun = bus.StreamLeader{}
-	if slices.Contains(w.walks, walk) {
-		w.walks = slices.DeleteFunc(w.walks, func(former *keptCopyWalk) bool { return former != walk && former.through <= walk.through })
-	}
+	w.replaceFormerLocked(walk)
 	w.endLocked(walk.leader.Name == "")
 }
 
-func (w *keptWalks) fail(followed bool) {
+func (w *keptWalks) fail(walk *keptCopyWalk, followed bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.replaceFormerLocked(walk)
 	w.endLocked(!followed)
+}
+
+func (w *keptWalks) replaceFormerLocked(walk *keptCopyWalk) {
+	if slices.Contains(w.walks, walk) {
+		w.walks = slices.DeleteFunc(w.walks, func(former *keptCopyWalk) bool { return former != walk && former.through <= walk.through })
+	}
 }
 
 func (w *keptWalks) served(stretches []*keptCopyWalk, below uint64) {
@@ -484,13 +489,23 @@ func (p keptWalkPart) goesPast(ctx context.Context, client *bus.Client, after ui
 
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
-	for {
+	for slow := false; ; slow = true {
 		view := cfg.roleKeepDrains.walks.view(lane, after)
 		var unled error
 	parts:
 		for _, part := range view.parts {
 			if !part.follows(after, searched) {
 				continue
+			}
+			if part.from > after+1 {
+				_, stands, err := cfg.client.KeptMessageAt(ctx, searched.Witness)
+				if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
+					return bus.StoredMessage{}, searched, err
+				}
+				if !stands {
+					searched = bus.KeptSearch{}
+					continue
+				}
 			}
 			for _, listed := range part.copies {
 				stored, stands, err := cfg.client.KeptMessageAt(owned, listed.KeptPosition)
@@ -516,8 +531,11 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		}
 		var stored bus.StoredMessage
 		var err error
-		reach := view.reach(cfg, max(after, searched.Through))
-		stored, searched, err = cfg.client.NextKeptMessageWithin(ctx, lane.subject(), after, searched, reach, keptSearchMessages)
+		reach, messages := view.reach(cfg, max(after, searched.Through)), uint64(keptSearchMessages)
+		if slow && errors.Is(unled, context.DeadlineExceeded) {
+			reach, messages = math.MaxUint64, math.MaxUint64
+		}
+		stored, searched, err = cfg.client.NextKeptMessageWithin(ctx, lane.subject(), after, searched, reach, messages)
 		switch {
 		case !errors.Is(err, bus.ErrKeptSearchFar) && !errors.Is(err, bus.ErrKeptSearchYield):
 			return stored, searched, err
@@ -578,7 +596,7 @@ func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep
 		began = sweep.leader
 	}
 	if err := sweep.begin(ctx, cfg, began); err != nil {
-		walks.fail(walks.walksAgain(ctx, cfg, bus.StreamLeader{}))
+		walks.fail(nil, walks.walksAgain(ctx, cfg, bus.StreamLeader{}))
 		return nil, false
 	}
 	walk = &keptCopyWalk{leader: leader}
@@ -606,7 +624,7 @@ func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep
 			slog.String("error", err.Error()))
 	}
 	again := walks.walksAgain(ctx, cfg, leader)
-	walks.fail(again)
+	walks.fail(walk, again)
 	if again && walk.end.Sequence != 0 {
 		if walk.through >= max(sweep.from, 1) {
 			pause = 0

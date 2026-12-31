@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const leaderAskBound = time.Second
+const (
+	leaderAskBound = time.Second
+	keptLeaderAsks = 2
+)
 
 // KeptPosition is one kept message: its stream sequence and its stored time, which tells it from
 // the message stored at that sequence after the stream lost its newest messages.
@@ -160,9 +163,11 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 // stretch. Where the newest message of subject lies within sequences or more past the search's start,
 // it answers ErrKeptSearchFar and searches nothing. After crossing messages kept messages, it answers
 // ErrKeptSearchYield with its progress. A search with no leader's answer begins past after, further
-// back than it may have to, so before it answers ErrKeptSearchFar, it asks a leader that was only slow
-// again. No distance limit holds where searched covers the newest message of subject: a search that
-// passed that message did not find it, so another one of the same stretch would not either.
+// back than it may have to, so where that is far, it asks a leader that was only slow a second time. A
+// search that knows no leader's name keeps no progress, and one that ended at a limit would begin at the
+// same place again. So the limit of messages does not hold for it, and neither limit holds after a
+// second slow answer. No distance limit holds where searched covers the newest message of subject: a
+// search that passed that message did not find it, so another one of the same stretch would not either.
 func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, after uint64, searched KeptSearch, within, messages uint64) (StoredMessage, KeptSearch, error) {
 	unowned := ctx
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
@@ -191,9 +196,7 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 	}
 	var leader StreamLeader
 	var onSubject uint64
-	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
-	info, unled := c.filteredStreamInfo(asked, subject, 0)
-	cancel()
+	info, unled := c.keptLeaderInfo(ctx, subject, witness.Sequence-after > within)
 	if unled == nil {
 		leader = info.leader()
 		for _, on := range info.State.Subjects {
@@ -215,29 +218,25 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 		_, stands, err := c.KeptMessageAt(unowned, searched.Witness)
 		switch {
 		case stands && unread == nil && witness.Sequence <= searched.Through:
-			searched, within, alone = KeptSearch{}, math.MaxUint64, true
+			searched, alone = KeptSearch{}, true
 		case stands:
 			next, alone = searched.Through+1, searched.Alone
-			if alone {
-				within = math.MaxUint64
-			}
 		case err == nil || errors.Is(err, ErrUnreadableSubject):
 			searched = KeptSearch{}
 		default:
 			return StoredMessage{}, searched, err
 		}
 	}
-	if witness.Sequence >= next && witness.Sequence-next >= within {
+	if !alone && witness.Sequence >= next && witness.Sequence-next >= within {
 		switch {
 		case unled == nil:
 			return StoredMessage{}, searched, ErrKeptSearchFar
-		case ctx.Err() == nil && errors.Is(unled, context.DeadlineExceeded):
-			return c.NextKeptMessageWithin(unowned, subject, after, searched, within, messages)
+		case ctx.Err() != nil || !errors.Is(unled, context.DeadlineExceeded):
+			return StoredMessage{}, searched, unled
 		}
-		return StoredMessage{}, searched, unled
 	}
 	for crossed := uint64(0); ; crossed++ {
-		if crossed >= messages {
+		if crossed >= messages && leader.Name != "" {
 			return StoredMessage{}, searched, ErrKeptSearchYield
 		}
 		stored, err := c.NextKeptOfAnyRole(ctx, next)
@@ -269,6 +268,18 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
 			return StoredMessage{}, searched, err
 		}
-		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within, messages-crossed)
+		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within, messages-min(crossed, messages))
 	}
+}
+
+func (c *Client) keptLeaderInfo(ctx context.Context, subject string, far bool) (info leaderStreamInfo, err error) {
+	for range keptLeaderAsks {
+		asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+		info, err = c.filteredStreamInfo(asked, subject, 0)
+		cancel()
+		if !far || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+	}
+	return info, err
 }

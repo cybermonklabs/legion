@@ -971,13 +971,20 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
-			return c.requestConfirmedOn(sends, watch, msg, gated, again)
-		})
-		if !sentNothingWhileDown(ctx, err) {
-			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
+		if reply, unsent, err := c.requestOnce(ctx, watch, msg, gated, again); !unsent {
+			return reply, err
 		}
 	}
+}
+
+func (c *Client) requestOnce(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, unsent bool, err error) {
+	reply, err = refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+		return c.requestConfirmedOn(sends, watch, msg, gated, again)
+	})
+	if sentNothingWhileDown(ctx, err) {
+		return nil, true, err
+	}
+	return reply, false, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 }
 
 func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan struct{}) (*nats.Msg, error) {
@@ -993,19 +1000,19 @@ func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan str
 		if err != nil {
 			return nil, err
 		}
-		select {
-		case turn <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if !watch.takesTurn(ctx, turn) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		answered := make(chan answer, 1)
 		go func() {
 			defer func() { <-turn }()
 			asked, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.confirmedWait())
 			defer cancel()
-			reply, err := c.requestConfirmedOn(asked, watch, msg, false, 0)
-			unsent := sentNothingWhileDown(asked, err)
-			answered <- answer{reply, namedHeldOn(asked, c.lockHeld(asked), watch.conn, err), unsent}
+			reply, unsent, err := c.requestOnce(asked, watch, msg, false, 0)
+			answered <- answer{reply, err, unsent}
 			if errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err) {
 				select {
 				case <-asked.Done():

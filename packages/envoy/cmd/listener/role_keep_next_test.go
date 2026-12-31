@@ -606,7 +606,7 @@ func TestARecoveredStreamHidesNoCopyBehindAWalkOfTheOneBefore(t *testing.T) {
 		end  func(walks *keptWalks, walk *keptCopyWalk)
 	}{
 		{name: "a walk that ended", end: func(walks *keptWalks, walk *keptCopyWalk) { walks.finish(walk) }},
-		{name: "a walk that failed", end: func(walks *keptWalks, _ *keptCopyWalk) { walks.fail(false) }},
+		{name: "a walk that failed", end: func(walks *keptWalks, walk *keptCopyWalk) { walks.fail(walk, false) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -693,30 +693,79 @@ func TestASearchOfARestoredStreamGoesOnPastItsFirstSlice(t *testing.T) {
 func TestAClaimWhoseLeaderDoesNotSayThatItLeadsHandsOverItsCopyInItsKeep(t *testing.T) {
 	t.Parallel()
 	const role, holder, keepFor = "kept-silent-leader", "ses_kept_silent_leader", time.Minute
+	for _, row := range []struct {
+		name  string
+		reach uint64
+	}{
+		{name: "near its cursor", reach: keptSearchReach},
+		{name: "far past its cursor", reach: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			infos, reads, harness := slowLeaderHarness(t)
+			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+			lane.deps.delivery.keptSearchMax = row.reach
+			keepEndedOnOtherRoles(t, harness.client, role+"-before", 3)
+			waiting := keepUnendedOn(t, harness.client, keptLane{role: role, keepFor: keepFor})
+			sweepAgain(t, *lane.deps.delivery, newKeptRoleSweep())
+			lane.register(t, holder)
+			var silent sync.Once
+			reads.Before(func(read bustest.StoredRead) {
+				if read.Seq == waiting {
+					silent.Do(func() { infos.Arm(1 << 10) })
+				}
+			})
+
+			lane.claim(t, holder, role)
+			_, handed := testwait.Within(lane.forwards, keepFor)
+
+			asked := infos.Sent()
+			infos.Arm(0)
+			if !handed {
+				t.Errorf("no copy was handed over within its keep time of %s while no server said who leads the stream", keepFor)
+			}
+			if asked == 0 {
+				t.Error("the claim asked nothing of the silent leader, so this test shows nothing")
+			}
+		})
+	}
+}
+
+func slowLeaderHarness(t *testing.T) (*testnats.UnansweredRelay, *bustest.UnreadableReads, listenerDeliveryHarness) {
+	t.Helper()
 	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
 	reads := bustest.StartUnreadableReads(t, infos.URL())
 	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL(), bus.WithClock(clock.Real()), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)))
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	waiting := keepUnendedOn(t, harness.client, keptLane{role: role, keepFor: keepFor})
-	sweepAgain(t, *lane.deps.delivery, newKeptRoleSweep())
-	lane.register(t, holder)
-	var silent sync.Once
+	return infos, reads, harness
+}
+
+func TestAClaimSearchesForItselfWhereTheLeaderIsSlowTwiceAtACopyThatAWalkFound(t *testing.T) {
+	t.Parallel()
+	const looksWanted = 2
+	infos, reads, harness := slowLeaderHarness(t)
+	cfg, lane := harness.config, keptLane{role: "kept-slow-at-its-copy"}
+	cfg.keptSearchMax = 1
+	keepEndedOnOtherRoles(t, harness.client, lane.role+"-before", 3)
+	waiting := keepUnendedOn(t, harness.client, lane)
+	keepUnendedOn(t, harness.client, lane)
+	finishKeptWalk(t, cfg)
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	var looks atomic.Int32
 	reads.Before(func(read bustest.StoredRead) {
-		if read.Seq == waiting {
-			silent.Do(func() { infos.Arm(1 << 10) })
+		if read.Kind != bustest.SequenceRead || read.Seq != waiting {
+			return
 		}
+		if looks.Add(1) > looksWanted {
+			stop()
+		}
+		infos.Arm(1)
 	})
 
-	lane.claim(t, holder, role)
-	_, handed := testwait.Within(lane.forwards, keepFor)
+	stored, _, err := nextKeptCopyOn(ctx, cfg, lane, 0, bus.KeptSearch{})
 
-	asked := infos.Sent()
-	infos.Arm(0)
-	if !handed {
-		t.Errorf("no copy was handed over within its keep time of %s while no server said who leads the stream", keepFor)
-	}
-	if asked == 0 {
-		t.Error("the claim asked nothing of the silent leader, so this test shows nothing")
+	if err != nil || stored.Sequence != waiting || looks.Load() != looksWanted {
+		t.Errorf("behind a leader that is slow each time the claim looks at the walk's copy, it answered the copy at %d (%v) after %d looks, want the one at %d after %d", stored.Sequence, err, looks.Load(), waiting, looksWanted)
 	}
 }
 

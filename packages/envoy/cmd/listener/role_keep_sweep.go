@@ -58,7 +58,6 @@ type keptRoleSweep struct {
 	slots  chan struct{}
 	from   uint64
 	mark   bus.KeptPosition
-	stream string
 	leader bus.StreamLeader
 }
 
@@ -262,7 +261,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
 			slog.Uint64("from", s.from))
 		s.reset()
-		s.stream = ""
+		s.leader = bus.StreamLeader{}
 		return nil
 	case err != nil:
 		if ctx.Err() == nil {
@@ -270,9 +269,9 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.String("error", err.Error()))
 		}
 		return err
-	case stream != s.stream || !leader.Is(s.leader):
+	case stream != s.leader.Stream || !leader.Is(s.leader):
 		s.reset()
-		s.stream, s.leader = stream, leader
+		s.leader = leader
 		return nil
 	case s.from == 0:
 		return nil

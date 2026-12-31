@@ -321,13 +321,11 @@ func TestADrainSearchesForItselfOnlyWhereNoWalkDoesItForIt(t *testing.T) {
 			}},
 		{name: "a walk that failed, a long stretch", want: ended, searches: true,
 			walk: func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
-				beginKeptWalk(t, cfg)
-				cfg.roleKeepDrains.walks.fail(false)
+				cfg.roleKeepDrains.walks.fail(beginKeptWalk(t, cfg), false)
 			}},
 		{name: "a walk that failed, the long stretch of a sweep's own handover", sweeping: true,
 			walk: func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
-				beginKeptWalk(t, cfg)
-				cfg.roleKeepDrains.walks.fail(false)
+				cfg.roleKeepDrains.walks.fail(beginKeptWalk(t, cfg), false)
 			}},
 		{name: "a walk under a leader that has changed, the next copy found", after: cursor, want: waiting, searches: true,
 			walk: func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
@@ -714,8 +712,7 @@ func TestThreeClaimsBehindADenseStretchShareItsSearches(t *testing.T) {
 			alterKeptWalks(cfg, func(walk *keptCopyWalk) { walk.leader.Name = "former" })
 		}},
 		{name: "after a walk that failed", before: func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
-			beginKeptWalk(t, cfg)
-			cfg.roleKeepDrains.walks.fail(false)
+			cfg.roleKeepDrains.walks.fail(beginKeptWalk(t, cfg), false)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -901,6 +898,82 @@ func TestAWalkWhoseEndLeavesServesClaimsOnlyWhereALaterWalkBeganBefore(t *testin
 				t.Errorf("the claim searched the kept messages from %v; searched for itself: %t, want %t", starts, len(starts) != 0, row.searches)
 			}
 		})
+	}
+}
+
+func TestAWalkJoinsAClaimsOwnSearchOnlyWhileTheStreamHoldsItsWitness(t *testing.T) {
+	t.Parallel()
+	const crossed = 3
+	for _, row := range []struct {
+		name  string
+		found bool
+	}{
+		{name: "the walk found a later copy", found: true},
+		{name: "a later copy stands past the walk"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			client, cfg, ctx := harness.client, harness.config, testwait.Context(t)
+			lane := keptLane{role: "kept-tail-lost"}
+			cursor := keepUnendedOn(t, client, lane)
+			snap, err := testnats.SnapshotStream(ctx, client.Conn, bus.Stream)
+			if err != nil {
+				t.Fatalf("take a snapshot of the stream: %v", err)
+			}
+			keepManyOnAnotherRole(t, client, lane.role+"-lost", crossed+1)
+			keepUnendedOn(t, client, lane)
+			_, searched, err := client.NextKeptMessageWithin(ctx, lane.subject(), cursor, bus.KeptSearch{}, keptSearchReach, crossed)
+			if !errors.Is(err, bus.ErrKeptSearchYield) || searched.Through != cursor+crossed {
+				t.Fatalf("the claim's own search got through %d (%v), want %d and bus.ErrKeptSearchYield", searched.Through, err, cursor+crossed)
+			}
+			restoreNotificationStream(t, client, snap)
+			waiting := keepUnendedOn(t, client, lane)
+			keepManyOnAnotherRole(t, client, lane.role+"-again", crossed)
+			if row.found {
+				keepUnendedOn(t, client, lane)
+			}
+			cfg.roleKeepDrains.walks.ask(&keptWalkAwaited{news: make(chan struct{}), from: searched.Through})
+			walkForClaims(ctx, cfg)
+			if !row.found {
+				keepUnendedOn(t, client, lane)
+			}
+
+			stored, _, err := nextKeptCopyOn(ctx, cfg, lane, cursor, searched)
+
+			if waiting != cursor+1 || err != nil || stored.Sequence != waiting {
+				t.Errorf("after the stream lost its tail the claim's next copy is the one at %d (%v), want the one at %d, right past the cursor at %d: the search that passed it rests on a message that left", stored.Sequence, err, waiting, cursor)
+			}
+		})
+	}
+}
+
+func TestAFailedWalkReplacesOnlyTheFormerOnesThatItCovers(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	cfg, ctx := harness.config, testwait.Context(t)
+	first := keepUnended(t, harness.client, "kept-fails-first")
+	second := keepUnended(t, harness.client, "kept-fails-second")
+	keepUnended(t, harness.client, "kept-fails-last")
+	var last atomic.Uint64
+	reads.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.NextRead && read.Seq == last.Load()+1
+	})
+	sweep := newKeptRoleSweep()
+	for _, seq := range []uint64{second, first, first} {
+		last.Store(seq)
+		if walk, walked := walkKeptRoles(ctx, cfg, sweep); walked || walk == nil || walk.through != seq {
+			t.Fatalf("the pass whose walk cannot read past %d ended with %+v, came to its end: %t; want it to fail there", seq, walk, walked)
+		}
+	}
+
+	var reached []uint64
+	for _, part := range cfg.roleKeepDrains.walks.view(keptLane{}, 0).parts {
+		reached = append(reached, part.through)
+	}
+
+	if want := []uint64{second, first}; !slices.Equal(reached, want) {
+		t.Errorf("after one walk that failed past %d and two that failed past %d the walks kept reach %v, want %v", second, first, reached, want)
 	}
 }
 
