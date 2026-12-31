@@ -1452,7 +1452,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		"project": fenceTestProject, "title": "The work a deposed daemon writes", "spec": "# Spec\n\nThe work.\n", "force": true,
 	}))
 	daemon := apitest.DaemonSessionOf(fenceTestProject)
-	issuePath := "/api/v1/issues/" + issue.Key
+	issuePath, issuePathV2 := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key
 	write := func(method, path string, body any) func(t *testing.T) *http.Request {
 		return func(t *testing.T) *http.Request { return rig.daemonWrite(t, method, path, 2, body) }
 	}
@@ -1528,6 +1528,15 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "PUT /api/v1/issues/{key}/plans/{id}", request: write(http.MethodPut, issuePath+"/plans/"+uuid.NewString(), apitest.DefaultPlanBody(daemon, 1))},
 		{route: "PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
 			issuePath+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
+		{route: "PUT /api/v2/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePathV2+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
+		{route: "PUT /api/v2/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePathV2+"/steps/"+uuid.NewString()+"/rating",
+			apitest.WithFields(apitest.RetroIdentity(daemon, 1), map[string]any{"rating": 3, "rating_reason": "The plan fit the work."}))},
+		{route: "PUT /api/v2/issues/{key}/steps/{id}/experiment", request: write(http.MethodPut, issuePathV2+"/steps/"+uuid.NewString()+"/experiment",
+			apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"experiment": "planning", "variant": "b"}))},
+		{route: "PUT /api/v2/issues/{key}/steps/{id}/commit-set", request: write(http.MethodPut, issuePathV2+"/steps/"+uuid.NewString()+"/commit-set",
+			apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"start_commit": apitest.HeadX, "end_commit": apitest.HeadY, "fix_check": "k-ci"}))},
+		{route: "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
+			issuePathV2+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
 		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
@@ -1537,6 +1546,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 				values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
 		}, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
+				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v2/messages/{id}/replies", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/messages/"+message+"/replies", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/comments/{id}/reply", before: func(t *testing.T) {
@@ -1552,6 +1565,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
+		{route: "POST /api/v2/comments/{id}/replies", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
+				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
 		{route: "POST /api/v1/issues/{key}/comments", before: func(t *testing.T) {
 			ask = apitest.CreateSessionAsk(t, rig.Handler, issue.Key, "Which branch does the work land on?")
 		}, request: func(t *testing.T) *http.Request {
@@ -1564,12 +1581,23 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
 		}},
+		{route: "POST /api/v2/issues/{key}/comments", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePathV2+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon on the ask.", "ask_id": ask})
+		}},
+		{route: "POST /api/v2/issues/{key}/comments", also: "a reply in a comment's thread", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePathV2+"/comments", 2,
+				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
+		}},
 		{route: "POST /api/v2/issues/{key}/notice-comments", key: "a-deposed-daemons-notice",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", map[string]any{
 				"body": "A notice of a deposed daemon.\n\n<!-- legion-outbox:41 -->", "actor": daemon,
 			})},
 		{route: "POST /api/v1/issues/{key}/comments", also: "a comment that mentions a role", key: "a-deposed-daemons-comment",
 			request: write(http.MethodPost, issuePath+"/comments",
+				map[string]any{"actor": daemon, "body": "[@Reviewer](dispatch://role/reviewer), a deposed daemon posts this."})},
+		{route: "POST /api/v2/issues/{key}/comments", also: "a comment that mentions a role, under an Idempotency-Key", key: "a-deposed-daemons-v2-comment",
+			request: write(http.MethodPost, issuePathV2+"/comments",
 				map[string]any{"actor": daemon, "body": "[@Reviewer](dispatch://role/reviewer), a deposed daemon posts this."})},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
