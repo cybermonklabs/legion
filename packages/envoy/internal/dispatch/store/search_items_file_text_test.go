@@ -407,9 +407,9 @@ func TestABatchLeavesAListedTextFileWhereItIs(t *testing.T) {
 	seedFileTextIssue(t, store)
 	drainSearchItems(t, store)
 	store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
-	files := seedQueuedTextFiles(t, store, "listed.log", "free.log")
+	listed := SearchItemKey{Kind: "document", ID: seedQueuedTextFiles(t, store, "listed.log")[0]}
+	seedQueuedTextFiles(t, store, "free.log")
 	seedSearchItemsExec(t, store, "a comment", quokkaComment)
-	listed := SearchItemKey{Kind: "document", ID: files[0]}
 	requireWaiting := func(when string, want ...string) {
 		t.Helper()
 		var waiting []string
