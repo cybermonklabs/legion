@@ -187,7 +187,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The static check refuses an `ALTER TABLE … ADD COLUMN` whose type it cannot show is free of domain constraints, with the statement's finding, which a record can accept after an audit of the type.
   When PostgreSQL adds a column, it checks the column's default, or NULL, against the column's type, but it checks a domain's `CHECK` and `NOT NULL` constraints only against the rows the table holds, and an empty table holds none: a previous daemon's insert that leaves the column out then fails them.
-  A type is free of them when it is an array, a type in `pg_catalog`, a serial type, a built-in type written without a schema that no relation or type the migration creates shadows, or a composite or enum type that the migration creates under the same identifiers, with no refused statement other than a `CREATE TRIGGER` before the column, in its migration or, other than a `SET`, in an earlier new migration, since such a statement can create, rename or drop a type.
+  A type is free of them when it is an array, a type in `pg_catalog`, a serial type, a built-in type written without a schema, or a composite or enum type that the migration creates under the same identifiers.
+  A built-in type's name does not hold after a relation or type of that name that the migration creates, or after a refused statement of the migration other than a `CREATE TRIGGER` or `SET`, such as a `DO` block, which can create a domain of that name in `pg_temp`, where PostgreSQL looks before `pg_catalog`.
+  A created type's name does not hold after a refused statement other than a `CREATE TRIGGER`, in its migration or, other than a `SET`, in an earlier new migration, since such a statement can create, rename or drop a type.
   A statement that refuses for another reason, or whose CHECK takes its finding after a refused statement, names these columns in that refusal, so a record takes the finding once.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
