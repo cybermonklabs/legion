@@ -545,7 +545,7 @@ func (r report) markdown() string {
 		line("")
 	}
 	if r.MovedTimes > 0 {
-		line("%d requests named a time their drive read from the recorder's clock; both sides were sent it moved to the run's.", r.MovedTimes)
+		line("%d requests or replayed writes named a time ahead of the recorder's clock or read from it; both sides got it moved to the run's.", r.MovedTimes)
 		line("")
 	}
 	sent := 0

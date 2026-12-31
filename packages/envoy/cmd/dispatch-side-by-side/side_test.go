@@ -606,8 +606,45 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 	if !slices.Equal(asked[comparison.Base][:3], asked[comparison.Base][3:]) {
 		t.Errorf("the second request asks %q, want what the first did: %q", asked[comparison.Base][3:], asked[comparison.Base][:3])
 	}
-	if found := newReport(nil, nil, log, scope{}); found.MovedTimes != 2 || !strings.Contains(found.markdown(), "2 requests named a time") {
+	if found := newReport(nil, nil, log, scope{}); found.MovedTimes != 2 || !strings.Contains(found.markdown(), "2 requests or replayed writes named a time") {
 		t.Errorf("the report counts %d requests with a moved time, want 2, and says so", found.MovedTimes)
+	}
+}
+
+// A drive's Setup stored a reservation of 15 minutes. The sides replay it later than that, and theirs
+// ends 15 minutes from then; the time it was made, which lies behind the recorder's clock, stays.
+func TestAReplayedRowsDeadlineLiesAsFarAheadOfTheRun(t *testing.T) {
+	t.Parallel()
+	const made, ends = "2026-12-20T09:00:00.25+00:00", "2026-12-20T09:15:00.25+00:00"
+	recorded := time.Date(2026, 12, 20, 9, 0, 1, 0, time.UTC)
+	row := func(op string) sidebyside.Change {
+		return sidebyside.Change{Table: "reservations", Op: op, Depth: 1, New: json.RawMessage(`{"id":"r","created_at":"` + made + `","expires_at":"` + ends + `"}`)}
+	}
+	deadlines, err := sidebyside.DeadlinesOf([]sidebyside.Change{row("INSERT"), {Table: "reservations", Op: "DELETE", Depth: 1, Old: row("").New}}, recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &runner{log: newRunLog(nil)}
+	line := sidebyside.Request{Replay: []sidebyside.Change{row("INSERT")}, Clock: deadlines}
+	moved := run.moveTimes(line)
+	var stored struct {
+		Made string    `json:"created_at"`
+		Ends time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal(moved.Replay[0].New, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(stored.Ends); stored.Made != made || left < 14*time.Minute || left > 15*time.Minute {
+		t.Errorf("the replayed row is %s, want it made at %s and to end in 15 minutes", moved.Replay[0].New, made)
+	}
+	changed := row("UPDATE")
+	changed.Old = changed.New
+	again := run.moveTimes(sidebyside.Request{Replay: []sidebyside.Change{changed}, Clock: deadlines}).Replay[0]
+	if string(again.Old) != string(moved.Replay[0].New) || string(again.New) != string(again.Old) {
+		t.Errorf("a later write of the row holds %s and then %s, want the deadline the first replay stored", again.Old, again.New)
+	}
+	if string(line.Replay[0].New) != string(row("INSERT").New) {
+		t.Errorf("moving a line's times changed the line itself: %s", line.Replay[0].New)
 	}
 }
 

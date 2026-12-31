@@ -352,7 +352,11 @@ func (rec *sideBySideRecording) replayOutside(t *testing.T) {
 	if len(rows) == 0 {
 		return
 	}
-	rec.Write(t, sidebyside.Request{Replay: rows})
+	deadlines, err := sidebyside.DeadlinesOf(rows, time.Now())
+	if err != nil {
+		t.Errorf("read the deadlines that the drive stored: %v", err)
+	}
+	rec.Write(t, sidebyside.Request{Replay: rows, Clock: deadlines})
 	rec.namer.Wrote(slices.DeleteFunc(rows, func(row sidebyside.Change) bool { return row.Depth == 1 }))
 }
 
@@ -835,6 +839,12 @@ func TestTheRecorderHoldsATokensUseOnceARequestWroteIt(t *testing.T) {
 	}
 	if err := json.Unmarshal(lines[1].Replay[0].New, &held); err != nil || time.Until(held.Used) < apitest.PastTheRun/2 {
 		t.Errorf("the replay holds the last use at %v (%v), want it past the run", held.Used, err)
+	}
+	if !slices.ContainsFunc(lines[1].Clock, func(deadline sidebyside.ClockTime) bool {
+		at, err := time.Parse(deadline.Layout, deadline.Text)
+		return err == nil && at.Equal(held.Used)
+	}) {
+		t.Errorf("the replay marks the deadlines %+v, want the held use %v among them", lines[1].Clock, held.Used)
 	}
 }
 
