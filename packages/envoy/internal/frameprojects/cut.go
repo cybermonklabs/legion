@@ -335,7 +335,7 @@ func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (b
 	return changed, nil
 }
 
-const hiddenDeliveryErrorJSON = `"` + contracts.HiddenDeliveryCause + `"`
+const hiddenDeliveryErrorJSON = `"the delivery failed"`
 
 var errListEntry = errors.New("an entry of a list is no object")
 
