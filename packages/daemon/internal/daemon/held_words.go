@@ -19,6 +19,9 @@ func heldGoesByEnvoy(backend runtime.Backend) bool {
 	return runtime.Of(backend) == runtime.BackendCodex
 }
 
+// heldMessageSource marks in processed_events each held message that went to the outbox, by claim and delivery.
+const heldMessageSource = "held-message"
+
 func taskByCommand(c supervise.Claim, heldByEnvoy, configured, ordered bool) bool {
 	if heldByEnvoy {
 		c.Pending = nil
@@ -36,6 +39,11 @@ func (r *outbox) tellHeld(ctx context.Context, c supervise.Claim, d supervise.De
 			if held, err := taskClaimHeldTx(ctx, tx, c.Token); err != nil || held {
 				return err
 			}
+		}
+		// The claim retires the delivery in a transaction of its own after this one. A daemon that ends between
+		// the two stores the words again at its next pass; the mark keeps that pass from a second message.
+		if fresh, err := r.records.MarkProcessed(ctx, tx, heldMessageSource, string(c.Token)+" "+d.ID); err != nil || !fresh {
+			return err
 		}
 		if err := r.records.Enqueue(ctx, tx, message); err != nil || len(d.News) == 0 {
 			return err
