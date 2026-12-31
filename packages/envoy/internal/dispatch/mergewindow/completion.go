@@ -90,9 +90,10 @@ func (w *window) refusedOnceUnqueued(i int) bool {
 
 // tiesAtBest is whether no rank that q may hold at in any outcome of the replay can be above
 // another: each rank it holds at as read now (sources.judged: its own, and that of each layer
-// that lends it one, a queued layer among them) and that of each layer that may lend it one are
-// known, with no Dispatch issue. Such a pull request holds nothing by its rank, so only the queue
-// or a flight lands it ahead of another.
+// that lends it one, a queued layer among them) and that of each layer that may lend it one
+// (lenders: a queued layer whose stack is unread among them) are known, with no Dispatch issue.
+// Such a pull request holds nothing by its rank, so only the queue or a flight lands it ahead of
+// another.
 func (w *window) tiesAtBest(x completionIndex, q int) bool {
 	issue := func(s int) bool { return !w.prs[s].Rank.Known || w.prs[s].Rank.HasIssue }
 	return !slices.ContainsFunc(w.sources[q].judged, issue) && !slices.ContainsFunc(x.lenders[q], issue)
@@ -124,7 +125,9 @@ func (w *window) completionIndex() completionIndex {
 				places++
 			}
 		}
-		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i)) {
+		// A layer that the queue holds lends its rank as read now (sources, lend), but one whose
+		// stack is unread lends none there, so it counts here too: it may lend once that stack is read.
+		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || w.stackFact(i) && mayJudge(i) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
 				run = w.chain[i]
