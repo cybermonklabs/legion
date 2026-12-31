@@ -329,16 +329,19 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
 }
 
-// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). After a
-// merge of the base into the pull request, Dispatch counts no pass at an earlier head by itself: a
-// check that CI does not run holds no result at the new head until its decider records a new
-// result or a carry (result-carries), and the merger is that decider when it made the merge. So
-// once the gate proved that the source's receipt carries to this head (carriedReceipts), a scoped
-// check with no CI case and no result here does not hold the merger, also after a handoff or a
-// restart: the merger gets its task and can record the decision. The protected write still waits,
-// because the gate fails that check at this head and records no joined approval until every check
-// passed. A recorded failure, a CI check that did not pass, and a scope not yet published for this
-// head still hold the merger.
+// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
+// Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
+// result at the new head until its decider records a new result or a carry (result-carries), and
+// the merger is that decider when it made the merge. So once the gate proved that the source's
+// receipt carries to this head (carriedReceipts), a scoped check with no CI case and no result here
+// does not hold the merger, also after a handoff or a restart: the merger gets its task and can
+// record the decision. The protected write still waits, because the gate fails that check at this
+// head and records no joined approval until every check passed. With the setting off, the gate
+// records the carry only where every check passed by its reuse of the earlier pass
+// (carryManualChecks), and this rule then also lets the merger of a delivery of one task launch,
+// which R27's rule held for want of a joined approval. A recorded failure, a CI check that did not
+// pass, and a scope not yet published for this head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	if source.Report == nil || pull.Head == source.Report.Commit ||
 		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {

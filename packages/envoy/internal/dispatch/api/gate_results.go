@@ -67,13 +67,15 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A passing task-form result can record proof that the exact head carried the
-// producer's receipt. After a merge of the base (R41), Dispatch counts no result at an earlier
-// head by itself: a check that holds no result at head fails until its decider records a new
-// result or a carry (result-carries). Where only such checks fail at a head the producer did not
-// report, it records the carry of the receipt with no joined approval (awaitsManualResults), so
-// the merger gets its task and can decide. Before writing, Dispatch rechecks standing under the
-// locks of the issue and of each owner of a deciding report, and decides again from a new
-// snapshot when that owner set changed (restartOnNewOwners).
+// producer's receipt. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base
+// (R41), Dispatch counts no result at an earlier head by itself: a check that holds no result at
+// head fails until its decider records a new result or a carry (result-carries). Where only such
+// checks fail at a head the producer did not report, it records the carry of the receipt with no
+// joined approval (awaitsManualResults), so the merger gets its task and can decide. With the
+// setting off, the gate counts the pass of a check that CI does not run at the head the producer
+// reported for a merge of the base (carryManualChecks). Before writing, Dispatch rechecks standing
+// under the locks of the issue and of each owner of a deciding report, and decides again from a
+// new snapshot when that owner set changed (restartOnNewOwners).
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {

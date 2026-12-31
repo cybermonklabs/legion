@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -49,8 +50,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS %s: ForwardMergeManualResults true, want the gate's reuse kept", name)
 			}
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": "on"}); !boot.ForwardMergeManualResults {
+		boot := resolveWith(t, map[string]string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": "on"})
+		if !boot.ForwardMergeManualResults {
 			t.Error("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on: ForwardMergeManualResults false")
+		}
+		if !appContextOptions(boot, routes.AppContextOptions{}).ForwardMergeManualResults {
+			t.Error("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on: the app context's checks deps leave the gate's reuse on")
 		}
 		for _, value := range []string{"yes", "true", "1", "ON"} {
 			refusedWith(t, map[string]string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS": value}, `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS="`+value+`"`)

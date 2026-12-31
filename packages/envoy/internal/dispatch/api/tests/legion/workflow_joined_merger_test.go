@@ -94,6 +94,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		wantDelivered    bool
 		wantFailing      []string
 		wantCarries      int
+		intermediate     bool
+		reuse            bool
 	}{
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -108,7 +110,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
 		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
-		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", intermediate: true, wantCarries: 5},
+		{name: "forward_merge_extra_edit_setting_off", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, wantCarries: 5},
+		{name: "forward_merge_keeps_intermediate_verification_failure_setting_off", joinRunner: true, group: mergesOfMain, headChange: "extra edit", intermediate: true, reuse: true, wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
@@ -384,7 +388,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
 				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
-			deps.ForwardMergeManualResults = true
+			deps.ForwardMergeManualResults = !tc.reuse
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
 			if err != nil {
@@ -1343,7 +1347,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				var wantFailing []string
 				if !wantForward {
 					wantFailing = []string{"task_delivery_head"}
-				} else if originalManual != "" {
+				} else if originalManual != "" && !tc.reuse {
 					// R41: Dispatch counts no pass at the reviewed head for the merge of main by itself.
 					wantFailing = []string{forwardManual}
 				}
@@ -1362,7 +1366,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						// The gate fails the Verification check, which holds no result here, but records the
 						// carry of the receipts with no joined approval. The merger then gets its task to record
 						// the check's decision, once the settler publishes the check scope of this head.
-						if n := joinedApprovals(next); n != 0 {
+						if n := joinedApprovals(next); n != 0 && !tc.reuse {
 							t.Fatalf("the gate recorded %d joined approvals at %s while the Verification check holds no result there", n, next)
 						}
 						assertMergers("at the forward merge before its checks are published", 0)
@@ -1405,7 +1409,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("current head %s with its required check still running: %+v, want ci-ok hold", next, pending)
 				}
 				h.Settle(joinPull, next)
-				wantReady := wantForward && originalManual == ""
+				wantReady := wantForward && (originalManual == "" || tc.reuse)
 				if checked := checkReadiness(result); checked.Ready != wantReady ||
 					!wantForward && checked.Reason != mergebot.LeftOutIssueAcceptanceNotPassed ||
 					wantForward && !wantReady && checked.Reason != mergebot.LeftOutIssueResultsNotPassed {
@@ -1430,11 +1434,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
-					if tc.name == "forward_merge_keeps_intermediate_verification_failure" {
-						// R41: no result at an earlier head counts at a later merge of main by itself, a
-						// failure or a pass. Only a result at the head or a recorded carry decides there.
-						currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
-						assertVerification("with a failure at the first merge of main", []string{forwardManual}, forwardedReceipts, 0, false)
+					secondMergeOfMain := func(currentFailure string) string {
+						t.Helper()
 						intermediate := next
 						const secondMainPath = "second-main-only-content.txt"
 						advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main again",
@@ -1490,6 +1491,53 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						t.Logf("original Verification pass %s at %s, later failure %s at %s, no result at %s", originalManual, joinHead, currentFailure, intermediate, next)
 						h.Settle(joinPull, next)
+						return intermediate
+					}
+					if tc.reuse {
+						currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
+						assertVerification("with a failure at the current head and an earlier pass", []string{forwardManual}, nil, 0, false)
+						if tc.intermediate {
+							intermediate := secondMergeOfMain(currentFailure)
+							start := len(h.Counter.Requests())
+							const stage = "second forward merge after an unretracted intermediate Verification failure"
+							assertVerification(stage, []string{forwardManual}, nil, 0, false)
+							if !slices.ContainsFunc(h.Counter.Requests()[start:], func(r githubtest.Request) bool {
+								return r.Method == http.MethodGet && r.Path == "/repos/"+repo+"/git/ref/heads/main"
+							}) {
+								t.Fatalf("%s: check settlement did not read the protected main tip", stage)
+							}
+							if retries := apitest.CountRows(t, f.Database, `select count(*) from check_states_owed where issue_key = $1 and failures > 0`, f.Issue.Key); retries != 0 {
+								t.Fatalf("%s: settlement left %d retry marks after reading protected main at %s", stage, retries, currentBase)
+							}
+							assertStanding(stage, next, f.Workflow(t))
+
+							retract(currentFailure)
+							wantTotal += len(forwardedReceipts)
+							assertVerification("after retracting the intermediate failure with the original pass still recorded", nil, forwardedReceipts, 1, true)
+
+							intermediatePass := recordJoinedVerification(t, f, forwardManual, intermediate, "pass", "A new Verification run passed at the first forward merge.")
+							retract(originalManual)
+							assertVerification("with only the intermediate pass standing", nil, forwardedReceipts, 1, true)
+							assertStanding("after carrying the intermediate pass", next, f.Workflow(t))
+							if got := reports(); got != originalReports {
+								t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
+							}
+							retract(intermediatePass)
+							assertVerification("after retracting the sole intermediate pass", []string{forwardManual}, nil, 0, false)
+							return
+						}
+						retract(currentFailure)
+						assertVerification("after retracting the current failure", nil, forwardedReceipts, 1, true)
+						retract(originalManual)
+						assertVerification("after retracting the original pass", []string{forwardManual}, nil, 0, false)
+						return
+					}
+					if tc.intermediate {
+						// R41: no result at an earlier head counts at a later merge of main by itself, a
+						// failure or a pass. Only a result at the head or a recorded carry decides there.
+						currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
+						assertVerification("with a failure at the first merge of main", []string{forwardManual}, forwardedReceipts, 0, false)
+						intermediate := secondMergeOfMain(currentFailure)
 						const stage = "second forward merge after an unretracted intermediate Verification failure"
 						// With no merge bot, the check settler decides the new head: the gate it runs records
 						// the carry of the receipts, as only the Verification check, with no result here, fails.

@@ -385,8 +385,9 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 // TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry: the merger launches at H
 // and merges main, so the pull request's head moves to F. The gate reuses proof's pass at H for F
 // by itself (carryManualChecks), so it passes at F before any carry, and Dispatch stores no result
-// at F. The gate records the delivery's carry and joined approval at F, so the merger can launch
-// there.
+// at F. The gate then records the delivery's carry at F, and the merger can launch there. That is
+// the one difference from main with the setting off: main's merger hold also needs a joined
+// approval, which a delivery of one task never has, so main's merger waits at F.
 func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	r := newApprovalCommitRig(t)
@@ -413,17 +414,20 @@ func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate fails proof at G and the bot does not waive
 // it, because proof's newest result at the pull request's heads is the fail at F. Controls: with
 // no fail at F, proof's newest result is the pass at H, so the bot waives proof at G (the
-// INFRA-7964 interim); with the setting off, the gate reuses the pass at H for G by itself.
+// INFRA-7964 interim); with the setting off, the gate reuses the pass at H for G by itself. Where
+// the merger merges M into F instead, with the setting off, the gate's reuse walks G's chain back
+// to F and takes F's fail: proof fails at G, and the bot does not waive it.
 func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                      string
-		manualResults, failAtF    bool
-		failing, waived, botReady bool
+		name                          string
+		manualResults, failAtF, ontoF bool
+		failing, waived, botReady     bool
 	}{
 		{name: "a fail at F with the setting on", manualResults: true, failAtF: true, failing: true},
 		{name: "no result at F with the setting on", manualResults: true, failing: true, waived: true, botReady: true},
 		{name: "a fail at F with the setting off", failAtF: true, botReady: true},
+		{name: "a fail at F with the setting off, and G merges main into F", failAtF: true, ontoF: true, failing: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -443,8 +447,12 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves after the first merge of main", map[string]string{"main_next.txt": "next\n"})
 			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
 			r.base = main
-			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.reported)
-			next := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", r.base, "-m", "Merge the new main")
+			onto := r.reported
+			if row.ontoF {
+				onto = r.forward
+			}
+			tree := r.git(t, "merge-tree", "--write-tree", r.base, onto)
+			next := r.git(t, "commit-tree", tree, "-p", onto, "-p", r.base, "-m", "Merge the new main")
 			r.h.Origin.Push(t, r.worktree, next)
 			r.readHead(t, next, "main")
 			r.Settle(t)
