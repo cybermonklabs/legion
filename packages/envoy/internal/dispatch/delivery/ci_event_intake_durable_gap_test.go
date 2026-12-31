@@ -37,11 +37,9 @@ type durableGapRig struct {
 func newDurableGapRig(t *testing.T, ackWait time.Duration) *durableGapRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	r := &durableGapRig{ciRig: newCIRigOn(t, cluster.URLs()[0], cievents.Default(), ciRigOptions{noDurable: true})}
-	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{cievidence.CopiesSubjects},
-		Storage: natsgo.FileStorage, Replicas: 3, MaxAge: time.Hour, Duplicates: time.Minute}); err != nil {
-		t.Fatalf("make the three-replica copy stream: %v", err)
-	}
+	r := &durableGapRig{ciRig: newCIRigOn(t, cluster.URLs()[0], cievents.Default(), ciRigOptions{
+		noDurable: true, copyReplicas: 3, maxAge: time.Hour, duplicates: time.Minute,
+	})}
 	if _, err := r.js.AddConsumer(cievidence.CopiesStream, durableGapConsumer(ackWait)); err != nil {
 		t.Fatalf("make the copy durable: %v", err)
 	}
@@ -65,7 +63,7 @@ func (r *durableGapRig) run() (stop func()) {
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
 	meters := metrics.New()
-	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(meters, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(meters)
 	r.meters = meters
 	done := make(chan struct{})
@@ -93,7 +91,6 @@ func (r *durableGapRig) copy(id int64) uint64 {
 // publishCopy returns its failure, so a hook on the lane's goroutine can call it.
 func (r *durableGapRig) publishCopy(id int64) (uint64, error) {
 	item := ciEnvelope(contracts.GithubCheckRun, fmt.Sprintf("durable-gap-%d", id), checkRunBodyAt(id, durableGapHead, "success"))
-	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	ack, err := r.js.PublishMsg(ciMessage(r.t, item))
 	if err != nil || ack.Stream != cievidence.CopiesStream {
 		return 0, fmt.Errorf("publish copy %d: %+v, %v", id, ack, err)
@@ -1125,7 +1122,7 @@ func TestARestoredFilterCannotProveARetainedCopyLost(t *testing.T) {
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
 	meters := metrics.New()
-	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(meters, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(meters)
 	hold := intake.tryBind(ctx)
 	if hold == nil {

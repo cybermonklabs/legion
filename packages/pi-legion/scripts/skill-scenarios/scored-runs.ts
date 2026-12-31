@@ -184,7 +184,7 @@ function sharedWords(text: string, source: string, n: number): string | undefine
 }
 
 const PLANS_READ =
-  /\bdispatch\s+plans\b|\/api\/v[12]\/projects\/[^/\s"'`]+\/plans\b|\bdispatch_plans\b/;
+  /\bdispatch\s+plans\b|\/api\/v[12]\/projects\/[^/\s"'`]+\/plans(?![\w-])|\bdispatch_plans\b/;
 function plansReads(dir: string): { call: string; printed: string }[] {
   return transcriptFiles(dir).flatMap((file) => {
     const entries = parsedSession(file);

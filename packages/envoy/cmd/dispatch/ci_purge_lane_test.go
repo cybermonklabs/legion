@@ -398,7 +398,7 @@ func newPurgeLaneRepairRig(t *testing.T, pool *store.Pool, receiptsFromAfterF bo
 	logged := &logtest.Buffer{}
 	return &purgeLaneRepairRig{
 		epoch: copies.Epoch, f: f, log: logged, pool: pool,
-		step: cievents.NewRepairStep(pool, &lanerepair.Publisher{Bus: client, RawStream: cievidence.CopiesStream},
+		step: cievents.NewRepairStep(pool, &lanerepair.Publisher{Bus: client},
 			slog.New(slog.NewJSONHandler(logged, nil))),
 	}
 }

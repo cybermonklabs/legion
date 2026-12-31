@@ -9,14 +9,13 @@ type ciOpenMessages struct {
 	mu         sync.Mutex
 	inFlight   map[uint64]time.Time
 	handedBack map[uint64]time.Time
-	holding    map[uint64]time.Time
 }
 
 func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.inFlight == nil {
-		o.inFlight, o.handedBack, o.holding = map[uint64]time.Time{}, map[uint64]time.Time{}, map[uint64]time.Time{}
+		o.inFlight, o.handedBack = map[uint64]time.Time{}, map[uint64]time.Time{}
 	}
 	for seq, at := range published {
 		o.inFlight[seq] = at
@@ -32,11 +31,8 @@ func (o *ciOpenMessages) settled(seq uint64, to settledTo) {
 		return
 	}
 	delete(o.inFlight, seq)
-	switch to {
-	case settledHandedBack:
+	if to == settledHandedBack {
 		o.handedBack[seq] = at
-	case settledHeld:
-		o.holding[seq] = at
 	}
 }
 
@@ -45,36 +41,22 @@ type settledTo int
 const (
 	settledAcknowledged settledTo = iota
 	settledHandedBack
-	settledHeld
 )
-
-func (o *ciOpenMessages) released(seq uint64, handedBack bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	at, ok := o.holding[seq]
-	if !ok {
-		return
-	}
-	delete(o.holding, seq)
-	if handedBack {
-		o.handedBack[seq] = at
-	}
-}
 
 func (o *ciOpenMessages) quiet() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
+	return len(o.inFlight) == 0 && len(o.handedBack) == 0
 }
 
-// quietButHandedBack reports whether this lane holds no delivery in flight or held back, and then
+// quietButHandedBack reports whether this lane holds no delivery in flight, and then
 // the first copy it handed back for a retry, or 0, and the earliest publish time of the copies it
 // handed back, zero when it knows no time for one of them. The caller has read that the broker
 // holds nothing for any reader, so those copies were applied elsewhere or left the stream.
 func (o *ciOpenMessages) quietButHandedBack() (bool, uint64, time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if len(o.inFlight) != 0 || len(o.holding) != 0 {
+	if len(o.inFlight) != 0 {
 		return false, 0, time.Time{}
 	}
 	var first uint64
@@ -97,21 +79,17 @@ func (o *ciOpenMessages) quietButHandedBack() (bool, uint64, time.Time) {
 	return true, first, earliest
 }
 
-// unacknowledged counts this lane's deliveries the durable still holds unacknowledged: those in
-// flight and those held back.
+// unacknowledged counts the deliveries this lane has in flight.
 func (o *ciOpenMessages) unacknowledged() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return len(o.inFlight) + len(o.holding)
+	return len(o.inFlight)
 }
 
 func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if at := o.inFlight[seq]; !at.IsZero() {
-		return at
-	}
-	if at := o.holding[seq]; !at.IsZero() {
 		return at
 	}
 	return o.handedBack[seq]
@@ -144,5 +122,4 @@ func (o *ciOpenMessages) clear() {
 	defer o.mu.Unlock()
 	clear(o.inFlight)
 	clear(o.handedBack)
-	clear(o.holding)
 }

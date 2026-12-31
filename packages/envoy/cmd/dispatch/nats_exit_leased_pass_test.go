@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const deliveryReconcileLeaseName = "delivery-reconcile"
@@ -35,6 +35,13 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	publisher := connectDispatchPublisher(t, url, hold.URL())
+	js, err := publisher.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -43,14 +50,14 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: testnatsstream.NotificationsStream}, slog.Default())
-	stream, err := publisher.NotificationStreamInfo(t.Context())
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher}, slog.Default())
+	stream, err := publisher.CIStreamInfo(t.Context(), cievidence.CopiesStream)
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
-		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)
+		t.Fatalf("read the copy stream for the loss fixture: %+v (%v)", stream, err)
 	}
 	stream.FirstSeq, stream.LastSeq = 3, 3
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybustest.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
+		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybustest.DispatchCICopiesPosition, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
 		return err
 	}); err != nil {
 		t.Fatalf("record the lost CI prefix: %v", err)

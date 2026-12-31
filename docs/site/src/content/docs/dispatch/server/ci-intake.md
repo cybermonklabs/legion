@@ -4,6 +4,7 @@ title: CI intake
 
 A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
+A copy holds only the members of its kind's body that the intake reads, which is the shape the intake decodes (`githubbody`'s CI copy shapes; the listener stores `githubbody.ProjectCICopy` of the body).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
@@ -104,7 +105,7 @@ It locks the copy position and checks the intake's duty hold (`duty_holds`) befo
 The hold must still belong to this process and be live by the database's clock.
 The role's default `statement_timeout` bounds the wait for that lock; a watch that times out or finds the hold lost writes nothing, and the intake hands its batch back, releases the hold and tries to bind again.
 At a quiet check, the intake closes the rows of the stream epoch it reads once the lane has applied every copy its durable delivered, and the rows of a stream epoch that a re-created stream replaced.
-Each lane counts and closes only the rows of its own stream epochs.
+Only the copy-stream watch counts and closes gap rows in the current epoch or an epoch it replaces.
 The first check of the copy stream also counts the uncounted rows of an operator purge of any stream epoch, so a purge run before the intake stored its position is counted once.
 `envoy_dispatch_ci_intake_gap_copies_total` counts copies of possible loss:
 at the first check after rows are written, whoever wrote them (the intake, `envoy-dispatch ci-purge`, or an operator), it adds the copies a row names that no row of the same stream epoch counted before named.

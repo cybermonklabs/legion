@@ -948,25 +948,6 @@ func contains(names []string, name string) bool {
 	return false
 }
 
-func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
-	for durable, key := range map[string]string{
-		"listener-host-a": "durable.listener-host-a",
-		"listener-a.b":    "durable.listener-a=2Eb",
-		"listener-a=b":    "durable.listener-a=3Db",
-		"listener-a b":    "durable.listener-a=20b",
-	} {
-		if got := DurableKey(durable); got != key {
-			t.Errorf("DurableKey(%q) = %q, want %q", durable, got, key)
-		}
-		if err := CheckKey(key); !errors.Is(err, ErrInvalidKey) {
-			t.Errorf("CheckKey(%q) = %v, want ErrInvalidKey", key, err)
-		}
-	}
-	if DurableKey("listener-a=2Eb") == DurableKey("listener-a.b") {
-		t.Fatal("two durable names share a key")
-	}
-}
-
 func TestANativeAllFirstCreateIsKeptUnderTheBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for native, want := range map[Native]Start{NativeAll: {Seq: 1, Native: NativeAll}, NativeNew: {Seq: 12}} {

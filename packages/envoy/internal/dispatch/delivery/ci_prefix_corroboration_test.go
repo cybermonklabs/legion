@@ -34,9 +34,6 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 	url := testnats.URL(t)
 	rig := newCIRigOn(t, url, cievents.Default(), ciRigOptions{noDurable: true})
 	stream := cievidence.CopiesStream
-	if _, err := rig.js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{cievidence.CopiesSubjects}, Storage: natsgo.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := rig.js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: bus.DispatchCIDurable,
 		FilterSubject: cievidence.CopiesSubjects, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatal(err)
@@ -153,7 +150,7 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	meters := metrics.New()
-	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(meters, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(meters)
 	before := len(proxy.Traffic().APIRequests)
 	err = intake.recordPosition(ctx, func(ctx context.Context, _ ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
