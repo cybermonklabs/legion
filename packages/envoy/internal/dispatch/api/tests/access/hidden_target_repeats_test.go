@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,10 +13,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A route that judges the body before it looks for the row keeps a 400 for a missing row. A repeat to a hidden row has to
@@ -152,6 +156,57 @@ func TestARepeatByAnotherAgentAnswersAsForAMissingAsk(t *testing.T) {
 		if differences := apitest.AnswerDifferences(send(unseen, agent), send(missing, agent), private); len(differences) > 0 {
 			t.Errorf("%s, repeated by another agent of the person: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
 		}
+	}
+}
+
+// The body of a repeat that arrives while the first request still runs is dropped, so no handler can answer that repeat.
+func TestARepeatWithoutItsBodyAnswersAsForAMissingAsk(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	person := rig.AskCallers(t)[0].Hidden
+	write := apitest.AskWrite{Path: "/api/v2/asks/{id}/instructed-rewrites", Route: "POST /api/v2/asks/{id}/instructed-rewrites", Body: `{"instructions":null}`}
+	unseen := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask that is rewritten", nil))
+	rig.MakePrivate(t)
+	server := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, server.Close)
+	found := make(chan struct{}, 1)
+	*api.ServerRepeatFoundInFlightForTest(rig.Served) = func() { found <- struct{}{} }
+	whileTheFirstRuns := func(ask, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		if first := rig.SendWrite(write, "", ask, 0, "", person, key); first.Code != http.StatusBadRequest {
+			t.Fatalf("instructions of null: %d %s, want 400", first.Code, first.Body.String())
+		}
+		var status int
+		var headers string
+		var answered []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `update request_keys k set status = null, headers = null, response = null, leased_at = now()
+			from (select idempotency_key, status, headers, response from request_keys) held
+			where k.idempotency_key = $1 and held.idempotency_key = $1
+			returning held.status, held.headers::text, held.response`, key).Scan(&status, &headers, &answered); err != nil {
+			t.Fatalf("put the first request back to running: %v", err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/", nil)
+		person(request)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		repeat := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, strings.Replace(write.Path, "{id}", ask, 1),
+			request.Header, len(write.Body), []byte(write.Body[:1]))
+		testwait.Receive(t, "the repeat to find its key in flight", found)
+		apitest.SeedExec(t, rig.Database, "the first request ends", `update request_keys
+			set status = $2, headers = $3::jsonb, response = $4, leased_at = null where idempotency_key = $1`, key, status, headers, answered)
+		response, answer := repeat.Finish([]byte(write.Body[1:]))
+		response.Header.Del("Date")
+		response.Header.Del("Content-Length")
+		recorder := httptest.NewRecorder()
+		maps.Copy(recorder.Header(), response.Header)
+		recorder.WriteHeader(response.StatusCode)
+		recorder.Write(answer)
+		return recorder
+	}
+	hidden, missing := whileTheFirstRuns(unseen, "unseen-rewrite"), whileTheFirstRuns(apitest.MissingAsk, "missing-rewrite")
+	private := strings.NewReplacer("missing-rewrite", "unseen-rewrite", apitest.MissingAsk, unseen)
+	if differences := apitest.AnswerDifferences(hidden, missing, private); len(differences) > 0 || !apitest.Replayed(missing) {
+		t.Errorf("the hidden ask %s; the missing one is a kept answer: %t", strings.Join(differences, "; "), apitest.Replayed(missing))
 	}
 }
 
