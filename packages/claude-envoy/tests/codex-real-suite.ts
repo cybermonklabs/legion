@@ -677,19 +677,39 @@ function codexTests(group: "exec" | "terminal"): void {
         const text = await readFile(transcript, "utf8")
         return requests.length > from && text.includes('"task_complete"') ? true : undefined
       })
-      return { child, from, running, screen: () => Bun.stripANSI(screen), terminal, transcript }
+      const withScreen = async <T>(wait: Promise<T>): Promise<T> => {
+        const before = Bun.stripANSI(screen).length
+        try {
+          return await wait
+        } catch (cause) {
+          const shown = Bun.stripANSI(screen)
+          throw new Error(
+            `${cause instanceof Error ? cause.message : cause}\nThe terminal showed ${JSON.stringify(shown.slice(Math.max(0, before - 1_500)))}`,
+            { cause },
+          )
+        }
+      }
+      return {
+        child,
+        from,
+        running,
+        screen: () => Bun.stripANSI(screen),
+        terminal,
+        transcript,
+        withScreen,
+      }
     }
 
     function typist({
       running,
-      screen,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "screen" | "terminal">) {
+      withScreen,
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal" | "withScreen">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
-        try {
-          return await until(what, async () => {
+        return withScreen(
+          until(what, async () => {
             running()
             const found = await read()
             if (found === undefined && performance.now() >= enterAt) {
@@ -697,13 +717,8 @@ function codexTests(group: "exec" | "terminal"): void {
               enterAt = performance.now() + ENTER_AGAIN_MS
             }
             return found
-          })
-        } catch (error) {
-          throw new Error(
-            `${(error as Error).message}\nThe screen ends with: ${screen().slice(-2_000)}`,
-            { cause: error },
-          )
-        }
+          }),
+        )
       }
     }
 
@@ -1108,7 +1123,7 @@ function codexTests(group: "exec" | "terminal"): void {
       "real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn",
       async () => {
         const setup = await realSetUp()
-        const { running, transcript } = await terminalSession(setup, [
+        const { running, transcript, withScreen } = await terminalSession(setup, [
           "--no-daemon",
           "-m",
           "standin-model",
@@ -1142,12 +1157,14 @@ function codexTests(group: "exec" | "terminal"): void {
         const from = requests.length
         const sentAt = performance.now()
         await relay.send(body)
-        const woke = await until("the idle terminal's turn with the Envoy message", () => {
-          running()
-          return requests
-            .slice(from)
-            .find((request) => providerTexts(request).some((text) => text.includes(body)))
-        })
+        const woke = await withScreen(
+          until("the idle terminal's turn with the Envoy message", () => {
+            running()
+            return requests
+              .slice(from)
+              .find((request) => providerTexts(request).some((text) => text.includes(body)))
+          }),
+        )
         console.log(
           `Codex --no-daemon ${setup.session}: after rollout copy and removal, Envoy message reached provider request ${requests.indexOf(woke) + 1} in ${((performance.now() - sentAt) / 1000).toFixed(1)} s`,
         )
@@ -1202,7 +1219,8 @@ function codexTests(group: "exec" | "terminal"): void {
         await type(`/resume ${source}`, "the source's own view above an empty input", async () => {
           const view = drawnSince(shown).split(">_OpenAICodex").slice(1).at(-1) ?? ""
           const [, ...below] = view.split(words)
-          return below.join().includes("AskCodextodoanything") && !view.includes("Forkcreated")
+          return below.join().includes("AskCodextodoanything") &&
+            !/Forkcreated|Threadforked/.test(view)
             ? true
             : undefined
         })
