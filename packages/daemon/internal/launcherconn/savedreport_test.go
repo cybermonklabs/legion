@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"bufio"
@@ -29,8 +29,8 @@ func (r savedReportRuns) SendReport(_ context.Context, token claim.Token, file j
 func serveSavedReports(t *testing.T, runs AgentRuns) *launcherPeer {
 	t.Helper()
 	launchers := testLaunchers()
-	launchers.agentRuns = runs
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers.AgentRuns = runs
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
