@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,6 +30,12 @@ func (p *pod) sendBoth(t *testing.T, role string) {
 	})
 	require.Equal(t, http.StatusOK, status, "%s", answer)
 	p.tellRole(t, role)
+}
+
+func (p *pod) admits(messages bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = !messages
 }
 
 // leaves asks the program to give back what it holds, and answers its status.
@@ -61,6 +68,9 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			p.awaitRole(t, role)
 			before := p.holder(t, role).ClientInstanceID
 
+			// Legion suspends an agent that has nothing to do, and that takes nothing more.
+			p.end(acp.StopReasonEndTurn)
+			p.admits(false)
 			require.Zero(t, p.leaves(t), "%s", p.program.Output.String())
 			require.Empty(t, p.registered(t).SessionID)
 			require.Empty(t, p.holder(t, role).Holder)
@@ -87,10 +97,19 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			p.awaitRole(t, role)
 			require.Less(t, time.Since(began), 20*time.Second, "the role came only with a second look")
 			require.Equal(t, before, p.holder(t, role).ClientInstanceID)
+			p.admits(true)
 			p.awaitWaiting(t, 2)
 			require.Contains(t, p.described(t).Topics, followed{team, "both"})
 		})
 	}
+}
+
+func TestARegistrationThatStaysIsNotGivenBack(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		return http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(false), Reason: "the registration belongs to another client instance"}
+	})
+	require.ErrorContains(t, l.giveBack(t.Context()), "still registered")
 }
 
 // A launcher that asked for a give-back in that moment must not take this end for one.
