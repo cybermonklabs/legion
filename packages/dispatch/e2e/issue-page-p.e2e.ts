@@ -1877,7 +1877,7 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
   }, frames);
 }
 
-// SLOW(>=2s): 2,088 frames - four at each of 261 widths of the line, at two viewport widths -
+// SLOW(>=2s): the header settles at each of 261 line widths, at two viewport widths.
 // If this test fails because it is brittle, delete it.
 test("the labels' count names every label the line leaves out, at every width of the line", async ({
   browser,
@@ -1898,21 +1898,41 @@ test("the labels' count names every label the line leaves out, at every width of
           const wrong: string[] = [];
           const box = line.querySelector('[data-testid="issue-header-labels"]');
           const readingItsLabels = () => box?.classList.contains("invisible") === true;
-          for (let by = 0; by <= 260; by += 1) {
-            line.style.maxWidth = `${full - by}px`;
-            for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
-              const drawn = Promise.withResolvers<void>();
-              requestAnimationFrame(() => drawn.resolve());
-              await drawn.promise;
+          let lastFitReading = -1;
+          const readings = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              if (
+                entry.name === "issue-header-labels" &&
+                (entry as PerformanceMeasure).detail === "reading"
+              ) {
+                lastFitReading = entry.startTime;
+              }
             }
-            const { cut, left, whole } = read(line);
-            if (whole + left !== labels || cut.length > 0) {
-              wrong.push(
-                `${(full - by).toFixed(0)} px: ${whole} drawn whole, ${cut.length} cut, the count names ${left}, of ${labels}`
-              );
+          });
+          readings.observe({ type: "measure" });
+          try {
+            for (let by = 0; by <= 260; by += 1) {
+              const resizedAt = performance.now();
+              line.style.maxWidth = `${full - by}px`;
+              let readOnPreviousFrame = false;
+              for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
+                const drawn = Promise.withResolvers<void>();
+                requestAnimationFrame(() => drawn.resolve());
+                await drawn.promise;
+                if (readOnPreviousFrame && !readingItsLabels()) break;
+                readOnPreviousFrame = lastFitReading >= resizedAt && !readingItsLabels();
+              }
+              const { cut, left, whole } = read(line);
+              if (whole + left !== labels || cut.length > 0) {
+                wrong.push(
+                  `${(full - by).toFixed(0)} px: ${whole} drawn whole, ${cut.length} cut, the count names ${left}, of ${labels}`
+                );
+              }
             }
+          } finally {
+            readings.disconnect();
+            line.style.maxWidth = "";
           }
-          line.style.maxWidth = "";
           return wrong;
         },
         { labels: TWENTY_LABELS.length, read }
