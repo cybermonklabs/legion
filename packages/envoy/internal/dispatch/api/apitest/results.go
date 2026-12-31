@@ -713,7 +713,7 @@ func IssueOfProject(t *testing.T, handler http.Handler, project, title, verifica
 		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}
 	key := DecodeBody[model.Issue](t, response).Key
-	UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", verification)
+	UploadDocument(t, handler, "/api/v2/issues/"+key, "verification.md", verification)
 	return key
 }
 

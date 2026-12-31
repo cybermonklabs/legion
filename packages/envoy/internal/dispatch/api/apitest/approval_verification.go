@@ -11,11 +11,7 @@ import (
 
 func ListReviews(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactReview {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list reviews of %s: status=%d body=%s", artifactID, response.Code, response.Body.String())
-	}
-	return DecodeBody[[]model.ArtifactReview](t, response)
+	return EveryRow[model.ArtifactReview](t, handler, "/api/v2/artifacts/"+artifactID+"/reviews", "alice")
 }
 
 type ApprovalRequestAsk struct {
