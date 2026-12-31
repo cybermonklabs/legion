@@ -153,6 +153,8 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}},
 		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
 		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
+		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
+		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, http.MethodDelete, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			sent, err := testserver.GoingCallOf(catalogue, call.action, call.arguments, session)
@@ -174,10 +176,8 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		reason       string
 	}{
 		{"a follow by no session", "dispatch_follow", map[string]any{"ask": ask}, "", "the calling session"},
-		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, session,
-			"PUT /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
-		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, session,
-			"DELETE /api/v2/asks/{id}/followers/{session_id} needs ask, the calling session"},
+		{"a follow of a comment by no session", "dispatch_follow", map[string]any{"comment": comment}, "",
+			"PUT /api/v2/comments/{id}/followers/{session_id} needs comment, the calling session"},
 		{"a follow of an ask and a comment", "dispatch_follow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
 		{"a follow of neither", "dispatch_follow", map[string]any{}, session, "exactly one of ask and comment"},
 		{"an unfollow of an ask and a comment", "dispatch_unfollow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},

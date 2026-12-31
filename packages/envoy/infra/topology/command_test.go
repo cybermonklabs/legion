@@ -142,6 +142,7 @@ func defaultTopologyLines(prefix, suffix string) []string {
 		"stream KV_envoy_merge_state",
 		"stream KV_envoy_webhook_redelivery",
 		"stream KV_envoy_presence",
+		"stream KV_envoy_session_records",
 		"stream KV_envoy_waiting_items",
 		"stream ENVOY_CI_COPIES",
 		"consumer dispatch-ci on stream ENVOY_CI_COPIES",
