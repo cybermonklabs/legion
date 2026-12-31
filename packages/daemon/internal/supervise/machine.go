@@ -652,9 +652,10 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	cancelRow             int64
-	startTree             string
 	startStopped          bool
 	startGeneration       uint64
+	startTree             string
+	startBase             uint64
 	cutStartNoProcess     uint64
 	startAttempt          string
 	cutStartAttempt       string
@@ -924,6 +925,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
+	endCut := false
 	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) &&
 		!m.endNamesAnotherStart(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
@@ -933,19 +935,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			m.deps.BeforeStartCut(ctx, request)
 		}
 		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
-			func() error {
-				if m.leftTree(request, m.startTree) {
-					return errTreeLeft
-				}
-				return judgeStanding(ctx, claimOf(ev), false)
-			})
-		if errors.Is(err, errTreeLeft) {
-			return nil
-		}
+			request.run, func() error { return judgeStanding(ctx, claimOf(ev), false) })
 		if err != nil {
 			return err
 		}
 		if cut {
+			endCut = true
 			startCancelled(ctx)
 		}
 	}
@@ -1014,6 +1009,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if request, run := endRunOf(ev); run.kind != runUnnamed {
+		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, endCut); err != nil {
+			m.log.Info("supervise: this end was decided on a run the claim no longer holds; it ends nothing", "error", err)
+			return err
+		}
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
@@ -2937,10 +2938,14 @@ func (m *Machine) launchFailureCause(err error) FailureCause {
 	return cause
 }
 
+// startable makes the start in flight one an end or a stop can cut (stopStartBefore). Under startMu it holds the
+// claim's tree and the process generation it began from (startTree, startBase), against which an end's run is judged
+// before its cut (startRun).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.cancelRow, m.startTree, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, m.claim.Tree, false, 0
+	m.cancelStart, m.cancelRow, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, false, 0
+	m.startTree, m.startBase = m.claim.Tree, m.claim.Generation
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
@@ -2953,15 +2958,18 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
 func (m *Machine) stopStart(why string, cause error) bool {
-	cut, _ := m.stopStartBefore(why, cause, 0, "", nil)
+	cut, _ := m.stopStartBefore(why, cause, 0, "", endRun{}, nil)
 	return cut
 }
 
 // stopStartBefore cancels the start in flight unless it began from a later outbox row than row or attempt names
-// another start. stands, where given, is judged under startMu right before the cancel, which a start takes to
-// begin (startable): a start that began after the request was first judged, such as one in the tree its issue
-// moved to, is cancelled only while the request still stands, and an error from stands cancels nothing.
-func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string, stands func() error) (bool, error) {
+// another start. run, the run the end was decided on, is judged under startMu right before the cancel, against the
+// tree and generation of the start in flight (endOutdated, startRun): an end decided on the claim's run in a tree it
+// left, or on a generation other than the start's, cuts nothing and is refused with ErrEndOutdated. stands, where
+// given, is judged there too, which a start takes to begin (startable): a start that began after the request was
+// first judged, such as one in the tree its issue moved to, is cancelled only while the request still stands, and an
+// error from stands cancels nothing.
+func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string, run endRun, stands func() error) (bool, error) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
@@ -2976,6 +2984,11 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
 		return false, nil
 	}
+	if err := endOutdated("end", run, "", m.startTree, m.startRun(), false); err != nil {
+		m.log.Info("supervise: this end was decided on a run other than the start in flight, so that start goes on", "why", why,
+			"error", err)
+		return false, err
+	}
 	if stands != nil {
 		if err := stands(); err != nil {
 			return false, err
@@ -2985,6 +2998,17 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 	m.cancelStart(cause)
 	m.startStopped = true
 	return true, nil
+}
+
+// startRun is the process generation of the start in flight, for a caller that holds startMu: the one the start
+// wrote or named (startGeneration), or, before it has, the generation after the one it began from. No end was
+// decided on that generation, so a named end cuts no start before the start names its generation; the end's sender
+// reads the claim again and decides on what it reads.
+func (m *Machine) startRun() uint64 {
+	if m.startGeneration != 0 {
+		return m.startGeneration
+	}
+	return m.startBase + 1
 }
 
 func (m *Machine) stoppedAStart() bool {

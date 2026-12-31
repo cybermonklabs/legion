@@ -235,7 +235,7 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue
 		if err != nil {
 			return err
 		}
-		refused := r.endClaims(ctx, run, tokens, supervise.RequestEnd{ProjectRelease: true, Reason: reason}, newRefusals())
+		refused := r.endClaims(ctx, run, tokens, supervise.RequestEnd{ProjectRelease: true, Reason: reason}.AnyRun(), newRefusals())
 		pending = r.awaitSettled(ctx, tokens, stopSettled, r.stopDeadline(run), refused)
 		if len(pending) != 0 {
 			return nil
