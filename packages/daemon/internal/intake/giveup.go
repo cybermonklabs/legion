@@ -173,13 +173,20 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 }
 
 type consumerRun struct {
-	spec    ConsumerSpec
-	pool    store.TxPool
-	names   *issueNames
-	remade  *remadeFailures
-	applied *appliedEvents
-	placed  *time.Time
-	warned  *issueWarnings
+	spec     ConsumerSpec
+	pool     store.TxPool
+	names    *issueNames
+	remade   *remadeFailures
+	applied  *appliedEvents
+	placed   *time.Time
+	warned   *issueWarnings
+	progress *consumerProgress
+}
+
+func (r consumerRun) settle(metadata *jetstream.MsgMetadata) {
+	if r.progress != nil {
+		r.progress.settle(metadata, r.spec.Clock.Now())
+	}
 }
 
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
@@ -217,7 +224,7 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	}
 	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
 	if terminate {
-		return termMessage(spec.Logger, message, metadata)
+		return r.terminate(message, metadata)
 	}
 	nakResolve(spec, message, metadata, "", nakOutcome("record the give-up of a message that does not decode",
 		"nak the message that does not decode", errors.Join(err, decodeErr)))
@@ -266,13 +273,13 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	})
 	switch {
 	case givenUp:
-		return true, termMessage(spec.Logger, message, metadata)
+		return true, r.terminate(message, metadata)
 	case givingUp && err != nil:
 		nakResolve(spec, message, metadata, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
 		return true, false
 	case givingUp:
-		return true, termMessage(spec.Logger, message, metadata)
+		return true, r.terminate(message, metadata)
 	case err != nil:
 		r.noteFailed(message, decoded, "note a redelivery", err)
 	}
@@ -301,7 +308,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		r.noteFailed(message, decoded, "record a failed delivery", err)
 	}
 	if terminate {
-		return termMessage(spec.Logger, message, metadata)
+		return r.terminate(message, metadata)
 	}
 	nakResolve(spec, message, metadata, decoded.EventID, outcome)
 	return false
@@ -428,12 +435,13 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 	storetext.LogWhole(logger, giveUpErrorInFull, whole, "record", given.ID, "consumer", given.Consumer, "stream_seq", given.StreamSeq)
 }
 
-func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
+func (r consumerRun) terminate(message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
 	if err := message.Term(); err != nil {
-		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
+		logMessage(r.spec.Logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
 	eventline.NewDurableAck(metadata.Consumer, message.Subject(), metadata, eventline.AckGiveUp).Write()
+	r.settle(metadata)
 	return true
 }
 
