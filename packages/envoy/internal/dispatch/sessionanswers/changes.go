@@ -128,6 +128,9 @@ func fromMicroseconds(us int64) time.Time {
 //     session's row of an event with no mark once that copy reached the session, at a record of
 //     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
 //     records the rows of an older build's unpublished events too.
+//     The read walks them from the oldest and stops at the first the viewer may read, so what
+//     the viewer may read is asked once for each older event it may not and once more, however
+//     many events wait.
 //   - A person's published event of the five types at or below it that the catch-up pass has not
 //     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
 //     rows do not name. Both published arms stop at the later of that window's start and Window
@@ -148,13 +151,19 @@ var positionQuery = `
 	cross join lateral (
 		select greatest($2::timestamptz, p.created_at - ` + fmt.Sprintf("interval '%d seconds'", int64(Window/time.Second)) + `) as event_from
 	) f
-	cross join lateral (
-		select min(e.created_at) as unpublished
-		from events e
-		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
-		  and ` + personWords + `
-		  and e.id <= $1 and ` + readableEvent("$3") + `
-	) u
+	left join lateral (
+		with unsent as materialized (
+			select e.created_at, e.issue_key, e.artifact_id, e.project_key
+			from events e
+			where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+			  and ` + personWords + `
+			  and e.id <= $1
+		)
+		select e.created_at as unpublished
+		from (select * from unsent order by created_at offset 0) e
+		where ` + readableEvent("$3") + `
+		order by e.created_at limit 1
+	) u on true
 	cross join lateral (
 		select min(e.created_at) as uncaught
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k

@@ -82,3 +82,31 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 		}
 	}
 }
+
+// A cursor waits for the oldest event of a person that the outbox has not published and that its
+// reader may read, wherever older events and newer ones that the reader may not read stand beside
+// it, and in whatever order they were written (positionQuery's walk of the unpublished events). A
+// reader who sees them all waits for the oldest of all.
+func TestACursorWaitsForTheOldestUnpublishedEventItsReaderMayRead(t *testing.T) {
+	t.Parallel()
+	f := privateProjectFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('PU', 'Public answers', 'alice')`)
+	f.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PU-1', 'PU', 1, 'A public issue', $1, 'U1')`, f.encode(alice))
+	readable, private, file := issueOwner("PU-1"), issueOwner("AN-1"), f.hiddenSessionFile()
+	ago := func(minutes int) time.Time { return f.now.Add(-time.Duration(minutes) * time.Minute) }
+	for _, unpublished := range []struct {
+		owner   eventOwner
+		minutes int
+	}{{readable, 3}, {file, 10}, {readable, 6}, {private, 8}, {readable, 5}, {file, 4}} {
+		f.writeEvent(recipientsEvent{owner: unpublished.owner, eventType: "comment.created", actor: alice,
+			payload: map[string]any{"id": uuid.NewString()}, at: ago(unpublished.minutes)})
+	}
+	f.send()
+	if outside := f.positionFor(t, privateProjectNonmember); !outside.Unsettled.Equal(ago(6)) {
+		t.Errorf("a reader who does not see the project gets Unsettled %v, want %v, the oldest event they may read", outside.Unsettled, ago(6))
+	}
+	if inside := f.positionFor(t, privateProjectMember); !inside.Unsettled.Equal(ago(10)) {
+		t.Errorf("a reader who sees the project gets Unsettled %v, want %v, the oldest event of all", inside.Unsettled, ago(10))
+	}
+}
