@@ -133,7 +133,8 @@ var (
 
 var (
 	// AcceptRefused is an accept of a suggestion whose replacement the document cannot hold where
-	// the suggestion stands.
+	// the suggestion stands, or that would remove an image, a footnote reference or inline HTML
+	// which the suggestion's quote skips.
 	AcceptRefused = Condition{"accept refused"}
 )
 

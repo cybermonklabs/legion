@@ -19,7 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is 400 INVALID_COMMENT). {state: accepted} accepts a suggestion: its replacement is applied to the live " +
 			"document and a version is named after the comment, and the answer carries lost, whether the document " +
 			"already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer " +
-			"holds is recorded orphaned and refused. {state: rejected} rejects a suggestion and removes its mark. Each " +
+			"holds is recorded orphaned and refused, and an accept that would remove an image, a footnote reference or " +
+			"inline HTML which stands between the words of the suggestion's quote and which the replacement does not " +
+			"hold is 400 INVALID_OP, naming it, and leaves the suggestion open. {state: rejected} rejects a suggestion and removes its mark. Each " +
 			"of open, accepted and rejected records its writer: a session names itself in actor where its credential " +
 			"proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - " +
 			"is that person and names nothing. Accepting an unanchored suggestion, and accepting or rejecting a comment " +

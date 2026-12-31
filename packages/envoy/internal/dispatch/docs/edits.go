@@ -235,6 +235,8 @@ type ErrFindCrossesSpan struct {
 	Blocking        pmdoc.Crossing
 	Kept            []string
 	Writes          bool
+	Skipped         []pmdoc.InlineElement
+	Rewrite         string
 }
 
 type NamedFind struct {
@@ -296,7 +298,67 @@ func leavesOnSpace(noun string, kept []string) string {
 		"where markdown cannot write the %s's delimiters; move %s out of the %s", parts, noun, strings.Join(quoted, " and "), noun, spaces, noun)
 }
 
+const (
+	skippedNamed = 3
+	skippedRunes = 120
+)
+
+func elementNoun(elementType string) string {
+	switch elementType {
+	case "footnote_reference":
+		return "footnote reference"
+	case "html":
+		return "inline HTML"
+	}
+	return elementType
+}
+
+func nameElements(elements []pmdoc.InlineElement) (list, object string) {
+	named := make([]string, 0, skippedNamed+1)
+	for index, element := range elements {
+		if index == skippedNamed {
+			named = append(named, fmt.Sprintf("%d more", len(elements)-index))
+			break
+		}
+		markdown := []rune(element.Markdown)
+		if len(markdown) > skippedRunes {
+			markdown = append(markdown[:skippedRunes:skippedRunes], '…')
+		}
+		named = append(named, fmt.Sprintf("the %s %q", elementNoun(element.Type), string(markdown)))
+	}
+	last := len(named) - 1
+	if last == 0 {
+		return named[0], "it"
+	}
+	return strings.Join(named[:last], ", ") + " and " + named[last], "them"
+}
+
+func (e *ErrFindCrossesSpan) skips() string {
+	list, object := nameElements(e.Skipped)
+	edit, keep := "delete", ""
+	if e.Writes {
+		edit, keep = "replace", fmt.Sprintf("write %s in with, or ", object)
+	}
+	return fmt.Sprintf("%sfind %q skips %s between its words, and the %s would remove %s too; "+
+		"to keep %s, %squote the text on one side of %s in each operation; to remove %s, %s in the same edit, with the token of a read in precondition",
+		e.prefix(), e.Quote, list, edit, object, object, keep, object, object, e.Rewrite)
+}
+
+func rewriteWithout(at pmdoc.TextblockAt) string {
+	switch at.Ancestors[0].Type {
+	case "table_cell":
+		row, table := at.Ancestors[1], at.Ancestors[2]
+		return fmt.Sprintf("insert the new row after this row, and delete this row with delete_row on block %q at index %d", table.ID(), slices.Index(table.Children, row))
+	case "table_header":
+		return fmt.Sprintf("insert the new table beside block %q, and delete that block", at.Ancestors[2].ID())
+	}
+	return fmt.Sprintf("insert the new text beside block %q, and delete that block", at.Node.ID())
+}
+
 func (e *ErrFindCrossesSpan) Error() string {
+	if len(e.Skipped) > 0 {
+		return e.skips()
+	}
 	noun := spanNoun(e.Span.Mark.Type)
 	crossesEdge := fmt.Sprintf("%sfind %q crosses the edge of the %s %q: it covers text inside the %s and text outside it, and ",
 		e.prefix(), e.Quote, noun, e.Span.Text, noun)
@@ -2834,6 +2896,11 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 
 func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
 	writes := op.Op == "replace"
+	if wholeItem := byMarker && !writes; !wholeItem {
+		if err := refuseSkippedElements(tree, at, op, r, removed, spelled, byMarker); err != nil {
+			return err
+		}
+	}
 	span, crossing, written := crossedSpan(tree, at, op, r, removed, spelled, byMarker)
 	if crossing == pmdoc.CrossesNoSpan {
 		return nil
@@ -2886,6 +2953,38 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 		refusal.Kept = at.KeptOnSpace(blocked.Mark, blocked.Range, named, blockedWritten)
 	}
 	return refusal
+}
+
+func refuseSkippedElements(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
+	held := at.InlineElementsWithin(removed)
+	if len(held) == 0 {
+		return nil
+	}
+	writes := op.Op == "replace"
+	var written *pmdoc.Node
+	if writes {
+		var err error
+		if written, err = parsedReplacement(tree, at, op, r, spelled, byMarker); err != nil {
+			return err
+		}
+	}
+	lost := pmdoc.LostElements(held, spelled, written)
+	if len(lost) == 0 {
+		return nil
+	}
+	return &ErrFindCrossesSpan{Quote: op.Find, Writes: writes, Skipped: lost, Rewrite: rewriteWithout(at)}
+}
+
+func parsedReplacement(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (*pmdoc.Node, error) {
+	read, err := readReplacementWith(tree, at, r, op, byMarker)
+	if err != nil {
+		return nil, err
+	}
+	if !read.blocks {
+		return read.textOf(tree, at, r, spelled, pmdoc.NewWriteBudget())
+	}
+	blocks, err := parseFragmentInputReferring(read.markdown, opensDocument(tree.node, r.From), tree.footnoteLabels(read.markdown), pmdoc.NewWriteBudget(), tree.node)
+	return blocks, invalidMarkdownOp("with", err)
 }
 
 func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (span pmdoc.Span, crossing pmdoc.Crossing, written pmdoc.Written) {
