@@ -108,8 +108,8 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	r.restart()
 	agent, someone := map[string]any{"kind": "session", "id": "ses_tester"}, map[string]any{"kind": "user", "id": person.ID}
 	r.thread["replies"] = []any{map[string]any{"id": "c-own", "author": agent, "body": "Tested B too."}, map[string]any{"id": "c-3", "author": someone, "body": "Why B?"}}
-	r.ask["replies"] = []any{map[string]any{"id": "c-ask-own", "author": agent, "body": "A failed first."}, map[string]any{"id": "c-2", "author": someone, "body": "Why A?"}}
-	r.unreadable = map[string]bool{"/api/v1/comments/" + unreadRoot: true, "/api/v1/comments/" + unreadDirectRoot: true, "/api/v1/comments/": true}
+	r.ask["thread"] = map[string]any{"replies": []any{map[string]any{"id": "c-ask-own", "author": agent, "body": "A failed first."}, map[string]any{"id": "c-2", "author": someone, "body": "Why A?"}}}
+	r.unreadable = map[string]bool{"/api/v2/comments/" + unreadRoot: true, "/api/v2/comments/" + unreadDirectRoot: true, "/api/v2/comments/": true}
 	mention := func(id, root, ask string) intake.Handoff {
 		payload := map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why?"}
 		if root != "" {
