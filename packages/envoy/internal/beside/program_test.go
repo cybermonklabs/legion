@@ -126,6 +126,16 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 	}
 }
 
+// another starts one more agent at the same Envoy.
+func (p *pod) another(t *testing.T, session string) *pod {
+	t.Helper()
+	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q.session = session
+	q.socket = q.listen()
+	q.startProgram(t)
+	return q
+}
+
 func (p *pod) startProgram(t *testing.T) {
 	t.Helper()
 	self, err := os.Executable()
@@ -384,6 +394,15 @@ func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
 	p.awaitConfirmed(t)
 }
 
+// follow gives a session an inbox at the listener that holds its messages, and these topics.
+func (p *pod) follow(t *testing.T, session string, topics ...string) {
+	t.Helper()
+	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: session, Dir: "/", Topics: append([]string{}, topics...), Capabilities: abilities, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+}
+
 func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 	for _, row := range []struct {
 		reason, says string
@@ -399,10 +418,7 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 			require.NoError(t, err)
 			inbox, err := js.SubscribeSync("notifications.agent.session-2")
 			require.NoError(t, err)
-			status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-				SessionID: "session-2", Dir: "/", Topics: []string{}, Capabilities: abilities, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
-			})
-			require.Equal(t, http.StatusOK, status, "%s", answer)
+			p.follow(t, "session-2")
 			if !row.began {
 				p.mu.Lock()
 				p.never["m1"] = row.reason
@@ -431,6 +447,43 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 			require.Error(t, err, "it is told once")
 		})
 	}
+}
+
+func TestEachAgentThatGivesUpAMessageTellsItsSender(t *testing.T) {
+	const topic = "notifications.team.release"
+	p := startPod(t, http.NotFoundHandler())
+	pods := map[string]*pod{hubSession: p, "conversation-2": p.another(t, "conversation-2")}
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	inbox, err := js.SubscribeSync("notifications.agent.session-2")
+	require.NoError(t, err)
+	p.follow(t, "session-2")
+	for session := range pods {
+		p.follow(t, session, topic)
+	}
+	asked := agentSent("m1", "The release is ready.")
+	asked.Topic = topic
+	raw, err := json.Marshal(asked)
+	require.NoError(t, err)
+	_, err = js.Publish(topic, raw)
+	require.NoError(t, err)
+
+	told := map[string]int{}
+	for _, q := range pods {
+		q.waitFor("m1")
+		q.refuse("m1", "program_died")
+	}
+	for range pods {
+		got, err := inbox.NextMsg(20 * time.Second)
+		require.NoError(t, err, "only %v told the sender", told)
+		var e listenerwire.Envelope
+		require.NoError(t, json.Unmarshal(got.Data, &e))
+		require.Equal(t, "m1", e.InReplyTo)
+		told[e.SourceSession]++
+	}
+	require.Equal(t, map[string]int{hubSession: 1, "conversation-2": 1}, told)
+	_, err = inbox.NextMsg(200 * time.Millisecond)
+	require.Error(t, err, "each tells it once")
 }
 
 // forHub is an envelope for this session as one for the launcher's.
