@@ -34,12 +34,31 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	if queued, err := m.queueEndedTaskClaim(ctx); queued {
+		return err
+	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
 	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
 	return errors.Join(written, err)
+}
+
+// queueEndedTaskClaim queues an exact task claim whose process ended with its pod, as a task process that
+// died is queued (taskProcessDied), charging nothing. The task roster starts a task process again, not this
+// machine (launchGated), so a claim left as it was would read as running in a pod that is gone: no pod update
+// of its issue would open again, and an unreported task would never be started again.
+func (m *Machine) queueEndedTaskClaim(ctx context.Context) (bool, error) {
+	if m.deps.TaskClaim == nil {
+		return false, nil
+	}
+	exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+	if err == nil && !exact {
+		return false, nil
+	}
+	m.finishTaskProcessEnd()
+	return true, errors.Join(err, m.queueEndedTaskProcess(ctx))
 }
 
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
@@ -118,6 +137,9 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	decided, starting := m.claim.decidedFromOutside(), slices.Contains(unready, m.claim.State)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	if queued, err := m.queueEndedTaskClaim(ctx); queued {
 		return err
 	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
