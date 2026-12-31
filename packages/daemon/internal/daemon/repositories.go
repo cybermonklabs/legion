@@ -1567,7 +1567,7 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	own := issue.Delivered
-	if w.taskIssues == nil || own == nil || issue.TaskBound || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
+	if w.taskIssues == nil || own == nil || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
 		return issue, nil
 	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: own.Key, Project: w.dispatchProject, Status: own.Status, Revision: own.Seq}
@@ -1606,11 +1606,6 @@ func (w *workflowRuntime) readTaskBinding(ctx context.Context, issue intake.Disp
 			snapshot.Issue, snapshot.Revision, issue.Key, issue.Seq)
 	}
 	issue.TaskBound = snapshot.Parent != nil
-	if issue.Delivered != nil {
-		event := *issue.Delivered
-		event.TaskBound = issue.TaskBound
-		issue.Delivered = &event
-	}
 	return issue, nil
 }
 

@@ -1,6 +1,13 @@
 package daemon
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+)
 
 var linkToATask = rootEdit{name: "a link to a task", field: "parent", after: liveParent, binds: true}
 
@@ -34,5 +41,46 @@ func TestASessionsTodoReopensNoVerifiedCloseOfARootATaskBinds(t *testing.T) {
 	got := endOfHistory(t, linkToATask, history, "in order")
 	if got.Ends != "stopped" || !got.ClosedOnChecks || got.Generation != 1 || got.ReadmittedSeq != 0 {
 		t.Errorf("the root ends at %+v, want its verified close to stand", got)
+	}
+}
+
+type unreadableLogBoard struct{ *historyBoard }
+
+func (unreadableLogBoard) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{}, errors.New("the log cannot be read")
+}
+
+func TestADeliveredStopOfARootATaskBindsNeedsNoReadOfItsLog(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]rootStep{"a park": parkRoot, "a move to triage": {status: "triage"}, "the label removed": {unlabels: true}} {
+		for _, root := range []struct {
+			name  string
+			bound bool
+			ends  string
+		}{{"a task binds the root", true, "stopped"}, {"the root has only a link", false, "runs"}} {
+			t.Run(name+", "+root.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, rootEdit{field: "title", before: liveParent, after: liveParent, bound: root.bound})
+				h.w.dispatch = unreadableLogBoard{h.served}
+				h.store(editRoot)
+				hint := h.store(stop)
+				stored, _, err := h.board.IssueEvent(t.Context(), xpRoot, hint.Event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event, _, err := intake.DecodeDispatchEvent("LEGION", xpRoot, stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prepared, err := h.w.prepareObserved(t.Context(), event.(intake.DispatchIssue))
+				if err != nil {
+					t.Fatal(err)
+				}
+				applyFact(t, h.pool, "dispatch", intake.DispatchEventID(hint.Event), prepared, h.w.handlers...)
+				if got := h.end(); got.Ends != root.ends {
+					t.Errorf("after the event of the stop the root ends at\n%+v\nwant it %s", got, root.ends)
+				}
+			})
+		}
 	}
 }
