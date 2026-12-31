@@ -80,16 +80,16 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 }
 
 func readListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
-	var (
-		info *nats.ConsumerInfo
-		at   time.Time
-		err  error
-	)
-	if acquisition == nil {
-		info, err = durableInfo(ctx, client, consumer)
-	} else {
-		info, at, err = durableInfoWithTime(ctx, client, consumer)
+	read := func(ctx context.Context) (*nats.ConsumerInfo, time.Time, error) {
+		info, err := durableInfo(ctx, client, consumer)
+		return info, time.Time{}, err
 	}
+	if acquisition != nil {
+		read = func(ctx context.Context) (*nats.ConsumerInfo, time.Time, error) {
+			return durableInfoWithTime(ctx, client, consumer)
+		}
+	}
+	info, at, err := readDurableAgain(ctx, read)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, nil
 	}
