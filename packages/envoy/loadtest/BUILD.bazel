@@ -1223,7 +1223,6 @@ go_test(
         "search_times_test.go",
         "seed_asks_test.go",
         "seed_tree_test.go",
-        "seeded_copy_test.go",
         "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
@@ -4552,6 +4551,33 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude seeded_copy_test.go
+# keep
+go_test(
+    name = "loadtest_seeded_copy_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "seeded_copy_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
     ],
 )
 

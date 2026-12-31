@@ -53,6 +53,7 @@ go_library(
 
 go_test(
     name = "onesource_test",
+    size = "medium",
     srcs = [
         "bench_test.go",
         "beside_test.go",
@@ -81,6 +82,8 @@ go_test(
         "writes_test.go",
     ],
     embed = [":onesource"],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/loadtest/signin",
