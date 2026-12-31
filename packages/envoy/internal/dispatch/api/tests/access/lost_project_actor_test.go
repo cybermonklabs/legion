@@ -88,7 +88,7 @@ func TestAReaderIsHeldToAListedProjectAndNotToALostOne(t *testing.T) {
 	reader := model.Viewer{Sees: []string{keptProject}}
 	for listed, want := range map[string][]string{veiledProject: {keptProject, veiledProject}, "": {keptProject}} {
 		ctx := core.WithHeldViewer(t.Context(), reader)
-		access.HoldListedProjectForTest(ctx, reader, listed)
+		access.HoldListedProjectForTest(ctx, &model.Credential{ResultsOnly: true}, reader, listed)
 		if held, carried := core.ViewerFrom(ctx); !carried || !slices.Equal(held.Sees, want) {
 			t.Errorf("a reader of %q whose token's project is %q reads %q, want %q", reader.Sees, listed, held.Sees, want)
 		}
