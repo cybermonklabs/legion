@@ -4,12 +4,12 @@
 # must fail: TestAPoolOpensAllItsConnectionsAtTheStart
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -112,7 +112,7 @@
+@@ -140,7 +140,7 @@
  // PreparePools calls ready on it again. One that gives no answer leaves the pool.
  func (d *Database) OpenPool(use string, size int, ready func(context.Context, *pgx.Conn) error) (*pgxpool.Pool, error) {
  	config := d.Pool.Config()
 -	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
 +	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), 0, 0
  	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
- 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
- 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
+ 	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
+ 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")

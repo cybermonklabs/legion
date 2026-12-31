@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
@@ -11,9 +10,9 @@ import { version as codexPackageVersion } from "../codex/package.json" with { ty
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
+import { serveCodexSession } from "../src/codex/codex-served-session"
 import {
   type CodexSessionRecord,
-  codexEndedFile,
   codexExecutable,
   codexHome,
   codexProcessId,
@@ -25,13 +24,11 @@ import {
   recordOfProcess,
   sharedAppServer,
   sharedCodexRecordFile,
-  writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
 import { codexSources } from "../src/codex/codex-transcript-sources"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
   keepTranscriptSources,
   reportUnkeptSources,
@@ -86,7 +83,8 @@ async function sessionEnd(raw: unknown): Promise<void> {
   const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
   for (const { file, shared } of files) {
     const record = await readCodexSessionRecord(file)
-    if (record?.session_id === input.session_id) records.push({ file, shared, record })
+    if (record === undefined) continue
+    if (!shared || record.session_id === input.session_id) records.push({ file, shared, record })
   }
   if (records.length === 0) return
   let failure = ""
@@ -221,9 +219,7 @@ async function sessionStart(raw: unknown): Promise<void> {
             })
           }
         } else {
-          await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
-          await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
-          await writeSessionHandoff(sessionHandoffFile(pluginData, pid), input.session_id)
+          await serveCodexSession(pluginData, pid, record)
         }
       }
     } catch (error) {
