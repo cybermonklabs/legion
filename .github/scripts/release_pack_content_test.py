@@ -238,21 +238,24 @@ _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
 _stage = {"tmpdir": None, "work": None, "baselines": {}}
 
-# Five disjoint groups whose union is every family.  Each mutation and
-# identity test is split into A/B/C/D/E targets so that every family is
-# checked for every mutation while each target packs at most two
-# baselines and runs at most two decisions.  Groups A-C pair two
-# families that together fit within the small-test 60 s limit; D and E
-# hold one family each because pi_legion and codex_envoy each take
-# 25-30 s to stage and pack.
+# Eight disjoint groups whose union is every family.  Each mutation and
+# identity test is split into A-H targets so that every family is
+# checked for every mutation while each target packs exactly one
+# baseline and runs exactly one decision.
 _ALL_FAMILY_NAMES = frozenset(f[0] for f in FAMILIES)
 _GROUPS = {
-    "A": frozenset({"pi_envoy", "pi_cipher"}),
-    "B": frozenset({"pi_dispatch", "claude_code_cipher"}),
-    "C": frozenset({"claude_envoy", "codex_cipher"}),
-    "D": frozenset({"pi_legion"}),
+    "A": frozenset({"pi_envoy"}),
+    "B": frozenset({"pi_legion"}),
+    "C": frozenset({"pi_dispatch"}),
+    "D": frozenset({"claude_envoy"}),
     "E": frozenset({"codex_envoy"}),
+    "F": frozenset({"pi_cipher"}),
+    "G": frozenset({"claude_code_cipher"}),
+    "H": frozenset({"codex_cipher"}),
 }
+# Two-family set for the missing-baseline control, independent of
+# the partition layout above.
+_CONTROL_PAIR = frozenset({"pi_envoy", "pi_cipher"})
 assert frozenset().union(*_GROUPS.values()) == _ALL_FAMILY_NAMES, (
     f"groups do not cover all families: "
     f"missing {_ALL_FAMILY_NAMES - frozenset().union(*_GROUPS.values())}")
@@ -606,9 +609,9 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
             f"{sorted(extra)}")
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
-# identity tests are split into A/B/C/D groups of two families so that
-# every family is checked for every mutation while each target packs at
-# most two baselines and runs at most two decisions.
+# identity tests are split into A-H groups of one family each so that
+# every family is checked for every mutation while each target packs
+# exactly one baseline and runs exactly one decision.
 
 
 def _preflight_baselines(test_case, stage_families):
@@ -691,9 +694,9 @@ class _MutationTestBase:
     """Base class for mutation tests.
 
     Each subclass sets MUTATION_INDEX and STAGE_FAMILIES.  Every
-    mutation is split into A/B/C/D Bazel targets whose STAGE_FAMILIES
+    mutation is split into A-H Bazel targets whose STAGE_FAMILIES
     are drawn from _GROUPS, ensuring every family is checked while
-    each target packs at most two baselines.
+    each target packs exactly one baseline.
     """
 
     MUTATION_INDEX = None
@@ -745,8 +748,8 @@ class _MutationTestBase:
 
 # ---- Generated identity and mutation test classes ----
 # Each (group x identity/mutation) combination becomes its own class so
-# Bazel can run them as independent small-test targets.  The matrix
-# preserves the existing A/B naming and extends with C/D/E.
+# Bazel can run them as independent small-test targets.  One family
+# per group (A-H) keeps each target within the 60 s budget.
 
 _MUTATION_NAMES = ["Dispatch", "Card", "Phase", "TestFile", "Skill"]
 
@@ -1077,7 +1080,7 @@ class PackContentControlTest(unittest.TestCase):
         A relative prebuild that resolves against cwd would find a stale
         or absent copy in the source tree instead of the workflow checkout.
         """
-        # Pick pi_envoy -- it has a prebuild and is in group A.
+        # Pick pi_envoy -- it has a prebuild.
         family_entry = [f for f in FAMILIES if f[0] == "pi_envoy"]
         self.assertEqual(len(family_entry), 1, "pi_envoy not found in FAMILIES")
         _, pkg_dir, npm_name, pre_build = family_entry[0]
@@ -1134,7 +1137,7 @@ class PackContentControlTest(unittest.TestCase):
     def test_missing_baseline_one_family_fails(self):
         """Removing the last family's baseline raises AssertionError before
         any decision runs, proving the preflight checks the entire list."""
-        test_group = _GROUPS["A"]
+        test_group = _CONTROL_PAIR
         _ensure_stage(stage_families=test_group)
         baselines = _stage["baselines"]
         staged = [f for f in FAMILIES if f[0] in test_group]
@@ -1166,7 +1169,7 @@ class PackContentControlTest(unittest.TestCase):
     def test_missing_baseline_all_families_fails(self):
         """Removing every baseline raises AssertionError naming the first
         missing family."""
-        test_group = _GROUPS["A"]
+        test_group = _CONTROL_PAIR
         _ensure_stage(stage_families=test_group)
         baselines = _stage["baselines"]
         staged = [f for f in FAMILIES if f[0] in test_group]
@@ -1181,7 +1184,7 @@ class PackContentControlTest(unittest.TestCase):
                 del baselines[family]
             self.assertEqual(
                 len({k for k in baselines if k in test_group}), 0,
-                "expected no group A baselines after clearing")
+                "expected no control-pair baselines after clearing")
             Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
                          {"STAGE_FAMILIES": test_group})
             with self.assertRaisesRegex(AssertionError, f"no baseline for {first_victim}"):
