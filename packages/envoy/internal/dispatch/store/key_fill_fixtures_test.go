@@ -446,18 +446,20 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 	base := `null::` + table
 	patch := `jsonb_build_object(` + strings.Join(changes, ", ") + `)`
 	var withSeed string
+	generatedLast := last
 	if first < last {
 		withSeed = `with seed_row as materialized (
 			select value, jsonb_populate_record(` + base + `, value) as seed from ` + original + `
 		) `
 		original, base = `seed_row original`, `original.seed`
+		generatedLast--
 	} else {
 		patch = `original.value || ` + patch
 	}
 	tag, err := tx.Exec(ctx, withSeed+`insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
 		select `+strings.Join(copied, ", ")+` from `+original+`,
 		generate_series($1::int, $2::int) n,
-		lateral jsonb_populate_record(`+base+`, `+patch+`) copy`, first, last)
+		lateral jsonb_populate_record(`+base+`, `+patch+`) copy`, first, generatedLast)
 	if err != nil {
 		return fmt.Errorf("copy a stored row of %s: %w", clone.relation, err)
 	}
