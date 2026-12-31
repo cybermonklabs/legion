@@ -372,6 +372,10 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue)
+			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+				owed = true
+				return
+			}
 			if err != nil {
 				failed = true
 				if ctx.Err() == nil {
@@ -390,6 +394,12 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
+	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
+		return c.settleRoundUnderSchema(round, ctx, issue)
+	})
+}
+
+func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
@@ -437,7 +447,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
+			err := c.taskGate.settleJoinedTaskMerges(outsideSchema, issue)
 			if c.hooks.AfterJoined != nil {
 				err = c.hooks.AfterJoined(issue, err)
 			}
@@ -450,7 +460,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			}
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			retry, waits, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
+			retry, waits, err := c.taskGate.returnUncarriedTaskHeads(outsideSchema, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
@@ -1099,6 +1109,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
 		}
 		tx, began = next, time.Now()
+		tx = docs.FenceTransactionSchema(ctx, tx)
 		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStatesActor)); err != nil {
 			return err
 		}
@@ -1141,8 +1152,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return 0, err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into check_state_serials (issue_key, serial) values ($1, $2)
-				on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
+				insert into check_state_serials (issue_key, serial, verification_serial) values ($1, $2, 0)
+				on conflict (issue_key) do update set serial = excluded.serial,
+					verification_serial = coalesce(check_state_serials.verification_serial, 0)`, issue, serial); err != nil {
 				return 0, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 			}
 			if err := commit(); err != nil {
