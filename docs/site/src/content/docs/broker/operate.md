@@ -5629,6 +5629,8 @@ While the rules are off, a use whose credential is issued just as its session is
 
 The migration reads the stored tokens, the narrowed tokens, the grants, the facts that the broker kept of ended tokens, and the sessions from before it kept any.
 It writes one row for each different use among them, and gives none of them its number.
+On a test machine it took 2.4 seconds for 200,000 such rows: half of them were tokens, each with a session of its own, and half were kept facts.
+That database did not wait for its disk (`fsync = off`), so allow more time for yours.
 This counts the rows of a database:
 
 ```sql
