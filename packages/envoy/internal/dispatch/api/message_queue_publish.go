@@ -31,7 +31,7 @@ func (s *server) mayQueueForUnknownSession(
 
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error,
+	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error, searchIntake bool,
 ) (sendOutcome, error) {
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
@@ -49,11 +49,18 @@ func (s *server) queueForUnknownSession(
 			return sendOutcome{beforeSendErr: err}, nil
 		}
 	}
-	duplicate, err := s.publishQueuedMessage(ctx, envelope)
-	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
-			return sendOutcome{}, err
-		}
+	recipient := pending.resolved.attemptSessionID
+	duplicate, err := s.publishQueuedMessage(ctx, envelope, recipient, searchIntake)
+	switch {
+	case errors.Is(err, errQueuedPublishNotStartedAtExit), errors.Is(err, errQueuedPublishWaitAtExit):
+		return sendOutcome{}, err
+	case searchIntake && errors.Is(err, bus.ErrUnacknowledged):
+		return sendOutcome{failure: storeUnconfirmedText}, nil
+	case searchIntake && errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
+		return sendOutcome{beforeSendErr: errSearchIntakeController}, nil
+	case searchIntake && err != nil && !errors.Is(err, bus.ErrRefused):
+		return sendOutcome{beforeSendErr: fmt.Errorf("%w: %w", errSearchIntakeClaimsUnread, err)}, nil
+	case err != nil:
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	if duplicate {
@@ -69,9 +76,9 @@ var (
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope, recipient string, searchIntake bool) (bool, error) {
 	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	publisher := s.deps.AgentPublisher
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -81,7 +88,17 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		if searchIntake {
+			guarded, ok := publisher.(interface {
+				PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
+			})
+			if !ok {
+				return false, errors.New("the queued message publisher cannot guard automatic delivery")
+			}
+			ack, err := guarded.PublishAutomaticEnvelope(publishing, recipient, envelope.Topic, envelope, bus.StoredMsgID(envelope), bus.Keep{})
+			return ack.Duplicate, err
+		}
+		return publisher.PublishReportingDuplicateWithin(publishing, envelope)
 	})
 	cancel()
 	if answered {

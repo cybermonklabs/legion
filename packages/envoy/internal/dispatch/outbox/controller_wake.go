@@ -69,6 +69,9 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 			  and project_key = any($1::text[]) and type = $2
 			  and published_at is null and next_attempt_at > now()
 			  and (payload ->> 'pending') is distinct from 'true'
+		), custody as (
+			update outbox_controller_feeds set check_at = now()
+			where project_key = any($1::text[]) and accepted_at is null and check_at > now()
 		)
 		update outbox_role_copy_expiries x set next_attempt_at = now()
 		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])

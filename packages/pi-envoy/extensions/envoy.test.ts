@@ -10013,19 +10013,22 @@ describe("envoy OMP extension", () => {
       natsState.published
         .filter(({ subject }) => subject === inbox)
         .map(({ data }) => new TextDecoder().decode(data));
+    const receiptHeader = { "Envoy-Controller-Feed-Receipt": "1" };
+    const accepted = "controller-feed-accepted:v1";
     const firstInbox = "_INBOX.controller-feed-before-replacement";
     const nextInbox = "_INBOX.controller-feed-after-replacement";
     envoyPluginInterface().roleClaim.controllerProcess = true;
     await claimEnvoyRole(host, role, context);
     expect(reads).toEqual([]);
     try {
-      agent.push(manifest, firstInbox);
+      agent.push(manifest, firstInbox, receiptHeader);
       await settled(
         "the old controller read the first part and requested the second",
         readingSecondPart.promise
       );
       expect(feedSends()).toEqual([]);
       expect(answers(firstInbox)).not.toContain("done");
+      expect(answers(firstInbox)).not.toContain(accepted);
       host = "ses_replacement_feed";
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
       await claimEnvoyRole(host, role, context);
@@ -10036,11 +10039,12 @@ describe("envoy OMP extension", () => {
         { host: "ses_delivery", offset: 0 },
         { host: "ses_delivery", offset: partSize },
       ]);
-      next.push(manifest, nextInbox);
+      next.push(manifest, nextInbox, receiptHeader);
       await until(
         "the replacement controller's full feed to enter the host",
         () => feedSends().length > 0
       );
+      expect(answers(nextInbox)).not.toContain(accepted);
       const card = fixture.deliveries.find(({ content }) => content.includes(`dispatch-${id}`));
       if (card === undefined) throw new Error("the replacement controller showed no feed card");
       const message = { ...card, role: "custom", timestamp: 10 };
@@ -10049,8 +10053,11 @@ describe("envoy OMP extension", () => {
       await until("the replacement controller acknowledged the complete feed", () =>
         answers(nextInbox).includes("done")
       );
+      expect(answers(nextInbox)).toContain(accepted);
+      expect(answers(nextInbox).indexOf(accepted)).toBeLessThan(answers(nextInbox).indexOf("done"));
       expect(answers(firstInbox)).toContain("nak");
       expect(answers(firstInbox)).not.toContain("done");
+      expect(answers(firstInbox)).not.toContain(accepted);
       expect(feedSends()).toHaveLength(1);
       expect(feedSends()[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
       expect(decode(String(feedSends()[0]?.content))).toMatchObject({
@@ -10061,10 +10068,11 @@ describe("envoy OMP extension", () => {
         offset: i * partSize,
       }));
       expect(reads.slice(2)).toEqual(newReads);
-      next.push(manifest, `${nextInbox}.repeat`);
+      next.push(manifest, `${nextInbox}.repeat`, receiptHeader);
       await until("the duplicate manifest is acknowledged", () =>
         answers(`${nextInbox}.repeat`).includes("done")
       );
+      expect(answers(`${nextInbox}.repeat`)).toContain(accepted);
       expect(reads.slice(2)).toEqual(newReads);
       expect(feedSends()).toHaveLength(1);
     } finally {

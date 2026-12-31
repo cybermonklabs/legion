@@ -64,6 +64,30 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 	return time.Time{}
 }
 
+func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, frame *relayFrame) time.Time {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
+	defer cancel()
+	receipt := bus.ControllerFeedReceipt{Recipient: frame.run.sessionID, StreamID: frame.streamID, Sequence: frame.streamSeq}
+	var err error
+	if m.cfg.edge == nil {
+		err = m.cfg.client.StoreControllerFeedReceipt(ctx, frame.feed, receipt)
+	} else {
+		err = sendControllerFeedIntake(ctx, m.cfg.client, frame.feed.Project, bus.ListenerSpelling(m.machineID), controllerFeedIntake{
+			ControllerFeedReceipt: receipt, controllerFeedProof: frame.feedProof,
+		})
+	}
+	if err == nil {
+		m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+		return time.Time{}
+	}
+	m.logger.Warn("listener could not store a controller feed receipt; the consumer will deliver the feed again",
+		slog.String("role", frame.feed.Role), slog.Int64("event_id", frame.feed.EventID),
+		slog.String("holder", frame.run.sessionID), slog.Any("error", err))
+	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+	m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+	return m.clk().Now().Add(delay)
+}
+
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
