@@ -169,7 +169,7 @@ func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
-// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
 // interest and role-claim buckets (internal/store), the session registry and the known-session
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
 // deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged

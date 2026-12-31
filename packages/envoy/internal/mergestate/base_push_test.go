@@ -2,10 +2,14 @@ package mergestate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,6 +26,112 @@ func TestAnUnrelatedBasePushReadsNoMergeStateRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePushReads(t, counted, 0, 0, 0)
+}
+
+func TestABasePushDoesNotReadAPurgedMergedPullRequest(t *testing.T) {
+	listener, counted, bucket, client := newPushTestListener(t)
+	other := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	createPushRecord(t, bucket, Record{PullRequest: other, Base: "release"})
+	startTestPushWatch(t, listener, client)
+	waitForPushIndex(t, listener)
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushReads(t, counted, 0, 0, 1)
+	observeRetirementClose(t, listener, true)
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := bucket.Get(Key(testPR)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the merged pull request is still in JetStream after the scan: %v", err)
+	}
+	info, err := client.JS().StreamInfo(mergeStateStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 {
+		t.Fatalf("JetStream has %d records after the merge; want only the unrelated one", info.State.Msgs)
+	}
+	requirePushOwed(t, bucket, other, 0)
+	counted.scans.Store(0)
+	counted.scansRead.Store(0)
+	counted.gets.Store(0)
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushReads(t, counted, 0, 0, 0)
+}
+
+func TestABasePushReadsAMergedPullRequestWhileItsRecordIsHeld(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	startTestPushWatch(t, listener, client)
+	waitForPushIndex(t, listener)
+
+	observeRetirementClose(t, listener, true)
+	requirePushOwed(t, bucket, testPR, 1)
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 2)
+	requirePushReads(t, counted, 0, 0, 2)
+}
+
+func TestABasePushSkipsAKeyPurgedBeforeTheWatchReadItsMerge(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	startTestPushWatch(t, listener, client)
+	index := waitForPushIndex(t, listener)
+
+	ctx := testwait.Context(t)
+	stream, err := index.watcher.KV().Streams().Stream(ctx, mergeStateStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := stream.ConsumerNames(ctx)
+	var names []string
+	for name := range consumers.Name() {
+		names = append(names, name)
+	}
+	if err := consumers.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 {
+		t.Fatalf("merge-state stream has watch consumers %v, want one", names)
+	}
+	if _, err := stream.PauseConsumer(ctx, names[0], time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	writer := connect(t, client.Connection().ConnectedUrl(), noEnvironment)
+	otherBucket := &Bound{Client: writer}
+	otherListener := &Listener{Bucket: otherBucket, Subscribers: staticSubscribers{}}
+	observeRetirementClose(t, otherListener, true)
+	if err := otherListener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := otherBucket.Get(Key(testPR)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the other listener did not purge the merged record: %v", err)
+	}
+	last := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, otherBucket, Record{PullRequest: last, Base: "main"})
+	if _, err := stream.ResumeConsumer(ctx, names[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, last, 1)
+	requirePushReads(t, counted, 0, 0, 1)
 }
 
 func TestABasePushSelectsTheOpenPullRequestsItCanChange(t *testing.T) {

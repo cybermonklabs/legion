@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -19,6 +20,11 @@ type pushBase struct {
 	branch     string
 }
 
+type pushPull struct {
+	pull     PullRequest
+	revision uint64
+}
+
 type pushIndex struct {
 	watcher *kvwatch.Watcher
 	conn    *nats.Conn
@@ -27,7 +33,7 @@ type pushIndex struct {
 	mu     sync.RWMutex
 	read   uint64
 	byKey  map[string]pushBase
-	byBase map[pushBase]map[string]PullRequest
+	byBase map[pushBase]map[string]pushPull
 }
 
 // WatchPushes follows the merge-state bucket for base pushes until ctx ends.
@@ -109,6 +115,14 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	if err != nil || !progress.CaughtUp {
 		return nil, false
 	}
+	candidates, current := i.candidates(read, repository, branch)
+	if !current || len(candidates) == 0 {
+		return nil, current
+	}
+	return i.storedPulls(waiting, read, progress.LastSeq, candidates)
+}
+
+func (i *pushIndex) candidates(read uint64, repository, branch string) ([]pushPull, bool) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	if i.read != read || !i.following() {
@@ -116,10 +130,47 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	}
 	matching := i.byBase[pushBase{repository, branch}]
 	unknown := i.byBase[pushBase{repository, ""}]
-	var pulls []PullRequest
-	for _, set := range []map[string]PullRequest{matching, unknown} {
+	var candidates []pushPull
+	for _, set := range []map[string]pushPull{matching, unknown} {
 		for _, pull := range set {
-			pulls = append(pulls, pull)
+			candidates = append(candidates, pull)
+		}
+	}
+	return candidates, true
+}
+
+func (i *pushIndex) storedPulls(ctx context.Context, read, through uint64, candidates []pushPull) ([]PullRequest, bool) {
+	// A physical purge emits no watch entry and may remove a merge before the watch sees it.
+	// Check the selected subjects at the leader before reading their records.
+	kv := i.watcher.KV()
+	reads, ctx := errgroup.WithContext(ctx)
+	reads.SetLimit(keysAtOnce)
+	held := make([]bool, len(candidates))
+	for n, candidate := range candidates {
+		reads.Go(func() error {
+			keys, err := kv.StoredKeys(ctx, Key(candidate.pull), through)
+			held[n] = len(keys) != 0
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return nil, false
+	}
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.read != read || !i.following() {
+		return nil, false
+	}
+	var pulls []PullRequest
+	for n, candidate := range candidates {
+		if held[n] {
+			pulls = append(pulls, candidate.pull)
+			continue
+		}
+		key := Key(candidate.pull)
+		if base, exists := i.byKey[key]; exists && i.byBase[base][key].revision == candidate.revision {
+			i.remove(key, base)
 		}
 	}
 	return pulls, true
@@ -130,7 +181,7 @@ func (i *pushIndex) BeginRead(read kvwatch.Read) {
 	defer i.mu.Unlock()
 	i.read = read.StreamRead
 	i.byKey = make(map[string]pushBase)
-	i.byBase = make(map[pushBase]map[string]PullRequest)
+	i.byBase = make(map[pushBase]map[string]pushPull)
 }
 
 func (i *pushIndex) CompleteRead(kvwatch.Read) {}
@@ -145,26 +196,31 @@ func (i *pushIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 		r, err = decode(entry.Key, entry.Value)
 	}
 	open := entry.Op == kvwatch.OpPut && err == nil && !r.Closed
+	pull := pushPull{pull: r.PullRequest, revision: entry.Revision}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if previous, kept := i.byKey[entry.Key]; kept {
 		if open && previous.branch == r.Base {
-			i.byBase[previous][entry.Key] = r.PullRequest
+			i.byBase[previous][entry.Key] = pull
 			return
 		}
-		delete(i.byBase[previous], entry.Key)
-		if len(i.byBase[previous]) == 0 {
-			delete(i.byBase, previous)
-		}
-		delete(i.byKey, entry.Key)
+		i.remove(entry.Key, previous)
 	}
 	if !open {
 		return
 	}
 	base := pushBase{RepositoryKeys(r.Owner, r.Repo), r.Base}
 	if i.byBase[base] == nil {
-		i.byBase[base] = make(map[string]PullRequest)
+		i.byBase[base] = make(map[string]pushPull)
 	}
 	i.byKey[entry.Key] = base
-	i.byBase[base][entry.Key] = r.PullRequest
+	i.byBase[base][entry.Key] = pull
+}
+
+func (i *pushIndex) remove(key string, base pushBase) {
+	delete(i.byKey, key)
+	delete(i.byBase[base], key)
+	if len(i.byBase[base]) == 0 {
+		delete(i.byBase, base)
+	}
 }

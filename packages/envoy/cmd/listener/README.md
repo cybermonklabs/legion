@@ -429,7 +429,8 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 
 - `503 {"status":"waiting","missing_buckets":[…]}`:
   While the start waits for a required copied bucket that a read found missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` beside the GitHub webhook route; never `envoy_known_sessions`, which no start waits for).
-  No listener creates a bucket it copies, so the pod stays here, up, until the operator creates the bucket (`envoy-infra buckets create`, named in `error`); the same process then continues its start.
+  The pod stays up until the operator creates the missing bucket with `envoy-infra buckets create`, as named in `error`.
+  The same process then continues its start.
   Every `/v1` route answers `503` meanwhile, and so does every webhook route, except while the start waits again because the interest or session registry's open found its bucket deleted after the first wait: the webhook routes are open by then (`openExisting`).
   With `ENVOY_GITHUB_CI_COPIES=on` they open only after the interest copy's warm-up, so a wait again at the interest registry's open keeps them shut.
   A wait again at the CI store's open, which comes before the webhook routes open, keeps them shut.
