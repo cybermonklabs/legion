@@ -29,7 +29,7 @@ var markTexts = ` from search_upkeep_marks m
 	left join search_upkeep_mark_texts t on t.mark_id = m.id
 	left join artifact_versions v on m.source = 'issue_text' and v.id = m.version_id
 	cross join lateral (
-		select case when t.mark_id is not null then t.markdown else ` + versions.TextOf("v") + ` end offset 0
+		select ` + versions.TextOf("v") + ` offset 0
 	) md(markdown)
 	cross join lateral (
 		select case when m.source = 'issue_text' then issue_embedding_text(m.title, md.markdown) end offset 0
