@@ -309,7 +309,7 @@ test("a message that quotes what a possible repeat says comes out of an older th
   const first = run.rollout({ made: 1 })
   await run.start(first)
   first.append(turnStarted, turnInterrupted)
-  const frame = run.person(SEND, `What does this mean?\n${MAY_BE_A_REPEAT}\nI saw it twice.`)
+  const frame = run.mail("evt-quoting", `What does this mean? ${MAY_BE_A_REPEAT} I saw it twice.`)
   run.send(frame)
   const queued = await run.nextRun()
   queued.end()
