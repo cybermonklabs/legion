@@ -105,6 +105,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_change_base",
+    base = "@envoy_migrations_base//:base",
+    memory = "858993459",
+)
+
+clickhouse_state(
     name = "state_before_starting_state",
     before = "20261224013000",
     memory = "858993459",
@@ -211,7 +217,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
         ("server_volume", "1717986918", "", "", ""),
         ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
-        ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
+        ("server_migrated_in_memory", "858993459", "", ":state_change_base", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
