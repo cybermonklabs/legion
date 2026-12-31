@@ -1,0 +1,147 @@
+//go:build cgo
+
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+type acceptedMigration struct {
+	version    int
+	path       string
+	fileSHA256 string
+	previous   []string
+	findings   []string
+	reason     string
+}
+
+var acceptedMigrations = []acceptedMigration{{
+	version:    20261230032324,
+	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
+	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
+	previous:   []string{"0a39c0d34c89ef3c44ac4750ea7d43a40da0a1d0", "30d662ce0507061b4e1e66ac2b0907293d6195b9"},
+	findings: []string{
+		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_turn_ends_tree_fence ON public.taskway_turn_ends",
+		"CREATE TRIGGER taskway_turn_ends_truncate_fence ON public.taskway_turn_ends",
+		"FOREIGN KEY public.taskway_runs REFERENCES public.claims (token)",
+		"FOREIGN KEY public.taskway_turn_ends REFERENCES public.claims (token)",
+	},
+	reason: "the two foreign keys to claims (token) cascade on delete and are NO ACTION on update. " +
+		"The four triggers run legion_tree_fence, which writes no row, and legion_fence_cascades lets the fence pass a cascade from a delete of claims. " +
+		"Neither 41.29.0 (0a39c0d3) nor 41.30.0 (30d662ce) deletes from claims, truncates it or updates its token. " +
+		"INFRA-8609 no longer changes this migration's file. " +
+		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
+		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}}
+
+type recordMatch struct {
+	*acceptedMigration
+	open map[string]bool
+}
+
+func (r *recordMatch) take(finding string) bool {
+	if r == nil || !r.open[finding] {
+		return false
+	}
+	delete(r.open, finding)
+	return true
+}
+
+func recordFor(out io.Writer, path string, sql []byte, previous string) *recordMatch {
+	for i := range acceptedMigrations {
+		record := &acceptedMigrations[i]
+		if record.path != path {
+			continue
+		}
+		sum := sha256.Sum256(sql)
+		if got := hex.EncodeToString(sum[:]); got != record.fileSHA256 {
+			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
+			return nil
+		}
+		if !slices.Contains(record.previous, previous) {
+			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
+			return nil
+		}
+		open := map[string]bool{}
+		for _, finding := range record.findings {
+			open[finding] = true
+		}
+		return &recordMatch{acceptedMigration: record, open: open}
+	}
+	return nil
+}
+
+func (m migration) refuse(out io.Writer, finding string, err error) error {
+	if !m.record.take(finding) {
+		return err
+	}
+	fmt.Fprintf(out, "%v\naccepted by record: %s\n", err, m.record.reason)
+	return nil
+}
+
+func (m migration) refuseStatements(out io.Writer, err error) error {
+	if m.record == nil || len(m.refusals) == 0 {
+		return fmt.Errorf("migration %s: %w", m.path, err)
+	}
+	var rest []error
+	for _, refusal := range m.refusals {
+		if m.record.take(refusal.finding) {
+			fmt.Fprintf(out, "migration %s: %v\naccepted by record: %s\n", m.path, refusal.err, m.record.reason)
+			continue
+		}
+		rest = append(rest, refusal.err)
+	}
+	if len(rest) == 0 {
+		return nil
+	}
+	return fmt.Errorf("migration %s: %w", m.path, errors.Join(rest...))
+}
+
+func checkRecords(out io.Writer, candidateRef string, release bool) error {
+	candidate, err := commit(candidateRef)
+	if err != nil {
+		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
+	}
+	if !release {
+		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so a record whose file it lacks is ignored; a record applies only to its exact file and SHA-256\n", candidate)
+		return nil
+	}
+	if err := staleRecords(candidate); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the file of each of %d accepted-migration records\n", candidate, len(acceptedMigrations))
+	return nil
+}
+
+func staleRecords(candidate string) error {
+	var problems []error
+	for _, record := range acceptedMigrations {
+		listed, err := git("ls-tree", "--full-tree", "-z", candidate, "--", record.path)
+		if err != nil {
+			return err
+		}
+		if !listsRegularFile(string(listed), record.path) {
+			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record", record.version, record.path, candidate))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func listsRegularFile(listed, path string) bool {
+	for entry := range strings.SplitSeq(strings.TrimSuffix(listed, "\x00"), "\x00") {
+		info, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(info)
+		if name == path && len(fields) == 3 && fields[1] == "blob" && (fields[0] == "100644" || fields[0] == "100755") {
+			return true
+		}
+	}
+	return false
+}
