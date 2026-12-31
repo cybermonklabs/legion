@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -153,13 +154,30 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		}
 	}
 	if held {
+		return awaitHeldViews(ctx, admin)
+	}
+	return nil
+}
+
+const heldViewsWithin = 10 * time.Second
+
+func awaitHeldViews(ctx context.Context, admin *telemetry.Client) error {
+	again := time.NewTicker(10 * time.Millisecond)
+	defer again.Stop()
+	limit := time.NewTimer(heldViewsWithin)
+	defer limit.Stop()
+	for {
 		running, err := admin.Query(ctx, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
 		if err != nil {
 			return err
 		}
-		if running = strings.TrimSpace(running); running != "" {
-			return fmt.Errorf("the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", running)
+		if running = strings.TrimSpace(running); running == "" {
+			return nil
+		}
+		select {
+		case <-again.C:
+		case <-limit.C:
+			return fmt.Errorf("%s after their stop the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", heldViewsWithin, running)
 		}
 	}
-	return nil
 }
