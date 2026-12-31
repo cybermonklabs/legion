@@ -46,17 +46,19 @@ export const shellEndpoints: readonly Endpoint[] = [
     ["pinned"]
   ),
   getEndpoint(
-    "/api/v1/priorities",
+    "/api/v2/priorities",
     (_world, ask) => {
-      if (singleQuery(ask, "summary") !== "true")
-        throw new UnmodelledQuery("expected summary=true");
+      if (singleQuery(ask, "limit") !== "0") throw new UnmodelledQuery("expected limit=0");
       return {
-        priorities: [],
-        priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-        work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+        items: [],
+        limit: 0,
+        offset: 0,
+        priority_work_parked: { count: 0 },
+        total: 0,
+        work_under_no_priority: { count: 0 },
       };
     },
-    ["summary"]
+    ["limit"]
   ),
   getEndpoint("/api/v1/inbox", (world) => [...world.inbox]),
 ];
