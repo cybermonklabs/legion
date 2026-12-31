@@ -208,6 +208,7 @@ Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=
 Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py` and `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`, `run --url "$DISPATCH_URL"` with no `--bearer-file`, and `production` with no `DISPATCH_TOKEN_FILE`.
 The proxy sends no `/healthz`, which Dispatch answers without a credential, so `run` reads it straight from `DISPATCH_URL`.
 `analyze.py` reads no Dispatch and needs none.
+Once any project is private, `quality_candidates.py` gets from `GET /api/v2/search-records` only the records of searches that name projects its credential sees, and the credential's own searches, unless that credential sees every project.
 
 ```bash
 export DISPATCH_TOKEN_FILE=/path/to/dispatch-token
