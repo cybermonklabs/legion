@@ -30,9 +30,8 @@ type Tool struct {
 }
 
 // Added are the tools that envoy mcp serve gives beyond today's: envoy_broadcast for session
-// broadcast, then one tool each for session view of another session, config view and config
-// check, the operations that today's tools lack.
-var Added = []string{"envoy_broadcast", "envoy_session_get", "envoy_config_get", "envoy_config_check"}
+// broadcast.
+var Added = []string{"envoy_broadcast"}
 
 // Local are today's tools that act on the calling session's local registration (topic follow,
 // unfollow and list, the inbox, role claim and the caller's own session), so they need an agent

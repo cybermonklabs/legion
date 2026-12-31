@@ -1,5 +1,5 @@
 {
-  "source": "c-mcp part (2): envoy_broadcast, and each tool of P8 on a yes of P8, has its own fixture written from the spec's Design section 'Envoy tool map', R18 and row P8: an input schema, a valid call and a bad call. The schema leaves out descriptions, which the spec does not give.",
+  "source": "c-mcp part (2): envoy_broadcast has its own fixture written from the spec's Design section 'Envoy tool map' and R18: an input schema, a valid call and a bad call. The schema leaves out descriptions, which the spec does not give. The three P8 tools are not served (live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools).",
   "tools": [
     {
       "name": "envoy_broadcast",
@@ -42,72 +42,6 @@
           "all_machines": true
         },
         "source": "Design line 1780: --all-machines sends no machine key, so a machine and all_machines together cannot both hold",
-        "problems": 1
-      }
-    },
-    {
-      "name": "envoy_session_get",
-      "source": "frozen spec.md R17 row P8 line 581: one session by its ID",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "session_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_id"
-        ]
-      },
-      "bad": {
-        "arguments": {},
-        "source": "row P8 line 581: the session's ID is the call's one input",
-        "problems": 1
-      }
-    },
-    {
-      "name": "envoy_config_get",
-      "source": "frozen spec.md R17 row P8 line 581: the settings as names and kinds, with no secret; the leaf config view reads one settings file in place of the chain",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "config": {
-            "type": "string"
-          }
-        }
-      },
-      "bad": {
-        "arguments": {
-          "config": 7
-        },
-        "source": "row P8 line 581 and R17 row P6 part (a) line 579: a bad input",
-        "problems": 1
-      }
-    },
-    {
-      "name": "envoy_config_check",
-      "source": "frozen spec.md R17 row P8 line 581: the checks of the settings file",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "config": {
-            "type": "string"
-          }
-        }
-      },
-      "bad": {
-        "arguments": {
-          "config": [
-            "a"
-          ]
-        },
-        "source": "row P8 line 581 and R17 row P6 part (a) line 579: a bad input",
         "problems": 1
       }
     }

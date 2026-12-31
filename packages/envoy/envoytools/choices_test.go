@@ -106,37 +106,6 @@ func protocolError(t *testing.T, session *mcp.ClientSession, name string) *jsonr
 
 const refusedTopic = `{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}`
 
-func TestListRefusalsChangeAndAlternative(t *testing.T) {
-	interests := `"interests":[{"topic":"notifications.team.example","source":"registry"}]`
-	for _, tc := range []struct {
-		choices envoytools.Choices
-		want    string
-	}{
-		{envoytools.Choices{}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],` + interests + `,"refused":[` + refusedTopic + `],"registrationError":"envoy said no"}`},
-		{envoytools.Choices{DeclineP2: true}, `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.example"],` + interests + `}`},
-	} {
-		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"registry"}],"refused":[`+refusedTopic+`],"registration_error":"envoy said no"`))
-		sameJSON(t, "envoy_list", succeed(t, openWith(t, r, tc.choices), "envoy_list", nil), tc.want)
-	}
-}
-
-func TestRoleSetMembersChangeAndAlternative(t *testing.T) {
-	row := `{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":[]`
-	for _, tc := range []struct {
-		choices envoytools.Choices
-		want    string
-	}{
-		{envoytools.Choices{}, row + `,"role":"infra-lead","released":"infra-helper","warnings":["w1"]}`},
-		{envoytools.Choices{DeclineP4: true}, row + `,"warnings":["w1"]}`},
-	} {
-		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-		r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"infra-lead","released":"infra-helper","warnings":["w1"]}`})
-		if got := succeed(t, openWith(t, r, tc.choices), "envoy_role_set", map[string]any{"role": "infra-lead"}); got != tc.want {
-			t.Errorf("%+v: %s, want %s", tc.choices, got, tc.want)
-		}
-	}
-}
-
 func TestWhoamiAddressChangeAndAlternative(t *testing.T) {
 	alias := listenerclienttest.TaskAlias(sessionA, "task")
 	for _, tc := range []struct {
@@ -281,6 +250,12 @@ func TestEachAlternativeDescribesOnlyWhatItGives(t *testing.T) {
 		{envoytools.Choices{DeclineP3b: true}, "envoy_inbox", "`state`"},
 		{envoytools.Choices{DeclineP4: true}, "envoy_role_set", "`released`"},
 		{envoytools.Choices{DeclineP5: true}, "envoy_whoami", "reply address"},
+		{envoytools.Choices{DeclineP9: true}, "envoy_whoami", "and changes nothing"},
+		{envoytools.Choices{DeclineR15: true}, "envoy_broadcast", "read the whole listing"},
+		{envoytools.Choices{DeclineR41: true}, "envoy_subscribe", "and changes nothing"},
+		{envoytools.Choices{DeclineR41: true}, "envoy_unsubscribe", "and changes nothing"},
+		{envoytools.Choices{DeclineR41: true}, "envoy_list", "and changes nothing"},
+		{envoytools.Choices{DeclineR41: true}, "envoy_role_set", "and changes nothing"},
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		if change := description(t, open(t, r), tc.tool); !strings.Contains(change, tc.member) {

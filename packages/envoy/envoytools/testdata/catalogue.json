@@ -1,5 +1,5 @@
 {
-  "source": "c-mcp part (1): tools/list holds the eleven short names of envoyToolSpecs, envoy_broadcast, and the three tools of P8 only with the change of P8, and no other tool",
+  "source": "c-mcp part (1): tools/list holds the eleven short names of envoyToolSpecs and envoy_broadcast, twelve tools, and no other tool (live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools)",
   "cases": [
     {
       "name": "with a socket",
@@ -26,7 +26,7 @@
       "outcomes": [
         {
           "declined": [],
-          "source": "frozen spec.md tool map lines 1605-1615 (today's eleven), R18 line 841 (envoy_broadcast) and R17 row P8 line 581 (three tools)",
+          "source": "frozen spec.md tool map lines 1605-1615 (today's eleven), R18 line 841 (envoy_broadcast); no P8 tool (live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools)",
           "tools": [
             "envoy_subscribe",
             "envoy_unsubscribe",
@@ -39,10 +39,7 @@
             "envoy_whoami",
             "envoy_sessions",
             "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_get",
-            "envoy_config_check"
+            "envoy_broadcast"
           ]
         },
         {
@@ -61,76 +58,7 @@
             "envoy_role_get",
             "envoy_whoami",
             "envoy_sessions",
-            "slack_post",
-            "envoy_session_get",
-            "envoy_config_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8a"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_session_get",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_config_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8b"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_config_get",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8c"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_config_check",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_get"
+            "slack_post"
           ]
         }
       ]
@@ -143,7 +71,7 @@
       "outcomes": [
         {
           "declined": [],
-          "source": "frozen spec.md tool map lines 1605-1615 (today's eleven), R18 line 841 (envoy_broadcast) and R17 row P8 line 581 (three tools)",
+          "source": "frozen spec.md tool map lines 1605-1615 (today's eleven), R18 line 841 (envoy_broadcast); no P8 tool (live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools)",
           "tools": [
             "envoy_subscribe",
             "envoy_unsubscribe",
@@ -156,10 +84,7 @@
             "envoy_whoami",
             "envoy_sessions",
             "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_get",
-            "envoy_config_check"
+            "envoy_broadcast"
           ]
         },
         {
@@ -178,76 +103,7 @@
             "envoy_role_get",
             "envoy_whoami",
             "envoy_sessions",
-            "slack_post",
-            "envoy_session_get",
-            "envoy_config_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8a"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_session_get",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_config_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8b"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_config_get",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_check"
-          ]
-        },
-        {
-          "declined": [
-            "P8c"
-          ],
-          "source": "frozen spec.md R17 row P8 declined, line 581: no envoy_config_check",
-          "tools": [
-            "envoy_subscribe",
-            "envoy_unsubscribe",
-            "envoy_list",
-            "envoy_inbox",
-            "envoy_send",
-            "envoy_publish",
-            "envoy_role_set",
-            "envoy_role_get",
-            "envoy_whoami",
-            "envoy_sessions",
-            "slack_post",
-            "envoy_broadcast",
-            "envoy_session_get",
-            "envoy_config_get"
+            "slack_post"
           ]
         }
       ]

@@ -1,5 +1,5 @@
 {
-  "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 lines 561-583: rows P1 to P10, P7 a fix with no vote, P3 in two parts and P6 and P8 in three parts, each part its own proposal; R15 line 524, R18 line 841, R41 line 1453, and the updated_at rule of R42 line 1484, each with a declined outcome",
+  "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 lines 561-583: rows P1 to P10, P7 a fix with no vote, P3 in two parts and P6 in three parts, each part its own proposal; P8 is no switch since live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools; R15 line 524, R18 line 841, R41 line 1453, and the updated_at rule of R42 line 1484, each with a declined outcome",
   "switches": [
     {
       "name": "P1",
@@ -36,18 +36,6 @@
     {
       "name": "P6c",
       "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 row P6 part (c), line 579"
-    },
-    {
-      "name": "P8a",
-      "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 row P8, envoy_session_get, line 581"
-    },
-    {
-      "name": "P8b",
-      "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 row P8, envoy_config_get, line 581"
-    },
-    {
-      "name": "P8c",
-      "source": "frozen spec.md (INFRA-3469 spec as frozen at 18:16Z on 2026-12-31) R17 row P8, envoy_config_check, line 581"
     },
     {
       "name": "P9",

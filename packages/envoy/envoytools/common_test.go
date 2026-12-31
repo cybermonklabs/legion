@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -126,4 +127,13 @@ func decoded(t *testing.T, raw []byte) map[string]any {
 
 func socketSession(session, extra string) agentsockettest.Answer {
 	return agentsockettest.Session(session, `,"title":"t","machine_id":"pod-3f","dir":"/work/src/legion","connected":true`+extra)
+}
+
+func settingsFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "envoy.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

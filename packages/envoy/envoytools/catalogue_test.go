@@ -264,21 +264,18 @@ func TestAGoHarnessWithoutASocketMakesNoServer(t *testing.T) {
 }
 
 var standaloneArguments = map[string]map[string]any{
-	"envoy_subscribe":    {"topics": []any{"notifications.team.example"}},
-	"envoy_unsubscribe":  {},
-	"envoy_list":         {},
-	"envoy_inbox":        {},
-	"envoy_send":         {"session_id": sessionB, "message": "hi"},
-	"envoy_publish":      {"topic": "notifications.team.example", "message": "hi"},
-	"envoy_role_set":     {"role": "lead"},
-	"envoy_role_get":     {"role": "lead"},
-	"envoy_whoami":       {},
-	"envoy_sessions":     {},
-	"slack_post":         {"channel": "C00000000", "text": "hi"},
-	"envoy_broadcast":    {"message": "hi", "all_machines": true},
-	"envoy_session_get":  {"session_id": sessionB},
-	"envoy_config_get":   {},
-	"envoy_config_check": {},
+	"envoy_subscribe":   {"topics": []any{"notifications.team.example"}},
+	"envoy_unsubscribe": {},
+	"envoy_list":        {},
+	"envoy_inbox":       {},
+	"envoy_send":        {"session_id": sessionB, "message": "hi"},
+	"envoy_publish":     {"topic": "notifications.team.example", "message": "hi"},
+	"envoy_role_set":    {"role": "lead"},
+	"envoy_role_get":    {"role": "lead"},
+	"envoy_whoami":      {},
+	"envoy_sessions":    {},
+	"slack_post":        {"channel": "C00000000", "text": "hi"},
+	"envoy_broadcast":   {"message": "hi", "all_machines": true},
 }
 
 func allowedListenerRoute(r listenerclienttest.Request) bool {
@@ -332,7 +329,7 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 			if after := r.Listener.Requests(); len(after) != len(before) || len(r.Broker.Sessions()) != len(trades) {
 				t.Errorf("%s refused with NO_SOCKET after listener requests %v and %d credential trades; want none", name, after[len(before):], len(r.Broker.Sessions())-len(trades))
 			}
-		case name == "slack_post" || name == "envoy_config_check":
+		case name == "slack_post":
 			if strings.HasPrefix(text, "NO_SOCKET: ") {
 				t.Errorf("%s on the standalone path: %q; it needs no local registration", name, text)
 			}

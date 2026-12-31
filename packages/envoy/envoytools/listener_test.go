@@ -424,19 +424,6 @@ func TestRoleGetGivesTodaysStateForTheListenersAnswer(t *testing.T) {
 		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"live","holder_state":"unresponsive"}`)
 }
 
-func TestSessionGetReadsOneSession(t *testing.T) {
-	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, "pod-3f", "", ""), sessionInfo(sessionB, "m-2", "h-2", "")))
-	session := open(t, r)
-	got := decoded(t, []byte(succeed(t, session, "envoy_session_get", map[string]any{"session_id": sessionB})))
-	if got["session_id"] != sessionB || got["machine_id"] != "m-2" {
-		t.Errorf("session_get %v, want %s on m-2", got, sessionB)
-	}
-	if text := fail(t, session, "envoy_session_get", map[string]any{"session_id": sessionC}); !strings.HasPrefix(text, "SESSION_NOT_FOUND: ") {
-		t.Errorf("an unlisted session: %q, want SESSION_NOT_FOUND", text)
-	}
-}
-
 func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, envoyopstest.Machine, "", ""), sessionInfo(sessionC, envoyopstest.Machine, "", "")))
