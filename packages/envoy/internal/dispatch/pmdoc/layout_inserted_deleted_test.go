@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -224,4 +226,47 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 			t.Errorf("%s: no guard names the declined case", row.name)
 		}
 	}
+}
+
+func TestSpliceKeepsTwoHorizontalRulesWhenTheOpeningParagraphMoves(t *testing.T) {
+	t.Parallel()
+	minted := 0
+	doc, err := ParseWithBlockIDs("Lead.\n\n***\n\n***\n\nAfter é.\n", func() string {
+		minted++
+		return fmt.Sprintf("block-%d", minted)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := doc.Children[0]
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil || len(offsets) == 0 {
+		t.Fatalf("render the initial document with offsets, got %v, %v", offsets, err)
+	}
+
+	check := func(change blockChange, wantMarkdown string) {
+		t.Helper()
+		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, change.runs, func(at int) (*Node, error) {
+			return change.next.Children[at], nil
+		})
+		if !ok {
+			t.Fatalf("%s: Splice declined two opening rules", change.name)
+		}
+		whole, wholeOffsets, wholeLayout, err := RenderWithLayout(change.next)
+		if err != nil || got != whole || got != wantMarkdown {
+			t.Fatalf("%s: splice %q, whole %q, want %q, error %v", change.name, got, whole, wantMarkdown, err)
+		}
+		if !slices.Equal(gotOffsets, wholeOffsets) || !reflect.DeepEqual(gotLayout, wholeLayout) {
+			t.Fatalf("%s: splice offsets %v and layout %+v, whole offsets %v and layout %+v", change.name, gotOffsets, gotLayout, wholeOffsets, wholeLayout)
+		}
+		parsed, err := Parse(got)
+		if err != nil || !parsed.Equal(change.next) {
+			t.Fatalf("%s: parsing %q did not recover the two rules: %v", change.name, got, err)
+		}
+		doc, markdown, offsets, layout = change.next, got, gotOffsets, gotLayout
+	}
+
+	check(newBlockChanger(doc, "deleted", "drop the paragraph").remove().done(), "***\n\n---\n\nAfter é.\n")
+	check(newBlockChanger(doc, "inserted", "restore the paragraph").insert(lead).done(), "Lead.\n\n---\n\n---\n\nAfter é.\n")
+	check(newBlockChanger(doc, "deleted", "drop the paragraph again").remove().done(), "***\n\n---\n\nAfter é.\n")
 }
