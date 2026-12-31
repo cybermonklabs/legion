@@ -384,7 +384,7 @@ test("opening an ask draws its whole thread from the list's answer and reads not
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
-    const subscribers = `/api/v1/issues/${seeded.questionIssue}/subscribers`;
+    const subscribers = `/api/v2/issues/${seeded.questionIssue}/subscribers`;
     const subscribersHeld = Promise.withResolvers<void>();
     const subscriberReads: (string | null)[] = [];
     await page.route(
