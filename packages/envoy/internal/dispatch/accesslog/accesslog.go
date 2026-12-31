@@ -947,6 +947,26 @@ func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }
 
+// KeepCaller returns a function that puts back the caller ctx's request names now, with the session
+// it is charged to. A check that resolves the request's credential again on the request's own line
+// (core.CallerStillResolves) calls it after that resolution, which notes the credential alone and
+// so drops the session the request named. Unlike Detached, it leaves the check's statements
+// counted on the line.
+func KeepCaller(ctx context.Context) (restore func()) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return func() {}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kept := rec.caller
+	return func() {
+		rec.mu.Lock()
+		rec.caller = kept
+		rec.mu.Unlock()
+	}
+}
+
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
 // request, which the line names as search_key, and shape, the statement the search chose, as
 // search_shape. The search calls it when it chooses a statement, before the statement runs, so a
