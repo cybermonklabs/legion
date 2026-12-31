@@ -221,7 +221,7 @@ func TestAReceiptNamesEveryMailboxThatIsRead(t *testing.T) {
 	receipt := native.SessionReceiptRequest{Places: beside(beside(only(session, own), read, inherited), woken, asleep), Handled: handledAt(own)}
 	want := beside(only(session, own), waits, noPlace)
 	s.confirms(session, receipt, want)
-	s.namesStand(session, []int{1, 2}, waits, read, woken)
+	s.namesStand(session, []int{1}, waits, read, woken)
 	require.Empty(t, s.record(woken).OthersPlace)
 	require.Equal(t, 3, s.fate(Confirmed), "two own copies and the one that was inherited")
 
@@ -232,7 +232,7 @@ func TestAReceiptNamesEveryMailboxThatIsRead(t *testing.T) {
 	require.Equal(t, 3, s.fate(Confirmed))
 	s.advance(time.Minute)
 	s.confirms(session, receipt, want)
-	s.namesStand(session, nil, waits)
+	s.namesStand(session, nil, waits, woken)
 	require.Equal(t, written+1, s.last(recordsStream))
 
 	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{MailboxID: "mail-x." + lossValue, Places: only(session, own)})

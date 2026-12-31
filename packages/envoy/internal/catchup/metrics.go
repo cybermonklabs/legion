@@ -92,7 +92,7 @@ func newSeries(s *Service) series {
 		}}),
 		cases: s.registry.NewFixedCounter("envoy_catchup_cases_total", "What the replica has found that an operator has to know, by case.", metrics.Label{Name: "case", Values: []string{
 			string(lists.ListForeign), string(lists.ListPassedOver), string(lists.ListNumberTooHigh), string(lists.NumberWentBack),
-			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(lists.ValueTooLarge),
+			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(calls.LeftOutStays), string(lists.ValueTooLarge),
 			string(calls.CopyBesideChain), string(calls.CopyDamaged), string(calls.CopyTooYoung),
 			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong),
 		}}),

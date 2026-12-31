@@ -291,3 +291,45 @@ func TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack(t *testing.T) {
 		}
 	}
 }
+
+func TestAnOlderHandoverBreaksTheWay(t *testing.T) {
+	node := func(session, to string, number uint64) HandoverNode {
+		return HandoverNode{Session: session, Number: number, To: to, Known: true, OnNewPath: true}
+	}
+	old := func(node HandoverNode) HandoverNode {
+		node.OnNewPath = false
+		return node
+	}
+	renewed := node("b", "c", 400)
+	renewed.FirstNumber = 100
+	for _, tc := range []struct {
+		name          string
+		start         string
+		nodes         []HandoverNode
+		follows, ends string
+		nowhere       bool
+	}{
+		{"an older link", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), node("e", "", 150)}, "", "e", true},
+		{"two older links", "a", []HandoverNode{node("a", "b", 400), node("b", "c", 300), node("c", "e", 200), node("e", "", 150)}, "", "e", true},
+		{"rising numbers", "b", []HandoverNode{node("b", "c", 200), node("c", "e", 300), node("e", "", 150)}, "e", "", false},
+		{"rising first numbers", "b", []HandoverNode{renewed, node("c", "e", 200), node("e", "", 150)}, "e", "", false},
+		{"no handover", "b", []HandoverNode{node("b", "", 300)}, "", "", false},
+		{"no handover and on the old path", "b", []HandoverNode{old(node("b", "", 300))}, "", "", true},
+		{"an older link of a session on the old path", "b", []HandoverNode{node("b", "c", 300), old(node("c", "e", 200)), node("e", "", 150)}, "", "", true},
+		{"an older link and an end on the old path", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), old(node("e", "", 150))}, "", "", true},
+		{"rising numbers and an end on the old path", "b", []HandoverNode{node("b", "c", 200), node("c", "e", 300), old(node("e", "", 150))}, "", "", true},
+		{"an older link and an end that is not read", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), {Session: "e"}}, "", "", true},
+		{"a link that is not read", "b", []HandoverNode{node("b", "c", 300)}, "", "", false},
+		{"a circle", "b", []HandoverNode{node("b", "c", 300), node("c", "b", 200)}, "", "", true},
+		{"a circle with rising numbers", "b", []HandoverNode{node("b", "c", 200), node("c", "b", 300)}, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FollowHandovers(tc.start, tc.nodes); got.End != tc.follows || got.Nowhere != tc.nowhere {
+				t.Fatalf("the way is %+v, want the end %q, nowhere %v", got, tc.follows, tc.nowhere)
+			}
+			if got := BrokenWay(tc.start, tc.nodes); got != tc.ends {
+				t.Fatalf("the broken way would lead to %q, want %q", got, tc.ends)
+			}
+		})
+	}
+}

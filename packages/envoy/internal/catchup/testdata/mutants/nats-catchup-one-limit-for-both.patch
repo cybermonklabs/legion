@@ -3,20 +3,21 @@
 # must fail: TestAFaultOfTheMailPartLeavesThePresence
 --- a/packages/envoy/internal/catchup/heartbeat_mail.go
 +++ b/packages/envoy/internal/catchup/heartbeat_mail.go
-@@ -52,14 +52,14 @@
- 		return unknownMail(faultWait, false), outcomeBadMail
+@@ -67,7 +67,7 @@
+ 		return unknownMail(faultWait, false), nil, outcomeBadMail
  	}
  	select {
 -	case s.mailPlaces <- struct{}{}:
 +	case s.places <- struct{}{}:
  	default:
- 		return unknownMail(calls.Wait(errNoMailPlace)), outcomeNoPlace
+ 		return unknownMail(calls.Wait(errNoMailPlace)), nil, outcomeNoPlace
  	}
- 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
- 	defer cancel()
- 	mail, err := unlessEnded(ctx, func() (native.HeartbeatMail, error) {
+@@ -78,7 +78,7 @@
+ 		read *calls.Followed
+ 	}
+ 	got, err := unlessEnded(ctx, func() (got stands, err error) {
 -		defer func() { <-s.mailPlaces }()
 +		defer func() { <-s.places }()
  		if err := s.askGate(ctx, p); err != nil {
- 			return native.HeartbeatMail{}, err
+ 			return got, err
  		}

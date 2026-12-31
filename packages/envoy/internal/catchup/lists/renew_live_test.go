@@ -3,6 +3,7 @@
 package lists
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,6 +13,26 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func as(seen Attendance) Seen {
+	return func(context.Context, string) (Attendance, error) { return seen, nil }
+}
+
+func (r *rig) suspends(session string, body []byte) {
+	r.t.Helper()
+	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
+	require.NoError(r.t, err)
+	key, err := native.CompleteKey(marksOwner)
+	require.NoError(r.t, err)
+	r.put("$KV."+native.MarksBucket+"."+key, complete)
+	key, err = native.MarkKey(marksOwner, session)
+	require.NoError(r.t, err)
+	if body == nil {
+		body, err = native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: hex32("e1"), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
+		require.NoError(r.t, err)
+	}
+	r.put("$KV."+native.MarksBucket+"."+key, body)
+}
 
 func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	t.Parallel()
@@ -24,15 +45,15 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	require.NoError(t, err)
 
 	r.clock.Advance(6*time.Hour - 5*time.Minute)
-	seen := Attendance{Present: true, Replaced: true}
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
+	seen := as(Attendance{Present: true})
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 	require.NoError(t, err)
-	require.False(t, renewed)
+	require.Empty(t, renewed)
 	require.Len(t, r.entries("ses_a"), 1)
 	r.clock.Advance(10 * time.Minute)
-	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
+	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Equal(t, Renewed, renewed)
 
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(first), BaseWrite: first.Newest.WriteID})
 	require.NoError(t, err)
@@ -61,9 +82,9 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	t.Run("a stop at the record leaves the list on its way", func(t *testing.T) {
 		r.clock.Advance(7 * time.Hour)
 		stopped := r.losing(recordsSubject+"session.ses_a", 0)
-		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
+		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen, true)
 		requireAgain(t, err)
-		require.False(t, renewed)
+		require.Empty(t, renewed)
 		at, _, _ := r.recordOf("ses_a")
 		require.Equal(t, after.Value, at.Value)
 		names, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
@@ -78,9 +99,9 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	t.Run("a stop after the record leaves the names for the next renewal", func(t *testing.T) {
 		r.clock.Advance(7 * time.Hour)
 		stopped := r.losing(recordsSubject+"replaced.ses_a", 0)
-		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
+		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen, true)
 		requireAgain(t, err)
-		require.True(t, renewed)
+		require.Equal(t, Renewed, renewed)
 		at, _, _ := r.recordOf("ses_a")
 		require.Greater(t, at.Value.Seq, after.Value.Seq)
 		require.Equal(t, after.Value.Data, at.Value.Data)
@@ -89,9 +110,9 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Equal(t, kept.Value, names.Value)
 
 		r.clock.Advance(7 * time.Hour)
-		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
+		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 		require.NoError(t, err)
-		require.True(t, renewed)
+		require.Equal(t, Renewed, renewed)
 		names, _, err = r.store.ReadReplaced(r.ctx(), "ses_a")
 		require.NoError(t, err)
 		require.Greater(t, names.Value.Seq, kept.Value.Seq)
@@ -111,27 +132,27 @@ func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
 	r.put(recordsSubject+"replaced.ses_a", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
 	names := written()
 	r.stores("ses_a", "one")
-	passes := func(seen Attendance) {
+	passes := func(seen Attendance, replaced bool) {
 		t.Helper()
-		renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
+		renewed, err := r.Renew(r.ctx(), r.store, "ses_a", as(seen), replaced)
 		require.NoError(t, err)
-		require.False(t, renewed)
+		require.Empty(t, renewed)
 		require.Len(t, r.entries("ses_a"), 1)
 	}
-	here := Attendance{Present: true, Replaced: true}
+	here := Attendance{Present: true}
 
 	r.clock.Set(names.Value.StoredAt.Add(6*time.Hour - time.Millisecond))
-	passes(here)
+	passes(here, true)
 	require.Equal(t, names.Value, written().Value, "names that are not 6 hours old")
 	r.clock.Set(names.Value.StoredAt.Add(6 * time.Hour))
-	passes(Attendance{Present: true})
+	passes(here, false)
 	require.Equal(t, names.Value, written().Value, "names that no pass has found")
-	passes(here)
+	passes(here, true)
 	kept := written()
 	require.Greater(t, kept.Value.Seq, names.Value.Seq, "the names end before a list that changes too often to be renewed")
 	require.Equal(t, names.Value.Data, kept.Value.Data)
 	r.clock.Advance(12 * time.Hour)
-	passes(Attendance{Last: names.Value.StoredAt, Replaced: true})
+	passes(Attendance{Last: names.Value.StoredAt}, true)
 	require.Equal(t, kept.Value, written().Value, "names that outlive the list of a session that is gone")
 }
 
@@ -139,24 +160,11 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	gone := Attendance{Last: r.clock.Now().Add(-time.Hour)}
-	stands := func(session string) {
-		t.Helper()
-		complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-		require.NoError(t, err)
-		key, err := native.CompleteKey(marksOwner)
-		require.NoError(t, err)
-		r.put("$KV."+native.MarksBucket+"."+key, complete)
-		key, err = native.MarkKey(marksOwner, session)
-		require.NoError(t, err)
-		body, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: hex32("e1"), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-		require.NoError(t, err)
-		r.put("$KV."+native.MarksBucket+"."+key, body)
-	}
 	renews := func(session string, seen Attendance) bool {
 		t.Helper()
-		renewed, err := r.Renew(r.ctx(), r.store, session, seen)
+		renewed, err := r.Renew(r.ctx(), r.store, session, as(seen), false)
 		require.NoError(t, err)
-		return renewed
+		return renewed == Renewed
 	}
 	for _, session := range []string{"ses_a", "ses_b", "ses_c", "ses_d"} {
 		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
@@ -168,7 +176,7 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 		_, err = r.Write(r.ctx(), r.store, at, Next{List: owned, Kind: "list", Why: Change})
 		require.NoError(t, err)
 	}
-	stands("ses_b")
+	r.suspends("ses_b", nil)
 	base := mailrules.LogPosition{LogID: r.logID(), LogSeq: 50}
 	_, err := r.Settle(r.ctx(), r.store, "ses_c", Ask{AllSlices: true, Base: &base, BaseWrite: hex32("ff")})
 	require.NoError(t, err)

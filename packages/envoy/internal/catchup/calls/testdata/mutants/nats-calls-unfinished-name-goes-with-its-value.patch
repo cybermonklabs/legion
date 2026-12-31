@@ -3,12 +3,12 @@
 # must fail: TestAnUnfinishedNameStaysWhereItsValueIsGone
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -174,7 +174,7 @@
- 	}
- 	var replaced stores.Replaced
- 	if len(c.names) != 0 {
--		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, at.Record.Unfinished); err != nil {
-+		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, nil); err != nil {
- 			return native.SessionListResult{}, err
- 		}
- 	}
+@@ -230,7 +230,7 @@
+ 	now := c.settings.Clock.Now().UnixMilli()
+ 	var stated mailrules.NamesTaken
+ 	err := c.changeNames(ctx, c.store, at.Session, func(held mailrules.Names) (mailrules.Names, bool) {
+-		stated = mailrules.TakeNames(at.Session, held, mailrules.StatedNames(held, c.names, now), at.Record.Unfinished)
++		stated = mailrules.TakeNames(at.Session, held, mailrules.StatedNames(held, c.names, now), nil)
+ 		return stated.Names, stated.Write
+ 	})
+ 	c.leftOut = append(c.leftOut, stated.Out...)

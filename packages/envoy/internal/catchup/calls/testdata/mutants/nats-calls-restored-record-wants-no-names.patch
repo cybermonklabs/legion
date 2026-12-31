@@ -1,0 +1,14 @@
+# nats-calls-restored-record-wants-no-names: a session whose record comes from before a restore is not asked for its names, so it signs in without them.
+# package: ./internal/catchup/calls/
+# must fail: TestASessionOfARestoredRecordNamesItsSessionsAgain
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -44,7 +44,7 @@
+ 		ListSeq: mailrules.HeartbeatListSequence(entry), ListWrite: mailrules.HeartbeatListWrite(entry),
+ 		Newest: behind.newest, TakenOff: map[string][]string{},
+ 		Gaps: len(numbers.Gaps) != 0 || behind.gaps, GivenAgain: numbers.GivenAgain != nil || behind.givenAgain,
+-		ReplacesWanted: at.Record.StatedRecordsID != at.RecordAt.StoreID || (entry != nil && entry.Kind == kindHandover),
++		ReplacesWanted: false,
+ 	}
+ 	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest
+ 	if mail.ListSeq != nil {

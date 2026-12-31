@@ -1,0 +1,14 @@
+# nats-mailrules-stated-name-gets-a-new-time: a name that stands already moves to the front with each request.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAStatedNameKeepsItsTime
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -180,7 +180,7 @@
+ 	for i, session := range sessions {
+ 		stated[i] = TakenNames{Session: session, Since: now}
+ 		if stood, named := since[session]; named {
+-			stated[i].Since = stood
++			stated[i].Since = max(stood, now)
+ 		}
+ 	}
+ 	return stated

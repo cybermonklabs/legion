@@ -1,14 +1,13 @@
 # nats-calls-receipt-notes-no-look: a receipt takes no name out.
 # package: ./internal/catchup/calls/
 # must fail: TestAReceiptNamesEveryMailboxThatIsRead
-# must fail: TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor
 --- a/packages/envoy/internal/catchup/calls/receipt.go
 +++ b/packages/envoy/internal/catchup/calls/receipt.go
 @@ -112,7 +112,7 @@
  	}
  	now := c.settings.Clock.Now().UnixMilli()
  	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
--		forms.LeaveUnfinished(record, look, now)
+-		forms.LeaveUnfinished(record, says(own.Newest, behind, look), now)
 +		forms.LeaveUnfinished(record, nil, now)
  	})
  	if err != nil {

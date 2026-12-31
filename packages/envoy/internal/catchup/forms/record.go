@@ -167,6 +167,15 @@ func PutUnfinished(record *stores.Session, names []string) {
 	putLeaving(record, unfinished, group)
 }
 
+// DropUnfinished takes names that their session no longer names out of record.Unfinished. The group of a first look goes
+// too, since its places shift.
+func DropUnfinished(record *stores.Session, names []string) {
+	left := slices.DeleteFunc(slices.Clone(record.Unfinished), func(name string) bool { return slices.Contains(names, name) })
+	if len(left) != len(record.Unfinished) {
+		putLeaving(record, left, nil)
+	}
+}
+
 // LeaveUnfinished takes names out of record.Unfinished by mailrules.LeaveUnfinished, and says whether it has changed
 // record.
 func LeaveUnfinished(record *stores.Session, look map[string]bool, now int64) bool {

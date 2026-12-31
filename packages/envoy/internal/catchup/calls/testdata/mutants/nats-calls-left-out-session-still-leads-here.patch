@@ -1,0 +1,13 @@
+# nats-calls-left-out-session-still-leads-here: a session that was left out keeps its handover to the reader, which no longer names it.
+# package: ./internal/catchup/calls/
+# must fail: TestTheAgentHearsHowManyWereLeftOut
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -218,7 +218,6 @@
+ 	case c.request.Start:
+ 		kept, _ = c.openNames(ctx, c.store, written, nil)
+ 	}
+-	c.endLeftOut(ctx, c.store, written, at.Session, mailrules.LeftOutOf(kept, slices.Concat(c.leftOut, written.Record.Unfinished)))
+ 	countLeftOut(&written.NewestList, kept)
+ 	return resultOf(decision, written, beside), nil
+ }

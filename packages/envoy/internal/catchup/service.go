@@ -149,6 +149,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	s.calls = calls.New(calls.Settings{
 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
 		Walker: &chains.Walker{Clock: c}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen: s.seenOf,
 	})
 	return s
 }

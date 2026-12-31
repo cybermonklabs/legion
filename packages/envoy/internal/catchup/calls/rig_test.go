@@ -49,6 +49,7 @@ type rig struct {
 
 	moving sync.Mutex
 	ahead  time.Duration
+	heard  map[string]attendance
 }
 
 type replica struct {
@@ -135,7 +136,7 @@ func (r *rig) startReplica(url string) *replica {
 		p.found = append(p.found, c)
 	}
 	keeper := lists.NewKeeper(lists.Settings{Clock: r.clock, Found: note, Done: func(lists.Did) {}})
-	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: topics.NewPrivate(r.clock), MayFollow: []string{topics.EveryTopic}, Found: note})
+	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: topics.NewPrivate(r.clock), MayFollow: []string{topics.EveryTopic}, Found: note, Seen: r.seen})
 	read := p.calls.moves
 	p.calls.moves = func(ctx context.Context, store *stores.Store, session string) moveRecord {
 		p.mu.Lock()
@@ -448,17 +449,20 @@ func (p *replica) signIn(session string, topics ...string) *native.SessionList {
 
 func (p *replica) stands(session string) native.HeartbeatMail {
 	p.rig.t.Helper()
-	mail, err := p.calls.MailStands(p.rig.context(), p.conn, session)
+	mail, read, err := p.calls.MailStands(p.rig.context(), p.conn, session)
 	require.NoError(p.rig.t, err)
+	require.NoError(p.rig.t, p.calls.FollowUp(p.rig.context(), p.conn, read))
 	return mail
 }
 
 func (p *replica) renews(session string) uint64 {
 	p.rig.t.Helper()
 	ctx := p.rig.context()
-	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, lists.Attendance{Present: true, Last: p.rig.clock.Now()})
+	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, func(context.Context, string) (lists.Attendance, error) {
+		return lists.Attendance{Present: true, Last: p.rig.clock.Now()}, nil
+	}, true)
 	require.NoError(p.rig.t, err)
-	require.True(p.rig.t, renewed)
+	require.NotEmpty(p.rig.t, renewed)
 	seq, _ := p.rig.entry(session)
 	return seq
 }

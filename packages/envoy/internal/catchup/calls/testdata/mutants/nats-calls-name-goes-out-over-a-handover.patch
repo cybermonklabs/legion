@@ -1,0 +1,26 @@
+# nats-calls-name-goes-out-over-a-handover: a heartbeat and a receipt take a name out while the session's own last entry is a handover.
+# package: ./internal/catchup/calls/
+# must fail: TestAHeartbeatOverAHandoverTakesNoNameOut
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -25,9 +25,6 @@
+ }
+ 
+ func says(last *mailrules.ListEntry, read []replaced, finished map[string]bool) map[string]bool {
+-	if mailrules.KeepsNames(last) {
+-		return nil
+-	}
+ 	look := maps.Clone(finished)
+ 	for _, each := range read {
+ 		if each.End.End == "" {
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -35,7 +35,7 @@
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+ 	}
+ 	var read *Followed
+-	if len(behind.read) != 0 && !mailrules.KeepsNames(at.Newest) {
++	if len(behind.read) != 0 {
+ 		read = &Followed{at: at, read: behind.read, finished: behind.look}
+ 	}
+ 	entry := lastEntry(at, mailrules.ListRights{})

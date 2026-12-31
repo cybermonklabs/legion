@@ -5,11 +5,11 @@
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
 @@ -30,7 +30,7 @@
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "the session's record is unread", Err: err}
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "the session's record is unread", Err: err}
  	}
  	behind, err := c.inherited(ctx, store, at)
 -	if err != nil {
 +	if ctx.Err() != nil {
  		c.settings.Found(ReplacedUnread, session)
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
  	}

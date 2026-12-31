@@ -1,0 +1,14 @@
+# nats-calls-asker-is-never-gone: a session that has asked and is gone counts as there.
+# package: ./internal/catchup/calls/
+# must fail: TestALookWaitsForWhoeverAsked
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -258,7 +258,7 @@
+ 	if err != nil || proof(scope, of) != "same" {
+ 		return out
+ 	}
+-	out.Where, _ = c.whereabouts(ctx, store, at.State)
++	out.Where = "there"
+ 	return out
+ }
+ 

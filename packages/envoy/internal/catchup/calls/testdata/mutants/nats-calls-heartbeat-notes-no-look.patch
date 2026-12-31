@@ -1,14 +1,14 @@
 # nats-calls-heartbeat-notes-no-look: a heartbeat takes no name out.
 # package: ./internal/catchup/calls/
 # must fail: TestAHeartbeatTakesAFinishedNameOut
---- a/packages/envoy/internal/catchup/calls/stands.go
-+++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -36,7 +36,7 @@
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -76,7 +76,7 @@
+ 		return judging
  	}
- 	if next := at.Record; forms.LeaveUnfinished(&next, behind.look, c.settings.Clock.Now().UnixMilli()) {
- 		_, _ = c.settings.Keeper.Note(ctx, store, at, func(record *stores.Session) error {
--			record.Unfinished, record.Leaving = next.Unfinished, next.Leaving
-+			record.Leaving = nil
- 			return nil
- 		})
- 	}
+ 	_, err = c.settings.Keeper.Note(ctx, store, read.at, func(record *stores.Session) error {
+-		record.Unfinished, record.Leaving = next.Unfinished, next.Leaving
++		record.Leaving = nil
+ 		return nil
+ 	})
+ 	return errors.Join(judging, err)

@@ -1,0 +1,14 @@
+# nats-mailrules-look-ends-without-a-gap: an open look ends, and those that had asked and did not get the mail are not told.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALookEndsInOneOfThreeWays
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -169,7 +169,7 @@
+ 		if slices.ContainsFunc(f.Askers, func(each LookAsker) bool { return !each.Way.Known }) {
+ 			return wait
+ 		}
+-		return LookDecision{Do: "end", Reader: gap.To, Gaps: lookGaps(f.Askers, gap)}
++		return LookDecision{Do: "end", Reader: gap.To, Gaps: nil}
+ 	}
+ 	if f.Move != "closed" && f.Move != "missing" || !f.LastRead || !f.Way.Known {
+ 		return wait

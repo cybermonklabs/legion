@@ -1,0 +1,15 @@
+# nats-calls-look-goes-though-its-name-leads-nowhere: a look ends once its session has a handover, wherever that leads.
+# package: ./internal/catchup/calls/
+# must fail: TestALookStaysWhileItsNameLeadsNowhere
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -226,6 +226,9 @@
+ 	if _, end, err := c.settings.Keeper.Way(ctx, store, own); err == nil {
+ 		facts.Way = end
+ 	}
++	if own.NewestList.Handover != nil {
++		facts.Way = mailrules.ChainEnd{Known: true, End: own.NewestList.Handover.To}
++	}
+ 	facts.Where, facts.GoneSince = c.whereabouts(ctx, store, own)
+ 	return facts
+ }

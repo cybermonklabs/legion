@@ -1,0 +1,25 @@
+# nats-calls-names-before-the-handover: the names become unfinished before the handover and not after it.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverComesAfterAllThatKeepsIt
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -334,6 +334,11 @@
+ 		return waits(err), kept
+ 	}
+ 
++	var early []string
++	for _, name := range taken {
++		early = append(append(early, name.Session), namesIn(name.Behind)...)
++	}
++	_ = c.settings.Keeper.ReopenAt(ctx, store, by.at, reader, early)
+ 	names = each(ctx, names, func(ctx context.Context, name judgedName) judgedName {
+ 		if name.word.Status != wordWrite {
+ 			return name
+@@ -349,7 +354,6 @@
+ 		}
+ 		return name
+ 	})
+-	names = c.reopen(ctx, store, by, names)
+ 	names = each(ctx, names, func(ctx context.Context, name judgedName) judgedName {
+ 		if given[name.Session] && name.word.Status == native.SessionReplacedStatusTaken {
+ 			_ = c.closesLook(ctx, store, name.At.State, reader)

@@ -286,6 +286,7 @@ The cases are:
 | `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
+| `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
 | `copy_beside_chain` | A copy of a session's mail stands beside the chain in which each copy names the one before it. The session is told of a loss |
 | `copy_damaged` | No server has given a readable copy, or one could not be asked for 10 minutes. The session is told of a loss |

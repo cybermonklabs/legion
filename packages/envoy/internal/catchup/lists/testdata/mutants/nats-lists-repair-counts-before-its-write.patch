@@ -3,10 +3,10 @@
 # must fail: TestAWriteOfTheServiceCountsOnceAtTwoReplicas
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -356,13 +356,8 @@
- 	}
+@@ -377,13 +377,8 @@
  	stored := r.Copy
  	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
+ 	r.numbered = d.LogBehind == 0
 -	if err := k.copy(ctx, c, r, stored); err != nil {
 -		return false, err
 -	}
@@ -18,4 +18,4 @@
 +	return false, k.copy(ctx, c, r, stored)
  }
  
- func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {
+ func (k *Keeper) goesBack(ctx context.Context, c *call, r *reading, facts mailrules.LandingFacts) (mailrules.LandingDecision, error) {

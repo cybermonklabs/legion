@@ -1,0 +1,15 @@
+# nats-lists-renews-lists-alone: a handover is not renewed
+# package: ./internal/catchup/lists/
+# must fail: TestAHandoverLivesWhileItsReaderDoes
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -40,6 +40,9 @@
+ 	last, err := forms.Finished(held.Newest, held.LogID)
+ 	if err != nil {
+ 		return "", k.failed(session, "the copy of the list is not readable", err)
++	}
++	if last.Kind != "list" {
++		return "", nil
+ 	}
+ 	list, err := listentry.DecodeList(held.Newest.List)
+ 	if err != nil {

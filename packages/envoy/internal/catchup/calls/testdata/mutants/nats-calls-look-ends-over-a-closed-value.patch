@@ -1,0 +1,14 @@
+# nats-calls-look-ends-over-a-closed-value: a look ends though the reader's value is closed and has taken no name.
+# package: ./internal/catchup/calls/
+# must fail: TestALookEndsOnlyOnceTheReaderHasTheNames
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -280,7 +280,7 @@
+ 	added, err := c.addNames(ctx, store, reader, []mailrules.TakenNames{{
+ 		Session: own.Session, Since: own.NewestList.Handover.Since, Behind: behind, Stands: true,
+ 	}})
+-	if err != nil || !added.Open {
++	if err != nil {
+ 		return false, err
+ 	}
+ 	if err := c.settings.Keeper.ReopenAt(ctx, store, own, reader, append([]string{own.Session}, namesIn(behind)...)); err != nil {

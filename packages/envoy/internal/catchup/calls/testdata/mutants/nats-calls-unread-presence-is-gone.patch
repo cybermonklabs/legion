@@ -1,0 +1,14 @@
+# nats-calls-unread-presence-is-gone: a session whose presence or mark is unread counts as gone.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadSessionCountsAsLive
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -126,7 +126,7 @@
+ 	}
+ 	if name.word = mailrules.JudgeReplacement(facts); name.word.Status == wordWrite {
+ 		where, _ := c.whereabouts(ctx, store, read.At.State)
+-		facts.Live, facts.PresenceUnread = where == "there", where == "unread"
++		facts.Live, facts.PresenceUnread = where == "there", false
+ 		name.word = mailrules.JudgeReplacement(facts)
+ 	}
+ 	return name

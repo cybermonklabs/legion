@@ -3,13 +3,11 @@
 # must fail: TestTheNewestNamesCountOverAllRequests
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -226,9 +226,6 @@
- 		}
- 		if len(c.names) != 0 {
- 			forms.PutUnfinished(record, c.names)
--			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
--				record.Unfinished, record.Leaving = left, nil
--			}
- 		}
- 		return nil
+@@ -218,7 +218,6 @@
+ 	case c.request.Start:
+ 		kept, _ = c.openNames(ctx, c.store, written, nil)
  	}
+-	c.endLeftOut(ctx, c.store, written, at.Session, mailrules.LeftOutOf(kept, slices.Concat(c.leftOut, written.Record.Unfinished)))
+ 	countLeftOut(&written.NewestList, kept)
+ 	return resultOf(decision, written, beside), nil
+ }

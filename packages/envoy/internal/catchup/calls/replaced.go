@@ -56,17 +56,17 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	if err != nil {
 		return nil, err
 	}
-	links := map[string]link{own.Session: linkOf(own)}
+	links := map[string]lists.Link{own.Session: lists.LinkOf(own)}
 	for _, each := range out {
-		links[each.Session] = linkOf(each.At.State)
+		links[each.Session] = lists.LinkOf(each.At.State)
 	}
 	for next := beyond(links); len(next) != 0; next = beyond(links) {
-		found, err := gather(ctx, next, func(ctx context.Context, name string) (link, error) {
+		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
 			at, _, err := by(ctx, store, own, name, func() (lists.Reading, error) {
 				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
 				return lists.Reading{State: at}, err
 			})
-			return linkOf(at.State), err
+			return lists.LinkOf(at.State), err
 		})
 		if err != nil {
 			return nil, err
@@ -110,42 +110,21 @@ func (c *Calls) putRight(ctx context.Context, store *stores.Store, own lists.Sta
 
 func ofAnotherLog(at lists.State) bool { return at.Newest != nil && at.Newest.LogID != at.Log.Name }
 
-type link struct {
-	mailrules.HandoverNode
-	entry mailrules.ListEntry
-	lost  bool
-}
-
-func linkOf(at lists.State) link {
-	list := at.NewestList
-	out := link{
-		HandoverNode: mailrules.HandoverNode{Session: at.Session, Known: true, OnNewPath: list.Ended != "move"},
-		lost:         at.Copy.Writing != nil && at.Copy.Writing.Why == string(lists.Lost),
-	}
-	if at.Newest != nil {
-		out.Number, out.FirstNumber, out.entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
-	}
-	if list.Handover != nil {
-		out.To = list.Handover.To
-	}
-	return out
-}
-
-func beyond(links map[string]link) (names []string) {
+func beyond(links map[string]lists.Link) (names []string) {
 	for _, each := range links {
 		if each.To == "" {
 			continue
 		}
 		if _, read := links[each.To]; !read {
-			links[each.To] = link{}
+			links[each.To] = lists.Link{}
 			names = append(names, each.To)
 		}
 	}
 	return names
 }
 
-func (r *replaced) leads(own lists.State, links map[string]link) error {
-	r.Entry = links[r.Session].entry
+func (r *replaced) leads(own lists.State, links map[string]lists.Link) error {
+	r.Entry = links[r.Session].Entry
 	var nodes []mailrules.HandoverNode
 	lost, logs := false, map[string]bool{}
 	passed := map[string]bool{}
@@ -153,10 +132,10 @@ func (r *replaced) leads(own lists.State, links map[string]link) error {
 		at := links[next]
 		passed[next] = true
 		nodes = append(nodes, at.HandoverNode)
-		lost = lost || at.lost
+		lost = lost || at.Lost
 		if at.To != "" {
-			logs[at.entry.LogID] = true
-			r.handover = at.entry
+			logs[at.Entry.LogID] = true
+			r.handover = at.Entry
 		}
 	}
 	r.End = mailrules.FollowHandovers(r.Session, nodes)

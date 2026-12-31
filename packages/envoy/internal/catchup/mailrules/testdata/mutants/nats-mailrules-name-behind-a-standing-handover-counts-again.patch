@@ -1,0 +1,14 @@
+# nats-mailrules-name-behind-a-standing-handover-counts-again: a name that was left out behind a handover that stands is counted at each repeat.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANameBehindAHandoverThatStandsIsCountedOnce
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -132,7 +132,7 @@
+ 			next.LeftOutSince = max(next.LeftOutSince, each.Behind.LeftOutSince)
+ 		}
+ 		for _, name := range each.Behind.Sessions {
+-			if _, named := at[name.Session]; !named && counted {
++			if _, named := at[name.Session]; !named && counted && len(n.Sessions) == 0 {
+ 				countedBefore[name.Session] = true
+ 			}
+ 			add(name)

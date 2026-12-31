@@ -1,0 +1,14 @@
+# nats-calls-changed-list-tells-an-older-count: a changed list tells the number that its entry has, from before the takeover.
+# package: ./internal/catchup/calls/
+# must fail: TestEachAnswerCountsTheNamesBehindATakenSession
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -128,8 +128,6 @@
+ 	case native.SessionListStatusStored:
+ 		return c.take(ctx, at, came, decision)
+ 	case native.SessionListStatusChanged:
+-		kept, _ := c.namesOf(ctx, c.store, at.Session)
+-		countLeftOut(&at.NewestList, kept)
+ 		return resultOf(decision, at, told{Scope: stated}), nil
+ 	case native.SessionListStatusNoList:
+ 		return resultOf(decision, at, told{Scope: stated}), nil

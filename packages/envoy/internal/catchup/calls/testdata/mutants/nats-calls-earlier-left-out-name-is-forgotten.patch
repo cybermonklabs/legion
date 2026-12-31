@@ -1,0 +1,15 @@
+# nats-calls-earlier-left-out-name-is-forgotten: a session that an earlier call left out stays unfinished, and nothing ends its handover.
+# package: ./internal/catchup/calls/
+# must fail: TestTheNewestNamesCountOverAllRequests
+# must fail: TestALeftOutSessionWhoseEndFailsIsStillRead
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -218,7 +218,7 @@
+ 	case c.request.Start:
+ 		kept, _ = c.openNames(ctx, c.store, written, nil)
+ 	}
+-	c.endLeftOut(ctx, c.store, written, at.Session, mailrules.LeftOutOf(kept, slices.Concat(c.leftOut, written.Record.Unfinished)))
++	c.endLeftOut(ctx, c.store, written, at.Session, mailrules.LeftOutOf(kept, c.leftOut))
+ 	countLeftOut(&written.NewestList, kept)
+ 	return resultOf(decision, written, beside), nil
+ }

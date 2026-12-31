@@ -1,0 +1,14 @@
+# nats-calls-race-forgets-who-fell-out: a call that another writer overtook ends no handover of those that fell out before.
+# package: ./internal/catchup/calls/
+# must fail: TestANameThatFellOutInALostRaceIsEnded
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -233,7 +233,7 @@
+ 		stated = mailrules.TakeNames(at.Session, held, mailrules.StatedNames(held, c.names, now), at.Record.Unfinished)
+ 		return stated.Names, stated.Write
+ 	})
+-	c.leftOut = append(c.leftOut, stated.Out...)
++	c.leftOut = stated.Out
+ 	return stated.Names, err
+ }
+ 

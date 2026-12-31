@@ -1,6 +1,9 @@
 package mailrules
 
-import "cmp"
+import (
+	"cmp"
+	"slices"
+)
 
 // HandoverNode is the current entry of one session, not a name kept in another record.
 // Number and FirstNumber are those of its ListEntry: its own number in the log, and that of its first writing, which is 0 where the entry carries none.
@@ -13,18 +16,19 @@ type HandoverNode struct {
 	OnNewPath   bool
 }
 
-// ChainEnd distinguishes an unread chain from one that leads nowhere.
-// End is empty when the starting session has no handover to another session.
+// ChainEnd distinguishes an unread chain from one that leads nowhere, and that one from a session that nobody has replaced.
+// End is empty in all three. Nowhere says that the mail of the starting session reaches nobody, also because it is on the old path itself.
 // Places holds each entry's own number, since mail goes into the replaced mailbox until fan-out has passed the entry where it stands now.
 type ChainEnd struct {
-	Known  bool
-	End    string
-	Places []uint64
+	Known   bool
+	End     string
+	Nowhere bool
+	Places  []uint64
 }
 
 // FollowHandovers requires rising first numbers of the handovers and an eligible entry at every link.
 func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
-	out := ChainEnd{Known: true}
+	out := ChainEnd{Known: true, Nowhere: true}
 	current := start
 	var previous uint64
 	seen := make(map[string]bool, len(nodes))
@@ -49,6 +53,7 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 		}
 		out.Places = append(out.Places, node.Number)
 		if node.To == "" {
+			out.Nowhere = false
 			if node.Session != start {
 				out.End = node.Session
 			}
@@ -58,6 +63,29 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 		current = node.To
 	}
 	return out
+}
+
+// BrokenWay gives the session to which start would lead if an older handover on the way did not break it.
+// It is empty where the way is whole, where it breaks for another reason, and where an entry on it is not known.
+func BrokenWay(start string, nodes []HandoverNode) (end string) {
+	if way := FollowHandovers(start, nodes); !way.Known || way.End != "" {
+		return ""
+	}
+	end = start
+	for range nodes {
+		i := slices.IndexFunc(nodes, func(node HandoverNode) bool { return node.Session == end })
+		if i < 0 || !nodes[i].Known || !nodes[i].OnNewPath {
+			return ""
+		}
+		if nodes[i].To == "" {
+			if end == start {
+				return ""
+			}
+			return end
+		}
+		end = nodes[i].To
+	}
+	return ""
 }
 
 // ReplacementFacts permits no existence information before principal proof.

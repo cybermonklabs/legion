@@ -1,0 +1,13 @@
+# nats-calls-names-fallen-behind-a-session-lead-here: a session behind the one that is taken falls out of the names, and its handover stands.
+# package: ./internal/catchup/calls/
+# must fail: TestEachAnswerCountsTheNamesBehindATakenSession
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -356,7 +356,6 @@
+ 		}
+ 		return name
+ 	})
+-	c.endLeftOut(ctx, store, by.at, reader, added.Out)
+ 	return names, added.Names
+ }
+ 

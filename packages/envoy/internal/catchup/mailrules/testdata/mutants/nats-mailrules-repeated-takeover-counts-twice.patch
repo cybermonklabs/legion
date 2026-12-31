@@ -1,0 +1,14 @@
+# nats-mailrules-repeated-takeover-counts-twice: a takeover that did not come to its handover counts once more what the taken session had left out.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARepeatedTakeoverCountsNobodyTwice
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -125,7 +125,7 @@
+ 	for _, each := range taken {
+ 		newest = min(newest, each.Since)
+ 		stated[each.Session] = true
+-		counted := each.Stands || len(each.Behind.Sessions) != 0 && slices.Contains(n.Sessions, each.Behind.Sessions[0])
++		counted := each.Stands
+ 		add(Name{Session: each.Session, Since: newest})
+ 		if !counted && each.Behind.LeftOut != 0 {
+ 			next.LeftOut += each.Behind.LeftOut

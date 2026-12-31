@@ -44,7 +44,7 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	r.Base = next.Base
 	id := newID()
 	facts := mailrules.NewListWriteFacts{
-		Before: r.before, LastCount: r.Copy.LastCount, LogID: r.Log.Name, WriteID: id, Kind: next.Kind, Renewal: next.Why == Renewal,
+		Before: r.before, LastCount: r.Copy.LastCount, LogID: r.Log.Name, WriteID: id, Kind: next.Kind, Renewal: next.Why == Renewal, TopicsGone: next.TopicsGone,
 		Fanout: r.fanout, Row: r.row, Base: next.Base, Above: r.markAbove(), LogLast: r.Log.Info.State.LastSeq,
 	}
 	if last := r.inLog(); last != nil {
@@ -152,7 +152,15 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 		if err := k.noteLoss(ctx, c, r); err != nil {
 			return err
 		}
-		if done, err := k.send(ctx, c, r, again); err != nil || done {
+		if err := k.olderFirst(ctx, c, r); err != nil {
+			return err
+		}
+		back := r.handoverBack()
+		done, err := k.send(ctx, c, r, again)
+		if err == nil && done && back != nil {
+			err = k.straighten(ctx, c, r)
+		}
+		if err != nil || done {
 			return err
 		}
 	}
@@ -181,15 +189,24 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	if gap == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
 		gap = r.lost(mailrules.LostGapStart(c.now, nil))
 	}
-	names, err := behind(ctx, c.store, r.Session)
-	if err != nil {
-		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
+	back := r.handoverBack()
+	var names []string
+	if back == nil {
+		var err error
+		if names, err = behind(ctx, c.store, r.Session); err != nil {
+			return k.failed(r.Session, "the names of the replaced sessions were not read", err)
+		}
 	}
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
 		forms.PutUnfinished(record, names)
 		return nil
 	}, len(names) != 0); err != nil {
 		return err
+	}
+	if back != nil {
+		if err := k.noteBehind(ctx, c, r); err != nil {
+			return err
+		}
 	}
 	r.owes = nil
 	next, writing := r.Copy, *r.Copy.Writing
@@ -244,6 +261,9 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 		return false, err
 	}
 	attempt := decision.Write
+	if attempt.Entry.FirstNumber != 0 && r.handoverBack() != nil && !r.numbered {
+		return k.rewrite(ctx, c, r, nil, nil, r.Mark)
+	}
 	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", err)
@@ -331,18 +351,18 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 		return true, k.copy(ctx, c, r, next)
 	}
 	previous, through, _ := r.Log.Previous()
-	d := mailrules.BeforeListRewrite(mailrules.LandingFacts{
+	d, err := k.goesBack(ctx, c, r, mailrules.LandingFacts{
 		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: finished, Recovered: recovered, Before: r.before, Landing: landing,
 		Fanout: r.fanout, Row: r.row, RowID: r.rowID, Base: r.Base, Above: above, LogLast: r.Log.Info.State.LastSeq,
 		PreviousRead: true, PreviousLogID: previous, Through: through,
 	})
+	if err != nil {
+		return false, err
+	}
 	if taken := d.Take; taken != nil {
 		return true, k.settleOn(ctx, c, r, *taken, d.Gap, begun, mark)
 	}
 	entry := d.Writing.Entry
-	if entry.Kind == "handover" {
-		return false, &TryAgain{Why: "the log lacks the session's handover"}
-	}
 	from := r.Log.Name
 	if entry.WriteID == finished.WriteID {
 		from = finished.LogID
@@ -356,6 +376,7 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	}
 	stored := r.Copy
 	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
+	r.numbered = d.LogBehind == 0
 	if err := k.copy(ctx, c, r, stored); err != nil {
 		return false, err
 	}
@@ -363,6 +384,22 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 		k.settings.Done(Repaired)
 	}
 	return false, nil
+}
+
+func (k *Keeper) goesBack(ctx context.Context, c *call, r *reading, facts mailrules.LandingFacts) (mailrules.LandingDecision, error) {
+	d := mailrules.BeforeListRewrite(facts)
+	if d.ReadFirst == nil {
+		return d, nil
+	}
+	at, err := k.readAt(ctx, c, r, d.ReadFirst.LogSeq)
+	if err != nil {
+		return d, err
+	}
+	facts.AtFirst = &at.ListBaseRead
+	if d = mailrules.BeforeListRewrite(facts); d.ReadFirst != nil {
+		return d, &TryAgain{Why: "the log's leader finds nothing at the first number of the handover"}
+	}
+	return d, nil
 }
 
 func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {

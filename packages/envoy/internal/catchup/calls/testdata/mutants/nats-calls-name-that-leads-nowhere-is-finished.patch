@@ -1,0 +1,26 @@
+# nats-calls-name-that-leads-nowhere-is-finished: a session whose way leads nowhere counts as finished, and nobody asks for its mail.
+# package: ./internal/catchup/calls/
+# must fail: TestANameWithoutAnAnswerStaysUnfinished
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -29,11 +29,6 @@
+ 		return nil
+ 	}
+ 	look := maps.Clone(finished)
+-	for _, each := range read {
+-		if each.End.End == "" {
+-			delete(look, each.Session)
+-		}
+-	}
+ 	return look
+ }
+ 
+@@ -67,7 +62,7 @@
+ 		}
+ 		return 1
+ 	})
+-	gone, judging := c.judgeLost(ctx, store, read.at, first, judgedAtOnce)
++	gone, judging := c.judgeLost(ctx, store, read.at, first[:0], judgedAtOnce)
+ 	for _, name := range gone {
+ 		look[name] = true
+ 	}

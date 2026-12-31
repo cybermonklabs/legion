@@ -263,9 +263,9 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	r.put(recordsSubject+"replaced.ses_a", names)
 
 	r.clock.Advance(7 * time.Hour)
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", as(Attendance{Present: true}), true)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Equal(t, Renewed, renewed)
 	_, record, gaps := r.recordOf("ses_a")
 	require.Equal(t, []string{"ses_y", "ses_z"}, record.Unfinished)
 	require.Equal(t, []int{0, 1}, record.Leaving.At)

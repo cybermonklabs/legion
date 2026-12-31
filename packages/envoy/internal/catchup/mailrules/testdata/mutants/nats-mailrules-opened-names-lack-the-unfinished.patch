@@ -1,0 +1,16 @@
+# nats-mailrules-opened-names-lack-the-unfinished: the names open without those that came while they were closed, and nobody counts these.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOpenedNamesCountWhatCameMeanwhile
+# package: ./internal/catchup/calls/
+# must fail: TestAnOpenedValueCountsTheNamesThatCameMeanwhile
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -52,7 +52,7 @@
+ 	for _, name := range n.Sessions {
+ 		named[name.Session] = true
+ 	}
+-	for _, session := range unfinished {
++	for _, session := range unfinished[:0] {
+ 		if named[session] {
+ 			continue
+ 		}

@@ -1,0 +1,14 @@
+# nats-mailrules-suspended-asker-counts-as-gone: a suspended session loses the mail that it asked for to one that asked later.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstOneThatIsThereGetsTheMail/the_first_one_is_suspended
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -25,7 +25,7 @@
+ // Gone needs every fact, since a session that is taken for gone loses its mail to another one.
+ func Whereabouts(f PresenceFacts) string {
+ 	switch {
+-	case f.Live || f.Mark == "standing":
++	case f.Live:
+ 		return "there"
+ 	case f.Unread || f.Mark == "unknown":
+ 		return "unread"

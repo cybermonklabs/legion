@@ -1,0 +1,14 @@
+# nats-calls-stored-name-is-a-proof: a name that stands in the records is judged without a proof.
+# package: ./internal/catchup/calls/
+# must fail: TestAStoredNameIsNoProof
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -116,6 +116,8 @@
+ 		if slices.Contains(forms.Look(stored).Sessions(), at.Session) {
+ 			return name.says(native.SessionReplacedStatusLater, nil)
+ 		}
++		by := by
++		by.scope, _ = scopeOf(name.At.State)
+ 		return c.judgeName(ctx, store, by, name.replaced)
+ 	})
+ 	var failed []error

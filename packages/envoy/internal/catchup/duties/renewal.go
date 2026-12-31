@@ -24,10 +24,8 @@ const (
 )
 
 type renewer interface {
-	Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error)
+	Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Did, error)
 }
-
-type attendance func(ctx context.Context, session string) (lists.Attendance, error)
 
 // Renewal renews every list that its age or the absence of its session asks for: at once when the duty is taken, and
 // then every 5 minutes. A pass has to come within the hour for which a presence stands. After that nobody can tell when
@@ -35,11 +33,11 @@ type attendance func(ctx context.Context, session string) (lists.Attendance, err
 // The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it. A pass
 // goes in the order of the log, so that the server loads each block of the log once. It asks once for all sessions that
 // have replaced others, since most have not.
-func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
+func Renewal(c clock.Clock, k *lists.Keeper, seen lists.Seen) Work {
 	return renewal(c, k, seen)
 }
 
-func renewal(c clock.Clock, k renewer, seen attendance) Work {
+func renewal(c clock.Clock, k renewer, seen lists.Seen) Work {
 	var of *Held
 	var next time.Time
 	var left, replacing []string
@@ -75,7 +73,7 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 	}
 }
 
-func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions, replacing []string) []string {
+func renewAll(ctx context.Context, c clock.Clock, k renewer, seen lists.Seen, store *stores.Store, held *Held, sessions, replacing []string) []string {
 	var failures failures
 	reached := make([]bool, len(sessions))
 	each(ctx, len(sessions), func(i int) {
@@ -97,15 +95,10 @@ func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, st
 	return left
 }
 
-func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string, replaced bool) error {
+func renewOne(ctx context.Context, c clock.Clock, k renewer, seen lists.Seen, store *stores.Store, session string, replaced bool) error {
 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
 	defer cancel()
-	here, err := seen(ctx, session)
-	if err != nil {
-		here = lists.Attendance{Present: true}
-	}
-	here.Replaced = replaced
-	_, err = k.Renew(ctx, store, session, here)
+	_, err := k.Renew(ctx, store, session, seen, replaced)
 	return err
 }
 
@@ -208,11 +201,11 @@ func (w *Wanted) Ask(session string) {
 }
 
 // Renew renews the older list of each session whose minute is over and whose whole list has not come, until ctx ends.
-func (w *Wanted) Renew(ctx context.Context, s Settings, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) {
+func (w *Wanted) Renew(ctx context.Context, s Settings, k *lists.Keeper, seen lists.Seen) {
 	w.renew(ctx, s, k, seen)
 }
 
-func (w *Wanted) renew(ctx context.Context, s Settings, k renewer, seen attendance) {
+func (w *Wanted) renew(ctx context.Context, s Settings, k renewer, seen lists.Seen) {
 	for {
 		var next asked
 		select {

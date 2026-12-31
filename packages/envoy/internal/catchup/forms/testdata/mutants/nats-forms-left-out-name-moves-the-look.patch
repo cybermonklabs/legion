@@ -1,0 +1,16 @@
+# nats-forms-left-out-name-moves-the-look: a name goes out of the unfinished ones and the places of the first look stay.
+# package: ./internal/catchup/forms/
+# must fail: TestANameLeavesTheRecordByTheRuleOfTwoLooks
+# package: ./internal/catchup/calls/
+# must fail: TestANameLeftOutEndsTheFirstLookOfAll
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -172,7 +172,7 @@
+ func DropUnfinished(record *stores.Session, names []string) {
+ 	left := slices.DeleteFunc(slices.Clone(record.Unfinished), func(name string) bool { return slices.Contains(names, name) })
+ 	if len(left) != len(record.Unfinished) {
+-		putLeaving(record, left, nil)
++		putLeaving(record, left, leaving(record))
+ 	}
+ }
+ 

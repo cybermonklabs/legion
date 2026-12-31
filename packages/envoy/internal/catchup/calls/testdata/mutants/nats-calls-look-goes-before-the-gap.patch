@@ -1,0 +1,24 @@
+# nats-calls-look-goes-before-the-gap: a look ends before those who asked have their gaps.
+# package: ./internal/catchup/calls/
+# must fail: TestASessionThatWentBackIsToldOnce
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -311,6 +311,9 @@
+ }
+ 
+ func (c *Calls) endLook(ctx context.Context, store *stores.Store, at stores.Record, look mailrules.Look, own lists.State, record moveRecord, decision mailrules.LookDecision) error {
++	if err := c.settings.Keeper.Delete(ctx, store, own.Session, at); err != nil {
++		return err
++	}
+ 	for _, gap := range decision.Gaps {
+ 		if err := c.noteWay(ctx, store, look, own, gap); err != nil {
+ 			return err
+@@ -325,7 +328,7 @@
+ 			return err
+ 		}
+ 	}
+-	return c.settings.Keeper.Delete(ctx, store, own.Session, at)
++	return nil
+ }
+ 
+ func (c *Calls) noteWay(ctx context.Context, store *stores.Store, look mailrules.Look, own lists.State, gap mailrules.WayGap) error {
