@@ -30,7 +30,7 @@ func (q *taskIssueQueue) recordRootParent(ctx context.Context, snapshot dispatch
 		if !lateRead || !recorded.Behind(snapshot.Revision) {
 			return nil
 		}
-		later, err := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, hint.Revision, snapshot.Revision)
+		later, err := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, max(hint.Revision, recorded.LastDispatchSeq), snapshot.Revision)
 		if err != nil || !later {
 			return err
 		}
