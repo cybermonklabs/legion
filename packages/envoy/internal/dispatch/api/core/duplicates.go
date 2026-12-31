@@ -180,7 +180,7 @@ scored as (
    order by s.weight desc, i.updated_at desc`) + `
 `
 
-const duplicateScorePlanSetting = `set local plan_cache_mode = force_custom_plan`
+const duplicateScorePlanSetting = `set local enable_bitmapscan = off`
 
 var duplicateEqualLexemesQuery = `
 with new_text as (
