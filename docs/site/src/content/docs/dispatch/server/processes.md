@@ -25,8 +25,10 @@ These are the builds with source change `993265ea`, first released as `legion-en
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
+Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
@@ -82,7 +84,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - These times, which one process writes and another compares, come from the database's clock:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
-- The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
+- The keyword fill stays on one holder, so that one process reads the load of the whole database for it, at most once a second, and pauses on that reading; with a lease per batch, each process would act on a reading of its own.
+  It checks before each batch, and a batch that has started finishes.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
   A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
@@ -138,6 +141,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 - **The Postgres channels.**
   The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.
+  Every login that can connect to the database can `LISTEN` to these channels.
+  So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
+  An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
   Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
@@ -267,22 +273,34 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Stored documents: the block schema.**
 
-  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
+  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it: what a release reads anew, the next release creates.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
-    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation past an unrelated schema raise so that raise alone cannot enable the writer.
+    A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
+    A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
+    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
+
+  - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
+    A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
+    `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - This build serves and creates manifest version 25.
+  - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
+  - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.
+    A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
+    Where a process of 25 replaces the whole text, the link is lost.
+    A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
     A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
@@ -320,8 +338,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
-  A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
+  A configuration change of the delivery durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it; the CI intake's three durables carry none either, and no takeover changes them.
+  Remove a durable that this build no longer binds only while no process holds it, as the delivery reconcile does for `delivery-jobs`: an older process that serves during a roll or after a rollback makes it again.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
@@ -377,8 +396,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   It takes no lock on `server_processes` or `dashboard_builds`.
   After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
   Let the transactions its error lists finish, then retry the same migrate or boot command.
-  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
   An isolated fresh copy needs no newer tool.
 
 

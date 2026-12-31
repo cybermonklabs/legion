@@ -28,13 +28,13 @@ func TestATaskLaunchHeldAtItsLastCheckAnswersWithTheErrorOfWhatHoldsIt(t *testin
 	}{
 		{name: "the project release", released: true, names: runtime.ErrProjectReleased.Error(),
 			hold: func(context.Context, *store.Store, *workflowRuntime) error { return nil }},
-		{name: "a pause of the project", names: "project LEGION is paused",
+		{name: "a pause of the project", names: custodyTestIssue + ": " + string(taskWorkPaused),
 			hold: func(ctx context.Context, st *store.Store, _ *workflowRuntime) error {
 				_, err := st.Pool().Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
 					values ('LEGION', now(), 'operator', 'hold the launch at its last check')`)
 				return err
 			}},
-		{name: "a stop of the issue", names: custodyTestIssue + " is stopped by sami",
+		{name: "a stop of the issue", names: custodyTestIssue + ": " + string(taskWorkStopped),
 			hold: func(ctx context.Context, st *store.Store, _ *workflowRuntime) error {
 				_, err := st.Pool().Exec(ctx, `update issues set stopped_by = 'sami' where key = $1`, custodyTestIssue)
 				return err

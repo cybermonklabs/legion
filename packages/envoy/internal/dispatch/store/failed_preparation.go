@@ -54,9 +54,13 @@ func (c failedPreparationCloser) TracePrepareEnd(ctx context.Context, conn *pgx.
 	defer cancel()
 	_, _ = conn.Prepare(bounded, "", ";")
 	if !cleanup.nameClosed {
-		if raw := rawHealthConn(conn.PgConn().Conn()); raw != nil {
-			_ = raw.Close()
-		}
-		_ = conn.Close(context.Background())
+		closeTransportFirst(conn)
 	}
+}
+
+func closeTransportFirst(conn *pgx.Conn) {
+	if raw := rawHealthConn(conn.PgConn().Conn()); raw != nil {
+		_ = raw.Close()
+	}
+	_ = conn.Close(context.Background())
 }

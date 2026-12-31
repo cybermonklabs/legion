@@ -244,21 +244,15 @@ func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement pri
 }
 
 type prioritiesStatementPlan struct {
-	milliseconds, planning float64
-	hit, read              float64
-	walks                  int
-	walkMilliseconds       float64
-	walkBuffers            float64
-	eventProbes            float64
-	parts                  []prioritiesPlanPart
-	indexOnlyScans         []prioritiesIndexOnlyScan
-	text                   string
+	hit, read      float64
+	parts          []prioritiesPlanPart
+	indexOnlyScans []prioritiesIndexOnlyScan
+	text           string
 }
 
 type prioritiesPlanPart struct {
-	name, node            string
-	loops                 float64
-	milliseconds, buffers float64
+	name    string
+	buffers float64
 }
 
 type prioritiesIndexOnlyScan struct {
@@ -266,35 +260,7 @@ type prioritiesIndexOnlyScan struct {
 	heapFetches int64
 }
 
-func (p prioritiesStatementPlan) partsRead() string {
-	if len(p.parts) == 0 {
-		return "no subplan"
-	}
-	described := make([]string, 0, len(p.parts))
-	for _, part := range p.parts {
-		described = append(described, fmt.Sprintf("%s (%s, %.0f loops) %.1f ms, %.0f shared buffers",
-			part.name, part.node, part.loops, part.milliseconds, part.buffers))
-	}
-	return strings.Join(described, "; ")
-}
-
 func (p prioritiesStatementPlan) buffers() float64 { return p.hit + p.read }
-
-func (p prioritiesStatementPlan) walk() string {
-	if p.walks == 0 {
-		return "the statement holds no walk"
-	}
-	return fmt.Sprintf("%d walk of %.1f ms (%.0f%% of %.1f) and %.0f shared buffers (%.0f%% of %.0f)",
-		p.walks, p.walkMilliseconds, percentOf(p.walkMilliseconds, p.milliseconds), p.milliseconds,
-		p.walkBuffers, percentOf(p.walkBuffers, p.buffers()), p.buffers())
-}
-
-func percentOf(part, whole float64) float64 {
-	if whole == 0 {
-		return 0
-	}
-	return 100 * part / whole
-}
 
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
@@ -317,34 +283,18 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {
-		Plan          prioritiesPlanNode `json:"Plan"`
-		Planning      float64            `json:"Planning Time"`
-		ExecutionTime float64            `json:"Execution Time"`
+		Plan prioritiesPlanNode `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the plan of %s under %s: %d plans, %v", statement.name, s.plan.called, len(plans), err)
 	}
 	top := plans[0].Plan
-	reading := prioritiesStatementPlan{
-		milliseconds: plans[0].ExecutionTime, planning: plans[0].Planning,
-		hit: top.SharedHitBlocks, read: top.SharedReadBlocks,
-	}
+	reading := prioritiesStatementPlan{hit: top.SharedHitBlocks, read: top.SharedReadBlocks}
 	var visit func(node prioritiesPlanNode, part string)
 	visit = func(node prioritiesPlanNode, part string) {
-		if node.SubplanName == newestEventWalkCTE {
-			reading.walks++
-			reading.walkMilliseconds += node.TotalTime * node.Loops
-			reading.walkBuffers += node.SharedHitBlocks + node.SharedReadBlocks
-		}
 		if node.SubplanName != "" {
 			part = node.SubplanName
-			reading.parts = append(reading.parts, prioritiesPlanPart{
-				name: node.SubplanName, node: node.NodeType, loops: node.Loops,
-				milliseconds: node.TotalTime * node.Loops, buffers: node.SharedHitBlocks + node.SharedReadBlocks,
-			})
-		}
-		if node.IndexName == newestEventIndex {
-			reading.eventProbes += node.Loops
+			reading.parts = append(reading.parts, prioritiesPlanPart{name: node.SubplanName, buffers: node.SharedHitBlocks + node.SharedReadBlocks})
 		}
 		if node.NodeType == "Index Only Scan" {
 			reading.indexOnlyScans = append(reading.indexOnlyScans, prioritiesIndexOnlyScan{

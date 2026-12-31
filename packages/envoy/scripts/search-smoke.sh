@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: DATABASE_URL=<copy> %s --queries <file> [--binary <envoy-dispatch>] [--limit N] [--offset N] [--no-snippets]\n' "$0" >&2
+  printf 'usage: DATABASE_URL=<database> %s --queries <file> [--binary <envoy-dispatch>] [--limit N] [--offset N] [--no-snippets]\n' "$0" >&2
   exit 2
 }
 
@@ -23,7 +23,7 @@ while (($# > 0)); do
 done
 [[ -n "$queries" ]] || usage
 [[ -f "$queries" ]] || { printf 'queries file not found: %s\n' "$queries" >&2; exit 2; }
-: "${DATABASE_URL:?DATABASE_URL must name a copy of the Dispatch database}"
+: "${DATABASE_URL:?DATABASE_URL must name a disposable corpus database, seeded (cmd/dispatch-seed) or restored}"
 for command in curl jq python3; do
   command -v "$command" >/dev/null || { printf '%s is required\n' "$command" >&2; exit 1; }
 done

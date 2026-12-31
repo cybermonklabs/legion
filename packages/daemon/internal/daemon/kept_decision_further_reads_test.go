@@ -46,11 +46,11 @@ var keptFurtherReadRuns = map[string]func(*keptRun, record.OutboxRow){
 	"what a refused catch-up gave back is told before its second end": func(r *keptRun, row record.OutboxRow) {
 		r.hearASecondEndAfterTheNextTelling(row, listenerwire.ReasonRecipientRefused)
 	},
-	"a late report follows the end of an expired catch-up at once": func(r *keptRun, row record.OutboxRow) {
-		r.reportsLateAtOnce(row, listenerwire.ReasonExpired)
+	"a receipt timeout read late follows the end of an expired catch-up at once": func(r *keptRun, row record.OutboxRow) {
+		r.timesOutLateAtOnce(row, listenerwire.ReasonExpired)
 	},
-	"a late report follows the end of a refused catch-up at once": func(r *keptRun, row record.OutboxRow) {
-		r.reportsLateAtOnce(row, listenerwire.ReasonRecipientRefused)
+	"a receipt timeout read late follows the end of a refused catch-up at once": func(r *keptRun, row record.OutboxRow) {
+		r.timesOutLateAtOnce(row, listenerwire.ReasonRecipientRefused)
 	},
 	"the child moves after a telling whose settlement failed": func(r *keptRun, row record.OutboxRow) {
 		r.act(r.toggleForget)
@@ -155,9 +155,9 @@ func (r *keptRun) hearsTheEndOf(row record.OutboxRow, reason string) *keptFate {
 	return told
 }
 
-func (r *keptRun) reportsLateAtOnce(row record.OutboxRow, reason string) {
+func (r *keptRun) timesOutLateAtOnce(row record.OutboxRow, reason string) {
 	told := r.hearsTheEndOf(row, reason)
-	r.act(func() { r.reportLate(told) })
+	r.act(func() { r.timeOutLate(told) })
 }
 
 func (r *keptRun) hearASecondEndAfterTheNextTelling(row record.OutboxRow, reason string) {
