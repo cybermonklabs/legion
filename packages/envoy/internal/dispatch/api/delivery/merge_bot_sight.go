@@ -113,7 +113,7 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		if s.hidden[left.Number] {
 			left.Comment = ""
 		}
-		if s.hidden[left.Number] || s.hidesDeparture(left.Reason, batchHidden) {
+		if batchHidden || s.hidden[left.Number] || s.hidesDeparture(left.Reason, batchHidden) {
 			left.Test = ""
 		}
 	}
