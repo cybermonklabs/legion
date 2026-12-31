@@ -2195,6 +2195,50 @@ for (const bound of ["bytes", "entries"] as const) {
   });
 }
 
+// A python3 start took about 23 ms on a build pod alone and 140 ms beside the package's other
+// targets, and a copy that started one for each directory started seven for gitCopyFixture's
+// repository (INFRA-9347). This row runs one small copy, so it keeps Bun's own 5 s row limit.
+withGit.test(
+  "a git copy lists every directory of a repository with one python3 start",
+  () => {
+    const work = path.join(works.gitBudgets, "starts");
+    const fixture = gitCopyFixture(path.join(work, "repository"));
+    const { repo } = fixture.repository;
+    mkdirSync(path.join(repo, "refs", "heads", "nested", "deeper"), { recursive: true });
+    const directories = (at: string): number =>
+      readdirSync(at, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .reduce((total, entry) => total + 1 + directories(path.join(at, entry.name)), 0);
+    expect(1 + directories(path.join(repo, "objects"))).toBeGreaterThanOrEqual(4);
+    expect(1 + directories(path.join(repo, "refs"))).toBe(5);
+    const python = hostTool("python3");
+    const shims = path.join(work, "shims");
+    const starts = path.join(work, "starts.log");
+    mkdirSync(shims);
+    writeFileSync(
+      path.join(shims, "python3"),
+      `#!/bin/sh\necho start >> ${JSON.stringify(starts)}\nexec ${JSON.stringify(python)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const before = unknowns.length;
+    const beforeHits = hits.length;
+    const searched = process.env.PATH;
+    process.env.PATH = `${shims}:${searched}`;
+    try {
+      scanGitRepository(fixture.repository, GIT_TERMS, GIT_COPY_LIMITS, fixture.scratch);
+    } finally {
+      process.env.PATH = searched;
+    }
+    expect(unknowns.slice(before)).toEqual([]);
+    expect(hits.slice(beforeHits)).toEqual([
+      expect.objectContaining({ channel: "git", text: "retro-thread" }),
+    ]);
+    expect(readFileSync(starts, "utf8").split("\n").filter(Boolean)).toHaveLength(1);
+    expect(readdirSync(fixture.scratch)).toEqual([]);
+  },
+  5_000
+);
+
 test("dotdot does not pop a component absent from the recorded view", () => {
   const work = works.missingDotdot;
   const run = runIn(work, {});
