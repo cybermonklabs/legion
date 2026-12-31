@@ -252,7 +252,7 @@ func (r *projectsFirstReads) Fill(_ context.Context, _ ReadSource, name string, 
 	if name == accessRead {
 		return []goingapi.Call{{Path: "/api/v2/projects/FERRY/access"}}, "", nil, nil
 	}
-	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]string{"limit": "50"}}}, "", nil, nil
+	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]goingapi.QueryValues{"limit": {"50"}}}}, "", nil, nil
 }
 
 func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {
