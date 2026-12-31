@@ -430,49 +430,49 @@ func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
 		{"only the profiles", "roles", schedulerReadServiceEnv + " is required", func(a *gcp.DispatchArgs) {
 			delete(a.Roles[2].Env, schedulerReadServiceEnv)
 		}},
-		{"an entry with no owner", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+		{"an entry with no owner", "roles", schedulerReadProfilesEnv + ": entry 1 must be owner=PROFILE", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
-		{"an entry with no profile", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+		{"an entry with no profile", "roles", schedulerReadProfilesEnv + ": entry 1 must be owner=PROFILE", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		}},
-		{"an entry with no equals sign", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+		{"an entry with no equals sign", "roles", schedulerReadProfilesEnv + ": entry 1 must be owner=PROFILE", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
-		{"an empty entry", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+		{"an empty entry", "roles", schedulerReadProfilesEnv + ": entry 2 must be owner=PROFILE", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		}},
-		{"an owner in upper case", "roles", schedulerReadProfilesEnv + `: owner "Example" must be a GitHub login in lower case`, func(a *gcp.DispatchArgs) {
+		{"an owner in upper case", "roles", schedulerReadProfilesEnv + ": the owner of entry 1 must be a GitHub login in lower case", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "Example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		}},
-		{"an owner that is no GitHub login", "roles", schedulerReadProfilesEnv + `: owner "-example" must be a GitHub login`, func(a *gcp.DispatchArgs) {
+		{"an owner that is no GitHub login", "roles", schedulerReadProfilesEnv + ": the owner of entry 1 must be a GitHub login", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "-example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		}},
-		{"an owner named twice", "roles", schedulerReadProfilesEnv + `: owner "example" is named more than once`, func(a *gcp.DispatchArgs) {
+		{"an owner named twice", "roles", schedulerReadProfilesEnv + ": entry 3 names the owner of entry 1 again", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
 		}},
 		{"two owners with one profile", "roles", schedulerReadProfilesEnv + ": entries 1 and 2 name the same profile: each owner needs a profile of its own account", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
-		{"no broker name", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+		{"no broker name", "roles", schedulerReadProfilesEnv + ": the profile of entry 2 must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=not a profile"
 		}},
-		{"a GitHub access word", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+		{"a GitHub access word", "roles", schedulerReadProfilesEnv + ": the profile of entry 2 must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=github.example.read"
 		}},
-		{"the results token's reserved name", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+		{"the results token's reserved name", "roles", schedulerReadProfilesEnv + ": the profile of entry 2 must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=DISPATCH_RESULTS_TOKEN"
 		}},
-		{"the builder's profile", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+		{"the builder's profile", "roles", schedulerReadProfilesEnv + ": the profile of entry 2 must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=" + a.Roles[2].Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]
 		}},
 		{"a private source whose owner no entry covers", "roles", sources + " lists github.com/stranger/widgets, whose owner no entry of " + schedulerReadProfilesEnv, func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[sources] = "github.com/example/private,github.com/stranger/widgets"
 		}},
-		{"a private source that names no owner", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": example/private is not one", func(a *gcp.DispatchArgs) {
+		{"a private source that names no owner", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": entry 1 is not one", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[sources] = "example/private"
 		}},
-		{"a private source whose owner is in upper case", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": github.com/Example/private is not one", func(a *gcp.DispatchArgs) {
+		{"a private source whose owner is in upper case", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": entry 1 is not one", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[sources] = "github.com/Example/private,github.com/partner/widgets"
 		}},
 		{"an invalid service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "Not_A_Service" }},
@@ -499,6 +499,34 @@ func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
 	}
 }
 
+func TestDispatchSchedulerReadRefusalNamesTheEntryAndEchoesNoValue(t *testing.T) {
+	t.Parallel()
+	const sources = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
+	const pasted, login = "pasted:marker/7f3e", "pasted-marker-7f3e"
+	for _, row := range []struct {
+		name, setting, value, marker, entry string
+	}{
+		{"an owner that is no GitHub login", schedulerReadProfilesEnv, "example=EXAMPLE_SCHEDULER_GITHUB_READ," + pasted + "=EXAMPLE_PARTNER_GITHUB_READ", pasted, "entry 2"},
+		{"an owner in upper case", schedulerReadProfilesEnv, "example=EXAMPLE_SCHEDULER_GITHUB_READ," + strings.ToUpper(login) + "=EXAMPLE_PARTNER_GITHUB_READ", strings.ToUpper(login), "entry 2"},
+		{"an owner named twice", schedulerReadProfilesEnv, login + "=EXAMPLE_SCHEDULER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ," + login + "=EXAMPLE_OTHER_GITHUB_READ", login, "entry 3"},
+		{"an owner with no broker name", schedulerReadProfilesEnv, "example=EXAMPLE_SCHEDULER_GITHUB_READ," + login + "=not a profile", login, "entry 2"},
+		{"an owner with the builder's profile", schedulerReadProfilesEnv, "example=EXAMPLE_SCHEDULER_GITHUB_READ," + login + "=EXAMPLE_BUILDER_GITHUB_READ", login, "entry 2"},
+		{"a private source that is not one", sources, "github.com/example/private," + pasted, pasted, "entry 2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := schedulerAirlockArgs(true)
+			args.Roles[2].Env[sources] = "github.com/example/private"
+			args.Roles[2].Env[row.setting] = row.value
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "roles")
+			require.ErrorContains(t, err, row.setting)
+			require.ErrorContains(t, err, row.entry)
+			require.NotContains(t, err.Error(), row.marker)
+		})
+	}
+}
+
 func TestDispatchSchedulerReadProfilesBesideBrokerBackedServing(t *testing.T) {
 	t.Parallel()
 	serving := func() *gcp.DispatchArgs { return brokerBackedServing(schedulerAirlockArgs(true)) }
@@ -508,7 +536,7 @@ func TestDispatchSchedulerReadProfilesBesideBrokerBackedServing(t *testing.T) {
 		name, naming string
 		edit         func(*gcp.DispatchArgs)
 	}{
-		{"the serving profile", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+		{"the serving profile", schedulerReadProfilesEnv + ": the profile of entry 2 must name", func(a *gcp.DispatchArgs) {
 			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=" + a.GitHubReadBrokerProfile
 		}},
 		{"the serving service", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = a.GitHubReadBrokerService }},

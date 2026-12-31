@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -183,7 +182,7 @@ func refuseCodegraphGitHubRead(env settingValues, raw string, config codegraphCo
 	const profiles = readprofiles.Setting
 	const service = codegraphSetting + "GITHUB_READ_BROKER_SERVICE"
 	const sources = codegraphSetting + "PRIVATE_SOURCES"
-	parsed, err := readprofiles.Parse(raw)
+	entries, err := readprofiles.Parse(raw)
 	if raw == "" {
 		problems.add(profiles, "required", fmt.Errorf("%s is required with %s: the service asks the broker for the profiles it names", profiles, service))
 		return nil
@@ -192,12 +191,14 @@ func refuseCodegraphGitHubRead(env settingValues, raw string, config codegraphCo
 		problems.invalid(profiles, fmt.Errorf("%s: %w", profiles, err))
 	}
 	refused := err != nil
-	for _, owner := range slices.Sorted(maps.Keys(parsed)) {
-		if err := codegraphGitHubReadProfileRefusal(parsed[owner]); err != nil {
-			problems.invalid(profiles, fmt.Errorf("%s: the profile for %s %w", profiles, owner, err))
+	parsed := map[string]string{}
+	for _, entry := range entries {
+		parsed[entry.Owner] = entry.Profile
+		if err := codegraphGitHubReadProfileRefusal(entry.Profile); err != nil {
+			problems.invalid(profiles, fmt.Errorf("%s: the profile of entry %d %w", profiles, entry.Position, err))
 			refused = true
-		} else if parsed[owner] == config.brokerProfile {
-			problems.invalid(profiles, fmt.Errorf("%s must name profiles distinct from the builder's %sBROKER_PROFILE", profiles, codegraphSetting))
+		} else if entry.Profile == config.brokerProfile {
+			problems.invalid(profiles, fmt.Errorf("%s: the profile of entry %d must be distinct from the builder's %sBROKER_PROFILE", profiles, entry.Position, codegraphSetting))
 			refused = true
 		}
 	}

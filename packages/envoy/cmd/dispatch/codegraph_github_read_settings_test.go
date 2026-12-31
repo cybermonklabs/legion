@@ -132,6 +132,31 @@ func TestCodegraphGitHubReadSettingsRefuseAnIncompleteAirlockRead(t *testing.T) 
 	}
 }
 
+func TestCodegraphGitHubReadSettingsRefusalNamesTheEntryAndEchoesNoValue(t *testing.T) {
+	t.Parallel()
+	const profiles = codegraphSetting + "GITHUB_READ_BROKER_PROFILES"
+	const pasted, login = "pasted:marker/7f3e", "pasted-marker-7f3e"
+	base := codegraphGitHubReadSettings(t)
+	base[codegraphSetting+"PRIVATE_SOURCES"] = "github.com/example/sandbox"
+	for _, row := range []struct{ name, value, marker, entry string }{
+		{"an owner that is no GitHub login", "example=EXAMPLE_SCHEDULER_GITHUB_READ," + pasted + "=EXAMPLE_PARTNER_GITHUB_READ", pasted, "entry 2"},
+		{"an owner in upper case", "example=EXAMPLE_SCHEDULER_GITHUB_READ," + strings.ToUpper(login) + "=EXAMPLE_PARTNER_GITHUB_READ", strings.ToUpper(login), "entry 2"},
+		{"an owner named twice", login + "=EXAMPLE_SCHEDULER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ," + login + "=EXAMPLE_OTHER_GITHUB_READ", login, "entry 3"},
+		{"an owner with no broker name", "example=EXAMPLE_SCHEDULER_GITHUB_READ," + login + "=not a profile", login, "entry 2"},
+		{"an owner with the builder's profile", "example=EXAMPLE_SCHEDULER_GITHUB_READ," + login + "=" + base[codegraphSetting+"BROKER_PROFILE"], login, "entry 2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settings := maps.Clone(base)
+			settings[profiles] = row.value
+			_, err := resolveBootConfig(bootEnvironment(settings))
+			if err == nil || !strings.Contains(err.Error(), profiles) || !strings.Contains(err.Error(), row.entry) || strings.Contains(err.Error(), row.marker) {
+				t.Fatalf("resolveBootConfig with %s=%q: %v; want a refusal of %s naming %s, without %q", profiles, row.value, err, profiles, row.entry, row.marker)
+			}
+		})
+	}
+}
+
 func TestCodegraphSchedulerReadsGitHubWithExactlyOneCredential(t *testing.T) {
 	t.Parallel()
 	const profiles = codegraphSetting + "GITHUB_READ_BROKER_PROFILES"

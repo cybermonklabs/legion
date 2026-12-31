@@ -1,25 +1,25 @@
 package readprofiles
 
 import (
-	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
-func TestParseMapsEachOwnerToItsProfile(t *testing.T) {
+func TestParseReadsEachEntryInOrder(t *testing.T) {
 	t.Parallel()
-	for value, want := range map[string]map[string]string{
-		"":                     {},
-		"   ":                  {},
-		"example=EXAMPLE_READ": {"example": "EXAMPLE_READ"},
-		" example = EXAMPLE_READ , other=OTHER_READ,partner=PARTNER_READ ": {
-			"example": "EXAMPLE_READ", "other": "OTHER_READ", "partner": "PARTNER_READ",
+	for value, want := range map[string][]Entry{
+		"":                     nil,
+		"   ":                  nil,
+		"example=EXAMPLE_READ": {{1, "example", "EXAMPLE_READ"}},
+		" partner = PARTNER_READ , other=OTHER_READ,example=EXAMPLE_READ ": {
+			{1, "partner", "PARTNER_READ"}, {2, "other", "OTHER_READ"}, {3, "example", "EXAMPLE_READ"},
 		},
 	} {
 		got, err := Parse(value)
-		if err != nil || !maps.Equal(got, want) {
+		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("Parse(%q) = %v, %v; want %v", value, got, err, want)
 		}
 	}
@@ -38,6 +38,24 @@ func TestParseRefusesOneProfileForTwoOwners(t *testing.T) {
 	}
 }
 
+func TestParseRefusalNamesTheEntryAndEchoesNoValue(t *testing.T) {
+	t.Parallel()
+	const pasted, login, profile = "pasted:marker/7f3e", "pasted-marker-7f3e", "PASTED_MARKER_7F3E"
+	for _, row := range []struct{ value, marker, entry string }{
+		{pasted + "=EXAMPLE_READ", pasted, "entry 1"},
+		{"example=EXAMPLE_READ," + pasted + "=PARTNER_READ", pasted, "entry 2"},
+		{"example=EXAMPLE_READ," + strings.ToUpper(login) + "=PARTNER_READ", strings.ToUpper(login), "entry 2"},
+		{"example=EXAMPLE_READ," + login + "=", login, "entry 2"},
+		{login + "=EXAMPLE_READ,partner=PARTNER_READ," + login + "=OTHER_READ", login, "entry 3"},
+		{"example=" + profile + ",partner=" + profile, profile, "entries 1 and 2"},
+	} {
+		got, err := Parse(row.value)
+		if err == nil || !strings.Contains(err.Error(), row.entry) || strings.Contains(err.Error(), row.marker) {
+			t.Errorf("Parse(%q) = %v, %v; want a refusal naming %s, without %q", row.value, got, err, row.entry, row.marker)
+		}
+	}
+}
+
 func TestParseRefusesAMalformedEntry(t *testing.T) {
 	t.Parallel()
 	for value, naming := range map[string]string{
@@ -49,8 +67,8 @@ func TestParseRefusesAMalformedEntry(t *testing.T) {
 		"Example=EXAMPLE_READ":                  "lower case",
 		"-example=EXAMPLE_READ":                 "lower case",
 		"exa/mple=EXAMPLE_READ":                 "lower case",
-		"example=EXAMPLE_READ,example=OTHER":    "more than once",
-		"example=EXAMPLE_READ, example = OTHER": "more than once",
+		"example=EXAMPLE_READ,example=OTHER":    "entry 2 names the owner of entry 1 again",
+		"example=EXAMPLE_READ, example = OTHER": "entry 2 names the owner of entry 1 again",
 	} {
 		if got, err := Parse(value); err == nil || !strings.Contains(err.Error(), naming) {
 			t.Errorf("Parse(%q) = %v, %v; want a refusal naming %q", value, got, err, naming)

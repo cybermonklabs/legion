@@ -5,13 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -228,15 +226,16 @@ func refuseDispatchSchedulerGitHubRead(s dispatchSettings, env map[string]string
 	if raw == "" {
 		return refuse("%s is required with %s", profilesEnv, serviceEnv)
 	}
-	profiles, err := readprofiles.Parse(raw)
+	entries, err := readprofiles.Parse(raw)
 	if err != nil {
 		return refuse("%s: %v", profilesEnv, err)
 	}
 	builder := strings.TrimSpace(env["DISPATCH_CODEGRAPH_BROKER_PROFILE"])
-	for _, owner := range slices.Sorted(maps.Keys(profiles)) {
-		profile := profiles[owner]
-		if refuseDispatchGitHubProfile(profilesEnv, profile) != nil || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile || profile == builder {
-			return refuse("%s: the profile for %s must name an unreserved broker profile distinct from the serving and builder profiles", profilesEnv, owner)
+	owners := map[string]bool{}
+	for _, entry := range entries {
+		owners[entry.Owner] = true
+		if refuseDispatchGitHubProfile(profilesEnv, entry.Profile) != nil || entry.Profile == s.githubRead.profile || entry.Profile == s.githubRead.contentsProfile || entry.Profile == builder {
+			return refuse("%s: the profile of entry %d must name an unreserved broker profile distinct from the serving and builder profiles", profilesEnv, entry.Position)
 		}
 	}
 	switch {
@@ -245,14 +244,16 @@ func refuseDispatchSchedulerGitHubRead(s dispatchSettings, env map[string]string
 	case !record.ValidService(service) || service == policy.OwnerShared || service == "person" || service == s.githubRead.service:
 		return refuse("%s must name the scheduler's own broker service", serviceEnv)
 	}
+	n := 0
 	for repo := range strings.SplitSeq(env[sourcesEnv], ",") {
+		n++
 		if repo = strings.TrimSpace(repo); repo == "" {
 			continue
 		}
 		if !readprofiles.ValidSource(repo) {
-			return refuse("%s must name normalized GitHub repositories (github.com/owner/name) with %s: %s is not one", sourcesEnv, profilesEnv, repo)
+			return refuse("%s must name normalized GitHub repositories (github.com/owner/name) with %s: entry %d is not one (not echoed)", sourcesEnv, profilesEnv, n)
 		}
-		if _, covered := profiles[readprofiles.Owner(repo)]; !covered {
+		if !owners[readprofiles.Owner(repo)] {
 			return refuse("%s lists %s, whose owner no entry of %s names: the scheduler could not read it", sourcesEnv, repo, profilesEnv)
 		}
 	}
