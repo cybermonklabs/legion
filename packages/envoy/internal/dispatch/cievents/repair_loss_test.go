@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"path"
 	"slices"
@@ -481,7 +482,8 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 }
 
 // A copy of the receipt stream that is behind, answering while its group has no leader, must not
-// cover receipts that nobody has committed.
+// cover receipts that nobody has committed: the coverage read asks the leader again, and fails with
+// ErrNotFromLeader where only that copy answers.
 // Mutant: the coverage read takes the first answer (CIStreamInfo).
 func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 	t.Parallel()
@@ -552,9 +554,17 @@ func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{Bus: client, RawStream: cievidence.CopiesStream}}
 
 	r, err := step.readReceiptCoverage(ctx)
-	if !errors.Is(err, bus.ErrNotFromLeader) || r.caughtUp || !r.coveredAt.IsZero() {
-		t.Fatalf("the coverage read with a first answer behind at receipt 2 of 4 = %+v, %v; want ErrNotFromLeader and no coverage", r, err)
+	if err != nil || r.caughtUp || !r.coveredAt.IsZero() || r.stream.LastSeq != 4 {
+		t.Fatalf("the coverage read with a first answer behind at receipt 2 of 4 = %+v, %v; want the leader's last sequence 4 and no coverage while receipts 3 and 4 wait", r, err)
 	}
+	if sent := relay.Sent(); sent != 3 {
+		t.Fatalf("the coverage read sent %d STREAM.INFO requests, want 3: the copy's answer, then the leader's for each of its two reads", sent)
+	}
+	relay.Misdirect(0, math.MaxInt, behindSubject)
+	if r, err := step.readReceiptCoverage(ctx); !errors.Is(err, bus.ErrNotFromLeader) || r.caughtUp || !r.coveredAt.IsZero() {
+		t.Fatalf("the coverage read that only a copy behind at receipt 2 of 4 answers = %+v, %v; want ErrNotFromLeader and no coverage", r, err)
+	}
+	relay.Misdirect(0, 0, "")
 	if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
 		t.Fatalf("the leader's coverage read while receipts 3 and 4 wait = %+v, %v; want no coverage", r, err)
 	}
