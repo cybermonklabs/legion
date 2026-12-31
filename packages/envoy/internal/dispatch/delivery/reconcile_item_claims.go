@@ -154,14 +154,15 @@ const (
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	if evidence.readThroughAnother(head.Repo) {
+	whole := evidence != nil && evidence.whole
+	if evidence != nil && !whole {
 		if keys := slices.Concat(evidence.inputs.TitleKeys, evidence.inputs.BodyTrailerKeys); len(keys) > 0 {
 			if _, err := tx.Exec(ctx, keepItemKeys, item, head.Number, keys); err != nil {
 				return err
 			}
 		}
 	}
-	if !head.itemWordsRefused && !evidence.readWhole(head.Repo) {
+	if !head.itemWordsRefused && !whole {
 		return nil
 	}
 	settle := markItemClaims

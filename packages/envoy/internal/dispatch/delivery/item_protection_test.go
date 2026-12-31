@@ -604,6 +604,53 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
+func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T) {
+	t.Parallel()
+	const number = 895
+	for _, tc := range []struct{ name, title, body string }{
+		{"the body", "Work", "The work.\n\nDispatch: " + hiddenIssue},
+		{"the title", "Work on " + hiddenIssue, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			fake := newFakeGitHub(t)
+			pull, cut := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}, false
+			fake.handle("GET /repos/acme/gadgets/pulls/895", func(w http.ResponseWriter, _ *http.Request) {
+				payload := firstSourcePullJSON(number, pull)
+				if cut {
+					payload["commits"] = pullRequestCommitsLimit + 50
+				}
+				mustEncode(t, w, payload)
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/895/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+			})
+			client, attributor := fake.newTestClient(), NewAttributor()
+			hides := func(read time.Duration) bool {
+				t.Helper()
+				if err := attributor.RefreshPullRequestHead(rig.ctx, rig.pool, client, nil, nil, gadgetsRepo, number, firstSourceMerged.Add(read)); err != nil {
+					t.Fatalf("store the head: %v", err)
+				}
+				use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+				return slices.Contains(use.TargetProjectKeys, "HIDE")
+			}
+			if hides(time.Hour) {
+				t.Fatalf("the pull request is for readers of HIDE before it names %s", hiddenIssue)
+			}
+			pull.title, pull.body, cut = tc.title, tc.body, true
+			pull.updated = firstSourceMerged.Add(90 * time.Minute).Format(time.RFC3339)
+			pull.commits = slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit)
+			if !hides(2 * time.Hour) {
+				t.Errorf("once %s names %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
+			}
+			if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
+				t.Errorf("a reader without HIDE sees it: %+v", use)
+			}
+		})
+	}
+}
+
 func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 	t.Parallel()
 	for _, own := range []bool{true, false} {
@@ -712,8 +759,8 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 			requireHeld("once stored", HeadAnswers{})
 			var unread bool
 			if err := rig.pool.QueryRow(rig.ctx, `select own_inputs is null from pull_request_items where repo = $1 and number = $2`,
-				parentRepo, number).Scan(&unread); err != nil || !unread {
-				t.Errorf("a read through %s left the item without words: %t, %v; want true", from, unread, err)
+				parentRepo, number).Scan(&unread); err != nil || unread {
+				t.Errorf("a read of every commit through %s left the item without words: %t, %v; want false", from, unread, err)
 			}
 		})
 	}
