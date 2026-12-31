@@ -2481,9 +2481,12 @@ func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error 
 // was asked for that no slot serves, as it did before the roster owned task process starts: a start row's start of a
 // worker whose attempt's report Dispatch holds, say. It also makes it for a claim that holds a task of its own (an
 // operator's, the workflow's or a start row's), whatever the answer: the roster's pass starts no worker that holds such
-// a task (runSelectedTask). It makes none for a claim that is failed, over, stopped, launching or running, or that
-// holds a task launch's delivery or a relaunch notice, whose start is the roster's. The ask lives in the machine's
-// memory, so a daemon restart or a rebuild of the machine drops it.
+// a task (runSelectedTask). It makes none for a claim whose start no longer stands (taskStartStands).
+//
+// The machine keeps the ask until the start's launch is made or waits on the machine. A launch that fails first (its
+// launch check, say) and that nothing retries leaves the ask, and the error makes the pass keep it for the next pass
+// over the claim's issue (answerTaskStarts), as the outbox once retried such a start row. The ask lives in the
+// machine's memory, so a daemon restart or a rebuild of the machine drops it.
 func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2495,15 +2498,32 @@ func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
 	}
 	m.section = "AnswerTaskStart"
 	asked := m.taskStartAsked
-	m.taskStartAsked = nil
+	if asked == nil {
+		return nil
+	}
 	c := m.claim
-	if asked == nil || served && c.Pending == nil || c.State == StateFailed || ClaimOver(&c) || c.StopHolds() || c.UnfinishedLaunch() ||
-		c.Locator != nil && c.ProcessEndedAt().IsZero() || c.Pending != nil && !holdsMachineTask(c.Pending) {
+	if served && c.Pending == nil || !taskStartStands(c) {
+		m.taskStartAsked = nil
 		return nil
 	}
 	m.log.Info("supervise: the task roster's pass starts no process for the start this task claim was asked for; the machine starts it",
 		"cause", asked.cause, "served", served, "state", c.State, "pending", pendingID(c.Pending))
-	return m.launchPastTaskGate(ctx, asked.charged, asked.exempt, asked.requested, nil, asked.cause, asked.retryingEnded, true)
+	err := m.launchPastTaskGate(ctx, asked.charged, asked.exempt, asked.requested, nil, asked.cause, asked.retryingEnded, true)
+	if err != nil && !m.launchMet() && taskStartStands(m.claim) {
+		m.logFarSideError(ctx, slog.LevelWarn, "supervise: the start this task claim was asked for failed before its launch, and nothing retries it; "+
+			"the next pass of the task roster over its issue makes it", err, "cause", asked.cause)
+		return err
+	}
+	m.taskStartAsked = nil
+	return err
+}
+
+// taskStartStands reports whether a start the machine was asked for (askTaskStart) is still the machine's to make for
+// claim c: c is not failed, over or stopped, it is not launching or running, and it holds no task launch's delivery
+// and no relaunch notice, whose start is the task roster's.
+func taskStartStands(c Claim) bool {
+	return c.State != StateFailed && !ClaimOver(&c) && !c.StopHolds() && !c.UnfinishedLaunch() &&
+		(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && (c.Pending == nil || holdsMachineTask(c.Pending))
 }
 
 func (m *Machine) endCompletedReportLaunch(ctx context.Context, err error) error {
