@@ -271,19 +271,18 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		name, words string
 		code        apicode.Code
 		state, told string
-		writes      int32
 	}{
-		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", "", 2},
-		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", "", 2},
-		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", "", 2},
-		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", "", 2},
-		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", "", 2},
-		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", "", 2},
-		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", "", 2},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", "", 2},
-		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", 1},
-		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", 1},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest, 1},
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", ""},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", ""},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", ""},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", ""},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
+		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
+		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", core.GoingRowRefusedWordsForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,11 +290,11 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := w.ApproveClose(t, issue)
 			before := w.Issues(t)
-			writes := w.AnswerFirstWrites(tc.writes, tc.code.Status(), core.ErrorBodyForTest{Code: tc.code.Name(), Error: tc.words})
+			writes := w.AnswerFirstWrites(1, tc.code.Status(), core.ErrorBodyForTest{Code: tc.code.Name(), Error: tc.words})
 			w.PlannerCarriesOut(t, lastTryAtOnce)
-			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != tc.writes {
-				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after %d, since the agent tries a refusal that may pass "+
-					"once more, marked last, for the server to judge", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told, tc.writes)
+			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
+				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one, since a claim before the last "+
+					"gives back a refusal that may pass and leaves the change to the next claim", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
 			}
 			w.Unchanged(t, before)
 			if tc.state == "approved" {

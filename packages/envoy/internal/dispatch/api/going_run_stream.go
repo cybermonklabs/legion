@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -327,17 +326,17 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			tell := lost && !told
-			var batch strings.Builder
 			if tell {
-				fmt.Fprintf(&batch, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
-					question.FrameReplace, core.GoingReplyFrame, core.GoingWordsHidden)
+				if !s.sendFrame(w, r, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
+					question.FrameReplace, core.GoingReplyFrame, core.GoingWordsHidden) {
+					return false
+				}
 				told = true
 			}
 			for _, frame := range readable {
-				fmt.Fprintf(&batch, goingFrameLines, frame.Sequence, frame.Name, frame.Data)
-			}
-			if batch.Len() > 0 && !s.sendFrame(w, r, "%s", batch.String()) {
-				return false
+				if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
+					return false
+				}
 			}
 			after = frames[len(frames)-1].Sequence
 			if tell || len(readable) > 0 {
