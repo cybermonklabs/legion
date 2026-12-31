@@ -81,6 +81,7 @@ const FIRST_SCRIPT = sourceFile("main.tsx");
 const KEPT_IN_FIRST_SCRIPT = [
   "../../../contracts/src/dispatch-snippet.ts",
   "components/PeoplePicker.tsx",
+  "components/PinButton.tsx",
   "components/list/ControlRow.tsx",
   "components/list/holder.tsx",
   "components/useNestedPanels.ts",
