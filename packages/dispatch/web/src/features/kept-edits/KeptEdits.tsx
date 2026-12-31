@@ -24,6 +24,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { SCHEMA_REFUSAL_DELAYS_MS } from "../doc/connection";
+import { DispatchBusy } from "../doc/DispatchBusy";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "../doc/schema";
 import { UnsavedInput } from "../doc/UnsavedInput";
@@ -281,6 +282,7 @@ function useCurrentDocument({
   readonly wanted: boolean;
 }): {
   applied: () => void;
+  busy: boolean;
   current: DocumentConnection["doc"] | undefined;
   unopened: boolean;
 } {
@@ -290,6 +292,7 @@ function useCurrentDocument({
   const [sending, setSending] = useState(false);
   const [opened, setOpened] = useState(0);
   const [unopened, setUnopened] = useState(false);
+  const [busy, setBusy] = useState(false);
   const writerDocument = useRef(document);
   writerDocument.current = document;
   const refusals = useRef(0);
@@ -320,6 +323,9 @@ function useCurrentDocument({
             if (stopped) return;
             writable = !readOnly;
             show();
+          },
+          onBusy(refused) {
+            if (!stopped) setBusy(refused);
           },
           onDeletedSinceOpened() {
             if (stopped) return;
@@ -384,6 +390,7 @@ function useCurrentDocument({
       window.clearTimeout(reopening);
       connection?.destroy();
       setCurrent(undefined);
+      setBusy(false);
     };
   }, [artifactId, deleteCount, login, opened, opens, queryClient, runtime]);
   return {
@@ -391,6 +398,7 @@ function useCurrentDocument({
       setSending(true);
       setOpened((count) => count + 1);
     },
+    busy,
     current,
     unopened,
   };
@@ -458,7 +466,7 @@ export function KeptEditsPanel({
         : { kind: answerKind };
     return keptGroups(rows, said, waitingReadOnly);
   }, [rows, answerKind, answerDeleteCount, waitingReadOnly]);
-  const { applied, current, unopened } = useCurrentDocument({
+  const { applied, busy, current, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
     document: recorded,
@@ -483,7 +491,7 @@ export function KeptEditsPanel({
     }));
   }, [transport.data, groups, current, documentRevision]);
   if (grouped.length === 0) {
-    return null;
+    return busy ? <DispatchBusy /> : null;
   }
   const apply = async (entry: KeptEntry, press: WritePress): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore(login);
@@ -505,6 +513,7 @@ export function KeptEditsPanel({
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
+      {busy ? <DispatchBusy /> : null}
       {kept.data?.storageFailed ? <StorageFailed /> : null}
       {unopened ? (
         <p className={dangerText} role="status">

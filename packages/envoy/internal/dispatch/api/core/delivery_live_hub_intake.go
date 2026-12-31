@@ -115,7 +115,7 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 		h.catchUp(g)
 	}
 	if heard.connected {
-		h.note(deliveryHubNote{what: "connected"})
+		h.hooks.note(deliveryHubNote{what: "connected"})
 	}
 }
 
@@ -161,13 +161,13 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	}
 	h.mu.Unlock()
 	for _, project := range projects {
-		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
 	}
 	if everyProject {
-		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel})
+		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel})
 	}
 	for _, issue := range issues {
-		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
+		h.hooks.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
 	}
 }
 
@@ -187,7 +187,7 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case <-g.inbox.filled:
-			ended := g.beforeHear()
+			ended := g.hooks.beforeHear()
 			h.hear(g, g.inbox.take())
 			ended()
 		}

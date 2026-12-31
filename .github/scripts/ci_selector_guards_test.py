@@ -334,6 +334,26 @@ class RequiredTest(RequiredFixture):
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
 
+    def test_head_queries_give_build_and_tests_heap_at_the_build_service(self):
+        # Where Build and test signs in to the build service, it gives the tested checkout's Bazel server an 8 GiB heap.
+        # A query there with other startup options starts a server that Bazel restarts for the tests.
+        self.write('pkg/a.txt', 'changed')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:a_test\n'
+        workspace = self.comparison(rows)
+        url, token = 'https://token.invalid', 'token'
+        for tested, plan, oidc_url, oidc_token, startup in (
+                ('true', 'true', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'false', url, token, ['--host_jvm_args=-Xmx8g']),
+                ('true', 'true', '', token, []), ('true', 'true', url, '', []),
+                ('false', 'true', url, token, [])):
+            with self.subTest(tested=tested, plan=plan, url=oidc_url, token=oidc_token):
+                self.env.update(LEGION_TESTED_BUILD_SERVICE=tested, LEGION_BUILD_SERVICE=plan,
+                                ACTIONS_ID_TOKEN_REQUEST_URL=oidc_url, ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc_token)
+                self.select(head, rows)
+                self.assertEqual(startup + ['query'], (self.root / 'query').read_text().splitlines()[:len(startup) + 1])
+                self.assertEqual('query', (workspace / 'query').read_text().splitlines()[0])
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'

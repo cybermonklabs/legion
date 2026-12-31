@@ -1609,16 +1609,56 @@ func stoppedMoveOwner(ctx context.Context, d *listenerDeps, sessionID string) (l
 	default:
 		owner.Unsupported = true
 	}
-	_, err = bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	if missing, err := stoppedMoveSession(ctx, d, sessionID); err != nil || missing != nil {
+		return none, missing, err
+	}
+	return owner, nil, nil
+}
+
+func writeStoppedMoveRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
+	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move registration")
+		return
+	}
+	registration, missing, err := stoppedMoveRegistration(ctx, d, sessionID)
+	if err == nil && missing == nil {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeMoveRead(w, registration, missing, err)
+}
+
+func stoppedMoveRegistration(ctx context.Context, d *listenerDeps, sessionID string) (listenerwire.StoppedMoveRegistration, *moveReadMissing, error) {
+	var none listenerwire.StoppedMoveRegistration
+	known, found, err := d.known.ReadMoveRegistration(ctx, sessionID)
 	switch {
-	case errors.Is(err, bus.ErrRefused):
-		return none, nil, err
-	case errors.Is(err, nats.ErrKeyNotFound):
-		return owner, nil, nil
 	case err != nil:
 		return none, nil, err
+	case !found || !known.PrincipalRecorded:
+		return none, missingMoveRead("no stopped move registration is recorded"), nil
+	case known.KeyThumbprint == "" && known.ProofHash != "":
+		return none, nil, errors.New("a registration proof hash has no recorded key")
 	}
-	return none, missingMoveRead("the session still has a registration"), nil
+	if missing, err := stoppedMoveSession(ctx, d, sessionID); err != nil || missing != nil {
+		return none, missing, err
+	}
+	return listenerwire.StoppedMoveRegistration{
+		SessionID: sessionID, Principal: known.Principal, KeyThumbprint: known.KeyThumbprint,
+	}, nil, nil
+}
+
+// stoppedMoveSession reads whether sessionID still has a registration, since a stopped move read
+// answers only for a session with none. Nil and nil mean the read may answer.
+func stoppedMoveSession(ctx context.Context, d *listenerDeps, sessionID string) (*moveReadMissing, error) {
+	_, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	switch {
+	case errors.Is(err, bus.ErrRefused):
+		return nil, err
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return missingMoveRead("the session still has a registration"), nil
 }
 
 func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edgeScope, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (written bool) {
@@ -1691,10 +1731,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.StoppedMoveRegistrationView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeStoppedMoveRegistration(ctx, w, r, d, sessionID)
+			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.StoppedMoveRegistrationView, "view")
 			return
 		}
 		accept := sessionIsLive
@@ -3419,12 +3464,23 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
+		var moves []session.RegistrationMove
+		if prior := caller.PriorRegistration; brokerToken && prior != nil {
+			if !caller.PersonPod || caller.Person == "" || caller.SandboxUID == "" || caller.Session != body.SessionID ||
+				keyThumbprint == "" || keyThumbprint == prior.KeyThumbprint {
+				refusals.writeError(w, r, refusedRegistrationMoveRefused, http.StatusForbidden, "a registration move requires the attested destination Sandbox and session")
+				return
+			}
+			moves = []session.RegistrationMove{{
+				PriorPrincipal: prior.Principal, PriorKey: prior.KeyThumbprint, SandboxUID: caller.SandboxUID,
+			}}
+		}
 		continues := registrationContinues(caller, presentedProof)
 		var held recordedAccess
 		superseded := false
 		judged := sync.OnceValue(func() error {
 			held = readRecorded(ctx, d, hold, body.SessionID)
-			admission, unnamed, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues)
+			admission, unnamed, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues, moves...)
 			superseded = d.storedUnderWay(held.entry, unnamed)
 			unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
 			if err != nil && !unavailable {
@@ -3442,6 +3498,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
 				refusals.writeError(w, r, refusedRegistrationNotProven, http.StatusForbidden, err.Error())
+				return
+			}
+			if errors.Is(err, session.ErrRegistrationMoveMismatch) {
+				refusals.writeError(w, r, refusedRegistrationMoveRefused, http.StatusForbidden, err.Error())
 				return
 			}
 			if errors.Is(err, errSessionEntryUnread) {
@@ -3528,8 +3588,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			err = epochs.JudgeableBy(hold.roleRule())
 		}
 		if err != nil {
-			rule, authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds)
-			if refusesCaller(authorityErr) {
+			rule, authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds, moves...)
+			if refusesCaller(authorityErr) || errors.Is(authorityErr, session.ErrRegistrationMoveMismatch) {
 				refuseUnproven(authorityErr)
 				return
 			}
@@ -3625,9 +3685,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					}
 					countFull()
 					return d.entryOf(body.SessionID, logger), nil
-				})
+				}, moves...)
 		})
-		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
+		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable) &&
+			(len(moves) == 0 || entryOwnedBy(ctx, d.sessions, body.SessionID, principal, keyThumbprint))
 		if err == nil || unavailable {
 			if refusal := judgeEntry(admission, unavailable); refusal != nil {
 				err, unavailable = refusal, false
@@ -4055,6 +4116,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 				answer.RegistrationProofBucket = bucket
 			}
 		}
+	case errors.Is(err, session.ErrKnownSessionsUnavailable) && admission.Moving():
+		writeBusUnavailable(w, err)
+		return false, landed
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
