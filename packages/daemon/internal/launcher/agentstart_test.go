@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -82,6 +84,62 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 	testwait.Receive(t, "the runner's started program", spawned)
 	cancel()
 	<-active.runEnded
+}
+
+func TestEveryCommandOfAnOrderedRoleFindsItsDirectoriesAndTheGhExtensionsOnANewVolume(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	root := t.TempDir()
+	m.cfg.roleFixedRoot = filepath.Join(root, "fixed")
+	token, keys, tools := podTokenFileOf(m.cfg), roleKeyDirOf(m.cfg, m.role), filepath.Join(root, "bin")
+	m.cfg.ghExtensions = filepath.Join(root, "gh-extensions")
+	stack := filepath.Join(m.cfg.ghExtensions, "gh-stack")
+	for _, made := range []string{filepath.Dir(token), keys, tools, stack} {
+		if err := os.MkdirAll(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(token, []byte(loginPodToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(filepath.Join(stack, "gh-stack"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const look = `[ -d "$TMPDIR" ] && [ -d "$XDG_CACHE_HOME" ] && [ -d "$XDG_DATA_HOME" ] && [ -d "$GOCACHE" ] &&
+		[ -d "$GOMODCACHE" ] && [ -d "$BUN_INSTALL_CACHE_DIR" ] && mktemp -d >/dev/null &&
+		"$XDG_DATA_HOME/gh/extensions/gh-stack/gh-stack" && found=yes
+	echo "${found:-no}" >`
+	first, program := filepath.Join(root, "first"), filepath.Join(root, "program")
+	login := "#!/bin/sh\n" + look + `"` + first + `"` + "\necho " + loginThumbprint + "\n"
+	if err := execfile.Write(filepath.Join(tools, agentSecretsBinary), []byte(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	told := []string{"PATH=" + tools + ":/usr/bin:/bin", agentSecretsKeyDirVariable + "=" + keys}
+	for _, name := range podsafety.ScratchVariables {
+		told = append(told, name+"="+filepath.Join(root, "volume", "scratch", name))
+	}
+	env = mergeEnv(env, told)
+	command.Env = env
+	active.login = NewAgentLogin(m, command)
+	heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
+		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", look + `"$0"`, program}, Environment: env})
+		if err != nil {
+			return err
+		}
+		return errors.Join(process.Wait(), process.Close())
+	})
+	if err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	<-active.runEnded
+	for what, file := range map[string]string{"the first command of the role": first, "the program": program} {
+		found, err := os.ReadFile(file)
+		if err != nil {
+			t.Errorf("%s did not run: %v", what, err)
+		} else if string(found) != "yes\n" {
+			t.Errorf("%s does not find every directory that its environment names and the gh extension on a new volume, %q", what, told)
+		}
+	}
 }
 
 func TestAStopThatComesWhileTheConversationOpensEndsTheRun(t *testing.T) {
