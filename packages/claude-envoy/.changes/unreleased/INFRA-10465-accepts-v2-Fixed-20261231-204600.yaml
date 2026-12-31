@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A person's message to a Codex worker that Legion runs is no longer lost where Dispatch stored the
+  worker's accept and the answer never came. The worker asks again under a new key and runs the
+  message once. Before, each further try got the same refusal, and after the last one the worker
+  showed a notice that a message was not shown.
+  Claude Code and Codex sessions accept a person's message at
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`, in place of
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`. Where Dispatch answers that the session
+  had accepted the attempt before, no second turn runs, and the message arrives as a card.
+time: 2026-12-31T20:46:00Z
+custom:
+  Issue: INFRA-10465

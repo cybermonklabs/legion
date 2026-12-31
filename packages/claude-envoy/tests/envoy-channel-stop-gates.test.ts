@@ -811,7 +811,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
         const { pathname: path } = new URL(request.url)
-        if (path === `/api/v1/messages/${messageId}/deliveries/1/accept`) {
+        if (path === `/api/v2/messages/${messageId}/deliveries/1/state`) {
           return Response.json({ message_id: messageId, body: "/compact", delivery: "steer" })
         }
         if (path !== `/api/v2/messages/${messageId}/replies`) {
