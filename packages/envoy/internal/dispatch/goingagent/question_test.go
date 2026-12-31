@@ -384,13 +384,69 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 					answer = at
 				}
 			}
-			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions["add:DEMO-1:wontfix"]; return held })
+			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool {
+				_, held := questions["add:DEMO-1:wontfix"]
+				return held
+			})
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
 				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t:\n%s",
 					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))
 			}
 		})
 	}
+}
+
+func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			yes := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-9:wontfix": true}
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"wants": question.LineDo}, request.Decision)}, nil
+		case request.Kind == agentwire.KindGrant && request.Prose:
+			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+		case readOf(request) != "":
+			if answer, known := reads[readOf(request)]; known {
+				return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+			}
+			return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+	run := agentwire.ClaimedRun{ID: "run-asks", LeaseToken: "lease-asks", Words: "what is DEMO-1 about, and label DEMO-9 wontfix", Person: "person@example.com",
+		Page: &agentwire.RunPage{Issue: "DEMO-1"}}
+	(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
+	var replies []string
+	for _, e := range wire.seen() {
+		for _, frame := range stepFrames(e.step) {
+			var reply struct{ Text string }
+			if frame.Name == replyFrame && json.Unmarshal(frame.Data, &reply) == nil {
+				replies = append(replies, reply.Text)
+			}
+		}
+	}
+	if len(replies) != 2 {
+		t.Fatalf("the run replied %q, want the answer and then the plan's question:\n%s", replies, strings.Join(wire.said(), "\n"))
+	}
+	asked := fmt.Sprintf("Dispatch asks the person this before it plans that change: %q.", replies[1])
+	if len(writer.inputs) != 1 || !strings.Contains(writer.inputs[0], asked) {
+		t.Fatalf("the writer had the inputs %q, want one that holds %q:\n%s", writer.inputs, asked, strings.Join(wire.said(), "\n"))
+	}
+}
+
+func stepFrames(step *agentwire.StepRequest) []agentwire.Frame {
+	if step == nil {
+		return nil
+	}
+	return step.Frames
 }
 
 func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
