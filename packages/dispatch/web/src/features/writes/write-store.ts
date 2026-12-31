@@ -168,7 +168,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: false | ((refusal: unknown) => boolean);
+  readonly alreadyDone?: (refusal: unknown) => boolean;
   readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
 }
@@ -1124,20 +1124,20 @@ export class Writes {
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
     const attempt: Attempt<unknown> = (bounds) =>
-      typeof alreadyDone === "function"
-        ? removedEvenIfGone(entry.attempt(bounds), alreadyDone)
-        : entry.attempt(bounds);
+      alreadyDone === undefined
+        ? entry.attempt(bounds)
+        : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
-        goneIsDone: alreadyDone === undefined,
         login: entry.write.login,
         leftOpen: (unseen) => {
           if (current()) this.#update(entry, { ...entry.write, unseen });
         },
         planned: entry.request ?? undefined,
         sent: (request) => {
-          this.#carried.set(entry.write.key, request);
+          const { method, path } = request;
+          this.#carried.set(entry.write.key, { method, path });
           if (!current()) return;
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);

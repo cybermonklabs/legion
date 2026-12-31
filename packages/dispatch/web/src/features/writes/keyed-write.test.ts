@@ -326,24 +326,26 @@ test("a spent key stops a write that sends it and lets one that does not through
 });
 
 test.each([
-  ["the default", {}, "done"],
-  ["the kind's own word", { goneIsDone: false }, 404],
+  ["DELETE", "/api/v1/artifacts/artifact-1", "done"],
+  ["DELETE", "/api/v1/artifacts/artifact-1/pins/pin-1", 404],
+  ["DELETE", "/api/v2/projects/CORE/access/persons/bob%40example.com", 404],
+  ["PUT", "/api/v1/artifacts/artifact-1", 404],
 ] as const)(
-  "a 404 of a DELETE sent again under its key after a lost answer is decided by %s",
-  async (_by, options, expected) => {
+  "a 404 of a %s %s sent again after a lost answer is decided by its route",
+  async (method, path, expected) => {
     jest.useFakeTimers();
     try {
       const answers = [
-        new NetworkError("/api/v2/me/github-account", new TypeError("Failed to fetch")),
-        new ApiError(404, { code: "NOT_FOUND", error: "no account" }),
+        new NetworkError(path, new TypeError("Failed to fetch")),
+        new ApiError(404, { code: "NOT_FOUND", error: "not found" }),
       ];
       const ended = writeUnderKey(
         ({ sent }) => {
-          sent?.({ method: "DELETE", path: "/api/v2/me/github-account" });
+          sent?.({ method, path });
           return Promise.reject(answers.shift());
         },
         keyMinted(Date.now()),
-        { carried: null, ...options }
+        { carried: null }
       ).then(
         (answer) => (answer === null ? "done" : answer),
         (error: unknown) => (error instanceof ApiError ? error.status : error)

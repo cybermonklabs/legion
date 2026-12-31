@@ -1994,13 +1994,10 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   });
 });
 
-test("a resent DELETE answered 404 lands", async () => {
+test("a resent DELETE answered 404 lands where its route answers so for what is gone", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
-    const remove: WriteRequest = {
-      method: "DELETE",
-      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
-    };
+    const remove: WriteRequest = { method: "DELETE", path: "/api/v1/artifacts/artifact-1" };
     const landed = resentToNothing(writes, remove);
     await tick(1_500);
     expect(await landed).toBeNull();
@@ -2025,6 +2022,42 @@ test("a resent unsubscribe is refused by a 404, since its key would answer for a
     expect(row(writes)).toMatchObject({ status: "refused" });
   });
 });
+
+test.each([
+  ["a person's removal", "/api/v2/projects/CORE/access/persons/bob%40example.com", true, "refused"],
+  ["a token's revoke", "/api/v2/me/agent-tokens/token-1", true, "refused"],
+  ["a claim's release", "/api/v1/issues/CORE-1/claim", undefined, "refused"],
+  ["a document's deletion", "/api/v1/artifacts/artifact-1", undefined, "landed"],
+])(
+  "%s that an earlier page kept is judged by its route when its repeat is answered 404",
+  async (_change, path, underKey, ending) => {
+    await onFakeClock(async () => {
+      const notFound = new ApiError(404, { code: "NOT_THERE", error: "not there" });
+      const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+        bounds.sent?.(request);
+        return Promise.reject(notFound);
+      });
+      const tab = keptTab();
+      const key = keyMinted(Date.now());
+      try {
+        const request = { method: "DELETE", path, underKey } as const;
+        keptEntry(tab, key, { status: "sending" }, request);
+        const kept = { ...(tab.kept(key) as object), carried: "DELETE", keyed: underKey === true };
+        tab.storage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(send.mock.calls.map(([request]) => request.path)).toEqual([path]);
+        expect(writes.rows()).toMatchObject(
+          ending === "landed" ? [] : [{ refusal: notFound, status: "refused" }]
+        );
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
 
 const forbidden = (beforeKey: boolean) =>
   new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);

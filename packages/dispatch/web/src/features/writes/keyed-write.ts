@@ -21,6 +21,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { notFoundOnRepeatIsDone } from "../../api/delete-routes";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
@@ -299,7 +300,6 @@ function pause(
 export interface KeyedWriteOptions {
   readonly carried: SentRequest | null;
   readonly failed?: () => void;
-  readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
@@ -332,7 +332,6 @@ export async function writeUnderKey<T>(
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   let underKey: SentRequest | null = carried;
-  const { goneIsDone = true } = options;
   let { unseen } = options;
   const wentUnseen = () => {
     if (unseen !== undefined || underKey === null) return;
@@ -380,8 +379,11 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen, first ?? underKey);
         }
-        const gone = goneIsDone && error instanceof ApiError && error.status === 404;
-        if (gone && unseen !== undefined && first?.method === "DELETE") return null;
+        const repeatNotFound =
+          unseen !== undefined && error instanceof ApiError && error.status === 404;
+        if (repeatNotFound && first?.method === "DELETE" && notFoundOnRepeatIsDone(first.path)) {
+          return null;
+        }
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
