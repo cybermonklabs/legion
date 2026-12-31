@@ -40,7 +40,7 @@ const (
 // not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
 // row that still owes that version, so a result read from an older version's bytes, written after
 // the trigger moved the row to a newer one, writes nothing. An upload queues it after its
-// version's insert, in the version's transaction (api's storeArtifact), and the extractor runs it
+// version's insert, in the version's transaction (core's storeArtifact), and the extractor runs it
 // after it has read a claimed version's bytes (ExtractFileTexts).
 const WriteFileText = `
 	update file_text set state = $3, text = $4, claimed_at = null
@@ -148,7 +148,7 @@ func (s *Store) FileTextLaneStart(ctx context.Context) (time.Time, error) {
 	return now, nil
 }
 
-// fileVersionBytesQuery reads what serving a version reads of its bytes (api's serveFileVersion):
+// fileVersionBytesQuery reads what serving a version reads of its bytes (core's serveFileVersion):
 // the bytes the row holds, or the hash a file store holds them under and their size.
 const fileVersionBytesQuery = `select content, sha256, size from artifact_versions where artifact_id = $1 and number = $2`
 
@@ -391,7 +391,7 @@ func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTe
 }
 
 // errNoFileBytes is a version whose row holds no bytes where no file store can serve them: none
-// is configured, or the row names no hash to read the object by (api's bytelessVersionRefusal).
+// is configured, or the row names no hash to read the object by (core's BytelessVersionRefusal).
 var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
 
 // readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.
