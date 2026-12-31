@@ -63,7 +63,7 @@ func requireListenerUnavailable(t *testing.T, who string, response *httptest.Res
 
 // A client that leaves a list of agents, or a listing filtered by route_status=live, while its read
 // waits on the shared roster fetch is still answered the 503 ENVOY_UNAVAILABLE, but its line says
-// 499 and the run writes no level=ERROR line: the client's leaving is no fault of the listener's.
+// 499 and the run writes no level=ERROR and no level=WARN line: the client's leaving is no fault of the listener's.
 // The control is a second client waiting on the same fetch that stays: once the fetch's own bound
 // (routeRosterTimeout) ends the call the listener never answers, it is answered the same 503 and
 // its line says 503, since a listener's silence stays a server fault, and it writes no line of a
@@ -109,8 +109,10 @@ func TestAListWhoseClientLeftWhileItWaitedOnTheRosterIsLoggedClosed(t *testing.T
 			if closed := strings.Count(logged.String(), apitest.ClosedByClientLine); closed != 1 {
 				t.Errorf("the client that left wrote %d lines of a closed request, want 1:\n%s", closed, logged.String())
 			}
-			if failures := apitest.ErrorLines(logged); len(failures) > 0 {
-				t.Errorf("a client's leaving wrote %d level=ERROR lines, want none:\n%s", len(failures), strings.Join(failures, "\n"))
+			for _, level := range []string{"level=ERROR ", "level=WARN "} {
+				if strings.Contains(logged.String(), level) {
+					t.Errorf("a client's leaving wrote a line at %s, want none:\n%s", level, logged.String())
+				}
 			}
 
 			fake.Set(bound)

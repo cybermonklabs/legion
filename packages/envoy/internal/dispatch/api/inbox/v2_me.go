@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -223,16 +222,8 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	stop := core.AuthTimeOf(r.Context()).Span()
-	held, err := core.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
-	stop()
-	if err == nil && !held {
-		err = missing
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-	}
-	return err == nil
+	defer core.AuthTimeOf(r.Context()).Span()()
+	return s.RequireHeldV2(w, r, id, what, statement, missing, viewer...)
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -331,27 +322,14 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[marksPatchV2Input](r)
+	writes, err := body.itemWrites()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var updated int
 	switch {
-	case len(body.Items) > 0 && (body.Filter != nil || body.Set != nil):
-		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set, not both")
-		return
-	case len(body.Items) > 0:
-		writes := make([]markWrite, 0, len(body.Items))
-		named := map[string]bool{}
-		for _, item := range body.Items {
-			write, err := markItemWrite(item)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if named[write.kind+"/"+write.id] {
-				core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, write.id))
-				return
-			}
-			named[write.kind+"/"+write.id] = true
-			writes = append(writes, write)
-		}
+	case len(writes) > 0:
 		if updated, ok = s.writeMarks(w, r, actor, writes); !ok {
 			return
 		}
@@ -369,6 +347,26 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 type markWrite struct {
 	kind, id string
 	arm      any
+}
+
+func (body marksPatchV2Input) itemWrites() ([]markWrite, error) {
+	if len(body.Items) > 0 && (body.Filter != nil || body.Set != nil) {
+		return nil, core.Errorf(apicode.InvalidQuery, "name items, or a filter with set, not both")
+	}
+	writes := make([]markWrite, 0, len(body.Items))
+	named := map[string]bool{}
+	for _, item := range body.Items {
+		write, err := markItemWrite(item)
+		if err != nil {
+			return nil, err
+		}
+		if named[write.kind+"/"+write.id] {
+			return nil, core.Errorf(apicode.InvalidQuery, "items names the %s mark on %s twice", write.kind, write.id)
+		}
+		named[write.kind+"/"+write.id] = true
+		writes = append(writes, write)
+	}
+	return writes, nil
 }
 
 func markItemWrite(item MarkItemV2) (markWrite, error) {
@@ -422,46 +420,56 @@ func (s *Server) requireMarkTargets(w http.ResponseWriter, r *http.Request, writ
 	return r, true
 }
 
-func (s *Server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredMarkTargets(w, r, []markWrite{{kind: r.PathValue("kind"), id: r.PathValue("id"), arm: core.V2BodyArm(r)}})
-}
-
-func (s *Server) authorizeStoredMarks(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	var writes []markWrite
-	for _, item := range core.V2Body[marksPatchV2Input](r).Items {
-		write, err := markItemWrite(item)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		writes = append(writes, write)
-	}
-	return s.authorizeStoredMarkTargets(w, r, writes)
-}
-
-func (s *Server) authorizeStoredMarkTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
+// SeesMarked is whether the caller of a repeated mark still sees each target that it names. If not, it answers as a
+// first write does. A document that was deleted is still seen, so its mark keeps the answer that it got.
+func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 	if !core.ViewerHidesRows(r.Context()) {
 		return true
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	if _, seen := s.requireMarkTargets(w, r, writes); !seen {
+	writes, err := requestedMarks(r)
+	if err == nil {
+		r, err = s.markHiddenMarkTargets(r, writes)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
+	}
+	for _, write := range writes {
+		if write.kind != "document" {
+			if !s.requireMarkTarget(w, r, write.kind, write.id) {
+				return false
+			}
+		} else if _, err := core.SeenArtifactID(r.Context(), write.id); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
 	}
 	for _, write := range writes {
 		mark, marksAgent := write.arm.(agentMarkV2Input)
 		if !marksAgent {
 			continue
 		}
-		replies, err := parseReadReplies(mark.ReadReplies)
-		if err == nil {
-			err = requireMarkableAgent(r.Context(), s.Database(), write.id, replies)
-		}
-		if err != nil {
+		if err := s.requireMarkable(r.Context(), write.id, mark); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
 	}
 	return true
+}
+
+func requestedMarks(r *http.Request) ([]markWrite, error) {
+	if kind := r.PathValue("kind"); kind != "" {
+		return []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}, nil
+	}
+	return core.V2Body[marksPatchV2Input](r).itemWrites()
+}
+
+func (s *Server) requireMarkable(ctx context.Context, sessionID string, mark agentMarkV2Input) error {
+	write, err := parseUserAgentStateInput(s.Clock().Now(), sessionID, userAgentStateInput(mark))
+	if err != nil {
+		return err
+	}
+	return requireMarkableAgent(ctx, s.Database(), sessionID, write.readReplies)
 }
 
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {

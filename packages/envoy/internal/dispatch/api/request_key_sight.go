@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
@@ -33,9 +34,10 @@ const (
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
-// the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
-// and keptDryRun is the dry run, which names none.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+// names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
+// sees them. The path of a result names the issue alone, and its check can stand on the issue's parent, in another
+// project: keptCheck names that issue, and keptDryRun is the dry run, which names none.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
@@ -126,8 +128,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.handler != nil {
 			missing = prepared.handler
 		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		missing(w, r)
+		missing(repeatedRefusal{w}, r)
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
@@ -135,7 +136,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere, names != keptMarks && route.JudgesStoredSuccess(held):
+	case notThere, route.JudgesStoredSuccess(held):
 	case refused && ofResult:
 		err = s.refuseRefusedResult(r)
 	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
@@ -143,6 +144,8 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		err = s.refuseKept(r, names, held)
 	}
 	switch {
+	case err == nil && names == keptMarks:
+		return (&apiinbox.Server{Server: s.Server}).SeesMarked(repeatedRefusal{w}, r)
 	case err == nil:
 		return true
 	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
@@ -158,6 +161,19 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	}
 	return false
 }
+
+// The refusal of a repeat that its caller may no longer read. A failure of the server is no answer to the repeat.
+type repeatedRefusal struct{ http.ResponseWriter }
+
+func (a repeatedRefusal) WriteHeader(status int) {
+	if status < http.StatusInternalServerError {
+		a.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	}
+	a.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
+func (a repeatedRefusal) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func hidesPathTarget(r *http.Request) bool {
 	return access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))

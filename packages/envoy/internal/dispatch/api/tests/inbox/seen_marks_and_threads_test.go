@@ -699,14 +699,28 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 }
 
 // TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget marks one target of each kind under a key,
-// alone and in a list, as a member of the private project, whose repeat gets the first answer. Once they are off
-// the list, the repeat gets what a repeated mark of a missing target gets, and no row of theirs changes.
+// alone and in a list, as a member of the private project, whose repeat gets the first answer, a refusal too. Once
+// they are off the list, the repeat gets what a repeated mark of a missing target gets, and no row of theirs changes.
 // An agent's reply that a mark names is a target too.
 // Their token marks an agent, and gets nothing that the person themselves wrote.
 func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
+	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
+	deleted, deletedLater := rig.document(t, countsPrivateProject), rig.document(t, countsPrivateProject)
+	remove := func(document string) {
+		t.Helper()
+		if answer := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "alice"); answer.Code/100 != 2 {
+			t.Fatalf("delete the document %s: %d %s", document, answer.Code, answer.Body.String())
+		}
+	}
+	remove(deleted)
+	version, sequence := map[string]any{"read_version": 1}, map[string]any{"pinned": true, "seq": 1}
+	if answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks/issue/"+stale, sequence); answer.Code != http.StatusOK {
+		t.Fatalf("the issue's first mark: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	targets["document that is deleted later"] = seenMarkTarget{"document", deletedLater, uuid.NewString(), version}
 	rig.makePrivate(t)
 	token := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
 	apitest.SeedExec(t, rig.database, "list both projects on the reader's token", `update agent_tokens set projects = $1 where owner = $2`,
@@ -727,7 +741,7 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		target          seenMarkTarget
 		send            func(path string, body map[string]any, key string) *httptest.ResponseRecorder
 		many, reply     bool
-		missing         int
+		status, missing int
 		key, missingKey string
 		first           *httptest.ResponseRecorder
 	}
@@ -737,32 +751,40 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			id, mark = seenSessions[countsPrivateProject], map[string]any{"read_replies": []string{id}}
 		}
 		if asked.many {
-			return asked.send("/api/v2/me/marks", map[string]any{"items": []map[string]any{seenMark(asked.target.kind, id, mark)}}, key)
+			return asked.send("/api/v2/me/marks", map[string]any{"items": []map[string]any{
+				seenMark("issue", public, map[string]any{"pinned": true}), seenMark(asked.target.kind, id, mark)}}, key)
 		}
 		return asked.send("/api/v2/me/marks/"+asked.target.kind+"/"+id, mark, key)
 	}
-	var writes []*write
+	var writes, own []*write
 	for _, many := range []bool{false, true} {
 		for name, target := range targets {
-			writes = append(writes, &write{name: "the person's mark of a " + name, target: target, send: asPerson, many: many, missing: http.StatusNotFound})
+			writes = append(writes, &write{name: "the person's mark of a " + name, target: target, send: asPerson, many: many, status: http.StatusOK, missing: http.StatusNotFound})
 		}
 		session := seenMarkTarget{"agent", seenSessions[countsPrivateProject], "no-such-session", map[string]any{"pinned": true}}
-		writes = append(writes, &write{name: "their token's mark of an agent", target: session, send: asToken, many: many, missing: http.StatusForbidden},
+		writes = append(writes,
+			&write{name: "their token's mark of an agent", target: session, send: asToken, many: many, status: http.StatusOK, missing: http.StatusForbidden},
 			&write{name: "the person's mark of an agent's reply", target: seenMarkTarget{kind: "agent", hidden: reply, missing: uuid.NewString()},
-				send: asPerson, many: many, reply: true, missing: http.StatusBadRequest})
+				send: asPerson, many: many, reply: true, status: http.StatusOK, missing: http.StatusBadRequest},
+			&write{name: "the person's mark of a deleted document", target: seenMarkTarget{"document", deleted, uuid.NewString(), version},
+				send: asPerson, many: many, status: http.StatusGone, missing: http.StatusNotFound},
+			&write{name: "the person's mark that is behind the stored one", target: seenMarkTarget{"issue", stale, countsPublicProject + "-9999", sequence},
+				send: asPerson, many: many, status: http.StatusConflict, missing: http.StatusNotFound})
+		own = append(own, &write{name: "the person's mark of an agent", target: session, send: asPerson, many: many, status: http.StatusOK, missing: http.StatusOK})
 	}
-	for _, asked := range writes {
+	for _, asked := range slices.Concat(writes, own) {
 		if asked.many {
 			asked.name += " in a list"
 		}
 		asked.key, asked.missingKey = uuid.NewString(), uuid.NewString()
-		if asked.first = sendTo(asked, asked.target.hidden, asked.key); asked.first.Code != http.StatusOK || apitest.Replayed(asked.first) {
-			t.Fatalf("%s as a member of its project: %d %s, want 200 of a first write", asked.name, asked.first.Code, asked.first.Body.String())
+		if asked.first = sendTo(asked, asked.target.hidden, asked.key); asked.first.Code != asked.status || apitest.Replayed(asked.first) {
+			t.Fatalf("%s as a member of its project: %d %s, want %d of a first write", asked.name, asked.first.Code, asked.first.Body.String(), asked.status)
 		}
 		if absent := sendTo(asked, asked.target.missing, asked.missingKey); absent.Code != asked.missing {
 			t.Fatalf("%s that is missing: %d %s, want %d", asked.name, absent.Code, absent.Body.String(), asked.missing)
 		}
 	}
+	remove(deletedLater)
 	filter, filterKey := map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, uuid.NewString()
 	narrowed := asPerson("/api/v2/me/marks", filter, filterKey)
 	if narrowed.Code != http.StatusOK {
@@ -774,13 +796,13 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			t.Errorf("%s repeats: %d %s, want the first answer %d %s", what, again.Code, again.Body.String(), first.Code, first.Body.String())
 		}
 	}
-	requireAllKept := func() {
+	requireAllKept := func(who string, writes []*write) {
 		t.Helper()
 		for _, asked := range writes {
-			requireKept("a member, "+asked.name, sendTo(asked, asked.target.hidden, asked.key), asked.first)
+			requireKept(who+", "+asked.name, sendTo(asked, asked.target.hidden, asked.key), asked.first)
 		}
 	}
-	requireAllKept()
+	requireAllKept("a member", writes)
 	for _, asked := range writes {
 		if asked.target.kind == "agent" {
 			continue
@@ -803,12 +825,23 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			t.Errorf("off the list, the repeat of %s: %s", asked.name, difference)
 		}
 	}
+	requireAllKept("off the list", own)
 	requireKept("off the list, the mark by a filter", asPerson("/api/v2/me/marks", filter, filterKey), narrowed)
 	if after := rig.storedMarks(t); !maps.Equal(after, before) {
 		t.Errorf("the repeats changed the reader's rows from %v to %v", before, after)
 	}
 	testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
-	requireAllKept()
+	requireAllKept("a member again", writes)
+	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table messages rename to unreadable_messages`)
+	for _, asked := range writes {
+		if asked.target.kind != "message" {
+			continue
+		}
+		if again := sendTo(asked, asked.target.hidden, asked.key); again.Code != http.StatusInternalServerError || apitest.Replayed(again) {
+			t.Errorf("%s repeats while the server cannot read its target: %d %s, replayed %t, want a 500 that is no replay",
+				asked.name, again.Code, again.Body.String(), apitest.Replayed(again))
+		}
+	}
 }
 
 // TestAnAgentMarkTakesNoReplyItsCallerCannotRead marks a reply of a session read by its id. A member of

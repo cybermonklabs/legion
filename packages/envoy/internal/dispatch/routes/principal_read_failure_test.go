@@ -5,10 +5,12 @@ package routes
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,61 +68,83 @@ func requireLoggedClosed(t *testing.T, line, logged string) {
 	}
 }
 
-type leaving struct {
-	step  string
-	leave context.CancelFunc
-}
+type stepEnd struct{ leave context.CancelFunc }
 
-func (l leaving) during(ctx context.Context, step string) error {
-	if l.step != step {
-		return nil
+var errStepFailed = errors.New("the step failed")
+
+func (e stepEnd) fail(ctx context.Context) error {
+	if e.leave == nil {
+		return errStepFailed
 	}
-	l.leave()
+	e.leave()
 	return ctx.Err()
 }
 
-type leavingPeople struct {
-	*memoryPeopleStore
-	leaving
+func (e stepEnd) before(failure func()) {
+	if e.leave == nil {
+		failure()
+		return
+	}
+	e.leave()
 }
 
-func (s leavingPeople) Record(ctx context.Context, email string) error {
+type failingAt struct {
+	step string
+	end  stepEnd
+}
+
+func (f failingAt) during(ctx context.Context, step string) error {
+	if f.step != step {
+		return nil
+	}
+	return f.end.fail(ctx)
+}
+
+type peopleFailingAt struct {
+	*memoryPeopleStore
+	failingAt
+}
+
+func (s peopleFailingAt) Record(ctx context.Context, email string) error {
 	return cmp.Or(s.during(ctx, "record"), s.memoryPeopleStore.Record(ctx, email))
 }
 
-func (s leavingPeople) SignIn(ctx context.Context, email, refreshToken, name string) error {
+func (s peopleFailingAt) SignIn(ctx context.Context, email, refreshToken, name string) error {
 	return cmp.Or(s.during(ctx, "sign in"), s.memoryPeopleStore.SignIn(ctx, email, refreshToken, name))
 }
 
-func (s leavingPeople) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+func (s peopleFailingAt) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	if err := s.during(ctx, "confirm"); err != nil {
 		return auth.PersonMembership{}, false, err
 	}
 	return s.memoryPeopleStore.Membership(ctx, email)
 }
 
-func (s leavingPeople) End(ctx context.Context, email string) error {
+func (s peopleFailingAt) End(ctx context.Context, email string) error {
 	return cmp.Or(s.during(ctx, "end"), s.memoryPeopleStore.End(ctx, email))
 }
 
-type leavingSessions struct {
+type sessionsFailingAt struct {
 	*memorySessionStore
-	leaving
+	failingAt
 }
 
-func (s leavingSessions) EnsureSession(ctx context.Context, login string) (int64, error) {
+func (s sessionsFailingAt) EnsureSession(ctx context.Context, login string) (int64, error) {
 	if err := s.during(ctx, "session"); err != nil {
 		return 0, err
 	}
 	return s.memorySessionStore.EnsureSession(ctx, login)
 }
 
-func (s leavingSessions) RevokeSessions(ctx context.Context, login string) error {
+func (s sessionsFailingAt) RevokeSessions(ctx context.Context, login string) error {
 	return cmp.Or(s.during(ctx, "revoke"), s.memorySessionStore.RevokeSessions(ctx, login))
 }
 
+// Each step fails for two clients. The one that left at the step gets a line that says so, and no warning. The one that
+// waits gets one warning or error, and a line with the status that it was answered. Both are answered the step's code.
+//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
-func TestARequestWhoseClientLeftAtAnyStepOfASignInIsLoggedClosed(t *testing.T) {
+func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 	callback := func(t *testing.T, rig *signInRig, claims map[string]any) *http.Request {
 		t.Helper()
 		rig.issuer.SignInAs(claims)
@@ -128,11 +152,11 @@ func TestARequestWhoseClientLeftAtAnyStepOfASignInIsLoggedClosed(t *testing.T) {
 		code, state := rig.issuer.Authorize(t, authURL.String())
 		return callbackRequest(code, state, cookie)
 	}
-	logout := func(t *testing.T, at leaving) (http.Handler, *http.Request) {
+	logout := func(t *testing.T, at failingAt) (http.Handler, *http.Request) {
 		t.Helper()
-		sessions := leavingSessions{&memorySessionStore{generations: map[string]int64{linkEmail: 0}}, at}
+		sessions := sessionsFailingAt{&memorySessionStore{generations: map[string]int64{linkEmail: 0}}, at}
 		handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-			options.People, options.Sessions = leavingPeople{newMemoryPeople(), at}, sessions
+			options.People, options.Sessions = peopleFailingAt{newMemoryPeople(), at}, sessions
 			options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 		})
 		session, err := http.ParseSetCookie(auth.IssueSessionCookie(linkEmail, 0, testSigningKey, false))
@@ -144,15 +168,22 @@ func TestARequestWhoseClientLeftAtAnyStepOfASignInIsLoggedClosed(t *testing.T) {
 		request.AddCookie(session)
 		return handler, request
 	}
+	losePendingLinks := func(t *testing.T, rig linkCompletionRig) func() {
+		return func() {
+			t.Helper()
+			if _, err := rig.database.Pool.Exec(t.Context(), `alter table github_pending_links rename to unreadable_pending_links`); err != nil {
+				t.Fatalf("make the pending links unreadable: %v", err)
+			}
+		}
+	}
 	for _, step := range []struct {
-		name  string
-		visit func(*testing.T, context.CancelFunc) (http.Handler, *http.Request)
+		name, code string
+		visit      func(*testing.T, stepEnd) (http.Handler, *http.Request)
 	}{
-		{"whoami reads the event log's head", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"whoami reads the event log's head", "EVENT_HEAD_READ_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, nil, func(ctx *AppContext) {
 				ctx.eventHead = func(read context.Context) (int64, error) {
-					leave()
-					return 0, fmt.Errorf("read the event log's head: %w", read.Err())
+					return 0, fmt.Errorf("read the event log's head: %w", end.fail(read))
 				}
 			})
 			request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
@@ -161,75 +192,93 @@ func TestARequestWhoseClientLeftAtAnyStepOfASignInIsLoggedClosed(t *testing.T) {
 			}
 			return rig.handler, request
 		}},
-		{"a GitHub link's start is recorded", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"a GitHub link's start is recorded", "GITHUB_LINK_START_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRig(t, &linkGitHub{})
-			leave()
+			end.before(losePendingLinks(t, rig))
 			return rig.handler, linkStartRequest(linkOrigin, rig.cookies)
 		}},
-		{"a GitHub link's pending flow is taken", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"a GitHub link's pending flow is taken", "GITHUB_LINK_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRig(t, &linkGitHub{})
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
-			leave()
+			end.before(losePendingLinks(t, rig))
 			return rig.handler, linkCompleteRequest(linkOrigin, append(rig.cookies, flow.cookie), strings.NewReader(url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()))
 		}},
-		{"a sign-in's start waits for the issuer", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"a sign-in's start waits for the issuer", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			leave()
+			end.before(func() { rig.issuer.FailDiscovery(http.StatusServiceUnavailable) })
 			return rig.handler, httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/start", nil)
 		}},
-		{"the callback exchanges its code", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"the callback exchanges its code", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
 			request := callback(t, rig, personClaims(rigGroup))
-			leave()
+			end.before(func() { rig.issuer.FailToken(http.StatusServiceUnavailable, "") })
 			return rig.handler, request
 		}},
-		{"the callback records the sign-in", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"the callback records the sign-in", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
 			request := callback(t, rig, personClaims(rigGroup))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
-				options.People = leavingPeople{rig.people, leaving{"sign in", leave}}
+				options.People = peopleFailingAt{rig.people, failingAt{"sign in", end}}
 			}), request
 		}},
-		{"the callback makes the session", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"the callback makes the session", "SESSION_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
 			request := callback(t, rig, personClaims(rigGroup))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
-				options.Sessions = leavingSessions{rig.sessions, leaving{"session", leave}}
+				options.Sessions = sessionsFailingAt{rig.sessions, failingAt{"session", end}}
 			}), request
 		}},
-		{"the callback confirms the account", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
+		{"the callback confirms the account", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newDomainSignInRig(t)
 			request := callback(t, rig, googleClaims("subject-1"))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
-				options.People = leavingPeople{rig.people, leaving{"confirm", leave}}
+				options.People = peopleFailingAt{rig.people, failingAt{"confirm", end}}
 			}), request
 		}},
-		{"the sign-out ends the sessions", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
-			return logout(t, leaving{"revoke", leave})
+		{"the sign-out ends the sessions", "SESSION_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
+			return logout(t, failingAt{"revoke", end})
 		}},
-		{"the sign-out forgets the refresh token", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
-			return logout(t, leaving{"end", leave})
+		{"the sign-out forgets the refresh token", "", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
+			return logout(t, failingAt{"end", end})
 		}},
-		{"the development sign-in records the person", func(t *testing.T, leave context.CancelFunc) (http.Handler, *http.Request) {
-			people := leavingPeople{newMemoryPeople(), leaving{"record", leave}}
+		{"the development sign-in records the person", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
+			people := peopleFailingAt{newMemoryPeople(), failingAt{"record", end}}
 			return devSignInRouterOn(t, people, &memorySessionStore{generations: map[string]int64{}}),
 				devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
 		}},
 	} {
-		t.Run(step.name, func(t *testing.T) {
-			client, leave := context.WithCancel(t.Context())
-			defer leave()
-			handler, request := step.visit(t, leave)
+		answered := func(t *testing.T, client context.Context, end stepEnd) (response *httptest.ResponseRecorder, line, logged string) {
+			t.Helper()
+			handler, request := step.visit(t, end)
 			logs := captureAccessLog(t)
-			handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(client))
-			if client.Err() == nil {
-				t.Fatal("the request never reached the step its client leaves at")
+			response = httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(client))
+			if code := errorCodeOf(t, response); code != step.code {
+				t.Errorf("the step's failure is answered %d %q, want %q", response.Code, code, step.code)
 			}
 			lines := routeLines(logs, request.URL.Path)
 			if len(lines) != 1 {
 				t.Fatalf("one request of %s wrote %d access-log lines, want one:\n%s", request.URL.Path, len(lines), logs.String())
 			}
-			requireLoggedClosed(t, lines[0], logs.String())
+			return response, lines[0], logs.String()
+		}
+		t.Run(step.name+", its client left", func(t *testing.T) {
+			client, leave := context.WithCancel(t.Context())
+			defer leave()
+			_, line, logged := answered(t, client, stepEnd{leave})
+			if client.Err() == nil {
+				t.Fatal("the request never reached the step its client leaves at")
+			}
+			requireLoggedClosed(t, line, logged)
+		})
+		t.Run(step.name+", its client waits", func(t *testing.T) {
+			response, line, logged := answered(t, t.Context(), stepEnd{})
+			if status := accessLineField(line, "status"); status != strconv.Itoa(response.Code) {
+				t.Errorf("the access-log line reads status=%s, want the %d it was answered: %s", status, response.Code, line)
+			}
+			if faults := slices.Concat(linesHolding(logged, " level=WARN "), linesHolding(logged, " level=ERROR ")); len(faults) != 1 {
+				t.Errorf("the step's failure wrote %d warnings and errors, want one:\n%s", len(faults), strings.Join(faults, "\n"))
+			}
 		})
 	}
 }
