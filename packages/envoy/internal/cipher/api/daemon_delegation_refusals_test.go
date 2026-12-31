@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -278,6 +279,9 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		f.RegisterSubject(t, subject.Session, ciphertest.DelegationAccount)
 		uses := func() (count int) {
 			t.Helper()
+			if _, err := oauthstore.New(f.Broker.Store.Pool).NumberUses(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
 			if err := f.Broker.Store.Pool.QueryRow(testwait.Context(t), `select count(*) from oauth_token_facts where session=$1`, subject.Session).Scan(&count); err != nil {
 				t.Fatal(err)
 			}

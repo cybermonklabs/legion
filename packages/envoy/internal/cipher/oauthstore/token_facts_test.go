@@ -60,6 +60,13 @@ func storeToken(t *testing.T, pool *pgxpool.Pool, table, signature, request stri
 	}
 }
 
+func numberUses(t *testing.T, s *oauthstore.Store) {
+	t.Helper()
+	if _, err := s.NumberUses(t.Context()); err != nil {
+		t.Fatalf("number the uses: %v", err)
+	}
+}
+
 func factsOf(t *testing.T, pool *pgxpool.Pool, session string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select jsonb_build_array(person, service, held_for, project_scope, projects, first_token_at at time zone 'UTC')::text
@@ -138,6 +145,7 @@ func TestEveryDeletionOfATokenKeepsItsFacts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			session, credential := fmt.Sprintf("session-%d", i), newCredential(t, pool)
 			issueToken(t, ctx, s, pool, c.table, session, factsIssued, deletionClaims(session, credential))
+			numberUses(t, s)
 			if facts := factsOf(t, pool, session); !slices.Equal(facts, []string{deletionFacts}) {
 				t.Fatalf("issuance did not commit the complete facts: %q", facts)
 			}
@@ -204,6 +212,7 @@ func TestAChangeOfAStoredRequestKeepsTheFactsItReplaces(t *testing.T) {
 	for _, table := range []string{accessTokens, narrowedTokens} {
 		session := "changed-in-" + table
 		issueToken(t, ctx, s, pool, table, session, factsIssued, deletionClaims(session, ""))
+		numberUses(t, s)
 		if _, err := pool.Exec(t.Context(), `update `+table+` set active = false where signature = $1`, session); err != nil {
 			t.Fatal(err)
 		}
@@ -236,6 +245,7 @@ func TestATokenWrittenAgainWithItsFactsKeepsNoneAndWaitsForNoDeletion(t *testing
 	for _, table := range []string{accessTokens, narrowedTokens} {
 		issueToken(t, ctx, s, pool, table, "again-in-"+table, factsIssued, deletionClaims("again-in-"+table, ""))
 	}
+	numberUses(t, s)
 	deleting, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +285,7 @@ func TestAChangeOfEachFactOfAStoredTokenKeepsTheOldOnes(t *testing.T) {
 			session := fmt.Sprintf("changed-%d-%d", i, j)
 			stored := fmt.Sprintf(`{"requestedAt":"2026-12-01T09:00:00Z","session":{"username":"account:worker","extra":{"session":%q,"person":"ada@example.com","service":"example-service","held_for":"grace@example.com","project_scope":"named","projects":"ACME BETA"}}}`, session)
 			storeToken(t, pool, table, session, stored)
+			numberUses(t, s)
 			before := factsOf(t, pool, session)
 			if len(before) != 1 {
 				t.Fatal(before)

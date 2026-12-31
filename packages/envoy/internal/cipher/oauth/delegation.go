@@ -316,14 +316,10 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
+	use, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt(), func(tx context.Context) error {
 		_, _, err := p.claimDelegatedSession(tx, session, p.exchange.lifetimeClock().Now().Add(p.accessLifetime))
 		return err
-	}); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
-	useNumber, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt())
+	})
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
@@ -364,7 +360,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.commitSessionUse(ctx, txCtx, session.Decided.Session, useNumber); err != nil {
+	if err := p.commitSessionUse(ctx, txCtx, use); err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}

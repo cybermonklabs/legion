@@ -13,7 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-const useLockSQL = `select lock_oauth_token_facts()`
+const (
+	useLockSQL   = `select lock_oauth_token_facts()`
+	rulesLockKey = `hashtextextended('oauth row rules', 0::bigint)`
+)
 
 // ErrUseUnconfirmed refuses a new use of a sealed session while the row rules are on.
 var ErrUseUnconfirmed = errors.New("oauthstore: Dispatch has not confirmed this session's new use")
@@ -84,6 +87,48 @@ func (s *Store) RecordUse(ctx context.Context, use oauthwire.NumberedUse) (int64
 		return 0, fmt.Errorf("record the credential use: %w", err)
 	}
 	return number, nil
+}
+
+// AddedUse is a use of an issued credential that NumberUses added to the record.
+type AddedUse struct {
+	Session string
+	Number  int64
+}
+
+// NumberUses gives their numbers to the uses that the inserts of credentials left, at most
+// oauthwire.MaxNumberedUses of them, and returns those that the record did not have. Several processes
+// may call it at once. The error can come beside numbers, since a use whose number fails keeps no other
+// use from its own: it then says how many such uses are left.
+func (s *Store) NumberUses(ctx context.Context) ([]AddedUse, error) {
+	rows, err := s.pool.Query(ctx, `select numbered_session,numbered from number_oauth_uses($1)`, oauthwire.MaxNumberedUses)
+	if err != nil {
+		return nil, fmt.Errorf("number the session uses: %w", err)
+	}
+	added, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AddedUse])
+	if err != nil {
+		return nil, fmt.Errorf("number the session uses: %w", err)
+	}
+	var failed int64
+	var problem *string
+	if err := s.pool.QueryRow(ctx, `select count(*),min(problem) from oauth_unnumbered_uses where problem is not null`).Scan(&failed, &problem); err != nil {
+		return added, fmt.Errorf("count the session uses without a number: %w", err)
+	}
+	if failed != 0 {
+		return added, fmt.Errorf("oauthstore: %d session uses got no number: %s", failed, *problem)
+	}
+	return added, nil
+}
+
+// HoldRulesOff keeps the row rules off until the transaction of ctx ends, so that it can issue a
+// credential whose use has no number yet. It waits for nothing, and reports false where the rules are on
+// or ConfirmUses is turning them on.
+func (s *Store) HoldRulesOff(ctx context.Context) (bool, error) {
+	var held bool
+	if err := s.db(ctx).QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+rulesLockKey+`)`).Scan(&held); err != nil || !held {
+		return false, err
+	}
+	on, err := s.SessionUsesEffectiveOn(ctx)
+	return err == nil && !on, err
 }
 
 func jsonRows[T any](rows []T) ([]string, error) {
@@ -171,21 +216,23 @@ func (l *useList[T]) take(row T) (bool, error) {
 // it: at most oauthwire.MaxNumberedUses uses that Dispatch has not confirmed, and the rows of
 // Dispatch's own that it asked for. While a restored record is still being filled, the message ends
 // below the uses recorded since and names no row rules, or Dispatch could take the record for complete.
-// For the same reason it says that the broker lacks a row only once everything else has been exchanged.
+// While a use waits for its number, the message names no row rules for the same reason. It says that the
+// broker lacks a row only once everything else has been exchanged.
 func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 	batch := UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var requested []int64
-		var complete bool
+		var complete, behind bool
 		if err := tx.QueryRow(ctx, `select generation,effective_on,row_rules_since,seal_cursor,peer_missing_own,replay_pending,confirmed,own_newest,
  broker_complete and own_complete and not replay_pending,
  case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
  array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit $1),
- exists(select 1 from oauth_dispatch_own_uses where broker_number is null) or exists(select 1 from oauth_pending_seals)
- from oauth_token_facts_delivery where singleton`, oauthwire.MaxNumberedUses).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn, &batch.Unsealed); err != nil {
+ exists(select 1 from oauth_dispatch_own_uses where broker_number is null) or exists(select 1 from oauth_pending_seals),
+ exists(select 1 from oauth_unnumbered_uses)
+ from oauth_token_facts_delivery where singleton`, oauthwire.MaxNumberedUses).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn, &batch.Unsealed, &behind); err != nil {
 			return err
 		}
-		if batch.ReplayPending {
+		if batch.ReplayPending || behind {
 			batch.Request.KnewEffectiveOn, batch.Request.KnewRowRulesSince = nil, nil
 		}
 		rows, err := tx.Query(ctx, `select payload from oauth_token_facts where number>$1 and number<=$2 order by number limit $3`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxNumberedUses)
@@ -387,7 +434,8 @@ func numberOwnUses(ctx context.Context, tx pgx.Tx) error {
 }
 
 func numberSeals(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select session from oauth_pending_seals order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
+	rows, err := tx.Query(ctx, `select session from oauth_pending_seals p
+ where not exists(select 1 from oauth_unnumbered_uses u where u.session=p.session) order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
 	if err != nil {
 		return err
 	}
@@ -407,7 +455,8 @@ func numberSeals(ctx context.Context, tx pgx.Tx) error {
 }
 
 func numberClosures(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select session,projects from oauth_restore_closures where broker_number is null and session<>'' order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
+	rows, err := tx.Query(ctx, `select session,projects from oauth_restore_closures c where broker_number is null and session<>''
+ and not exists(select 1 from oauth_unnumbered_uses u where u.session=c.session) order by session collate "C" limit $1`, oauthwire.MaxNumberedUses)
 	if err != nil {
 		return err
 	}
@@ -441,7 +490,8 @@ func numberClosures(ctx context.Context, tx pgx.Tx) error {
 
 // ConfirmUses stores Dispatch's answer to batch in one transaction: the rows that it confirms, the
 // rows that it sends back under their own numbers, and the sessions that it names to be sealed. An
-// answer that another one has overtaken changes nothing and is ErrUseAnswerObsolete.
+// answer that another one has overtaken changes nothing and is ErrUseAnswerObsolete. The row rules stay
+// off while a transaction holds them off (HoldRulesOff), until a later answer turns them on.
 func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwire.UseConfirmation) error {
 	if err := answer.ValidateFor(batch.Request); err != nil {
 		return err
@@ -473,6 +523,16 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
 		}
 		if n := len(answer.BrokerUses); n != 0 {
 			brokerThrough = max(brokerThrough, answer.BrokerUses[n-1].Number)
+		}
+		if answer.EffectiveOn != nil && *answer.EffectiveOn {
+			var mayBeOn bool
+			if err := tx.QueryRow(ctx, `select case when effective_on then true else pg_try_advisory_xact_lock(`+rulesLockKey+`) end
+from oauth_token_facts_delivery where singleton`).Scan(&mayBeOn); err != nil {
+				return err
+			}
+			if !mayBeOn {
+				answer.EffectiveOn = nil
+			}
 		}
 		pending := brokerThrough < answer.BrokerNewest || restoring && (!answer.BrokerComplete || !answer.OwnComplete)
 		if _, err := tx.Exec(ctx, `update oauth_token_facts_delivery set confirmed=$1,generation=generation+1,

@@ -1819,14 +1819,31 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 ## Token facts
 
 - The secrets broker keeps for good what each session's access tokens and grants were issued for: the session, the account, the person, the service, the person a machine's token is held for, the project scope and the projects.
-  `oauth_token_facts` says it from the issuance on, whether or not the token still has a row, so a reader reads that table alone.
+  `oauth_token_facts` says it from the moment when the use has its number, whether or not the token still has a row.
+  Until then `oauth_unnumbered_uses` says it, so a reader that must miss no use reads both tables.
   It is one immutable numbered record, which also holds the old-session marks, seals, issuance attestations and exact original Dispatch-own rows.
   A new number is the greatest of three: the database clock in microseconds, one more than the last number of the record, and one more than the newest number that either side has named.
   It is allocated under the token-facts advisory lock, which is held through commit.
   Nullable claims preserve unknown versus explicit empty identity.
 
+- While Dispatch's row rules are off, or it has never said, no failure of the record refuses or delays a credential.
+  Nothing asks the record about a credential then, so a login must not depend on it.
+  The insert of a token or a grant writes its use into `oauth_unnumbered_uses`, in its own transaction and without the token-facts lock, so no credential exists whose use is lost.
+  That row holds the facts themselves, so the use outlives its token before it has a number.
+  Each broker process gives the waiting uses their numbers once a second, at most 500 in a turn (`number_oauth_uses`).
+  Two processes may do so at once: the token-facts lock puts one turn behind the other, and a use that the record holds adds no row.
+  A use whose number fails keeps its row, with the reason in `problem`, and takes a place behind the others, so it holds up none of them.
+  Migration 0078 leaves the uses from before it there too, so the start of a broker does not wait for their numbers.
+
+- The broker takes the rules for on only when no credential is being issued without a number, because from then on a sealed session's new use must reach Dispatch first.
+  A transaction that issues one holds a shared advisory lock until it ends (`HoldRulesOff`), and `ConfirmUses` only tries for the exclusive one.
+  Where it does not get it, it stores Dispatch's answer without the state of the rules, and a later answer brings that.
+  So no credential waits for the switch: one that finds it under way records its use in its own transaction, as it does while the rules are on.
+  While a use waits for its number, the message to Dispatch names no state of the rules, since Dispatch could take the record for complete.
+  The session of such a use gets no seal, since the use would come after it.
+
 - Two uses are the same one if they differ in the project scope or in the time of the first token alone, whatever their numbers are.
-  What Dispatch confirmed and what the broker issued holds for every number of the use, so a token whose use has an issuance adds no row when it is stored.
+  What Dispatch confirmed and what the broker issued holds for every number of the use, so a token whose use has an issuance adds no row to the record.
   If that token is the older one, its deletion adds the earlier time.
   A credential that adds no row wakes no sender, since Dispatch has nothing to learn from it.
 
@@ -1834,7 +1851,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The Go code calls them and repeats none of them, because two versions of such a rule drift apart.
 
 - Triggers of the database keep the facts too, not the broker's code alone, because a cascade and a broker of the release before write and delete rows as well.
-  They capture each insert, changed fact and deletion in both token tables, and each new grant.
+  The insert of a token or a grant leaves its use for the numbering, and a changed fact or a deleted token goes into the record at once.
   They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
 
 - A deletion whose facts cannot be kept fails, and its caller gets the error from the commit.
@@ -1852,20 +1869,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An issuance names the rows that cover its use, 500 at most, and a use that needs more counts as new.
   A process that has just started treats each session as sealed, until it and Dispatch have sent each other all their rows and each session in them has its seal.
   A row of Dispatch's own that it could not settle (`unresolved`) seals its session and gives it nothing: neither its person nor its projects are known there.
-  Each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
+  While the rules are on, each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
+  While they are off, a credential that commits as its session is being sealed can get the higher number, and nothing is refused by the seal then.
 
 - Only the seal, the stored answer about the row rules and the confirmation decide whether a credential is issued.
   A Dispatch that cannot be reached, refuses the broker's account or sends nonsense is a confirmation that is missing, and a count that fails is a log line.
   With the rules off, or never told, a credential waits for no message, so an outage of Dispatch stops no login.
 
-- One lock orders the numbers, and each credential of a session holds it through its commit, so every broker's logins stop while a holder stops.
+- One lock orders the numbers.
+  While the row rules are on, each trade for a credential of a session holds it through its commit, so every broker's logins stop while a holder stops.
   `lock_oauth_token_facts()` is therefore the only way to take it: a wait for it ends after seven seconds, which is less than a request's own eight, and the database ends a holder that is idle for five seconds.
   A connection's own limits stay where they are shorter, and nowhere else: a longer one, or none, would keep every other login waiting.
   The limits stand there and not on the broker's connections, because other transactions of the broker wait for an outside service.
   None may do so between taking this lock and its commit.
 
-- A trade is checked before its use is recorded, its form first, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
+- While the row rules are on, a trade is checked before its use is recorded, its form first, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
   A row without a credential can still stay behind where only the making of the credential finds the fault in the login, its key or the actor's binding, or where one of them changes between the two checks.
+  While they are off, the use and the credential are written in one transaction, so a refused trade leaves neither.
 
 - After a restore of either database the other side sends back what is missing, by the original numbers.
   A row that comes back with a number that is held must have the same content.
@@ -1885,9 +1905,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller compares it with the record by these facts.
   Its projects are those that the token was issued with, so a reader matches them to `issued_projects` where the answer holds that list: `projects` can have lost one, and the use stays the same.
 
-- The triggers of an insert and of a deletion run as their transaction commits, and each first takes the one advisory lock they share.
+- The trigger of a deletion runs as its transaction commits, and first takes the token-facts lock.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
-  A migration that writes or deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
+  A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
   The broker changes a token's stored request only to write its mail path and programs, which are none of these facts, so no trigger runs for it.
   A statement that changed a fact would keep both the old facts and the new ones, and would take the lock at once, not at the commit.
 

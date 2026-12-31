@@ -14,11 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 func recordedUse(t *testing.T, pool *pgxpool.Pool, want oauthwire.Introspection) *oauthwire.SessionUse {
 	t.Helper()
+	if _, err := oauthstore.New(pool).NumberUses(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := pool.Query(t.Context(), `select distinct payload - 'number' - 'first_token_at' - 'project_scope'
 		from oauth_token_facts where session = $1 and kind = 'use'`, want.Session)
 	if err != nil {

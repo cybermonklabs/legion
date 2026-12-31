@@ -46,6 +46,7 @@ func TestFreshNoDispatchBrokerIssuesEveryNewCredential(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("fresh no-Dispatch credential=%d %v", status, body)
 	}
+	f.provider.NumberSessionUses(t.Context())
 	var fallbacks int
 	if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where session=$1 and kind='issued_without_yes'`, session).Scan(&fallbacks); err != nil || fallbacks != 1 {
 		t.Fatalf("fresh fallback=%d %v", fallbacks, err)
@@ -70,6 +71,7 @@ func TestFreshLastOffProcessIssuesWhileDispatchFails(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("last-OFF startup credential=%d %v", status, body)
 	}
+	second.provider.NumberSessionUses(t.Context())
 	var uses int
 	if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind=$1`, oauthwire.UseRecord).Scan(&uses); err != nil || uses != 1 {
 		t.Fatalf("OFF startup use=%d %v", uses, err)

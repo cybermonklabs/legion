@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  While Dispatch's row rules are off, or Dispatch has never said, the secrets broker's record of session uses no longer refuses or delays a credential. Before, each credential of a session waited for the record's one lock, for up to seven seconds, and failed where the record could not be written. Now the database keeps the use of a new credential in `oauth_unnumbered_uses`, and each broker process gives those uses their numbers once a second. While the rules are on, a new use of a session waits for the record and for Dispatch as before.
+
+  A use whose number fails holds up no other. The broker logs `broker: giving the session uses their numbers failed` once, `broker_session_use_numbering_failures_total` rises, and "Uses that get no number" in the broker's operator page says what to do.
+
+  An update from 65.7.0 or earlier applies the new text of migration 0078, which leaves the older uses for the broker to number after its start. Do not go back from such a database to 65.8.0 or 65.9.0: they refuse it with `migrations refused, none applied`. A database that 65.8.0 or 65.9.0 has migrated keeps their form of the record, where a credential still waits for the lock, and this release sends Dispatch no uses from it.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-10021

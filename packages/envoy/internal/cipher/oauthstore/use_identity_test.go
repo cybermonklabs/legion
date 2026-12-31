@@ -68,6 +68,7 @@ func TestOneIssuanceHoldsForEachUseOfItsIdentity(t *testing.T) {
 			}
 			stores("newest", dayAfter)
 			stores("oldest", dayBefore)
+			numberUses(t, s)
 			if uses, issuances := usesAndIssuances(t, pool); uses != 2 || issuances != 1 {
 				t.Errorf("after the insertion of a newer and an older token there are %d uses and %d issuances, want 2 and 1", uses, issuances)
 			}

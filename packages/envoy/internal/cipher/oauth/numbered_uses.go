@@ -44,13 +44,20 @@ type UseSettings struct {
 	Log     *slog.Logger
 }
 
+type useRecord struct {
+	store      *oauthstore.Store
+	clock      clock.Clock
+	log        *slog.Logger
+	unnumbered *metrics.FixedCounter
+	failuresMu sync.Mutex
+	failures   map[useFailure]useFailureRun
+}
+
 type useSender struct {
-	store         *oauthstore.Store
+	*useRecord
 	policy        *exchange.Set
 	reader        dispatchread.Reader
-	clock         clock.Clock
 	commit        string
-	log           *slog.Logger
 	ready         atomic.Bool
 	wake          chan struct{}
 	turn          chan struct{}
@@ -59,8 +66,6 @@ type useSender struct {
 	messages      *metrics.FixedCounter
 	newUses       *metrics.FixedCounter
 	latency       *metrics.FixedHistogram
-	failuresMu    sync.Mutex
-	failures      map[useFailure]useFailureRun
 }
 
 type useFailure struct{ started, ended string }
@@ -71,6 +76,7 @@ type useFailureRun struct {
 }
 
 var (
+	useUnnumbered     = useFailure{"broker: giving the session uses their numbers failed", "broker: giving the session uses their numbers succeeds again"}
 	useRecordUnread   = useFailure{"broker: reading the session uses to send failed", "broker: reading the session uses to send succeeds again"}
 	useAccountsUnread = useFailure{"broker: reading the accounts of older sessions failed", "broker: reading the accounts of older sessions succeeds again"}
 	useUnanswered     = useFailure{"broker: Dispatch gave no valid answer to the session uses", "broker: Dispatch gives valid answers to the session uses again"}
@@ -82,9 +88,9 @@ var (
 
 var errUsesStalled = errors.New("Dispatch's answers changed nothing")
 
-func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchange.Set) *useSender {
-	if settings == nil || settings.URL == "" {
-		return nil
+func newUses(settings *UseSettings, store *oauthstore.Store, policy *exchange.Set) (*useRecord, *useSender) {
+	if settings == nil {
+		settings = &UseSettings{}
 	}
 	clk := settings.Clock
 	if clk == nil {
@@ -98,9 +104,16 @@ func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchan
 	if log == nil {
 		log = slog.Default()
 	}
+	record := &useRecord{
+		store: store, clock: clk, log: log, failures: map[useFailure]useFailureRun{},
+		unnumbered: registry.NewFixedCounter("broker_session_use_numbering_failures_total", "Turns of numbering the session uses that failed or left a use without its number."),
+	}
+	if settings.URL == "" {
+		return record, nil
+	}
 	s := &useSender{
-		store: store, policy: policy, clock: clk, commit: settings.Commit, log: log,
-		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), failures: map[useFailure]useFailureRun{},
+		useRecord: record, policy: policy, commit: settings.Commit,
+		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1),
 		messages: registry.NewFixedCounter("broker_session_use_messages_without_answer_total", "Broker use messages without a complete valid Dispatch answer."),
 		newUses: registry.NewFixedCounter("broker_session_use_sealed_new_total", "New sealed-session uses refused, or unconfirmed after two seconds with rules off.",
 			metrics.Label{Name: "added", Values: []string{"person", "service", "project"}},
@@ -108,7 +121,7 @@ func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchan
 		latency: registry.NewFixedHistogram("broker_session_use_confirmation_seconds", "Seconds until Dispatch confirms the same new use issued without YES or refused.", []float64{.01, .05, .1, .25, .5, 1, 2, 5, 10, 30, 60, 300, 3600, 86400}),
 	}
 	s.reader = dispatchread.NewOn(clk, "envoy-broker-session-uses", settings.URL, settings.Account, settings.HTTP, useSendBound, oauthwire.MaxUseAnswerBytes)
-	return s
+	return record, s
 }
 
 func (s *useSender) notify() {
@@ -121,26 +134,26 @@ func (s *useSender) notify() {
 	}
 }
 
-func (s *useSender) outcome(ctx context.Context, kind useFailure, err error) {
+func (r *useRecord) outcome(ctx context.Context, kind useFailure, err error) {
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
-	s.failuresMu.Lock()
-	defer s.failuresMu.Unlock()
-	run, failing := s.failures[kind]
+	r.failuresMu.Lock()
+	defer r.failuresMu.Unlock()
+	run, failing := r.failures[kind]
 	if err == nil {
 		if failing {
-			s.log.Info(kind.ended, "failures", run.count, "seconds", s.clock.Now().Sub(run.since).Seconds())
-			delete(s.failures, kind)
+			r.log.Info(kind.ended, "failures", run.count, "seconds", r.clock.Now().Sub(run.since).Seconds())
+			delete(r.failures, kind)
 		}
 		return
 	}
 	if !failing {
-		run.since = s.clock.Now()
-		s.log.Warn(kind.started, "error", err)
+		run.since = r.clock.Now()
+		r.log.Warn(kind.started, "error", err)
 	}
 	run.count++
-	s.failures[kind] = run
+	r.failures[kind] = run
 }
 
 func (s *useSender) nextBatch(ctx context.Context) (oauthstore.UseBatch, error) {
@@ -310,40 +323,53 @@ func (s *useSender) ask(ctx context.Context, request oauthwire.NumberedUses, raw
 	return receipt, receipt.ValidateFor(request)
 }
 
-// SendSessionUses sends Dispatch every session use that it has not confirmed yet, for at most 10
-// seconds. A credential's own request waits for its one use under a bound of 2 seconds instead.
+func (p *Provider) numberSessionUses(ctx context.Context) bool {
+	ctx, cancel := p.record.clock.WithTimeout(ctx, useSendBound)
+	defer cancel()
+	added, err := p.record.store.NumberUses(ctx)
+	p.record.outcome(ctx, useUnnumbered, err)
+	if err != nil {
+		p.record.unnumbered.Inc()
+	}
+	if p.uses == nil {
+		return false
+	}
+	for _, use := range added {
+		admission, err := p.record.store.ReadUseAdmission(ctx, use.Session, use.Number)
+		if err != nil {
+			p.record.outcome(ctx, useCostUnwritten, err)
+			break
+		}
+		p.uses.issued(ctx, admission)
+	}
+	return len(added) != 0
+}
+
+// SendSessionUses gives the session uses their numbers and sends Dispatch every one that it has not
+// confirmed yet, for at most 10 seconds. A credential's own request numbers and sends its one use alone,
+// under a bound of 2 seconds, and only while the row rules are on.
 func (p *Provider) SendSessionUses(ctx context.Context) error {
 	if p.uses == nil {
 		return nil
 	}
 	ctx, cancel := p.uses.clock.WithTimeout(ctx, useSendBound)
 	defer cancel()
+	p.numberSessionUses(ctx)
 	return p.uses.send(ctx, 0)
 }
 
-// RunSessionUses sends the session uses every 5 seconds, and at once after a new one, until ctx
-// ends. After a failed attempt a new use waits for the next of the 5 seconds. Every broker process
-// runs it. It counts the sealed sessions' new uses on a timer of its own, so a slow answer from
-// Dispatch delays no count.
+// RunSessionUses gives the session uses their numbers every second, and sends them every 5 seconds and
+// at once after a new one, until ctx ends. After a failed attempt a new use waits for the next of the 5
+// seconds. Every broker process runs it, and one without the address of a Dispatch only numbers them. It
+// numbers them, and counts the sealed sessions' new uses, on a timer of its own, so a slow answer from
+// Dispatch delays neither.
 func (p *Provider) RunSessionUses(ctx context.Context) {
 	if p.uses == nil {
+		p.runNumbering(ctx)
 		return
 	}
 	s := p.uses
-	go func() {
-		ticker := clock.NewTicker(s.clock, time.Second, false)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C():
-				ticker.Took()
-				s.outcome(ctx, useUncounted, s.measure(ctx))
-				ticker.Next()
-			}
-		}
-	}()
+	go p.runNumbering(ctx)
 	ticker := clock.NewTicker(s.clock, useInterval, true)
 	defer ticker.Stop()
 	var failed error
@@ -365,44 +391,82 @@ func (p *Provider) RunSessionUses(ctx context.Context) {
 	}
 }
 
-func (p *Provider) tellSessionUse(ctx context.Context, principal string, claims oauthwire.Claims, requestedAt time.Time) (int64, error) {
+func (p *Provider) runNumbering(ctx context.Context) {
+	ticker := clock.NewTicker(p.record.clock, time.Second, false)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C():
+			ticker.Took()
+			if p.numberSessionUses(ctx) {
+				p.uses.notify()
+			}
+			if p.uses != nil {
+				p.uses.outcome(ctx, useUncounted, p.uses.measure(ctx))
+			}
+			ticker.Next()
+		}
+	}
+}
+
+type issuedUse struct {
+	use    oauthwire.NumberedUse
+	number int64
+}
+
+func (p *Provider) tellSessionUse(ctx context.Context, principal string, claims oauthwire.Claims, requestedAt time.Time, checks func(context.Context) error) (issuedUse, error) {
 	if claims.Session == "" {
-		return 0, nil
+		return issuedUse{}, nil
 	}
-	use := oauthstore.CredentialUse(principal, claims)
+	issued := issuedUse{use: oauthstore.CredentialUse(principal, claims)}
 	at := requestedAt.UTC()
-	use.FirstTokenAt = &at
-	number, err := p.store.RecordUse(ctx, use)
+	issued.use.FirstTokenAt = &at
+	on, err := p.store.SessionUsesEffectiveOn(ctx)
 	if err != nil {
-		return 0, sessionUseError(err)
+		return issued, sessionUseError(err)
 	}
-	admission, err := p.store.ReadUseAdmission(ctx, use.Session, number)
+	if !on {
+		return issued, nil
+	}
+	if checks != nil {
+		if err := p.beforeSessionUse(ctx, checks); err != nil {
+			return issued, err
+		}
+	}
+	number, err := p.store.RecordUse(ctx, issued.use)
 	if err != nil {
-		return 0, sessionUseError(err)
+		return issued, sessionUseError(err)
+	}
+	issued.number = number
+	admission, err := p.store.ReadUseAdmission(ctx, claims.Session, number)
+	if err != nil {
+		return issued, sessionUseError(err)
 	}
 	s := p.uses
 	if s == nil {
 		if admission.Refused(true) {
-			return 0, sessionUseError(oauthstore.ErrUseUnconfirmed)
+			return issued, sessionUseError(oauthstore.ErrUseUnconfirmed)
 		}
-		return number, nil
+		return issued, nil
 	}
 	if admission.Known || !admission.EffectiveOn {
-		return number, nil
+		return issued, nil
 	}
 	s.cost(ctx, func(ctx context.Context) error { return s.store.RecordUseCost(ctx, admission, s.clock.Now()) })
 	wait, cancel := s.clock.WithTimeout(ctx, useWait)
 	_ = s.send(wait, number)
 	cancel()
-	admission, err = p.store.ReadUseAdmission(ctx, use.Session, number)
+	admission, err = p.store.ReadUseAdmission(ctx, claims.Session, number)
 	if err != nil {
-		return 0, sessionUseError(err)
+		return issued, sessionUseError(err)
 	}
 	if admission.Refused(s.ready.Load()) {
 		s.refused(ctx, admission)
-		return 0, sessionUseError(oauthstore.ErrUseUnconfirmed)
+		return issued, sessionUseError(oauthstore.ErrUseUnconfirmed)
 	}
-	return number, nil
+	return issued, nil
 }
 
 func sessionUseError(err error) error {
@@ -415,7 +479,18 @@ func sessionUseError(err error) error {
 	return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 }
 
-func (p *Provider) commitSessionUse(ctx, tx context.Context, session string, number int64) error {
+func (p *Provider) commitSessionUse(ctx, tx context.Context, issued issuedUse) error {
+	session, number := issued.use.Session, issued.number
+	if session != "" && number == 0 {
+		off, err := p.store.HoldRulesOff(tx)
+		if err == nil && !off {
+			number, err = p.store.RecordUse(tx, issued.use)
+		}
+		if err != nil {
+			_ = p.store.Rollback(tx)
+			return sessionUseError(err)
+		}
+	}
 	var admission oauthstore.UseAdmission
 	if number != 0 {
 		var err error

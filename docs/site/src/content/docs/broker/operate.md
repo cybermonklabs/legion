@@ -4856,6 +4856,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
+| `broker_session_use_numbering_failures_total` | counter | | Each turn of numbering the session uses that failed, or that left a use without its number. A process has one such turn each second. [Uses that get no number](#uses-that-get-no-number) says what to do. |
 | `broker_session_use_messages_without_answer_total` | counter | | Each message about session uses to which Dispatch gave no valid answer: no answer, a status other than `200`, or an answer that does not match the message. [The log lines](#log-lines-of-the-session-use-record) say when that began and ended. |
 | `broker_session_use_sealed_new_total` | counter | `added`, `status` | New uses of sealed sessions ([When a session waits for Dispatch](#when-a-session-waits-for-dispatch)). `added` is what the use adds: a `person`, a `service` with no person, or a `project`; a use that adds two counts twice. `status` is `refused`, or `would_refuse` while the row rules are off, for a use that Dispatch had not confirmed after two seconds. |
 | `broker_session_use_confirmation_seconds` | histogram | | The time from a new use until Dispatch confirms it, for a use that the broker issued without Dispatch's yes or refused. It goes on across a restart of the broker. |
@@ -5587,8 +5588,11 @@ The broker keeps a numbered record of what the credentials of each agent session
 It never changes or deletes a row.
 Dispatch needs these rows to decide who may read what a session wrote.
 
+The database keeps the use of a new credential in `oauth_unnumbered_uses` first.
+Each broker process gives the uses there their numbers in the record once a second, at most 500 at a time.
+
 With `BROKER_PROJECT_ACCESS_URL` set, each broker process sends Dispatch the rows that Dispatch has not confirmed, at most 500 in a message.
-It does so every five seconds and after each new use, with `POST /api/v2/access/session-uses` and the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
+It does so every five seconds and when a new use has its number, with `POST /api/v2/access/session-uses` and the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
 Dispatch must list the broker's account in `DISPATCH_ACCESS_ACCOUNTS`.
 The messages also name the projects that the broker's settings give now to each account that held a session before the record began.
 Without the URL, the broker keeps the record and sends nothing.
@@ -5599,22 +5603,22 @@ Without the URL, the broker keeps the record and sends nothing.
    `pg_dump` holds a lock on each table that it reads.
    Beside a running backup the migration stops after five seconds with `canceling statement due to lock timeout`, and the broker does not start.
 2. Update the broker.
-   Its migration `0078_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
-   Until it ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
+   Its migration `0078_numbered_oauth_uses` copies the uses of the stored tokens, grants and token facts into `oauth_unnumbered_uses`.
+   The broker gives them their numbers after its start, while it issues credentials.
+   Until the migration ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
    Such a request can time out.
    A check of a token needs none of the migration's locks, but it shares the broker's connections with the requests that wait, so it can wait too.
    [How long the migration takes](#how-long-the-migration-takes) says what to set before a large one.
 3. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
    Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs `broker: Dispatch gave no valid answer to the session uses` once in each process, and `broker_session_use_messages_without_answer_total` rises.
    The broker issues credentials as before.
-4. Before you turn on Dispatch's row rules, watch the metrics for one working day that includes a Dispatch deployment.
+4. Before you turn on Dispatch's row rules, wait until `select count(*) from oauth_unnumbered_uses` is close to zero, and watch the metrics for one working day that includes a Dispatch deployment.
    `broker_session_use_sealed_new_total` with `status="would_refuse"` counts the uses that the broker would have refused.
 
 ### How long the migration takes
 
 The migration reads the stored tokens, the narrowed tokens, the grants, the facts that the broker kept of ended tokens, and the sessions from before it kept any.
-It writes at most two rows for each different use among them, and that takes most of the time.
-On test machines it took at most about one second for 2,000 such rows, 11 seconds for 20,000 and 100 seconds for 200,000: half of them were tokens, each with a session of its own, and half were kept facts.
+It writes one row for each different use among them, and gives none of them its number.
 This counts the rows of a database:
 
 ```sql
@@ -5651,9 +5655,13 @@ The AWS component stops the earlier task before it starts the new one, so there 
 
 Start the earlier image, and restore nothing.
 A backup from before the update would bring back tokens that were revoked since, and lose the new ones.
-The earlier broker works on the migrated database, and the database goes on writing the record.
+The earlier broker works on the migrated database.
+The database goes on keeping each new use in `oauth_unnumbered_uses`, and this release gives them their numbers when it runs again.
 
-Do this only while Dispatch's row rules are off for the broker:
+Do not go back to 65.8.0 or 65.9.0.
+They have another text of migration 0078, so on a database that this release has migrated they stop with `migrations refused, none applied`.
+
+Go back only while Dispatch's row rules are off for the broker:
 
 ```sql
 select effective_on is not true as may_go_back from oauth_token_facts_delivery;
@@ -5674,8 +5682,8 @@ Leave the row rules off in Dispatch until this release runs again.
 Dispatch's row rules decide, for each stored entry, who may read it.
 Each answer of Dispatch says whether they are on, and the broker stores the last answer.
 
-While they are off, or Dispatch has never said, the broker issues each credential at once and tells Dispatch beside it.
-An outage of Dispatch then delays no credential.
+While they are off, or Dispatch has never said, the broker issues each credential at once and tells Dispatch afterwards.
+An outage of Dispatch, a record that is locked and a record that cannot be written then neither delay nor refuse a credential.
 
 While they are on, a new use of a sealed session waits for Dispatch.
 A session is sealed once Dispatch has confirmed a use of it, or has told the broker of one, and it stays sealed for good.
@@ -5688,7 +5696,7 @@ After a start, a process treats every session as sealed until it and Dispatch ha
 
 A Dispatch that refuses the broker's own account counts as one that does not answer.
 
-The record has one lock, which each credential of a session takes for a moment.
+The record has one lock, which each new credential of a session takes for a moment while the rules are on.
 If a process that holds it stops, the database ends that process's transaction after five seconds, and the next credential goes on.
 A request waits at most seven seconds each time that it takes the lock, and a request for a token never longer than its own eight seconds.
 It then gets `503 temporarily_unavailable` with "The broker's record of session uses did not answer in time; try again."
@@ -5703,6 +5711,7 @@ Each process logs a failure once at WARN when it starts, with `error`, and once 
 
 | When it starts | When it ends | What to check |
 | --- | --- | --- |
+| `broker: giving the session uses their numbers failed` | `broker: giving the session uses their numbers succeeds again` | The broker's database, and [Uses that get no number](#uses-that-get-no-number). |
 | `broker: Dispatch gave no valid answer to the session uses` | `broker: Dispatch gives valid answers to the session uses again` | That Dispatch runs, serves the route and lists the broker's account. `error` holds the HTTP status, if there was one. |
 | `broker: sending the session uses to Dispatch makes no progress` | `broker: sending the session uses to Dispatch makes progress again` | Dispatch answers, but its answers confirm no further row. Read Dispatch's log. |
 | `broker: reading the session uses to send failed` | `broker: reading the session uses to send succeeds again` | The broker's database. |
@@ -5710,6 +5719,23 @@ Each process logs a failure once at WARN when it starts, with `error`, and once 
 | `broker: storing Dispatch's answer to the session uses failed` | `broker: storing Dispatch's answer to the session uses succeeds again` | The broker's database, or an answer that contradicts a stored row, which `error` then says. |
 | `broker: counting the new uses of sealed sessions failed` | `broker: counting the new uses of sealed sessions succeeds again` | The broker's database. `broker_session_use_sealed_new_total` and `broker_session_use_confirmation_seconds` stand still meanwhile. |
 | `broker: writing down a new use for the counts failed` | `broker: writing down a new use for the counts succeeds again` | The broker's database. The same two metrics miss the uses of that time. No credential is refused for it. |
+
+### Uses that get no number
+
+A use whose number fails stays in `oauth_unnumbered_uses` and holds up no other use.
+The broker tries it again until it succeeds.
+Until then Dispatch does not know the use, and the broker does not tell Dispatch which state of the row rules it knows.
+This says why the uses got no number:
+
+```sql
+select problem, count(*) from oauth_unnumbered_uses where problem is not null group by problem;
+```
+
+Repair what `problem` names, and delete no row: Dispatch would never learn of that use.
+
+On a database that 65.8.0 or 65.9.0 has migrated, the table does not exist and each turn fails.
+The record goes on there as those releases write it: each credential of a session takes the record's lock, also while the rules are off, and is refused where the record cannot be written.
+This release sends Dispatch no uses from such a database.
 
 ### Restoring a database
 

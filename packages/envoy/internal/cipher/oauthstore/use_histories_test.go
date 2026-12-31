@@ -132,7 +132,7 @@ func (d *standInDispatch) answer(request oauthwire.NumberedUses) oauthwire.UseCo
 	return a
 }
 
-var useTables = []string{"oauth_historical_principals", "oauth_token_facts", "oauth_token_facts_delivery", "oauth_dispatch_own_uses", "oauth_confirmed_uses", "oauth_pending_seals", "oauth_restore_closures", "oauth_use_restores", "oauth_use_restore_steps"}
+var useTables = []string{"oauth_historical_principals", "oauth_token_facts", "oauth_token_facts_delivery", "oauth_dispatch_own_uses", "oauth_confirmed_uses", "oauth_pending_seals", "oauth_restore_closures", "oauth_use_restores", "oauth_use_restore_steps", "oauth_unnumbered_uses"}
 
 func backedUp(t *testing.T, pool *pgxpool.Pool) map[string]string {
 	t.Helper()
@@ -163,10 +163,10 @@ func restoredFrom(t *testing.T, copies map[string]string) (*oauthstore.Store, *p
 		if _, err := pool.Exec(t.Context(), `insert into `+table+` overriding system value select * from jsonb_populate_recordset(null::`+table+`,$1::text::jsonb)`, copies[table]); err != nil {
 			t.Fatalf("restore %s: %v", table, err)
 		}
-		if table == "oauth_historical_principals" {
-			if _, err := pool.Exec(t.Context(), `select setval(pg_get_serial_sequence('oauth_historical_principals','number'),coalesce(max(number),0)+1,false) from oauth_historical_principals`); err != nil {
-				t.Fatal(err)
-			}
+	}
+	for table, column := range map[string]string{"oauth_historical_principals": "number", "oauth_unnumbered_uses": "place"} {
+		if _, err := pool.Exec(t.Context(), `select setval(pg_get_serial_sequence('`+table+`','`+column+`'),coalesce(max(`+column+`),0)+1,false) from `+table); err != nil {
+			t.Fatal(err)
 		}
 	}
 	return s, pool
@@ -307,6 +307,7 @@ func (h *useHistory) operatorCloses() {
 }
 
 func (h *useHistory) exchanges() oauthwire.UseConfirmation {
+	numberUses(h.t, h.s)
 	batch, err := h.s.UseBatch(h.t.Context())
 	h.try("read the next message", err)
 	raw, err := json.Marshal(batch.Request)

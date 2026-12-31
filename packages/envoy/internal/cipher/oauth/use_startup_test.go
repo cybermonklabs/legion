@@ -119,6 +119,7 @@ func TestKeptGrantRemintUsesNoDispatchAndKeepsItsRecordedAuthority(t *testing.T)
 	if after != before {
 		t.Fatalf("kept grant made %d Dispatch calls", after-before)
 	}
+	f.provider.NumberSessionUses(t.Context())
 	var afterRows int
 	if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&afterRows); err != nil || afterRows != beforeRows {
 		t.Fatalf("unchanged grant appended use: %d -> %d %v", beforeRows, afterRows, err)

@@ -43,7 +43,7 @@ func (s *Store) ReadSessionUseRestoreState(ctx context.Context, after string) (S
 	rows, err := s.db(ctx).Query(ctx, `select session from (
  select session from oauth_token_facts where session<>'' union select session from sessions_before_token_facts
  union select payload->>'session' from oauth_dispatch_own_uses where payload->>'session'<>'' union select session from oauth_pending_seals
- union select session from oauth_restore_closures where session<>'') names
+ union select session from oauth_restore_closures where session<>'' union select session from oauth_unnumbered_uses) names
  where session collate "C">$1 collate "C" order by session collate "C" limit $2`, after, oauthwire.MaxNumberedUses+1)
 	if err != nil {
 		return state, err

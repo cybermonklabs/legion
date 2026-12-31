@@ -70,6 +70,7 @@ go_test(
         "token_claims_test.go",
         "token_facts_test.go",
         "use_allocation_test.go",
+        "use_behind_test.go",
         "use_closures_test.go",
         "use_costs_test.go",
         "use_coverage_test.go",

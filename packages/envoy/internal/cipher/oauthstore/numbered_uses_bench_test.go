@@ -34,8 +34,8 @@ func seedStoredUses(b *testing.B, pool *pgxpool.Pool, stored int) {
 }
 
 // BenchmarkNumberedUsesMigration times migration 0078 on a broker database that holds as many live
-// tokens as its name says, and as many kept facts of ended ones. Run it with -benchtime 1x: each
-// iteration makes a database.
+// tokens as its name says, and as many kept facts of ended ones. It leaves their uses for NumberUses. Run
+// it with -benchtime 1x: each iteration makes a database.
 func BenchmarkNumberedUsesMigration(b *testing.B) {
 	for _, stored := range storedUses {
 		b.Run(fmt.Sprintf("stored=%d", stored), func(b *testing.B) {
@@ -53,9 +53,8 @@ func BenchmarkNumberedUsesMigration(b *testing.B) {
 }
 
 // BenchmarkIssuingATokenOverTheRecord times what issuing one token costs the database after migration
-// 0078, where Dispatch has never said that its row rules are on. "unrecorded" issues with the record's
-// insert trigger off, "new-use" gives each token a session of its own, and "renewal" issues again for
-// one session. Run it with -benchtime 200x.
+// 0078, where Dispatch has never said that its row rules are on. "unrecorded" issues without the row that
+// the insert leaves for NumberUses, and "recorded" with it. Run it with -benchtime 200x.
 func BenchmarkIssuingATokenOverTheRecord(b *testing.B) {
 	for _, stored := range storedUses {
 		s, pool := newStore(b)
@@ -65,44 +64,21 @@ func BenchmarkIssuingATokenOverTheRecord(b *testing.B) {
 		}
 		ctx := pinIssuer(b, s, b.Context())
 		issued := 0
-		issue := func(b *testing.B, session string, recorded bool) {
-			b.Helper()
-			issued++
-			if session == "" {
-				session = fmt.Sprintf("issued-%d", issued)
-			}
-			issueOverTheRecord(b, ctx, s, session, fmt.Sprintf("token-%d", issued), recorded)
+		for _, c := range []struct{ name, trigger string }{{"unrecorded", "disable"}, {"recorded", "enable"}} {
+			b.Run(fmt.Sprintf("stored=%d/%s", stored, c.name), func(b *testing.B) {
+				if _, err := pool.Exec(b.Context(), `alter table oauth_access_tokens `+c.trigger+` trigger oauth_access_tokens_unnumbered_use`); err != nil {
+					b.Fatal(err)
+				}
+				for b.Loop() {
+					issued++
+					issueOverTheRecord(b, ctx, s, fmt.Sprintf("issued-%d", issued))
+				}
+			})
 		}
-		b.Run(fmt.Sprintf("stored=%d/unrecorded", stored), func(b *testing.B) {
-			setInsertFacts(b, pool, "disable")
-			for b.Loop() {
-				issue(b, "", false)
-			}
-		})
-		b.Run(fmt.Sprintf("stored=%d/new-use", stored), func(b *testing.B) {
-			setInsertFacts(b, pool, "enable")
-			for b.Loop() {
-				issue(b, "", true)
-			}
-		})
-		b.Run(fmt.Sprintf("stored=%d/renewal", stored), func(b *testing.B) {
-			setInsertFacts(b, pool, "enable")
-			issue(b, "renewed", true)
-			for b.Loop() {
-				issue(b, "renewed", true)
-			}
-		})
 	}
 }
 
-func setInsertFacts(b *testing.B, pool *pgxpool.Pool, state string) {
-	b.Helper()
-	if _, err := pool.Exec(b.Context(), `alter table oauth_access_tokens `+state+` trigger oauth_access_tokens_insert_facts`); err != nil {
-		b.Fatal(err)
-	}
-}
-
-func issueOverTheRecord(b *testing.B, ctx context.Context, s *oauthstore.Store, session, signature string, recorded bool) {
+func issueOverTheRecord(b *testing.B, ctx context.Context, s *oauthstore.Store, name string) {
 	b.Helper()
 	must := func(err error) {
 		b.Helper()
@@ -110,35 +86,20 @@ func issueOverTheRecord(b *testing.B, ctx context.Context, s *oauthstore.Store, 
 			b.Fatal(err)
 		}
 	}
-	claims := oauthwire.Claims{Session: session, Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{"ACME"}}
-	request := exchangeRequest(b, s, signature)
+	request := exchangeRequest(b, s, name)
 	held := request.Session.(*oauthstore.ExchangeSession)
 	held.Extra = map[string]any{}
-	held.SetClaims(claims)
-	var number int64
-	if recorded {
-		use := oauthstore.CredentialUse(held.Username, claims)
-		at := request.RequestedAt.UTC()
-		use.FirstTokenAt = &at
-		var err error
-		number, err = s.RecordUse(ctx, use)
-		must(err)
-		_, err = s.ReadUseAdmission(ctx, session, number)
-		must(err)
-	}
+	held.SetClaims(oauthwire.Claims{Session: name, Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{"ACME"}})
+	_, err := s.SessionUsesEffectiveOn(ctx)
+	must(err)
 	tx, err := s.BeginTX(ctx)
 	must(err)
 	defer s.Rollback(tx)
-	must(s.CreateAccessTokenSession(tx, signature, request))
-	if recorded {
-		admission, err := s.ReadUseAdmission(tx, session, number)
-		must(err)
-		_, err = s.GuardUse(tx, session, number, true)
-		must(err)
-		if !admission.Known {
-			must(s.RecordUseCost(tx, admission, request.RequestedAt))
-			must(s.IssueUseCost(tx, number, request.RequestedAt))
-		}
+	must(s.CreateAccessTokenSession(tx, name, request))
+	off, err := s.HoldRulesOff(tx)
+	must(err)
+	if !off {
+		b.Fatal("the row rules are on, so the token needs its number first")
 	}
 	must(s.Commit(tx))
 }

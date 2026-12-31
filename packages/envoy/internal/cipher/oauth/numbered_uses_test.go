@@ -213,6 +213,7 @@ func TestWithTheRulesOffACredentialDoesNotWaitForDispatch(t *testing.T) {
 	if sent := h.messages(); len(sent) != 0 {
 		t.Fatalf("the credential's request sent %d messages", len(sent))
 	}
+	f.provider.NumberSessionUses(t.Context())
 	var fallback, seals int
 	if err := f.pool.QueryRow(t.Context(), `select count(*) filter(where kind='issued_without_yes'),count(*) filter(where kind='sealed') from oauth_token_facts`).Scan(&fallback, &seals); err != nil || fallback != 1 || seals != 0 {
 		t.Fatalf("fallback=%d seals=%d err=%v", fallback, seals, err)
@@ -272,7 +273,7 @@ func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
 	}
 	rows := func() (count int) {
 		t.Helper()
-		if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&count); err != nil {
+		if err := f.pool.QueryRow(t.Context(), `select (select count(*) from oauth_token_facts)+(select count(*) from oauth_unnumbered_uses)`).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -321,6 +322,9 @@ func TestAnotherSessionGetsItsCredentialAfterAHolderOfTheRecordsLockStops(t *tes
 				t.Fatal(err)
 			}
 			if _, err := f.pool.Exec(t.Context(), `alter database `+pgx.Identifier{database}.Sanitize()+` set idle_in_transaction_session_timeout='`+serversOwn+`'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.pool.Exec(t.Context(), `update oauth_token_facts_delivery set effective_on=true`); err != nil {
 				t.Fatal(err)
 			}
 			broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = f.config })
@@ -403,6 +407,8 @@ func TestACredentialThatAddsNoRowWakesNoSender(t *testing.T) {
 			clk.AwaitArmedAt(t, "the sender's next interval", clk.Now().Add(5*time.Second))
 			f.registers(t, account, "new-pod", "new-session")
 			asks("new-pod", "new-session")
+			clk.AwaitArmedAt(t, "the next numbering", clk.Now().Add(time.Second))
+			clk.Advance(time.Second)
 			empty := 0
 			testwait.Until(t, "the message with the new use", func() (sent int, told bool) {
 				messages := h.messages()[before:]
@@ -538,6 +544,7 @@ func TestRulesOffCostClockDoesNotDelayCredentialAndConfirmsSameUse(t *testing.T)
 	if status != 200 {
 		t.Fatalf("issue=%d %v", status, body)
 	}
+	f.provider.NumberSessionUses(t.Context())
 	clk.Advance(2 * time.Second)
 	if err := f.provider.MeasureSessionUses(t.Context()); err != nil {
 		t.Fatal(err)

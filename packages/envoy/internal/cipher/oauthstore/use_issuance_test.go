@@ -98,6 +98,7 @@ func TestOldBuildIssuanceIsFallbackEvidenceAndCanCoverOnlyAfterConfirmation(t *t
 	t.Parallel()
 	s, pool := newStore(t)
 	storeToken(t, pool, accessTokens, "old-build-issued", `{"requestedAt":"2026-12-01T09:00:00Z","session":{"username":"account:old","extra":{"session":"old-build","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME"}}}`)
+	numberUses(t, s)
 	var kinds []string
 	rows, err := pool.Query(t.Context(), `select kind from oauth_token_facts order by number`)
 	if err != nil {

@@ -411,7 +411,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	pane := subjectTokenType == oauthwire.SubjectTokenTypePaneSession
 	issuedClaims := decided
-	var useNumber int64
+	var use issuedUse
 	if held == nil {
 		if placeholderTrade && !resultTrade(decided) {
 			if !p.approvesFor(subjectTokenType) {
@@ -420,7 +420,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			}
 			issuedClaims = approveClaims(decided)
 		}
-		if err := p.beforeSessionUse(ctx, func(tx context.Context) error {
+		use, err = p.tellSessionUse(ctx, session.Principal, issuedClaims, request.GetRequestedAt(), func(tx context.Context) error {
 			if subjectTokenType == tokenTypeAccessToken {
 				if err := p.liveCredential(tx, subjectClaims.CredentialID); err != nil {
 					return err
@@ -431,11 +431,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			}
 			_, _, err := p.claimSession(tx, session, decided.Session, keyHolder, proved, samePerson, pane, p.exchange.lifetimeClock().Now().Add(p.accessLifetime))
 			return err
-		}); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
-		}
-		useNumber, err = p.tellSessionUse(ctx, session.Principal, issuedClaims, request.GetRequestedAt())
+		})
 		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
@@ -536,7 +532,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	if err := p.commitSessionUse(ctx, txCtx, decided.Session, useNumber); err != nil {
+	if err := p.commitSessionUse(ctx, txCtx, use); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}

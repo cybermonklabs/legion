@@ -64,8 +64,9 @@ type Provider struct {
 
 	dispatchSignIn bool
 
-	paths PathSettings
-	uses  *useSender
+	paths  PathSettings
+	record *useRecord
+	uses   *useSender
 
 	grantTypes        []string
 	subjectTokenTypes []string
@@ -202,6 +203,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
 		reservations[reservation.Session] = reservation.Principal
 	}
+	record, uses := newUses(c.Uses, store, c.Exchange.Registry.Policy())
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
@@ -213,7 +215,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 		paths:             c.Paths,
-		uses:              newUseSender(c.Uses, store, c.Exchange.Registry.Policy()),
+		record:            record,
+		uses:              uses,
 	}
 	if store != nil {
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {

@@ -13,7 +13,6 @@ func TestEachWayToTheRecordsLockLimitsItsHolderAndItsWaiters(t *testing.T) {
 		{"append_oauth_use", `select append_oauth_use('{"kind":"sealed","session":"limits"}')`},
 		{"record_oauth_use", `select record_oauth_use('limits','account:example-worker','ada@example.com','','','',array['ACME'],now())`},
 		{"keep_issued_oauth_use", `select keep_issued_oauth_use('limits','account:example-worker','ada@example.com','','','',array['ACME'],now())`},
-		{"an insertion's trigger", `insert into oauth_access_tokens (signature,request_id,request,expires_at) values ('inserted','r','` + request + `',now()); set constraints all immediate`},
 		{"a deletion's trigger", `delete from oauth_access_tokens where signature='stored'; set constraints all immediate`},
 	}
 	for _, c := range []struct{ own, idle, wait string }{

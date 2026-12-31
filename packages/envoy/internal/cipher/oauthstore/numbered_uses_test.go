@@ -453,16 +453,16 @@ func TestTheNumberedMigrationWaitsForNoReaderOfATokenRow(t *testing.T) {
 	}
 }
 
-func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testing.T) {
+func TestNumberedMigrationMarksGrantsOldSessionsAndNullableFactsInTheOrderOfTheirIssue(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
 	beforeTokenFacts(t, pool)
 	applyTokenFacts(t, pool)
-	storeToken(t, pool, accessTokens, "gone", `{"session":{"extra":{"session":"gone"}}}`)
+	storeToken(t, pool, accessTokens, "gone", `{"requestedAt":"2020-01-01T09:00:00Z","session":{"extra":{"session":"gone"}}}`)
 	if _, err := pool.Exec(t.Context(), `delete from oauth_access_tokens where signature='gone'`); err != nil {
 		t.Fatal(err)
 	}
-	storeToken(t, pool, accessTokens, "live", `{"session":{"username":"account:worker","extra":{"session":"live","projects":"BETA ACME"}}}`)
+	storeToken(t, pool, accessTokens, "live", `{"requestedAt":"2020-01-02T09:00:00Z","session":{"username":"account:worker","extra":{"session":"live","projects":"BETA ACME"}}}`)
 	grant := resultGrant("unminted", time.Now().Add(time.Hour))
 	grant.Session = "unminted"
 	if err := s.CreateResultGrant(t.Context(), grant); err != nil {
@@ -472,18 +472,28 @@ func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testi
 	if err := applyNumberedUses(t, pool); err != nil {
 		t.Fatal(err)
 	}
+	var numbered int
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&numbered); err != nil || numbered != 0 {
+		t.Fatalf("the migration numbered %d rows itself, %v; want none", numbered, err)
+	}
+	numberUses(t, s)
 	batch, err := s.UseBatch(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]oauthwire.NumberedUse{}
+	var order []string
 	for _, use := range batch.Request.Uses {
 		if use.Kind == oauthwire.UseRecord || use.Kind == oauthwire.BeforeRecords {
 			got[use.Session] = use
+			order = append(order, use.Session)
 		}
 	}
 	if len(got) != 4 || got["gone"].Principal != nil || got["gone"].Projects != nil || !slices.Equal(got["ended"].Principals, []string{"account:first", "account:second"}) {
 		t.Fatalf("migration rows = %+v", got)
+	}
+	if want := []string{"ended", "gone", "live", "unminted"}; !slices.Equal(order, want) {
+		t.Errorf("the uses got their numbers in the order %q, want %q", order, want)
 	}
 }
 

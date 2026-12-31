@@ -173,11 +173,11 @@ type NumberedUses struct {
 	BrokerNewest int64 `json:"broker_newest"`
 	// OwnNewest is the number of the last row of Dispatch's own that the broker took from an answer.
 	OwnNewest int64 `json:"own_newest"`
-	// KnewRowRulesSince is the RowRulesSince that the broker last stored. Null where it has none, and while
-	// a restored record is being filled.
+	// KnewRowRulesSince is the RowRulesSince that the broker last stored. Null where it has none, while
+	// a restored record is being filled, and while a use waits for its number.
 	KnewRowRulesSince *string `json:"knew_row_rules_since"`
-	// KnewEffectiveOn is the EffectiveOn that the broker last stored. Null where it has none, and while a
-	// restored record is being filled.
+	// KnewEffectiveOn is the EffectiveOn that the broker last stored. Null where it has none, while a
+	// restored record is being filled, and while a use waits for its number.
 	KnewEffectiveOn *bool `json:"knew_effective_on"`
 	// SealCursor is the SealCursor of Dispatch's last answer. An empty text begins the list again, as it is
 	// after an answer with another RowRulesSince.

@@ -121,6 +121,7 @@ go_test(
         "testmain_test.go",
         "unreadable_key_set_test.go",
         "use_address_test.go",
+        "use_behind_test.go",
         "use_contract_test.go",
         "use_failures_test.go",
         "use_replay_test.go",
