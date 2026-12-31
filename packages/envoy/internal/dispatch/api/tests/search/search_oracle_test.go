@@ -1448,6 +1448,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) {
 		for _, step := range steps {
+			stepStarted := time.Now()
 			written, err := exec(step.statement, step.arguments...)
 			if err != nil {
 				t.Fatalf("write %s: %v", step.what, err)
@@ -1455,6 +1456,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 			if written != step.rows {
 				t.Fatalf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
 			}
+			t.Logf("SEARCH PROFILE joined-write step=%q rows=%d elapsed=%s", step.what, written, time.Since(stepStarted))
 		}
 	}
 	write([]corpusStep{
@@ -1670,15 +1672,20 @@ type searchReferenceRead struct {
 
 func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []apitest.StatementAnswer {
 	t.Helper()
+	started := time.Now()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+	var prepare [3]time.Duration
+	var queries time.Duration
+	for phase, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+		phaseStarted := time.Now()
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+		prepare[phase] = time.Since(phaseStarted)
 	}
 	answers := make([]apitest.StatementAnswer, len(reads))
 	for index, read := range reads {
@@ -1686,7 +1693,9 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := apitest.StatementAnswer{Rows: []string{}}
+		readStarted := time.Now()
 		apitest.RunSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.Read)
+		queries += time.Since(readStarted)
 		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s %d: %v", statement, index, err)
@@ -1694,6 +1703,8 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 		}
 		answers[index] = answer
 	}
+	t.Logf("SEARCH PROFILE frozen-reads windows=%d reads=%d total=%s statement_timeout=%s drop_graphs=%s delete_windows=%s queries=%s",
+		len(keep), len(reads), time.Since(started), prepare[0], prepare[1], prepare[2], queries)
 	return answers
 }
 
