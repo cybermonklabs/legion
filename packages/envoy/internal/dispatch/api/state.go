@@ -150,15 +150,16 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
 	var project string
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
-		}
+	err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
+		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
+	}
+	if err != nil {
 		return model.UserIssueState{}, model.Event{}, err
 	}
 	value := model.UserIssueState{Dismissed: []string{}}
 	var encodedDismissed []byte
-	err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
+	err = store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
 		select pinned, last_read_seq, dismissed, seq
 		from user_issue_state where login = $1 and issue_key = $2
 	`, []any{actor.ID, key}, &value.Pinned, &value.LastReadSeq, &encodedDismissed, &value.Seq)
@@ -223,9 +224,6 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil)
-	if err == nil {
-		states, err = s.LeaveOutUnseenReplies(r.Context(), states)
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -309,9 +307,6 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		s.Publish(ctx, event)
 	}
 	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
-	if err == nil {
-		states, err = s.LeaveOutUnseenReplies(ctx, states)
-	}
 	if err != nil {
 		return core.UserAgentState{}, err
 	}
@@ -391,15 +386,9 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	}
 	if len(readReplies) > 0 {
 		var foreign string
-		err := tx.QueryRow(ctx, `
-			select wanted.id::text from unnest($1::uuid[]) as wanted(id)
-			where not exists (
-				select 1 from messages
-				where messages.id = wanted.id
-				  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2
-			)
-			limit 1
-		`, readReplies, sessionID).Scan(&foreign)
+		statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
+			foreignReplySQL(" and "+access.MessageClause("messages", "$3")), readReplies, sessionID)
+		err := tx.QueryRow(ctx, statement, args...).Scan(&foreign)
 		if err == nil {
 			return false, core.Errorf(apicode.InvalidState,
 				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
@@ -432,6 +421,17 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	return announce, nil
+}
+
+func foreignReplySQL(seen string) string {
+	return `
+		select wanted.id::text from unnest($1::uuid[]) as wanted(id)
+		where not exists (
+			select 1 from messages
+			where messages.id = wanted.id
+			  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2` + seen + `
+		)
+		limit 1`
 }
 
 const pruneAgentReplies = `

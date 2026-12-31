@@ -751,9 +751,11 @@ The three share one module, which pins their dependency versions, and one image;
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.
   The `/api/v2` list's `roots=`, its cut of inherited `advances` (`v2_cut_roots`), the index `issues_cross_parents` and the parents and priority sources that the `/api/v1` issue list hides from a reader read an issue's project from its key and read no row of it, so each rests on that invariant.
   So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
+  `GET /handoffs/{id}` reads a handoff's project from `handoffs.issue_key` in the same way.
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
   So do the lists of a person's own acts, the Inbox and `GET /api/v1/asks/open` for an issue that a row names above its own (`root`, `parent_issue_key`, `priority_from`) and for the issue that `root=` names: `access.ShowsIssueKey` and `refs.IssuesUnderSeen`.
   `GET /api/v1/me/state` reads the project of each issue that a person marked from its key too.
+  The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.

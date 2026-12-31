@@ -102,6 +102,10 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
+	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
+	apitest.SeedExec(t, deps.Store, "a session that works for the public project", `insert into session_projects (session_id, project_key) values ('s1', 'YARD')`)
+	apitest.SeedExec(t, deps.Store, "its person, who reads no private project", `insert into session_owners (session_id, login) values ('s1', 'carol')`)
+	apitest.SeedExec(t, deps.Store, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	var issueRoots []string
 	for _, login := range []string{"bob", "alice"} {
 		root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
