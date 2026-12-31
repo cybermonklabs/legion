@@ -328,7 +328,7 @@ func TestAFailureOfAHeldItemIsRecordedBeforeItsNextModelCall(t *testing.T) {
 			db := storetest.Open(t)
 			activateTestQueue(t, db)
 			seedIssue(t, db, "KEEP", "KEEP-1", "A title that another write holds")
-			enqueueLegacyFixtures(t, db)
+			enqueueIssueFixture(t, db.Pool, "KEEP-1")
 			writer, err := db.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
