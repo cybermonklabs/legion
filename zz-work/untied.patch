@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_nodes.go b/packages/envoy/internal/dispatch/refs/block_nodes.go
+--- a/packages/envoy/internal/dispatch/refs/block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/block_nodes.go
+@@ -670,7 +670,7 @@
+ 		update block_refs r
+ 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+ 		from p
+-		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
++		where `+isNamedLink+` and num_nulls(r.node_kind) = 1
+ 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
+ 		  and octet_length(r.to_id) <= $8
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)

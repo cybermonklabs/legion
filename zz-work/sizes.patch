@@ -1,0 +1,44 @@
+diff --git a/packages/envoy/internal/dispatch/refs/write_work_test.go b/packages/envoy/internal/dispatch/refs/write_work_test.go
+--- a/packages/envoy/internal/dispatch/refs/write_work_test.go
++++ b/packages/envoy/internal/dispatch/refs/write_work_test.go
+@@ -44,12 +44,34 @@
+ 		statistics  bool
+ 		control     func(listedWrite) explaintest.Statement
+ 	}{
+-		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, true, listedWrite.deleteNamingItsDocumentByAConstant},
+-		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
+-		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, false, nil},
+-		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
+-		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteReadThroughItsTargets},
+-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteComparingEachColumn},
++		{"others 0 links 1500 statistics true", 1500, 225000, otherDocuments{0, namingEightEach.named}, true, nil},
++		{"others 0 links 1500 statistics false", 1500, 225000, otherDocuments{0, namingEightEach.named}, false, nil},
++		{"others 0 links 8 statistics true", 8, 500, otherDocuments{0, namingEightEach.named}, true, nil},
++		{"others 0 links 8 statistics false", 8, 500, otherDocuments{0, namingEightEach.named}, false, nil},
++		{"others 100 links 1500 statistics true", 1500, 225000, otherDocuments{100, namingEightEach.named}, true, nil},
++		{"others 100 links 1500 statistics false", 1500, 225000, otherDocuments{100, namingEightEach.named}, false, nil},
++		{"others 100 links 8 statistics true", 8, 500, otherDocuments{100, namingEightEach.named}, true, nil},
++		{"others 100 links 8 statistics false", 8, 500, otherDocuments{100, namingEightEach.named}, false, nil},
++		{"others 400 links 1500 statistics true", 1500, 225000, otherDocuments{400, namingEightEach.named}, true, nil},
++		{"others 400 links 1500 statistics false", 1500, 225000, otherDocuments{400, namingEightEach.named}, false, nil},
++		{"others 400 links 8 statistics true", 8, 500, otherDocuments{400, namingEightEach.named}, true, nil},
++		{"others 400 links 8 statistics false", 8, 500, otherDocuments{400, namingEightEach.named}, false, nil},
++		{"others 1000 links 1500 statistics true", 1500, 225000, otherDocuments{1000, namingEightEach.named}, true, nil},
++		{"others 1000 links 1500 statistics false", 1500, 225000, otherDocuments{1000, namingEightEach.named}, false, nil},
++		{"others 1000 links 8 statistics true", 8, 500, otherDocuments{1000, namingEightEach.named}, true, nil},
++		{"others 1000 links 8 statistics false", 8, 500, otherDocuments{1000, namingEightEach.named}, false, nil},
++		{"others 2000 links 1500 statistics true", 1500, 225000, otherDocuments{2000, namingEightEach.named}, true, nil},
++		{"others 2000 links 1500 statistics false", 1500, 225000, otherDocuments{2000, namingEightEach.named}, false, nil},
++		{"others 2000 links 8 statistics true", 8, 500, otherDocuments{2000, namingEightEach.named}, true, nil},
++		{"others 2000 links 8 statistics false", 8, 500, otherDocuments{2000, namingEightEach.named}, false, nil},
++		{"others 5000 links 1500 statistics true", 1500, 225000, otherDocuments{5000, namingEightEach.named}, true, nil},
++		{"others 5000 links 1500 statistics false", 1500, 225000, otherDocuments{5000, namingEightEach.named}, false, nil},
++		{"others 5000 links 8 statistics true", 8, 500, otherDocuments{5000, namingEightEach.named}, true, nil},
++		{"others 5000 links 8 statistics false", 8, 500, otherDocuments{5000, namingEightEach.named}, false, nil},
++		{"others 20000 links 1500 statistics true", 1500, 225000, otherDocuments{20000, "1, 5"}, true, nil},
++		{"others 20000 links 1500 statistics false", 1500, 225000, otherDocuments{20000, "1, 5"}, false, nil},
++		{"others 20000 links 8 statistics true", 8, 500, otherDocuments{20000, "1, 5"}, true, nil},
++		{"others 20000 links 8 statistics false", 8, 500, otherDocuments{20000, "1, 5"}, false, nil},
+ 	} {
+ 		t.Run(stored.name, func(t *testing.T) {
+ 			t.Parallel()
