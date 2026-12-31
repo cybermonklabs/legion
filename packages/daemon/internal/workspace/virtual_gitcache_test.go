@@ -2,8 +2,12 @@ package workspace
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -132,6 +136,36 @@ func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a 403 that repeats the credential", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, password, _ := r.BasicAuth()
+			http.Error(w, "refused "+password+", sent as Authorization: "+r.Header.Get("Authorization"), http.StatusForbidden)
+		}))
+		t.Cleanup(server.Close)
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, run := testwait.Context(t), newLocalRunner(t)
+		dir := filepath.Join(t.TempDir(), "history.git")
+		if _, err := RunChecked(ctx, run, []string{"git", "init", "--bare", "--quiet", dir}, isolatedGitConfig, filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		err := fetchFromGitCache(ctx, run, GitCache{URL: server.URL + "/acme/widgets", CAFile: ca}, staticToken(testInstallationToken), dir, CommandTimeout, nil, "+refs/heads/main:refs/heads/main")
+		if !errors.As(err, new(*cacheRefusal)) {
+			t.Errorf("the fetch = %v, want the cache's refusal of the token", err)
+		}
+		said := fmt.Sprint(err)
+		if strings.Contains(said, testInstallationToken) || strings.Contains(said, basicCredential(testInstallationToken)) {
+			t.Errorf("the refusal carries the credential: %s", said)
+		}
+		for _, want := range []string{"remote: refused ***, sent as Authorization: Basic ***", "The requested URL returned error: 403"} {
+			if !strings.Contains(said, want) {
+				t.Errorf("the refusal = %s, want what the cache said: %q", said, want)
+			}
+		}
+	})
 }
 
 type virtualOriginAtLocalRemote struct {
