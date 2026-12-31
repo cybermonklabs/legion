@@ -91,7 +91,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if !fact.AdmissionBound() {
+		if !fact.AdmissionBound() || rootLostItsLabel(records[fact.Key], fact) {
 			if recorded := records[fact.Key]; recorded != nil {
 				standing = append(standing, fact)
 				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
@@ -280,6 +280,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func rootLostItsLabel(recorded *record.Issue, listed intake.DispatchIssue) bool {
+	return recorded != nil && recorded.HandedOver && !listed.HandedOver && claim.IsTreeRoot(recorded.Key, recorded.Tree)
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no

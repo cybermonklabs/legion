@@ -70,6 +70,11 @@ func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALink(t *testing.T) {
 	sameEndsWithALink(t, "late, after a restart", []rootEdit{linkUnderALiveTree, unlink})
 }
 
+func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) {
+	t.Parallel()
+	sameEndsWithALink(t, "only by listings", linkEdits)
+}
+
 func TestTheOwedPassTakesBackAParentWhoseLastChildAPersonUnlinked(t *testing.T) {
 	t.Parallel()
 	h := newHistoryRig(t, unlink)

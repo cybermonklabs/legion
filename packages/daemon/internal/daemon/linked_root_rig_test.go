@@ -123,6 +123,10 @@ var rootHistories = []rootHistory{
 	{name: "close, failed check, todo, close, failed check, edit, park",
 		steps: []rootStep{verifiedClose, failedCheck, todoRoot, verifiedClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2},
 	{name: "close, todo, a person's close, edit, todo", steps: []rootStep{verifiedClose, todoRoot, otherClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "park, todo, edit, label removed", steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "known park, todo, edit, label removed", known: 1, steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "a waiting root, edit, label removed", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "label removed, edit, todo", steps: []rootStep{{unlabels: true}, editRoot, todoRoot}, ends: "stopped"},
 	{name: "label removed, edit, park", steps: []rootStep{{unlabels: true}, editRoot, parkRoot}, ends: "stopped"},
 	{name: "label removed, edit, a person's close", steps: []rootStep{{unlabels: true}, editRoot, otherClose}, ends: "stopped"},
 	{name: "a person's close, edit, todo", steps: []rootStep{otherClose, editRoot, todoRoot}, ends: "runs"},
@@ -147,6 +151,7 @@ type historyRig struct {
 	owed           []intake.IssueHint
 	failing        []string
 	broken         []string
+	rounds         int
 }
 
 func newHistoryRig(t *testing.T, edit rootEdit) *historyRig {
@@ -359,6 +364,27 @@ var readOrders = map[string]func(*historyRig, []rootStep){
 		h.restart()
 		h.deliver(hints...)
 	},
+	"only by listings": func(h *historyRig, steps []rootStep) {
+		h.storeAll(steps)
+		h.listsUntilSettled()
+	},
+}
+
+func (h *historyRig) listsUntilSettled() {
+	h.t.Helper()
+	for before := h.end(); ; {
+		h.list(false)
+		h.admit()
+		h.deliver()
+		after := h.end()
+		if after == before {
+			return
+		}
+		if h.rounds++; h.rounds > 12 {
+			h.t.Fatalf("listings of an unchanged Dispatch do not settle: %+v, then %+v", before, after)
+		}
+		before = after
+	}
 }
 
 func (h *historyRig) storeAll(steps []rootStep) []intake.IssueHint {
