@@ -203,7 +203,7 @@ describe("a delivery is answered after what it did is saved", () => {
     },
   };
   const AT_DISPATCH: Readonly<Record<string, HeldMail>> = {
-    "a person's message": { ...MAIL["a person's message"], part: "/accept" },
+    "a person's message": { ...MAIL["a person's message"], part: "/state" },
     "a person's comment with a picture": {
       raw: () => issueComment(RECORDED_MESSAGE, PICTURED),
       words: WORDS,
@@ -330,7 +330,7 @@ describe("a delivery is answered after what it did is saved", () => {
     "a command accepted before a minute-long store outage does not run once the store answers, and its person is told so",
     inRow(async () => {
       const { host, journal, reached } = await bootCounted("command-outage-late");
-      const held = holdRequest(host.dispatch, "/accept");
+      const held = holdRequest(host.dispatch, "/state");
       await onPassClock(async (clock) => {
         const first = host.relay(1, MAIL["a person's command"].raw());
         await clock.wait("the command to wait for Dispatch", held.isAsked);

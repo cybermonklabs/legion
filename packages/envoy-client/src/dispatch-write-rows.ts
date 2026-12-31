@@ -454,6 +454,7 @@ export const WRITE_ROWS = {
       message_id: z.string(),
       body: z.string(),
       delivery: z.string(),
+      already_accepted: z.boolean().optional(),
     })
   ),
   acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
@@ -461,6 +462,7 @@ export const WRITE_ROWS = {
       comment_id: z.string(),
       body: z.string(),
       delivery: z.string(),
+      already_accepted: z.boolean().optional(),
     })
   ),
   docEdit: /* @__PURE__ */ lazySchema("WRITE_ROWS.docEdit", () =>

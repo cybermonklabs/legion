@@ -110,12 +110,12 @@ export function paneDelivery(
     0
   );
   if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
-  const path = `/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const path = `/api/v2/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
     const request = dispatchRequestLine(line);
-    const at = request?.method === "POST" ? request.path : undefined;
+    const at = request?.method === "PUT" ? request.path : undefined;
     if (typeof at !== "string" || !at.startsWith(path)) return [];
-    const attempt = /^(\d+)\/accept$/.exec(at.slice(path.length))?.[1];
+    const attempt = /^(\d+)\/state$/.exec(at.slice(path.length))?.[1];
     const status = wholeNumber(request?.status);
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), status]];
   });

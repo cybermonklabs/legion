@@ -700,7 +700,7 @@ describe("a Stop says only what it knows", () => {
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
         const lost = end === UNANSWERED ? loseAccept(dispatch, 2) : undefined;
-        const held = lost === undefined ? holdRequest(dispatch, "/accept") : undefined;
+        const held = lost === undefined ? holdRequest(dispatch, "/state") : undefined;
         const answerTake = (): void => {
           lost?.lose();
           held?.letGo();
@@ -1043,7 +1043,7 @@ describe("a Stop says only what it knows", () => {
         const label = `stop-command-asked-${isKilled}`;
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
         await host.startTurn();
-        const held = holdRequest(dispatch, "/accept");
+        const held = holdRequest(dispatch, "/state");
         const inbox = host.relay(1, raw);
         await until("Dispatch to be asked for the command", rowProbe(held.isAsked));
 

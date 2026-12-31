@@ -471,8 +471,8 @@ async function paneSendHarness(
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
           return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
         }
-        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-        if (request.method !== "POST" || messageId === undefined) {
+        const messageId = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method !== "PUT" || messageId === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
         const { handled } = await savedBy(optionsOn, stateDirectory, identity.id)

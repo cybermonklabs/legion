@@ -314,6 +314,28 @@ test("a refusal that a Stop's notice can stand behind is read, and the read deci
   }
 });
 
+test("an answer that says the attempt was accepted before is read, and the read decides", async () => {
+  for (const [frame, id, read] of [
+    [rendered, "message_id", `read ${MESSAGE} as ${SESSION}`],
+    [renderedPost, "comment_id", `read comment ${MESSAGE} as ${SESSION}`],
+  ] as const) {
+    const again = () => ({
+      body: "Ship it.",
+      delivery: "steer",
+      [id]: MESSAGE,
+      already_accepted: true,
+    });
+    const stopped = await accepting(again, told, frame);
+    expect(stopped.accepted).toMatchObject({ stopped: { kind: "stop-not-known" } });
+    expect(stopped.asked.at(-1)).toBe(read);
+    expect(stopped.refusals).toEqual([]);
+
+    const other = await accepting(again, { accepted_at: AT }, frame);
+    expect(other.accepted).toBeUndefined();
+    expect(other.refusals).toEqual(["already-accepted"]);
+  }
+});
+
 test("a direct post's refused accept is read at its comment, and the read decides", async () => {
   for (const code of ["ACCEPT_FAILED", "ACCEPT_SUPERSEDED", "ACCEPT_ALREADY_ACCEPTED"]) {
     for (const [shown, kind] of [

@@ -1385,7 +1385,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await relay.hold(serverMessage).release()
         await until("the MCP server's accept, after it recorded the attempt", () =>
           setup.routes.requests.find((request) =>
-            request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
+            request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/state`),
           ),
         )
         const kept = async (kind: string, id: string): Promise<number> =>

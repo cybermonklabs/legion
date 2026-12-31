@@ -695,7 +695,7 @@ describe("a person's shell command runs at most once", () => {
         if (runs === 0) {
           const answer = dispatch.answer.bind(dispatch);
           dispatch.answer = (url, init) => {
-            if (/\/deliveries\/1\/accept$/.test(url.pathname)) {
+            if (/\/deliveries\/1\/state$/.test(url.pathname)) {
               retakes += 1;
               return Response.json({ code: "ACCEPT_STALE", error: "too late" }, { status: 409 });
             }

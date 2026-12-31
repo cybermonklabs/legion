@@ -956,7 +956,7 @@ describe("over NATS", () => {
       await relay.hold(send).release()
       await until("the actual Dispatch accept waiting before host handoff", () =>
         setup.routes.requests.find((request) =>
-          request.path.includes(`/messages/${send.id}/deliveries/1/accept`),
+          request.path.includes(`/messages/${send.id}/deliveries/1/state`),
         ),
       )
       const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
