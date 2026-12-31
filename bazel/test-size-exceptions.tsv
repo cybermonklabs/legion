@@ -681,6 +681,7 @@
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_16
 //packages/envoy/internal/dispatch/api/tests/inbox:inbox_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_17
 //packages/envoy/internal/dispatch/api/tests/issues:alone_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_alone_test
+//packages/envoy/internal/dispatch/api/tests/issues:cut_bounds_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_cut_bounds_test
 //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test	small	moderate	60	//packages/envoy/internal/dispatch/api:api_dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issues:issue_list_stream_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_issue_list_stream_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_18
