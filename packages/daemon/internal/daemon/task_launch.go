@@ -380,6 +380,25 @@ func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, sl
 	return chosen, nil
 }
 
+// stopHeld says a stop a person or the controller made holds the roster's start of the chosen worker, whose claim is
+// c: the stop holds a launch or an imported start of the attempt, and the attempt's first launch only where its take
+// was reserved before the stop (supervise.Claim.StopHoldsTake, which LiftStopBefore applies). The release's forecast
+// of the next boot decides by it too.
+func (chosen selectedTaskWorker) stopHeld(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, c supervise.Claim) (bool, error) {
+	if !c.StopHolds() {
+		return false, nil
+	}
+	if chosen.found || chosen.queued.ID != "" {
+		return true, nil
+	}
+	position, err := st.TaskTakePosition(ctx, issue, slot.Key, attempt.TeamRun, attempt.ID)
+	if err != nil {
+		return false, err
+	}
+	return c.StopHoldsTake(position), nil
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
@@ -554,11 +573,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			c = m.View().Claim
 		}
-		if (found || queued.ID != "") && c.StopHolds() {
-			// A person or the controller stopped this worker on this attempt, or before an imported start of it:
-			// the roster pass relaunches it no more until an asked retry, a reopen or a new task lifts the stop
-			// (spec R36).
-			return nil
+		// A person or the controller stopped this worker on this attempt, or before an imported start of it: the
+		// roster pass relaunches it no more until an asked retry, a reopen or a new task lifts the stop (spec R36).
+		if held, err := (selectedTaskWorker{found: found, queued: queued}).stopHeld(ctx, w.bootStore, snapshot.Issue, slot, attempt, c); err != nil || held {
+			return err
 		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {

@@ -168,7 +168,7 @@ func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Is
 	}); err != nil {
 		return false, fmt.Errorf("read how a start comes for %s: %w", held.Token, err)
 	}
-	starts, _, err := r.releasedArchitectStarts(ctx, root, held.Token, route)
+	starts, _, err := r.releasedArchitectStarts(ctx, root, held.Token, c, route)
 	return starts, err
 }
 
@@ -205,11 +205,12 @@ func releasedArchitectRouteTx(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return releasedArchitectLeft, nil
 }
 
-// releasedArchitectStarts says whether the start route names comes: Dispatch must still hold the issue in the
-// workflow, as the launch gate checks (checkArchitectProcessStart), and where the roster decides, its launch must run
-// on the claim (nativeArchitectBootStarts). It reports why where only Dispatch or admission can tell.
+// releasedArchitectStarts says whether the start route names comes for the claim token, as released: Dispatch must
+// still hold the issue in the workflow, as the launch gate checks (checkArchitectProcessStart), and where the roster
+// decides, its launch must run on the claim (nativeArchitectBootStarts). It reports why where only Dispatch or
+// admission can tell.
 func (r *outbox) releasedArchitectStarts(ctx context.Context, issue record.Issue, token claim.Token,
-	route releasedArchitectRoute) (bool, string, error) {
+	released *record.RoleClaim, route releasedArchitectRoute) (bool, string, error) {
 	if route == releasedArchitectLeft {
 		return false, "", nil
 	}
@@ -218,7 +219,7 @@ func (r *outbox) releasedArchitectStarts(ctx context.Context, issue record.Issue
 		return false, "", err
 	}
 	if route == releasedArchitectRoster {
-		return r.nativeArchitectBootStarts(ctx, issue, token)
+		return r.nativeArchitectBootStarts(ctx, issue, token, released)
 	}
 	return true, "", nil
 }
