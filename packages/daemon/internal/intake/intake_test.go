@@ -432,6 +432,87 @@ func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
 	}
 }
 
+func TestADispatchIssueEventReadsANullParentAsNoneOnlyWhereTheEventMovedIt(t *testing.T) {
+	t.Parallel()
+	original := string(capturedIssueUpdatedEnvelope(t))
+	for _, tc := range []struct {
+		name   string
+		data   string
+		parent string
+		known  bool
+	}{
+		{name: "a null parent on an event that did not move it", data: original, parent: "", known: false},
+		{name: "a null parent on the event that moved it", data: strings.Replace(original, `\"parent\":null`, `\"changed\":[\"parent\"],\"parent\":null`, 1), parent: "", known: true},
+		{name: "a null parent on an event that moved something else", data: strings.Replace(original, `\"parent\":null`, `\"changed\":[\"title\"],\"parent\":null`, 1), parent: "", known: false},
+		{name: "a parent key", data: strings.Replace(original, `\"parent\":null`, `\"parent\":\"CAPTURE-1\"`, 1), parent: "CAPTURE-1", known: true},
+		{name: "no parent field on an event that moved it", data: strings.Replace(original, `\"parent\":null,`, `\"changed\":[\"parent\"],`, 1), parent: "", known: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "a null parent on an event that did not move it" && tc.data == original {
+				t.Fatal("the captured issue.updated fixture carries no null parent to change")
+			}
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", []byte(tc.data), nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			issue, ok := decoded.Fact.(DispatchIssue)
+			if !ok || issue.Parent != tc.parent || issue.ParentKnown != tc.known {
+				t.Fatalf("fact = %#v, want parent %q known %v", decoded.Fact, tc.parent, tc.known)
+			}
+		})
+	}
+}
+
+// TestADispatchIssueEventReadsItsAncestorsOnlyWhereItCarriesThem: an event carries a known ancestry
+// only where it writes a list of issue keys, an empty one included. An event without ancestors, a null,
+// and a list with a null, a key that is no issue key or an entry that is no string carry none known,
+// and the decode names an unreadable one, so no move out of a tree reads it as proof.
+func TestADispatchIssueEventReadsItsAncestorsOnlyWhereItCarriesThem(t *testing.T) {
+	t.Parallel()
+	original := string(capturedIssueUpdatedEnvelope(t))
+	with := func(fields string) string {
+		return strings.Replace(original, `\"parent\":null`, fields+`,\"parent\":null`, 1)
+	}
+	for _, tc := range []struct {
+		name        string
+		data        string
+		ancestors   []string
+		known       bool
+		parentKnown bool
+		unreadable  bool
+	}{
+		{name: "an event stored before Dispatch wrote ancestors", data: original},
+		{name: "null ancestors", data: with(`\"ancestors\":null`)},
+		{name: "a root's empty ancestors", data: with(`\"ancestors\":[]`), ancestors: []string{}, known: true},
+		{name: "a parent chain", data: with(`\"ancestors\":[\"CAPTURE-2\",\"CAPTURE-1\"]`), ancestors: []string{"CAPTURE-2", "CAPTURE-1"}, known: true},
+		{name: "a hidden parent Dispatch writes as null on its move, with its visible ancestor kept",
+			data: with(`\"changed\":[\"parent\"],\"ancestors\":[\"CAPTURE-1\"]`), ancestors: []string{"CAPTURE-1"}, known: true, parentKnown: true},
+		{name: "a null entry, which names no ancestor", data: with(`\"ancestors\":[null]`), unreadable: true},
+		{name: "a parent chain with a null entry", data: with(`\"ancestors\":[\"CAPTURE-2\",null]`), unreadable: true},
+		{name: "an entry that is no issue key", data: with(`\"ancestors\":[\"CAPTURE-2\",\"not a key\"]`), unreadable: true},
+		{name: "an entry that is no string", data: with(`\"ancestors\":[1]`), unreadable: true},
+		{name: "ancestors that are no list", data: with(`\"ancestors\":\"CAPTURE-2\"`), unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "an event stored before Dispatch wrote ancestors" && tc.data == original {
+				t.Fatal("the captured issue.updated fixture carries no null parent to write the ancestors beside")
+			}
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", []byte(tc.data), nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			issue, ok := decoded.Fact.(DispatchIssue)
+			if !ok || issue.AncestorsKnown != tc.known || !slices.Equal(issue.Ancestors, tc.ancestors) || (issue.Ancestors == nil) != (tc.ancestors == nil) ||
+				issue.Parent != "" || issue.ParentKnown != tc.parentKnown {
+				t.Fatalf("fact = %#v, want ancestors %#v known %v, no parent, parent known %v", decoded.Fact, tc.ancestors, tc.known, tc.parentKnown)
+			}
+			if named := slices.ContainsFunc(decoded.Unread, func(line string) bool { return strings.HasPrefix(line, "ancestors ") }); named != tc.unreadable {
+				t.Fatalf("the decode names unreadable ancestors = %v in %q, want %v", named, decoded.Unread, tc.unreadable)
+			}
+		})
+	}
+}
+
 func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))

@@ -4,8 +4,10 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -106,9 +108,11 @@ func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor
 
 // Every source names its collaborator through the real write routes: the assignee, a claim, an
 // anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
-// the role holders the issue's daemon published, the tester held by one session and the reviewer
-// by one session and then by another; a session that holds a role and also posted is one agent
-// carrying both; the daemon's lifecycle writer is nobody.
+// the role holders the issue's daemon published, the tester held by one session, the reviewer
+// by one session and then by another, and a role of the plan's own by one session, which comes
+// after the roles every plan has; a session that holds a role and also posted is one agent
+// carrying both; the daemon's lifecycle writer is nobody. The list holds the people and then the
+// agents.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &testserver.CollaboratorsListener{}
@@ -123,7 +127,7 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}), "reviewer")
 	apitest.AwaitDatabasePast(t, database, oldReviewerAt)
 	newReviewerAt := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []issues.IssueRoleHolderForTest{
-		{Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
+		{Role: "code-checker", Session: "ses-code-checker"}, {Role: "tester", Session: "ses-tester"}, {Role: "reviewer", Session: "ses-new-reviewer"},
 	}), "reviewer")
 
 	apitest.WantStatus(t, "claim", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -181,11 +185,11 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 
 	if got, want := answer.sessionIDs(), []string{
-		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-editor", "ses-asker", "ses-claimer",
+		"ses-tester", "ses-new-reviewer", "ses-old-reviewer", "ses-code-checker", "ses-editor", "ses-asker", "ses-claimer",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("agents = %v, want %v: the role holders by role, each role newest first, then the others newest first, no daemon", got, want)
 	}
-	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[3], answer.Agents[4], answer.Agents[5]
+	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[4], answer.Agents[5], answer.Agents[6]
 	token := func(role string) string { return "legion-test-" + strings.ToLower(key) + "-" + role }
 	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != token("tester") ||
 		tester.Legion.StartedAt != apiform.Timestamp(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
@@ -199,8 +203,8 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 	if newReviewer.Legion == nil || newReviewer.Legion.Role != "reviewer" || newReviewer.Legion.RoleToken != token("reviewer") ||
 		newReviewer.Legion.StartedAt != apiform.Timestamp(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
-		len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
-		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with no events and no title",
+		newReviewer.Reasons == nil || len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
+		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with an empty list of reasons and no title",
 			newReviewer, newReviewer.Legion, apiform.Timestamp(newReviewerAt))
 	}
 	if oldReviewer.Legion == nil || oldReviewer.Legion.Role != "reviewer" || oldReviewer.Legion.RoleToken != token("reviewer") ||
@@ -226,6 +230,30 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil)
 	if read.Code != http.StatusOK || apitest.DecodeBody[collaboratorsAnswer](t, read).LegionRegistry != "ok" {
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
+	}
+
+	type collaboratorsPage struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	whole := apitest.DecodeBody[collaboratorsPage](t, read)
+	var kinds []string
+	for _, row := range whole.Items {
+		kinds = append(kinds, fmt.Sprint(row["kind"]))
+		for _, member := range []string{"title", "legion"} {
+			if value, held := row[member]; held && value == nil {
+				t.Fatalf("the row %v holds a null %s, want none", row, member)
+			}
+		}
+	}
+	wantKinds := slices.Concat(slices.Repeat([]string{"user"}, len(answer.People)), slices.Repeat([]string{"session"}, len(answer.Agents)))
+	if !slices.Equal(kinds, wantKinds) || whole.Total != len(wantKinds) {
+		t.Fatalf("the list holds the kinds %v of a total of %d, want %v: the people and then the agents", kinds, whole.Total, wantKinds)
+	}
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators?limit=1", nil, "alice")
+	apitest.WantStatus(t, "a page of one collaborator", first, http.StatusOK)
+	if page := apitest.DecodeBody[collaboratorsPage](t, first); !reflect.DeepEqual(page.Items, whole.Items[:1]) || page.Total != whole.Total {
+		t.Fatalf("a page of one collaborator is %s, want %v of a total of %d", first.Body.String(), whole.Items[:1], whole.Total)
 	}
 }
 
