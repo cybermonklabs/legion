@@ -1,0 +1,78 @@
+package daemon
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+// TestTheBootStartsTheReleasedRootArchitectOfAClosedTreeOnceForItsRetrosWake gives the root architect of a closed
+// tree, which a project release stopped while the tree takes a retro, first to the release's forecast of the next
+// boot (bootLeaves) and then to that boot. The daemon's own check before an architect's process starts
+// (checkArchitectProcessStart) guards the start, and Dispatch holds the root done, as it holds every closed root.
+// The forecast says the boot starts the architect for the retro's wake, and the boot starts its process once.
+func TestTheBootStartsTheReleasedRootArchitectOfAClosedTreeOnceForItsRetrosWake(t *testing.T) {
+	t.Parallel()
+	root := checkRoot()
+	r := newRetroOutboxRig(t, []record.Issue{root})
+	machine, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
+	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+	board := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Project: root.Project, Status: root.Status, HandedOver: true}}
+	r.runner.dispatch = board
+	r.sup.deps.CheckProcessStart = (&workflowRuntime{pool: r.pool, records: r.records, dispatch: board}).checkArchitectProcessStart
+
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	rows, err := r.runner.listDue(r.ctx, root.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+	if err != nil {
+		t.Fatalf("list %s's rows: %v", root.Key, err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the boot queued %+v for %s, want the one retro wake of its architect", rows, root.Key)
+	}
+	if err := r.runner.execute(r.ctx, rows[0]); err != nil {
+		t.Fatalf("the boot's start of %s's architect = %v, want it started", root.Key, err)
+	}
+	machine.Wait()
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != rows[0].ID {
+		t.Fatalf("the architect after the boot's row %d = %s (release mark %t, last start row %d, last start failure %q), want it started by that row",
+			rows[0].ID, got.State, got.ProjectReleaseStopped, got.LastStartRow, got.LastStartFailure)
+	}
+	starts := 0
+	for _, method := range []string{"Spawn", "Resume"} {
+		for _, call := range r.rt.CallsOf(method) {
+			if call.Spec.Claim == token {
+				starts++
+			}
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("the runtime started the process of %s %d times, want once", token, starts)
+	}
+}
+
+// TestTheStartCheckLetsTheReleasedRootArchitectOfAClosedTreeStart is the closed row of the stack's gate test, as
+// main's check reads it: Dispatch holds the root done, and the check lets the launch start.
+func TestTheStartCheckLetsTheReleasedRootArchitectOfAClosedTreeStart(t *testing.T) {
+	t.Parallel()
+	root := checkRoot()
+	r := newRetroOutboxRig(t, []record.Issue{root})
+	board := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Project: root.Project, Status: "done", HandedOver: true}}
+	gate := &workflowRuntime{pool: r.pool, records: r.records, dispatch: board}
+	launch := supervise.Claim{Token: mustClaimToken(t, root.Key, claim.RoleArchitect), Project: "legion", Tree: root.Tree,
+		Issue: root.Key, Role: claim.RoleArchitect, Generation: 2, State: supervise.StateLaunching, ProjectReleaseStopped: true}
+	if err := gate.checkArchitectProcessStart(r.ctx, launch); err != nil {
+		t.Fatalf("the check of the launch of %s's architect = %v, want it started", root.Key, err)
+	}
+}
