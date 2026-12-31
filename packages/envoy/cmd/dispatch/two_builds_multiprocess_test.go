@@ -312,7 +312,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
 	for side, writer := range []*dispatchProcess{previous, current} {
 		rolledBack := fmt.Sprintf("bridge-rolled-back-%d", side)
-		waitForSettled(t, builds, artifactID)
+		waitForSettlementOwed(t, builds.database, artifactID, false)
 		failEdit := func(failure string) {
 			roomProofFailCommit(t, builds, writer, failure, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
 				http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
@@ -427,7 +427,7 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 	for side, writer := range []*dispatchProcess{previous, current} {
 		receiver := []*dispatchProcess{current, previous}[side]
 		_, id := createDocument(t, writer, rooms.project, "An idle room recovers a lost HTTP signal", "Before the lost signal.\n")
-		waitForSettled(t, builds, id)
+		waitForSettlementOwed(t, builds.database, id, false)
 		source, idle := rooms.open(t, side, id, "read-write"), rooms.open(t, 1-side, id, "read-write")
 		lost[side] = lostSignal{
 			writer: writer, receiver: receiver, id: id, marker: fmt.Sprintf("bridge-lost-http-%d", side),

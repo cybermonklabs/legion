@@ -63,6 +63,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
 			a.AppPdbMinAvailable = pulumi.IntRef(1)
 			a.ConsumerNames = "fresh"
+			a.RoleDelivery = "listener"
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
@@ -93,6 +94,9 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"outside-task architect session", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.RequireOutsideTaskArchitectSession = true
 		}), []string{"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION"}},
+		{"forward-merge manual results", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.ForwardMergeManualResults = true
+		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
