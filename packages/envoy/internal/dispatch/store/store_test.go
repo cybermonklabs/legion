@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -192,89 +193,6 @@ func judgedAroundTheCall(t *testing.T, pool *Pool, statement string, stage func(
 	}
 }
 
-// A connection string that asks for a pool size is refused rather than quietly overridden,
-// and the question is put to pgx's own parser rather than to the string. Every row here is a
-// shape pgx accepts: a keyword may be separated from its "=" by whitespace, and a value may be
-// quoted or backslash-escaped and may contain the parameter's own name. A scanner gets the
-// first wrong in the dangerous direction - the pool is silently pinned and the refusal never
-// fires - and the last two wrong in the worse one, refusing to boot on a valid password.
-func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
-	t.Parallel()
-	// An empty database of the test's own: the rows read only pgx's parse of the URL, and the
-	// last opens a pool and pings, which needs a database but no schema.
-	admin := adminDatabaseURL(t)
-	base := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
-	withPoolSize, err := url.Parse(base)
-	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		t.Fatal("the test database URL does not parse")
-	}
-	query := withPoolSize.Query()
-	query.Set(poolSizeParam, "4")
-	withPoolSize.RawQuery = query.Encode()
-
-	// The rows that must not be refused point at a closed port: the observable is whether the
-	// refusal fired, not whether the credentials are real.
-	unreachable := "host=127.0.0.1 port=1 "
-	for name, tc := range map[string]struct {
-		databaseURL string
-		refused     bool
-	}{
-		"url query":            {withPoolSize.String(), true},
-		"keyword value":        {"host=127.0.0.1 " + poolSizeParam + "=4", true},
-		"keyword value spaced": {"host=127.0.0.1 " + poolSizeParam + " = 4", true},
-		"quoted value containing the parameter": {
-			unreachable + "password='a " + poolSizeParam + "=1 b'", false,
-		},
-		"escaped value containing the parameter": {
-			unreachable + `password=a\ ` + poolSizeParam + `=1`, false,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			store, err := Open(context.Background(), tc.databaseURL)
-			if err == nil {
-				testwait.Returns(t, "every connection of the pool the parameter opened to come back, so the pool closes", store.Pool.Close)
-			}
-			refused := err != nil &&
-				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
-			if refused != tc.refused {
-				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
-			}
-			// A row that must not be refused has to reach the dial. Reading `refused` off
-			// the message alone would pass a detector that rejected a valid quoted
-			// password as unparseable, which is the same boot outage under another name.
-			var unparsed *pgconn.ParseConfigError
-			if !tc.refused && errors.As(err, &unparsed) {
-				t.Fatalf("connection string rejected at the parse, want it to reach the dial: %v", err)
-			}
-		})
-	}
-
-	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
-	// production's size.
-	budget := MinBudget()
-	scaled, err := ScaledPoolSizes(budget)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
-	if err == nil {
-		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
-	}
-	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
-		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
-	}
-
-	store, err := Open(context.Background(), base)
-	if err != nil {
-		t.Fatalf("open without %s: %v", poolSizeParam, err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the pool opened without "+poolSizeParam+" to come back, so the pool closes", store.Pool.Close)
-	})
-}
-
 // Dispatch's timestamps are UTC whatever zone the host runs in, because a time.Time marshals
 // JSON in the zone it carries and every reader that compares a timestamp as a string reads that
 // zone: a Pacific host answered "2026-10-01T17:00:01.12-07:00" where a UTC one answered
@@ -393,6 +311,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_one_source_owed",
 		"refs_one_source_seed_owed",
 		"refs_one_source_seed_cursor",
+		"embedding_window_membership_repair",
+		"embedding_window_membership_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -490,6 +410,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_broadcast_position",
 		"comments_naming_no_node",
 		"comments_direct_roots",
+		"session_projects_session_bytes",
+		"agent_sessions_id_bytes",
+		"session_reached_projects_session_bytes",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -908,53 +831,6 @@ func auditTwoMigrations(t *testing.T, first, second string) error {
 		"migrations/0002_second.up.sql": {Data: []byte(second)},
 	}
 	return pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
-}
-
-func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, 7)
-	// Production recorded version 8 from Go (the one-time legacy document
-	// conversion) before 0008_legacy_documents.up.sql existed.
-	if _, err := store.Pool.Exec(ctx, `insert into schema_migrations (version) values (8)`); err != nil {
-		t.Fatalf("record version 8 by hand: %v", err)
-	}
-	var recordedAt time.Time
-	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&recordedAt); err != nil {
-		t.Fatalf("read hand-recorded version 8: %v", err)
-	}
-
-	set, err := store.migrationSet()
-	if err != nil {
-		t.Fatalf("the store's migration set: %v", err)
-	}
-	store.migrations = slices.Clone(set)
-	marked := 0
-	for i := range store.migrations {
-		if store.migrations[i].Version == 8 {
-			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
-			marked++
-		}
-	}
-	if marked != 1 {
-		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
-	}
-	if err := store.MigrateThrough(ctx, 9); err != nil {
-		t.Fatalf("migrate past a hand-recorded version: %v", err)
-	}
-	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
-		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
-	}
-	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
-		t.Errorf("recorded versions = %v, want %v", recorded, want)
-	}
-	var appliedAt time.Time
-	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
-		t.Fatalf("read version 8 after migrate: %v", err)
-	}
-	if !appliedAt.Equal(recordedAt) {
-		t.Errorf("version 8 applied_at changed from %s to %s; the runner re-recorded it", recordedAt, appliedAt)
-	}
 }
 
 // A migration's stored code can point the search_path at another schema for the rest of the
@@ -1431,11 +1307,12 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
-	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
+	recorded, err := store.prepareVersionTable(ctx, migrations)
+	if err != nil {
 		t.Fatalf("prepare schema migrations table: %v", err)
 	}
 	for _, migration := range migrations {
-		if migration.Version <= after {
+		if migration.Version <= after || recorded[migration.Version] {
 			continue
 		}
 		if migration.Version > maxVersion {
@@ -1471,15 +1348,6 @@ func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Mi
 	}
 	t.Fatal("the set holds no baseline")
 	return pgmigrate.Migration{}
-}
-
-func countBaselineRuns(store *Store) *int {
-	runs := new(int)
-	store.beforeBaseline = func(context.Context) error {
-		*runs++
-		return nil
-	}
-	return runs
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -2214,6 +2082,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank)

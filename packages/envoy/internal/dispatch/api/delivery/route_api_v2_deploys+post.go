@@ -75,6 +75,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeployReceiptKeyTaken, Code: apicode.DeployReceiptConflict},
 			{Condition: apicode.DeployReceiptsHeld, Code: apicode.DeployReceiptsNotAdmitted},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

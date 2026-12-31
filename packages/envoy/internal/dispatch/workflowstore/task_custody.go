@@ -320,7 +320,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -329,7 +329,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -573,12 +573,13 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.Cancelled || slot.ReleaseID != releaseID {
 		return result, false, ErrTaskStale
 	}
-	if slot.ClosedAt != nil && !w.Open {
-		// The issue closed after the caller read it: closed work needs no open task.
-		return result, false, ErrTaskIssueClosed
-	}
 	if slot.ClosedAt == nil {
 		return result, false, nil
+	}
+	held := w.Attempt(slot.Attempt)
+	outsideOnCancelledIssue := w.cancelledClose && held != nil && held.TeamIssue != "" && held.TeamIssue != w.Issue
+	if !w.Open && !outsideOnCancelledIssue {
+		return result, false, ErrTaskIssueClosed
 	}
 	retired := w.retiredOutsideLaunchesWithoutEnd(slot)
 	if !personAttested && len(retired) != 0 {
@@ -627,9 +628,9 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	kept := w.byTaskKey[slot.Key].resultAttempt
 	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
 	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil &&
-		(w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered || w.reviewAwaitsChecks(a)) {
-		kept = a.ID
+	if slot.Key != PlanningTaskKey && held != nil &&
+		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+		kept = held.ID
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -128,7 +129,11 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
+	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
+	if narrowed {
+		selected = checkResultSelectWithoutObserved
+	}
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -210,6 +215,14 @@ func (s *Server) discoverIssueChecks(
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
 		}
+	}
+	if narrowed {
+		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
+	}
+	for index := range checks {
+		check := &checks[index]
 		for i := range check.Results {
 			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
 		}
@@ -485,7 +498,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
