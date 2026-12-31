@@ -24,7 +24,123 @@ import (
 )
 
 // kept for one release: decisions-step
-func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[string]bool, error) {
+type sectionFacts struct {
+	ties    sectionTies
+	keeps   map[string]recordedKeep
+	authors map[int]model.Actor
+	kept    map[int]*keptVersion
+	fresh   []string
+}
+
+// kept for one release: decisions-step
+type recordedKeep struct {
+	sum, keptBy string
+	version     int
+	keeper      model.Actor
+	keptAt      time.Time
+}
+
+// kept for one release: decisions-step
+type keptVersion struct {
+	number   int
+	markdown string
+	declared int
+}
+
+// kept for one release: decisions-step
+type unreadSectionFacts struct {
+	authors []int
+	kept    []int
+	fresh   int
+}
+
+func (e *unreadSectionFacts) Error() string {
+	return fmt.Sprintf("the decisions step has not read the authors of %d versions, %d versions its Keeps name and %d fresh block ids", len(e.authors), len(e.kept), e.fresh)
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) readSectionFacts(ctx context.Context) (*sectionFacts, error) {
+	ties, err := readSectionTies(ctx, r.tx, r.decisions.id, r.spec.id)
+	if err != nil {
+		return nil, err
+	}
+	if r.indexedBlocks, err = refs.BlockChanges(ctx, r.tx, r.decisions.id); err != nil {
+		return nil, err
+	}
+	var indexed *int
+	if err := r.tx.QueryRow(ctx, `select version from document_block_versions where artifact_id = $1::uuid`,
+		r.decisions.id).Scan(&indexed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the version the block index of the decisions document of %s stands at: %w", r.issue, err)
+	}
+	if indexed != nil {
+		r.indexedVersion = *indexed
+	}
+	keeps, err := r.readKeeps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &sectionFacts{ties: ties, keeps: keeps, authors: map[int]model.Actor{}, kept: map[int]*keptVersion{}}, nil
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) readingSectionFacts(ctx context.Context, facts *sectionFacts, run func() error) error {
+	for {
+		err := run()
+		var unread *unreadSectionFacts
+		if !errors.As(err, &unread) {
+			return err
+		}
+		if err := r.readUnreadSectionFacts(ctx, facts, unread); err != nil {
+			return err
+		}
+	}
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) readUnreadSectionFacts(ctx context.Context, facts *sectionFacts, unread *unreadSectionFacts) error {
+	if len(unread.authors) > 0 {
+		if err := r.readSectionAuthors(ctx, facts, unread.authors); err != nil {
+			return err
+		}
+	}
+	if len(unread.kept) > 0 {
+		if err := r.readKeptVersions(ctx, facts, unread.kept); err != nil {
+			return err
+		}
+	}
+	for range unread.fresh {
+		id, err := r.freshBlockID(ctx)
+		if err != nil {
+			return err
+		}
+		facts.fresh = append(facts.fresh, id)
+	}
+	return nil
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) freshIDsWanted(sections []decisionSection) int {
+	wanted := 0
+	for _, section := range sections {
+		if id := section.headingID(); id == "" || r.specBlocks[id] || r.restoreHolds(id) {
+			wanted++
+		}
+	}
+	return wanted
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) planSections(tree *pmdoc.Node, facts *sectionFacts) (map[string]bool, error) {
+	sections := decisionSectionsOf(tree)
+	authors, unreadAuthors := facts.sectionAuthors(r.indexedBlocks, sections)
+	keeps, unreadKept, err := facts.sectionKeeps(tree, sections)
+	if err != nil {
+		return nil, err
+	}
+	unreadFresh := max(0, r.freshIDsWanted(sections)-len(facts.fresh))
+	if len(unreadAuthors) > 0 || len(unreadKept) > 0 || unreadFresh > 0 {
+		return nil, &unreadSectionFacts{authors: unreadAuthors, kept: unreadKept, fresh: unreadFresh}
+	}
 	drop := map[string]bool{}
 	movedBy := map[string]*restoredBlock{}
 	for _, restore := range r.restores {
@@ -48,34 +164,10 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 	r.restores = slices.DeleteFunc(r.restores, func(restore *restoredBlock) bool {
 		return restore.rowless && restore.moved == nil
 	})
-	sections := decisionSectionsOf(tree)
-	ties, err := readSectionTies(ctx, r.tx, r.decisions.id, r.spec.id)
-	if err != nil {
-		return nil, err
-	}
-	if r.indexedBlocks, err = refs.BlockChanges(ctx, r.tx, r.decisions.id); err != nil {
-		return nil, err
-	}
-	var indexed *int
-	if err := r.tx.QueryRow(ctx, `select version from document_block_versions where artifact_id = $1::uuid`,
-		r.decisions.id).Scan(&indexed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read the version the block index of the decisions document of %s stands at: %w", r.issue, err)
-	}
-	if indexed != nil {
-		r.indexedVersion = *indexed
-	}
-	authors, err := r.sectionAuthors(ctx, sections)
-	if err != nil {
-		return nil, err
-	}
-	keeps, err := r.sectionKeeps(ctx, tree, sections)
-	if err != nil {
-		return nil, err
-	}
 	for index, section := range sections {
 		converted := &convertedSection{section: section, author: authors[index], keep: keeps[section.headingID()]}
 		r.sections = append(r.sections, converted)
-		if err := r.planSection(ctx, converted, ties, movedBy); err != nil {
+		if err := r.planSection(facts, converted, facts.ties, movedBy); err != nil {
 			return nil, err
 		}
 		switch converted.fate {
@@ -102,7 +194,7 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) planSection(ctx context.Context, converted *convertedSection, ties sectionTies, movedBy map[string]*restoredBlock) error {
+func (r *issueRestore) planSection(facts *sectionFacts, converted *convertedSection, ties sectionTies, movedBy map[string]*restoredBlock) error {
 	section := converted.section
 	moving := func(node *pmdoc.Node) bool {
 		_, moves := movedBy[node.ID()]
@@ -155,14 +247,14 @@ func (r *issueRestore) planSection(ctx context.Context, converted *convertedSect
 		}
 		return nil
 	case section.replaced:
-		return r.planReplaced(ctx, converted, answered, body, unplaced.held)
+		return r.planReplaced(facts, converted, answered, body, unplaced.held)
 	case len(answered) == 1:
-		return r.planRestating(ctx, converted, answered[0], body, unplaced)
+		return r.planRestating(facts, converted, answered[0], body, unplaced)
 	case len(heldBlocks) == 0:
 		if !r.convert {
 			return nil
 		}
-		return r.planDecision(ctx, converted, body, nil)
+		return r.planDecision(facts, converted, body, nil)
 	case len(heldBlocks) == 1 && len(body) == 0:
 		converted.fate, converted.ask = fateDropped, heldBlocks[0].row.ID
 		converted.askDocument, converted.askBlock = r.spec, heldBlocks[0].id
@@ -170,11 +262,11 @@ func (r *issueRestore) planSection(ctx context.Context, converted *convertedSect
 	default:
 		unplaced.cause = unplacedBody
 	}
-	return r.planUnplaced(ctx, converted, body, unplaced)
+	return r.planUnplaced(facts, converted, body, unplaced)
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSection, ask string, body []*pmdoc.Node, unplaced unplacedSection) error {
+func (r *issueRestore) planRestating(facts *sectionFacts, converted *convertedSection, ask string, body []*pmdoc.Node, unplaced unplacedSection) error {
 	document, blockID, stands := r.askBlockOf(ask)
 	if !stands {
 		if row := r.rows[ask]; row.BlockArtifactID != nil && r.deleted[*row.BlockArtifactID] {
@@ -182,7 +274,7 @@ func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSe
 			return nil
 		}
 		unplaced.cause = unplacedNoBlock
-		return r.planUnplaced(ctx, converted, body, unplaced)
+		return r.planUnplaced(facts, converted, body, unplaced)
 	}
 	answered := r.answered[ask]
 	fate := fateReading
@@ -191,7 +283,7 @@ func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSe
 		fate = fateDropped
 	case !answered || !allParagraphs(body):
 		unplaced.cause = unplacedBody
-		return r.planUnplaced(ctx, converted, body, unplaced)
+		return r.planUnplaced(facts, converted, body, unplaced)
 	}
 	restore := r.restoreOf(ask)
 	switch {
@@ -229,7 +321,7 @@ func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSe
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) planReplaced(ctx context.Context, converted *convertedSection, answered []string, body []*pmdoc.Node, held bool) error {
+func (r *issueRestore) planReplaced(facts *sectionFacts, converted *convertedSection, answered []string, body []*pmdoc.Node, held bool) error {
 	if !r.convert {
 		converted.fate = r.leftUnlessRestoring(held)
 		return nil
@@ -237,7 +329,7 @@ func (r *issueRestore) planReplaced(ctx context.Context, converted *convertedSec
 	if len(answered) == 1 {
 		converted.ask = answered[0]
 	}
-	return r.planDecision(ctx, converted, body, nil)
+	return r.planDecision(facts, converted, body, nil)
 }
 
 // kept for one release: decisions-step
@@ -262,12 +354,12 @@ func unplacedReason(cause string) string {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) planUnplaced(ctx context.Context, converted *convertedSection, body []*pmdoc.Node, unplaced unplacedSection) error {
+func (r *issueRestore) planUnplaced(facts *sectionFacts, converted *convertedSection, body []*pmdoc.Node, unplaced unplacedSection) error {
 	if !r.convert {
 		converted.fate = r.leftUnlessRestoring(unplaced.held)
 		return nil
 	}
-	return r.planDecision(ctx, converted, body, &unplaced)
+	return r.planDecision(facts, converted, body, &unplaced)
 }
 
 // kept for one release: decisions-step
@@ -279,14 +371,11 @@ func (r *issueRestore) leftUnlessRestoring(holds bool) sectionFate {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSection, body []*pmdoc.Node, unplaced *unplacedSection) error {
+func (r *issueRestore) planDecision(facts *sectionFacts, converted *convertedSection, body []*pmdoc.Node, unplaced *unplacedSection) error {
 	section := converted.section
 	id := section.headingID()
 	if id == "" || r.specBlocks[id] || r.restoreHolds(id) {
-		var err error
-		if id, err = r.freshBlockID(ctx); err != nil {
-			return err
-		}
+		id, facts.fresh = facts.fresh[0], facts.fresh[1:]
 	}
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: pmdoc.BlockValues{}}
 	words := body
@@ -493,50 +582,59 @@ func parsedTypedBlock(node *pmdoc.Node) (*pmdoc.Node, error) {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) sectionAuthors(ctx context.Context, sections []decisionSection) ([]model.Actor, error) {
-	changes := r.indexedBlocks
-	versions := make([]int, len(sections))
-	wanted := map[int]bool{}
-	for index, section := range sections {
-		versions[index] = sectionChangedVersion(changes, section.blockIDs())
-		if versions[index] > 0 {
-			wanted[versions[index]] = true
-		}
-	}
+func (f *sectionFacts) sectionAuthors(changes map[string]refs.BlockChange, sections []decisionSection) ([]model.Actor, []int) {
 	authors := make([]model.Actor, len(sections))
-	if len(wanted) == 0 {
-		return authors, nil
+	var unread []int
+	for index, section := range sections {
+		version := sectionChangedVersion(changes, section.blockIDs())
+		if version == 0 {
+			continue
+		}
+		author, read := f.authors[version]
+		if !read {
+			if !slices.Contains(unread, version) {
+				unread = append(unread, version)
+			}
+			continue
+		}
+		authors[index] = author
 	}
+	return authors, unread
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) readSectionAuthors(ctx context.Context, facts *sectionFacts, numbers []int) error {
 	rows, err := r.tx.Query(ctx, `
 		select number, authors from artifact_versions where artifact_id = $1::uuid and number = any($2::int[])
-	`, r.decisions.id, slices.Sorted(maps.Keys(wanted)))
+	`, r.decisions.id, numbers)
 	if err != nil {
-		return nil, fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
+		return fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
 	}
-	firsts := map[int]model.Actor{}
 	for rows.Next() {
 		var number int
 		var listed []model.Actor
 		if err := rows.Scan(&number, &listed); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
+			return fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
 		}
 		if len(listed) > 0 {
-			firsts[number] = listed[0]
+			facts.authors[number] = listed[0]
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
+		return fmt.Errorf("read the authors of the decisions document of %s: %w", r.issue, err)
 	}
-	for index := range sections {
-		authors[index] = firsts[versions[index]]
+	for _, number := range numbers {
+		if _, read := facts.authors[number]; !read {
+			facts.authors[number] = model.Actor{}
+		}
 	}
-	return authors, nil
+	return nil
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, sections []decisionSection) (map[string]*sectionKeep, error) {
+func (r *issueRestore) readKeeps(ctx context.Context) (map[string]recordedKeep, error) {
 	rows, err := r.tx.Query(ctx, `
 		select k.block_id, k.text_sha256, k.changed_version, k.kept_by, k.kept_at, kept.actor
 		from decision_keeps k
@@ -552,16 +650,10 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 	if err != nil {
 		return nil, fmt.Errorf("read the Keeps of the decisions document of %s: %w", r.issue, err)
 	}
-	type recorded struct {
-		sum, keptBy string
-		version     int
-		keeper      model.Actor
-		keptAt      time.Time
-	}
-	held := map[string]recorded{}
+	held := map[string]recordedKeep{}
 	for rows.Next() {
 		var block string
-		var keep recorded
+		var keep recordedKeep
 		var actor *model.Actor
 		if err := rows.Scan(&block, &keep.sum, &keep.version, &keep.keptBy, &keep.keptAt, &actor); err != nil {
 			rows.Close()
@@ -577,18 +669,23 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the Keeps of the decisions document of %s: %w", r.issue, err)
 	}
+	return held, nil
+}
+
+// kept for one release: decisions-step
+func (f *sectionFacts) sectionKeeps(tree *pmdoc.Node, sections []decisionSection) (map[string]*sectionKeep, []int, error) {
 	keeps := map[string]*sectionKeep{}
-	if len(held) == 0 {
-		return keeps, nil
+	if len(f.keeps) == 0 {
+		return keeps, nil, nil
 	}
 	markdown, offsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ranges := blockRanges(offsets)
 	var waiting []keptElsewhere
 	for _, section := range sections {
-		keep, kept := held[section.headingID()]
+		keep, kept := f.keeps[section.headingID()]
 		if !kept {
 			continue
 		}
@@ -602,10 +699,7 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 			})
 		}
 	}
-	if err := r.keptAcrossRenderers(ctx, markdown, waiting); err != nil {
-		return nil, err
-	}
-	return keeps, nil
+	return keeps, f.keptAcrossRenderers(markdown, waiting), nil
 }
 
 // kept for one release: decisions-step
@@ -618,7 +712,7 @@ type keptElsewhere struct {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string, waiting []keptElsewhere) error {
+func (f *sectionFacts) keptAcrossRenderers(markdown string, waiting []keptElsewhere) []int {
 	if len(waiting) == 0 {
 		return nil
 	}
@@ -641,31 +735,18 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 		keys[index], standing[index] = key, true
 		numbers[keep.version] = true
 	}
-	if len(numbers) == 0 {
-		return nil
+	var unread []int
+	for _, number := range slices.Sorted(maps.Keys(numbers)) {
+		if _, read := f.kept[number]; !read {
+			unread = append(unread, number)
+		}
 	}
-	rows, err := r.tx.Query(ctx, `
-		select number, coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
-		where artifact_id = $1::uuid and number = any($2::int[]) and renderer_version is distinct from $3
-	`, r.decisions.id, slices.Sorted(maps.Keys(numbers)), pmdoc.RendererVersion)
-	if err != nil {
-		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
+	if len(unread) > 0 {
+		return unread
 	}
-	type storedVersion struct {
-		number   int
-		markdown string
-		declared int
-	}
-	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedVersion, error) {
-		var version storedVersion
-		err := row.Scan(&version.number, &version.markdown, &version.declared)
-		return version, err
-	})
-	if err != nil {
-		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
-	}
-	for _, version := range stored {
-		if pmdoc.AdmitDeclared(version.declared, version.markdown) != nil {
+	for number := range numbers {
+		version := f.kept[number]
+		if version == nil || pmdoc.AdmitDeclared(version.declared, version.markdown) != nil {
 			continue
 		}
 		cuts, read := decisionCuts(version.markdown)
@@ -680,6 +761,34 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 			if held && kept.alone && kept.sum == keep.sum && pmdoc.FragmentReadsAs(kept.text, keep.text) {
 				keep.keep.matches = true
 			}
+		}
+	}
+	return nil
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) readKeptVersions(ctx context.Context, facts *sectionFacts, numbers []int) error {
+	rows, err := r.tx.Query(ctx, `
+		select number, coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
+		where artifact_id = $1::uuid and number = any($2::int[]) and renderer_version is distinct from $3
+	`, r.decisions.id, numbers, pmdoc.RendererVersion)
+	if err != nil {
+		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
+	}
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*keptVersion, error) {
+		version := &keptVersion{}
+		err := row.Scan(&version.number, &version.markdown, &version.declared)
+		return version, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
+	}
+	for _, version := range stored {
+		facts.kept[version.number] = version
+	}
+	for _, number := range numbers {
+		if _, read := facts.kept[number]; !read {
+			facts.kept[number] = nil
 		}
 	}
 	return nil

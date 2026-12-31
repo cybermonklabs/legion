@@ -442,7 +442,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 			return
 		}
 		edited = true
-		editAsConnectedPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's paragraph.\n"))
+		editAsConnectedPeer(t, service, artifactID, 2, alice, replaceRun("First.", "First, alice."))
 		awaitAppendLandedOrQueued(t, service, artifactID)
 	}
 	ctx := context.Background()
@@ -472,6 +472,9 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 		t.Fatalf("commit the upload: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
+	if stored := storedMarkdown(t, service.store, artifactID); stored != "First, alice.\n\nSecond, uploaded.\n" {
+		t.Fatalf("the stored document after the upload = %q, want alice's edit and the upload's both", stored)
+	}
 	if owed := pendingAuthorRows(t, service.store, artifactID); slices.Contains(owed, bob) {
 		t.Fatalf("pending authors after the upload = %+v, want no bob: his edit was in its fork", owed)
 	}

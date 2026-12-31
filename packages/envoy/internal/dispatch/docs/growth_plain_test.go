@@ -11,6 +11,15 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
+func refuseWholeDocumentDecode(doc *crdt.Doc) error {
+	var read speculation
+	_, err := doc.Speculate(0, nil, func(*crdt.Transaction) error { return nil }, crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry(), crdt.WithEncodeStructCount(func(count int) { read.structs = count }))
+	if err != nil {
+		return err
+	}
+	return refuseUndecodable(read)
+}
+
 //nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the check, which every goroutine's allocations move, and it holds a document of a million items.
 func TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap(t *testing.T) {
 	long := crdt.New()
@@ -18,7 +27,7 @@ func TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap(t *testing.T)
 	long.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, strings.Repeat("a", maxUpdateItems+1), nil) })
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err := refuseUndecodable(long)
+	err := refuseWholeDocumentDecode(long)
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Errorf("the check of a document whose clocks pass the cap but whose items (%d) do not answered %v, want no refusal", long.StructCount(), err)
@@ -50,14 +59,14 @@ func TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap(t *testing.T)
 	if stored, held := many.StructCount(), many.PendingStats().Items; stored != maxUpdateItems-1 || held != 1 {
 		t.Fatalf("the document holds %d items and parks %d, want %d and 1", stored, held, maxUpdateItems-1)
 	}
-	if err := refuseUndecodable(many); !errors.Is(err, ErrDocumentTooLarge) {
+	if err := refuseWholeDocumentDecode(many); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Errorf("the check of %d items with one more parked past a clock gap answered %v, want ErrDocumentTooLarge", many.StructCount(), err)
 	}
 
 	if err := crdt.ApplyUpdateV1(many, missing, nil); err != nil {
 		t.Fatalf("fill the second client's clock gap: %v", err)
 	}
-	if err := refuseUndecodable(many); !errors.Is(err, ErrDocumentTooLarge) {
+	if err := refuseWholeDocumentDecode(many); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Errorf("the check of %d items, %d parked, answered %v, want ErrDocumentTooLarge", many.StructCount(), many.PendingStats().Items, err)
 	}
 }

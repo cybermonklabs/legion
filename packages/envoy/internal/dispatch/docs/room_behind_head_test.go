@@ -1033,13 +1033,8 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 	requireRoomStillWrites(t, service, artifactID, 1)
 }
 
-// A cold write is outside the gate: it holds no room, so nothing says the document it was made
-// on is behind the head. A browser that opens the document behind the write's store read and
-// types reaches a room the write did not read; the browser's append waits on the advisory lock the
-// write holds from its read, so the head cannot move under the write, and the write's own append
-// lands, then the browser's - its update is a Yjs update, which commutes with the browser's, and
-// the room that holds the document after the publish holds both edits. Gated on that room, the
-// write would answer 503 for a conflict Yjs resolves (coldFork, appendingCursor).
+// A cold write holds no resident room.
+// Requiring a resident-room gate would reject an edit of a different block that Yjs can merge.
 func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1055,7 +1050,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		}
 		opened = true
 		editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"},
-			appendBlocks(t, "Alice's paragraph.\n"))
+			replaceRun("First.", "First, alice."))
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
@@ -1070,7 +1065,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		t.Fatalf("the document's head is %d, want it past %d: the write's append and the browser's", head, read+1)
 	}
 	stored := storedMarkdown(t, service.store, artifactID)
-	for _, want := range []string{"Alice's paragraph.", "Agent's paragraph."} {
+	for _, want := range []string{"First, alice.", "Agent's paragraph."} {
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document after the cold write = %q, want it to hold %q", stored, want)
 		}
@@ -1120,7 +1115,7 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 // its run stands in flight on the room's cursor until the commit has answered and its state is
 // held until the run is marked (appendRoomTx). A write that read the cursor and the head there
 // without waiting would read a healthy room as one another process left behind, and fork from
-// the stored document rather than from the room (forkLive). The store of a room still writing
+// the stored document rather than from the room (readFork). The store of a room still writing
 // holds less than that room - what its persistence worker has not appended yet - and takes what
 // it does hold in the order the room's update observers fired, not the order the room applied
 // them (consumeUpdateClass), so a write that forks it can read a state the document never held:
@@ -1160,11 +1155,11 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			}
 			write := joinedLiveWrite(ctx, artifactID)
 			cold = write.cold
-			tree, err := treeOf(write.fork)
+			valid, err := service.readWriteState(ctx, write)
 			if err != nil {
 				return err
 			}
-			forked, err = documentMarkdown(tree)
+			forked, err = documentMarkdownValid(valid)
 			return err
 		})
 	}()
@@ -1636,7 +1631,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
-	if write.unsharedFork() {
+	if write.shadow == nil || residentShadow(service, artifactID) != write.shadow {
 		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
 	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {

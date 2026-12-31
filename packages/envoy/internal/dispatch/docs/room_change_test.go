@@ -154,7 +154,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatalf("second joined edit: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
-	if write == nil || !write.renderingStored {
+	if write == nil || write.rendered == nil {
 		t.Fatal("the second edit recorded no rendering")
 	}
 

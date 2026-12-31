@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  An agent edit of a resident document runs each operation on the room's own document inside a
+  speculation that keeps only the operation's update, so a write no longer copies the document.
+  An edit operation reads the document's tree once. Database reads that an edit or an ask-state
+  write needs run outside the room's write lock. A later operation of a write is released with a
+  retryable 503, and nothing of the write is committed, when a browser has changed a block it
+  touches since the write's read point, including a block with no block id, or when it changes the block list
+  after a browser did. Browser edits of other blocks stay in the room, and the write's stored
+  version holds only the state it read plus its own updates.
+  Top-level moves keep unchanged blocks' CRDT elements, so browser text typed between operations
+  stays in its original block after publication. Missing and repeated block IDs are repaired
+  without changing their first holder.
+time: 2026-12-29T10:15:00Z
+custom:
+    Issue: INFRA-7430

@@ -16,7 +16,7 @@ type AuthoredText map[string][]ClockRun
 
 func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint64, only map[string]struct{}) (AuthoredText, error) {
 	authored := AuthoredText{}
-	if err := authored.collect(frag, client, "", since, only, 1); err != nil {
+	if err := authored.collect(frag, client, "", false, since, only, 1); err != nil {
 		return nil, err
 	}
 	for block, runs := range authored {
@@ -25,12 +25,12 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 	return authored, nil
 }
 
-func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
-	for _, child := range frag.Children() {
+func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, within bool, since uint64, only map[string]struct{}, depth int) (err error) {
+	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch node := child.(type) {
 		case *crdt.YXmlElement:
-			if err := treeDepthError(depth); err != nil {
-				return err
+			if err = treeDepthError(depth); err != nil {
+				return false
 			}
 			inner := block
 			if value, ok := node.GetAttributeValue(BlockIDAttr); ok {
@@ -38,18 +38,22 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					inner = id
 				}
 			}
-			if err := a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
-				return err
+			inside := within
+			if depth == 1 && only != nil {
+				_, inside = only[inner]
+			}
+			if err = a.collect(&node.YXmlFragment, client, inner, inside, since, only, depth+1); err != nil {
+				return false
 			}
 		case *crdt.YXmlText:
 			if node.Len() > 0 {
-				if err := treeDepthError(depth); err != nil {
-					return err
+				if err = treeDepthError(depth); err != nil {
+					return false
 				}
 			}
-			if only != nil {
+			if only != nil && !within {
 				if _, wanted := only[block]; !wanted {
-					continue
+					return true
 				}
 			}
 			for item := yTextStart(node); item != nil; item = item.Right {
@@ -63,8 +67,9 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 				a[block] = append(a[block], ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
 			}
 		}
-	}
-	return nil
+		return true
+	})
+	return err
 }
 
 func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
@@ -75,6 +80,16 @@ func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
 		}
 	}
 	return missing
+}
+
+func (want AuthoredText) Without(gone AuthoredText) AuthoredText {
+	left := make(AuthoredText, len(want))
+	for block, runs := range want {
+		if rest := subtractRuns(runs, gone[block]); len(rest) > 0 {
+			left[block] = rest
+		}
+	}
+	return left
 }
 
 func normalizeRuns(runs []ClockRun) []ClockRun {

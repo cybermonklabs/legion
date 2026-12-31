@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -597,20 +599,60 @@ func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 		t.Fatalf("read the document token: %v", err)
 	}
 	service.addConnection(artifactID, 1, storedOrderBob)
-	service.afterForkRead = onFirst(artifactID, func() {
-		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
-	})
+	defer service.removeConnection(artifactID, 1)
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		t.Fatal("document room is not resident")
+	}
+	_, bob := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
+	landed := commitAtTheForkRead(t, service, artifactID, room, bob)
+	defer func() { service.afterForkRead = nil }()
+	var named int
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}, storedOrderAgent, &model.EditPrecondition{Document: token}); err != nil {
 			return err
 		}
-		_, err := service.NamedVersion(ctx, artifactID, "agent's version", storedOrderAgent)
+		if err := testwait.Receive(t, "bob's commit", landed); err != nil {
+			return fmt.Errorf("bob's commit: %w", err)
+		}
+		result, err := service.NamedVersion(ctx, artifactID, "agent's version", storedOrderAgent)
+		named = result.Version.Number
 		return err
 	}); err != nil {
 		t.Fatalf("agent's edit and version: %v", err)
 	}
 	service.afterForkRead = nil
+	if markdown := versionMarkdown(t, service.store, artifactID, named); markdown != "First, agent.\n\nSecond.\n" {
+		t.Errorf("the agent's version renders %q, want its edit without bob's later commit", markdown)
+	}
 	assertStoredOrder(t, service, artifactID)
+}
+
+func commitAtTheForkRead(t *testing.T, service *Service, room string, live *crdt.Doc, update []byte) <-chan error {
+	t.Helper()
+	commit, landed := commitWhenCalled(t, live, update)
+	service.afterForkRead = onFirst(room, commit)
+	return landed
+}
+
+func commitWhenCalled(t *testing.T, live *crdt.Doc, update []byte) (func(), <-chan error) {
+	t.Helper()
+	landed := make(chan error, 1)
+	return func() {
+		writer := make(chan uint64, 1)
+		go commitAsWaitingWriter(live, update, writer, landed)
+		id := testwait.Receive(t, "the peer commit's goroutine to start", writer)
+		testwait.Eventually(t, "the peer commit to land or wait on the document's write lock", func() bool {
+			return len(landed) > 0 || parkedInDocumentWrite(id)
+		})
+	}, landed
+}
+
+func onFirstSpeculation(t *testing.T, service *Service, run func()) {
+	t.Helper()
+	once := sync.OnceFunc(run)
+	service.afterFirstSpeculation.Store(&once)
+	testcleanup.Add(t, func() { service.afterFirstSpeculation.Store(nil) })
 }
 
 func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hook *func(string)) {
@@ -629,8 +671,28 @@ func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hoo
 func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	versions := latestVersionNumber(t, service, artifactID)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	service.afterForkRead = onFirst(artifactID, func() {
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	})
+	_, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent)
+	service.afterForkRead = nil
+	service.removeConnection(artifactID, 1)
+	if !errors.Is(err, errForkReleased) || !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("the agent's replacement answered %v, want errForkReleased (503)", err)
+	}
+	if now := latestVersionNumber(t, service, artifactID); now != versions {
+		t.Errorf("the released write left the document at version %d, want it still at %d", now, versions)
+	}
 	assertStoredOrder(t, service, artifactID)
+	const want = "First.\n\nSecond, bob.\n"
+	if stored := storedMarkdown(t, service.store, artifactID); stored != want {
+		t.Errorf("the stored document renders %q, want Bob's edit and nothing of the released write: %q", stored, want)
+	}
+	if live := residentRoomMarkdown(t, service, artifactID); live != want {
+		t.Errorf("the room renders %q, want Bob's edit and nothing of the released write: %q", live, want)
+	}
 }
 
 func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.T) {
@@ -721,7 +783,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	before := latestVersionNumber(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
 	if after := latestVersionNumber(t, service, artifactID); after != before+1 {
@@ -1013,4 +1075,29 @@ func TestStoredOrderSoak(t *testing.T) {
 	if len(mismatches) > 0 {
 		t.Errorf("%d stored rows do not replay over %d rounds (%d counted)", len(mismatches), rounds, counted)
 	}
+}
+
+func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
+	writer <- goroutinetest.ID()
+	done <- crdt.ApplyUpdateV1(live, update, "peer")
+}
+
+func parkedInDocumentWrite(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, stack := range goroutinetest.Traces() {
+		if !strings.HasPrefix(stack, header) {
+			continue
+		}
+		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
+		return lock >= 0 && strings.Contains(stack[lock:], "crdt.(*Doc).transactInternal(")
+	}
+	return false
+}
+
+func topBlockIDs(tree *pmdoc.Node) []string {
+	ids := make([]string, len(tree.Children))
+	for index, child := range tree.Children {
+		ids[index] = child.ID()
+	}
+	return ids
 }

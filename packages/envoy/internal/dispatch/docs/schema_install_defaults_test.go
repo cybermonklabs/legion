@@ -124,7 +124,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 			_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 			return err
 		}},
-		{"an edit's version, whose edit wrote the first schema's kind", 2, "note", func(ctx context.Context, service *Service, id string) error {
+		{"an edit's version, whose edit wrote into no callout", 2, "warning", func(ctx context.Context, service *Service, id string) error {
 			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
 				return err
 			}
