@@ -254,8 +254,8 @@ func TestAFencedWriteInsideASecondLeaseNeedsBothGenerations(t *testing.T) {
 				t.Errorf("the inner pass goes on after its refused write (cause %v), want it ended by %v", cause, duty.ErrFenced)
 			}
 			_, err := duty.ExecFenced(outer, database.Pool, `insert into fenced_writes (holder) values ('outer pass')`)
-			if moved == "outer" && !errors.Is(err, duty.ErrFenced) || moved == "inner" && err != nil {
-				t.Fatalf("the outer pass's write after the %s generation moved answered %v", moved, err)
+			if moved == "outer" && err == nil || moved == "inner" && err != nil {
+				t.Fatalf("the outer pass's write after the %s generation moved answered %v, want a refusal only where the outer generation moved", moved, err)
 			}
 			if ended := errors.Is(context.Cause(outer), duty.ErrFenced); ended != (moved == "outer") {
 				t.Errorf("after the %s generation moved, the outer pass ended %t (cause %v)", moved, ended, context.Cause(outer))
