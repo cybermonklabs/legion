@@ -3,22 +3,30 @@
 package daemon
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,6 +45,7 @@ const taskWorkerNewsWait = 2 * time.Minute
 
 type sessionMessages struct {
 	rest http.Handler
+	live *workerNewsListener
 	mu   sync.Mutex
 	sent []listenerwire.SendRequest
 }
@@ -44,6 +53,10 @@ type sessionMessages struct {
 func (m *sessionMessages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/v1/messages/send" {
 		m.rest.ServeHTTP(w, r)
+		return
+	}
+	if m.live.enabled.Load() {
+		m.live.ServeHTTP(w, r)
 		return
 	}
 	var sent listenerwire.SendRequest
@@ -75,6 +88,7 @@ func (m *sessionMessages) news(session string) []string {
 type taskWorkerNewsLive struct {
 	*handoffRecordsLive
 	messages             *sessionMessages
+	listener             *statesListener
 	key, spec            string
 	architect            *handoffClaimant
 	planner, implementer *newsWorker
@@ -96,6 +110,7 @@ func TestATaskWorkerIsToldANewApprovalLive(t *testing.T) {
 	r.step("a-running-planner-is-told-the-new-version", r.plannerIsTold)
 	r.step("a-later-implementer-is-told-only-what-came-after-its-start", r.implementerStartsFromTheNewVersion)
 	r.step("an-approval-while-the-daemon-is-down-reaches-the-worker-once", r.downDaemonTellsLater)
+	r.step("terminal-delivery-restarts-with-the-same-worker-and-notice-key", r.terminalDeliveryAfterRestart)
 }
 
 func startTaskWorkerNews(t *testing.T) *taskWorkerNewsLive {
@@ -114,9 +129,6 @@ func startTaskWorkerNews(t *testing.T) *taskWorkerNewsLive {
 		cliHome: t.TempDir(), claimants: map[claim.Token]*handoffClaimant{},
 	}
 	r.rt.InPod = true
-	messages := &sessionMessages{rest: r.notices}
-	envoy := httptest.NewServer(messages)
-	t.Cleanup(envoy.Close)
 	account := filepath.Join(t.TempDir(), "dispatch-listener-token")
 	if err := os.WriteFile(account, []byte("header.eyJleHAiOjQxMDI0NDQ4MDB9.signature\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -127,7 +139,10 @@ func startTaskWorkerNews(t *testing.T) *taskWorkerNewsLive {
 	}
 	r.github = taskWorkerGitHub(t, headCommit(r.cfg.Project, "main"))
 	watchStatesBus(t, natsURL).makeCIBucket(t, statesRecordLifetime)
-	startStatesListener(t, natsURL, evidence)
+	listener := startStatesListener(t, natsURL, evidence)
+	messages := &sessionMessages{rest: r.notices, live: newWorkerNewsListener(t, listener.base)}
+	envoy := httptest.NewServer(messages)
+	t.Cleanup(envoy.Close)
 	r.dispatch = startStatesDispatch(t, root, natsURL, r.github, evidence,
 		[]string{"ENVOY_URL=" + envoy.URL, "ENVOY_ACCOUNT_TOKEN_FILE=" + account})
 	activateCILaneLongAgo(t, r.dispatch.database)
@@ -137,7 +152,7 @@ func startTaskWorkerNews(t *testing.T) *taskWorkerNewsLive {
 	r.cfg.DispatchURL = r.dispatch.base
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Task worker news live proof"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	return &taskWorkerNewsLive{handoffRecordsLive: r, messages: messages}
+	return &taskWorkerNewsLive{handoffRecordsLive: r, messages: messages, listener: listener}
 }
 
 func taskWorkerGitHub(t *testing.T, head string) string {
@@ -333,4 +348,210 @@ func (r *taskWorkerNewsLive) downDaemonTellsLater() {
 	r.boot()
 	r.awaitVersion(r.implementer, 3, 4)
 	r.holdMessages(r.planner, 2)
+}
+
+type workerNewsListener struct {
+	enabled, unavailable, loseReply atomic.Bool
+	proxy                           *httputil.ReverseProxy
+	mu                              sync.Mutex
+	replies                         []listenerwire.SendResponse
+}
+
+func newWorkerNewsListener(t *testing.T, base string) *workerNewsListener {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &workerNewsListener{}
+	l.proxy = &httputil.ReverseProxy{
+		Rewrite: func(req *httputil.ProxyRequest) { req.SetURL(target) },
+		ModifyResponse: func(response *http.Response) error {
+			if response.StatusCode != http.StatusOK {
+				return nil
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				return err
+			}
+			var reply listenerwire.SendResponse
+			if err := json.Unmarshal(body, &reply); err != nil {
+				return err
+			}
+			l.mu.Lock()
+			l.replies = append(l.replies, reply)
+			l.mu.Unlock()
+			if l.loseReply.Load() {
+				panic(http.ErrAbortHandler)
+			}
+			response.Body = io.NopCloser(bytes.NewReader(body))
+			return nil
+		},
+	}
+	return l
+}
+
+func (l *workerNewsListener) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if l.unavailable.Load() {
+		panic(http.ErrAbortHandler)
+	}
+	l.proxy.ServeHTTP(w, req)
+}
+
+func (l *workerNewsListener) responses() []listenerwire.SendResponse {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.replies)
+}
+
+type workerNewsAttempt struct {
+	number             int
+	state, intentState string
+	tried, duplicate   bool
+}
+
+func (r *taskWorkerNewsLive) terminalDeliveryAfterRestart() {
+	t := r.t
+	t.Helper()
+	worker := r.implementer
+	baseKey := "design-news:" + worker.task.BindingID + ":spec@"
+	key5, key6 := baseKey+"5", baseKey+"6"
+	target := "session:" + worker.session
+	live := r.messages.live
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	status, body, err := dispatchExchange(pollClient, r.listener.base, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: worker.session, Topics: []string{}, Capabilities: []string{"aside"}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: uuid.NewString()},
+	}, func(*http.Request) {})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("register the exact worker at the real listener: %d %s (%v)", status, body, err)
+	}
+	attempt := func(key string) workerNewsAttempt {
+		var a workerNewsAttempt
+		err := db.QueryRow(ctx, `select d.attempt, d.state, i.state, coalesce(i.last_error, '') <> '', d.duplicate
+			from messages m join message_deliveries d on d.message_id = m.id
+			join delivery_intents i on i.post_kind = 'message' and i.post_id = m.id and i.attempt = d.attempt
+			where m.issue_key = $1 and m.target = $2 and i.target = $2 and i.dedupe_id = $3
+			order by d.attempt desc limit 1`, r.key, target, key).Scan(&a.number, &a.state, &a.intentState, &a.tried, &a.duplicate)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return a
+	}
+	version := func() int {
+		var v int
+		err := r.st.Pool().QueryRow(ctx, `select (design_versions->>'spec')::int from task_agent_launches
+			where issue = $1 and attempt = $2 and launch = $3 and binding_id = $4 and session = $5 and ended_at is null`,
+			r.key, worker.task.Run, worker.task.Launch, worker.task.BindingID, worker.session).Scan(&v)
+		if err != nil {
+			t.Fatalf("read design credit for the same active launch: %v", err)
+		}
+		return v
+	}
+	await := func(what string, test func() bool) {
+		testwait.WithinPolling(t, 45*time.Second, testwait.Poll, what, test)
+	}
+	expire := func(number int) {
+		t.Helper()
+		tag, err := db.Exec(ctx, `update delivery_intents i
+			set created_at = now() - interval '25 hours', first_tried_at = now() - interval '25 hours',
+			    next_attempt_at = now()
+			from messages m where m.id = i.post_id and m.issue_key = $1 and m.target = $2
+			  and i.dedupe_id = $3 and i.attempt = $4 and i.state = 'pending'`, r.key, target, key5, number)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("move pending v5 attempt %d past the relay's retry bound: %v, %v", number, tag, err)
+		}
+		await(fmt.Sprintf("real relay to settle v5 attempt %d as failed", number), func() bool {
+			a := attempt(key5)
+			return a.number == number && a.state == "failed" && a.intentState == "failed"
+		})
+		r.note("Dispatch stored terminal failure for %s on attempt %d", key5, number)
+		if v := version(); v != 4 || attempt(key6).number != 0 {
+			t.Fatalf("after terminal v5 attempt %d the exact worker has credit %d and v6 attempt %+v", number, v, attempt(key6))
+		}
+	}
+	restart := func() {
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+	}
+
+	if v := version(); v != 4 {
+		t.Fatalf("the original active launch has design credit %d at the start, want 4", v)
+	}
+	live.unavailable.Store(true)
+	live.enabled.Store(true)
+	r.edit(5)
+	r.approve(5)
+	await("Dispatch to accept v5 and relay attempt 1 to record an unavailable listener", func() bool {
+		a := attempt(key5)
+		return a.number == 1 && a.tried
+	})
+	r.d.stop()
+	expire(1)
+	if replies := live.responses(); len(replies) != 0 {
+		t.Fatalf("the unavailable listener accepted %d notices", len(replies))
+	}
+	r.edit(6)
+	r.approve(6)
+	live.loseReply.Store(true)
+	live.unavailable.Store(false)
+	restart()
+	r.awaitGate(6)
+	await("the retained v5 to reach the real listener after daemon restart", func() bool { return len(live.responses()) != 0 })
+	await("Dispatch to record that v5 attempt 2 lost its listener response", func() bool {
+		a := attempt(key5)
+		return a.number == 2 && a.tried
+	})
+	r.d.stop()
+	expire(2)
+	live.loseReply.Store(false)
+	restart()
+	await("the same active launch to have design credit 6", func() bool { return version() == 6 })
+
+	var stored []string
+	var firstID, duplicateID string
+	for _, reply := range live.responses() {
+		if reply.Recipient != worker.session {
+			t.Fatalf("listener receipt for %q, want the exact worker %q", reply.Recipient, worker.session)
+		}
+		if reply.Duplicate {
+			if reply.DedupeKey != "agent."+worker.session+"."+key5 {
+				t.Fatalf("listener reported an unexpected duplicate %+v", reply)
+			}
+			duplicateID = reply.EventID
+			continue
+		}
+		if len(stored) == 0 {
+			firstID = reply.EventID
+		}
+		stored = append(stored, reply.DedupeKey)
+	}
+	want := []string{"agent." + worker.session + "." + key5, "agent." + worker.session + "." + key6}
+	a5, a6 := attempt(key5), attempt(key6)
+	if !slices.Equal(stored, want) || firstID == "" || duplicateID != firstID ||
+		a5.number != 3 || !a5.duplicate || a6.number != 1 || a6.duplicate {
+		t.Fatalf("listener stored %v, want %v, and a v5 replay of event %q, got %q. Dispatch attempts v5=%+v, v6=%+v",
+			stored, want, firstID, duplicateID, a5, a6)
+	}
+	var streamKeys []string
+	subject := "notifications.agent." + worker.session
+	for _, msg := range (&rigNATS{t: t, js: r.js}).storedOn(subject) {
+		var envelope listenerwire.Envelope
+		if err := json.Unmarshal(msg.data, &envelope); err != nil {
+			t.Fatalf("decode a stored envelope on %s: %v", subject, err)
+		}
+		if strings.HasPrefix(envelope.DedupeKey, "agent."+worker.session+"."+baseKey) {
+			streamKeys = append(streamKeys, envelope.DedupeKey)
+		}
+	}
+	if !slices.Equal(streamKeys, want) {
+		t.Fatalf("JetStream holds task notices %v on %s, want %v in order", streamKeys, subject, want)
+	}
+	r.note("the listener stored %v, repeated v5 as event %s, and the original launch recorded 6", stored, duplicateID)
 }

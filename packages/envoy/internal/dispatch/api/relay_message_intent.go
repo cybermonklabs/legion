@@ -94,12 +94,19 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
+	var replayBy time.Time
+	if intent.Attempt > 1 && isTaskLaunchNotice(m.message) {
+		replayBy, err = taskLaunchNoticeReplayDeadline(ctx, tx, intent.PostID, intent.Target, intent.Attempt)
+		if err != nil {
+			return relayAttemptState{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return relayAttemptState{}, err
 	}
 
 	state := relayAttemptState{
-		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, replayBy: replayBy,
 		connectedOnly: connectedOnly || isSessionSwitch(m.message, attempt.Delivery),
 	}
 	if deleted {

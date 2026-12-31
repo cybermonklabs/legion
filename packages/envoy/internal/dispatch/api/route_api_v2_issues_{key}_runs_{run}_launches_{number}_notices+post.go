@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -32,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 const taskLaunchNoticeAuthor = "dispatch-task-launch-notice"
+const taskLaunchNoticeReplayExpired = "the earlier send may already have reached the worker and the listener's duplicate window has ended"
 
 func isTaskLaunchNotice(message model.Message) bool {
 	return message.Author.Kind == "system" && message.Author.ID == taskLaunchNoticeAuthor
@@ -84,11 +87,18 @@ func (s *server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 		MessageID: id, Issue: write.Issue, Run: write.Run, Launch: uint64(number), Task: input.Task,
 		Session: launch.Session, TeamRun: launch.TeamRun, BindingID: launch.BindingID, NoticeKey: input.NoticeKey,
 	}
-	var body, session, target string
-	err = write.tx.QueryRow(ctx, `select m.body, d.state, coalesce(d.error, ''), d.session_id, m.target
-		from messages m join message_deliveries d on d.message_id = m.id and d.attempt = 1
+	var body, session, target, mode string
+	var deliveryAttempt int
+	var deleted bool
+	err = write.tx.QueryRow(ctx, `select m.body, d.state, coalesce(d.error, ''), d.session_id, m.target,
+			d.delivery, d.attempt, m.deleted_at is not null
+		from messages m join lateral (
+			select state, error, session_id, delivery, attempt from message_deliveries
+			where message_id = m.id order by attempt desc limit 1
+		) d on true
 		where m.id = $1 and m.issue_key = $2`, id, write.Issue).
-		Scan(&body, &receipt.DeliveryState, &receipt.DeliveryError, &session, &target)
+		Scan(&body, &receipt.DeliveryState, &receipt.DeliveryError, &session, &target, &mode, &deliveryAttempt, &deleted)
+	existing := err == nil
 	if err == nil {
 		if body != text || target != "session:"+launch.Session {
 			return nil, core.Errorf(apicode.TaskLaunchNoticeKeyConflict, "this notice key already holds a different notice")
@@ -96,13 +106,20 @@ func (s *server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 		if session != launch.Session {
 			return nil, fmt.Errorf("task launch notice %s has delivery evidence for another session", id)
 		}
-		return receipt, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+		if receipt.DeliveryState != report.TaskNoticeFailed || deleted {
+			return receipt, nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if _, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, number, input.Task, write.writer, r.Header); err != nil {
+		if existing && (errors.Is(err, core.ErrReportStale) || errors.Is(err, errReportMissing)) {
+			return receipt, nil
+		}
 		return nil, err
+	}
+	if existing {
+		return s.retryTaskLaunchNotice(ctx, write, receipt, target, mode, deliveryAttempt)
 	}
 	exact := launchNoticeWrite{id: id, requester: write.writer.Actor}
 	notice := taskNoticeMessage{session: launch.Session, body: text, dedupeID: input.NoticeKey, launch: &exact}
@@ -118,4 +135,61 @@ func (s *server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 	write.events = events
 	receipt.DeliveryState = report.TaskNoticePending
 	return receipt, nil
+}
+
+func (s *server) retryTaskLaunchNotice(ctx context.Context, write *runReportWrite, receipt report.TaskLaunchNoticeReceipt,
+	target, mode string, previous int) (report.TaskLaunchNoticeReceipt, error) {
+	tx := write.tx
+	var eventID *int64
+	var eventSeq int64
+	var intentState string
+	err := tx.QueryRow(ctx, `select event_id, coalesce(event_seq, 0), state from delivery_intents
+		where post_kind = 'message' and post_id = $1 and target = $2 and attempt = $3 and dedupe_id = $4`,
+		receipt.MessageID, target, previous, receipt.NoticeKey).Scan(&eventID, &eventSeq, &intentState)
+	if err != nil {
+		return receipt, err
+	}
+	if intentState != model.IntentFailed && intentState != model.IntentRefused {
+		return receipt, nil
+	}
+	replayBy, err := taskLaunchNoticeReplayDeadline(ctx, tx, receipt.MessageID, target, previous+1)
+	if err != nil {
+		return receipt, err
+	}
+	if !replayBy.IsZero() {
+		var now time.Time
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			return receipt, err
+		}
+		if !now.Before(replayBy) {
+			receipt.DeliveryError = taskLaunchNoticeReplayExpired
+			return receipt, nil
+		}
+	}
+	message := model.Message{ID: receipt.MessageID, IssueKey: &receipt.Issue, Target: &target}
+	resolved := ResolvedMention{Target: target, Delivery: mode, attemptSessionID: receipt.Session}
+	var pending pendingMessageDelivery
+	if err := s.insertMessageDeliveryAttempt(ctx, tx, message, write.writer.Actor, resolved, &pending); err != nil {
+		return receipt, err
+	}
+	if _, err := s.commitRetryIntent(ctx, tx, core.DeliveryIntentInsert{
+		PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: pending.attempt,
+		EventOwner: core.MessageEventOwnerKey(message, target), Addressee: receipt.Session, Reason: model.IntentReasonDirect,
+		Delivery: mode, ConnectedOnly: pending.connectedOnly, DedupeID: receipt.NoticeKey,
+	}, eventID, eventSeq, pending.claimedAt); err != nil {
+		return receipt, err
+	}
+	receipt.DeliveryState, receipt.DeliveryError = report.TaskNoticePending, ""
+	return receipt, nil
+}
+
+func taskLaunchNoticeReplayDeadline(ctx context.Context, tx pgx.Tx, id, target string, attempt int) (time.Time, error) {
+	var first *time.Time
+	err := tx.QueryRow(ctx, `select min(first_tried_at) from delivery_intents
+		where post_kind = 'message' and post_id = $1 and target = $2 and attempt < $3`,
+		id, target, attempt).Scan(&first)
+	if err != nil || first == nil {
+		return time.Time{}, err
+	}
+	return first.Add(model.IntentSendWindow), nil
 }

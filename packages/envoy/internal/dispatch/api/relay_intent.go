@@ -333,6 +333,7 @@ type relayAttemptState struct {
 	refuseReason  string
 	claim         attemptClaim
 	firstTried    *time.Time
+	replayBy      time.Time
 	connectedOnly bool
 }
 
@@ -340,7 +341,10 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 	intent.FirstTriedAt = s.firstTried
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
 	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
-		return day
+		bound = day
+	}
+	if !s.replayBy.IsZero() && s.replayBy.Before(bound) {
+		return s.replayBy
 	}
 	return bound
 }
@@ -680,13 +684,16 @@ func (s *server) settlePastBoundIntent(
 ) (model.IntentOutcome, error) {
 	var failure string
 	var known rolesend.Account
-	if intent.LastError != nil && *intent.LastError != "" {
+	switch {
+	case !state.replayBy.IsZero() && !now.Before(state.replayBy):
+		failure = taskLaunchNoticeReplayExpired
+	case intent.LastError != nil && *intent.LastError != "":
 		failure = *intent.LastError
 		known = rolesend.Tell("", failure)
 		if message, ok := attempt.(*messageRelay); ok {
 			message.title = message.resolve(ctx).title
 		}
-	} else {
+	default:
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {

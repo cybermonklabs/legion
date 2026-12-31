@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -269,4 +270,48 @@ func TestLaunchNoticeRequiresExactAuthority(t *testing.T) {
 	rig.checkRows(t, 0)
 	apitest.WantStatus(t, "authorize the exact daemon proof", rig.Serve(rig.notice(t, "design-news:auth", "Approved design changed.")), http.StatusOK)
 	rig.checkRows(t, 1)
+	t.Run("same key after its duplicate window", checkTaskLaunchNoticeExpiredReplay)
+}
+
+func checkTaskLaunchNoticeExpiredReplay(t *testing.T) {
+	rig := newLaunchNoticeRig(t)
+	const key, text = "spec@5", "The approved design changed."
+	notice := func() report.TaskLaunchNoticeReceipt {
+		t.Helper()
+		return apitest.DecodeBody[report.TaskLaunchNoticeReceipt](t,
+			apitest.WantStatus(t, "post the exact notice", rig.Serve(rig.notice(t, key, text)), http.StatusOK))
+	}
+	first := notice()
+	var sends atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "a-second-delivery", "recipient": rig.worker.Token, "state": "stopped"})
+	}))
+	defer listener.Close()
+	token := apitest.AccountTokenFile(t, "header.eyJleHAiOjQxMDI0NDQ4MDB9.signature")
+	api.ServerDepsForTest(rig.Served).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(token))
+	ageFirstTry := func(hours int) {
+		t.Helper()
+		tag, err := rig.Database.Pool.Exec(t.Context(), `update delivery_intents
+			set first_tried_at = now() - make_interval(hours => $2), created_at = now() - make_interval(hours => $2)
+			where post_id = $1 and attempt = 1`, first.MessageID, hours)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("move the original try to %d hours ago: %v, %v", hours, tag, err)
+		}
+	}
+	ageFirstTry(71)
+	testserver.RelaySeededIntents(t, rig.Served, rig.Database, first.MessageID)
+	retry := notice()
+	if retry != first {
+		t.Fatalf("the retry within the duplicate window = %+v, want the original identity pending: %+v", retry, first)
+	}
+	ageFirstTry(73)
+	testserver.RelaySeededIntents(t, rig.Served, rig.Database, first.MessageID)
+	replay := notice()
+	intents := testserver.IntentsOf(t, rig.Database, first.MessageID)
+	if replay.MessageID != first.MessageID || replay.DeliveryState != report.TaskNoticeFailed ||
+		!strings.Contains(replay.DeliveryError, "duplicate window has ended") || sends.Load() != 0 ||
+		len(intents) != 2 || intents[1].State != "failed" || intents[1].FirstTriedAt != nil {
+		t.Fatalf("after the earlier send aged out, got receipt %+v, %d listener sends and intents %+v", replay, sends.Load(), intents)
+	}
 }
