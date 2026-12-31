@@ -307,7 +307,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/ciphertoken",

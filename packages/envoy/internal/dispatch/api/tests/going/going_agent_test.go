@@ -240,7 +240,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	unread := testserver.CreateProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := (*api.ServerAgentReadsForTest(served))
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/limits" {
+		if r.URL.Path == "/api/v2/priorities" {
 			panic("test route panic")
 		}
 		under.ServeHTTP(w, r)
@@ -257,10 +257,11 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if err != nil || claim.Run == nil || claim.Run.ID != id {
 		t.Fatalf("claim = %+v, %v", claim.Run, err)
 	}
-	call := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: "dispatch_limits"}
+	call := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+		Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/priorities"}`)}
 	_, err = client.Call(ctx, call)
 	apitest.RequireAgentCode(t, err, apicode.AgentCallPanicked.FrameName())
-	call.Tool = "dispatch_whoami"
+	call.Arguments = json.RawMessage(`{"method":"GET","path":"/api/v2/me"}`)
 	answer, err := client.Call(ctx, call)
 	if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), "alice") {
 		t.Fatalf("read after panic = %d %s, %v", answer.Status, answer.Body, err)
@@ -408,7 +409,7 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 		t.Fatalf("frames = %+v, %v", frames, err)
 	}
 	step, err := client.Step(ctx, agentwire.StepRequest{Run: id, LeaseToken: token, Kind: agentwire.StepTool, Step: 1,
-		Body: json.RawMessage(`{"call":{"tool":"dispatch_priorities"},"result":"step 1, call 1: status 200\n[{\"priority\":1},{\"priority\":2}]"}`)})
+		Body: json.RawMessage(`{"call":{"tool":"dispatch","arguments":{"method":"GET","path":"/api/v2/priorities"}},"result":"step 1, call 1: status 200\n[{\"priority\":1},{\"priority\":2}]"}`)})
 	if err != nil || step.Sequence != 1 {
 		t.Fatalf("step = %+v, %v", step, err)
 	}
@@ -538,11 +539,12 @@ func TestAgentSocketDiscardsBufferedReadAfterAuthorityLoss(t *testing.T) {
 			if err != nil || claim.Run == nil {
 				t.Fatalf("claim = %+v, %v", claim, err)
 			}
-			req := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: tc.kind, Tool: "dispatch_priorities"}
+			req := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: tc.kind, Tool: agentwire.ToolDispatch,
+				Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/priorities"}`)}
 			if tc.kind == agentwire.KindBlock {
 				if _, err := client.Step(ctx, agentwire.StepRequest{Run: id, LeaseToken: claim.Run.LeaseToken,
 					Step: 1, Kind: agentwire.StepTool,
-					Body: json.RawMessage(`{"call":{"tool":"dispatch_priorities"},"result":"step 1, call 1: status 200\n[{\"title\":\"undisclosed fixture\"}]"}`),
+					Body: json.RawMessage(`{"call":{"tool":"dispatch","arguments":{"method":"GET","path":"/api/v2/priorities"}},"result":"step 1, call 1: status 200\n[{\"title\":\"undisclosed fixture\"}]"}`),
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -1095,6 +1097,77 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 			t.Fatalf("old roster must return only a fixed note, without the now-private claim %q: %+v", issue, old)
 		}
 	})
+}
+
+func TestTheCommandBarReadsOnlyTheRoutesOfItsCatalogue(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	signedIn := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
+	signedIn.Header.Set("X-Dispatch-User", "alice")
+	actor, human, err := api.ServerOptionalActorForTest(served, signedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})
+	if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, "/api/v2/me"); answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), "alice") {
+		t.Fatalf("GET /api/v2/me = %d %s, want the person", answer.Status, answer.Body)
+	}
+	for _, path := range []string{"/api/v1/whoami", "/api/v1/limits", "/api/v1/people", "/api/v1/agents", "/api/v2/covered-repositories"} {
+		if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, path); answer.Status != http.StatusNotFound {
+			t.Errorf("GET %s = %d %s, want 404: the catalogue holds no such read", path, answer.Status, answer.Body)
+		}
+	}
+}
+
+func TestTheCommandBarRosterHoldsEverySessionPastOnePage(t *testing.T) {
+	t.Parallel()
+	const sessions = core.MaxListLimit + 1
+	listed := make([]string, sessions)
+	ids := make([]string, sessions)
+	for i := range listed {
+		ids[i] = fmt.Sprintf("ses-page-%03d", i)
+		listed[i] = fmt.Sprintf(`{"session_id":%q,"title":"Fixture %d","last_seen":%d}`, ids[i], i, 1000-i)
+	}
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("[" + strings.Join(listed, ",") + "]"))
+	}))
+	testcleanup.Add(t, envoy.Close)
+	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL})
+	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	apitest.CreateReferenceAPIProject(t, mux, "RPAGE")
+	if _, err := db.Pool.Exec(ctx, `insert into session_projects_filled default values on conflict do nothing`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RPAGE'`, ids); err != nil {
+		t.Fatal(err)
+	}
+	run := apitest.StartCommandBarRun(t, mux, "alice")
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "roster-pages"})
+	if err != nil || claim.Run == nil || claim.Run.ID != run {
+		t.Fatalf("claim = %+v %v", claim, err)
+	}
+	got, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+	if err != nil || got.Status != http.StatusOK || got.Cut {
+		t.Fatalf("read roster = %+v, %v", got, err)
+	}
+	var told core.GoingRosterForTest
+	if err := json.Unmarshal(got.Body, &told); err != nil {
+		t.Fatal(err)
+	}
+	if told.Total != sessions || len(told.Sessions) != 50 {
+		t.Fatalf("roster total %d with %d sessions told, want %d with 50", told.Total, len(told.Sessions), sessions)
+	}
 }
 
 func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {

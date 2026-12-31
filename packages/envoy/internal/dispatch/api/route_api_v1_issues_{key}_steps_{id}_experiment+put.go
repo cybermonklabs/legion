@@ -16,10 +16,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).putIssueStepExperiment(arg0, arg1)
 	},
-	GoingExempt: goingWriteLegionRecord,
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}/experiment"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+	Successor:  core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}/experiment"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepExperimentInput{},
 	},

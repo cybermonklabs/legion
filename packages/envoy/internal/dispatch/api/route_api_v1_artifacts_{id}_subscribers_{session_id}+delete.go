@@ -16,9 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).unsubscribeArtifactSession(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Shape:       core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}, Request: core.ActorInput{}, OptionalRequest: true},
+	Successor:  core.SuccessorIs(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Shape:      core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}, Request: core.ActorInput{}, OptionalRequest: true},
 })

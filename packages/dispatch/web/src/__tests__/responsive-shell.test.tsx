@@ -24,6 +24,7 @@ import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
+import { closePanel, newConversation, resetPanel } from "../features/going/panel/panel-store";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
@@ -834,6 +835,31 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
   } finally {
     boxes.mockRestore();
     sizes.restore();
+  }
+});
+
+test("a panel docked at the side folds the margin to its rail beside the panel, the rail opens it, and the column comes back when the panel closes", async () => {
+  const user = userEvent.setup();
+  const marginKey = userPreferenceStorageKey("alice", "shell.margin");
+  renderShellAt(1440);
+  try {
+    await screen.findByRole("button", { name: "Hide margin" });
+    act(() => newConversation());
+    await screen.findByTestId("going-side-panel");
+    const rail = await screen.findByTestId("margin-rail");
+    expect(rail.style.right).toBe("26rem");
+    expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
+    expect(window.localStorage.getItem(marginKey)).toBeNull();
+    await user.click(within(rail).getByRole("button", { name: "Show margin" }));
+    await screen.findByRole("button", { name: "Hide margin" });
+    expect(window.localStorage.getItem(marginKey)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Hide margin" }));
+    await screen.findByTestId("margin-rail");
+    act(() => closePanel());
+    await screen.findByRole("button", { name: "Hide margin" });
+    expect(screen.queryByTestId("margin-rail")).toBeNull();
+  } finally {
+    act(() => resetPanel());
   }
 });
 

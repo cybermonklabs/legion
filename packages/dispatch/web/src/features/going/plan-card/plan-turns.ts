@@ -32,6 +32,8 @@ function sameWords(one: Asked, other: Asked): boolean {
   return one.said.join("\n") === other.said.join("\n");
 }
 
+const UNSENT_HERE: Asked = { at: Number.NEGATIVE_INFINITY, continues: undefined, said: [] };
+
 function chainOf(facts: TurnFacts, asked: Asked, id: string | undefined, waits?: Asked): Link[] {
   const chain: Link[] = [{ asked, id }];
   let next = asked.continues;
@@ -44,7 +46,13 @@ function chainOf(facts: TurnFacts, asked: Asked, id: string | undefined, waits?:
   }
   while (next !== undefined && !chain.some((link) => link.id === next)) {
     const run = facts.runs.get(next);
-    if (run === undefined) break;
+    if (run === undefined) {
+      // A run this card did not send, such as the question the bar gave the panel, is still the
+      // run the words continue: it is in the chain, though its words and the runs before it are
+      // not known here.
+      chain.push({ asked: UNSENT_HERE, id: next });
+      break;
+    }
     chain.push({ asked: run, id: next });
     next = run.continues;
   }

@@ -41,9 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
 			"route answers its router's 404 NO_ROUTE." + core.IssueCloseChecksText,
-		Handler:     (&server{Server: s}).createIssueStatusWrite,
-		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
-		Resource:    "status-writes", Kind: core.KindCollectionForAPI,
+		Handler:  (&server{Server: s}).createIssueStatusWrite,
+		Resource: "status-writes", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueStatusWriteInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},

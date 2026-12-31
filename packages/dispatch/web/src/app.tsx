@@ -54,8 +54,10 @@ import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import {
   LazySidePanel,
+  PANEL_DOCKED_WIDTH,
   preloadSidePanel,
   usePanelCovers,
+  usePanelDocks,
   usePanelOpen,
 } from "./features/going/panel/side-panel-loader";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -654,6 +656,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const panelDocks = usePanelDocks() && !isCompactViewport;
+  const [marginBesidePanel, setMarginBesidePanel] = useState(false);
+  if (!panelDocks && marginBesidePanel) setMarginBesidePanel(false);
+  const marginFolded = panelDocks ? !marginBesidePanel : marginHidden;
+  const foldMargin = (folded: boolean) =>
+    panelDocks ? setMarginBesidePanel(!folded) : setMarginHidden(folded);
   const workspace = useAgentWorkspace(user.login, isCompactViewport);
   useWorkspaceDocumentLinks(workspace.navigation);
   const [agentSheetOpen, setAgentSheetOpen] = useState(false);
@@ -675,10 +683,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     location.search,
     conversationHere.tree && !issueFrame
   );
-  const marginRailShown = hasMargin && marginHidden;
+  const marginRailShown = hasMargin && marginFolded;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
-  const marginColumnShown = hasMargin && !marginHidden;
+  const marginColumnShown = hasMargin && !marginFolded;
   const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
     sidebarHidden && rightRailShown
@@ -922,7 +930,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
-            setMarginHidden(!marginHidden);
+            foldMargin(!marginFolded);
           },
           when: () => !isCompactViewport && hasMargin,
         }
@@ -1222,8 +1230,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </main>
           <ErrorBoundary region="the margin" resetKey={location.pathname}>
             <MarginColumn
-              collapsed={marginHidden}
-              onCollapsedChange={setMarginHidden}
+              collapsed={marginFolded}
+              onCollapsedChange={foldMargin}
+              railRight={panelDocks ? PANEL_DOCKED_WIDTH : undefined}
               onWidthChange={setMarginWidth}
               width={marginWidth}
             />

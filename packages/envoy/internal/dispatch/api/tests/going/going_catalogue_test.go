@@ -5,7 +5,6 @@
 package going_test
 
 import (
-	"encoding/json"
 	"maps"
 	"net/http"
 	"reflect"
@@ -324,70 +323,4 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	if strings.Contains(err.Error(), `relation "mentions"`) {
 		t.Fatalf("the build refused a relation one family declares: %v", err)
 	}
-}
-
-// TestTheGoingCatalogueIsMountedOnTheServedTable: the server builds each catalogue from the table
-// it mounts, so each route serves what the tests above check rather than a copy built elsewhere:
-// GET /api/v1/going/catalogue the /api/v1 rows, and GET /api/v2/going-actions, read whole by
-// default, the /api/v2 rows with each state route's fixed body.
-func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	t.Run("v1", func(t *testing.T) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/going/catalogue", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
-		}
-		body := apitest.DecodeBody[api.GoingCatalogueBodyForTest](t, response)
-		if body.Total != len(body.Actions) {
-			t.Fatalf("the catalogue served %d of %d actions", len(body.Actions), body.Total)
-		}
-		for _, action := range body.Actions {
-			if action.Action != "dispatch_issue" {
-				continue
-			}
-			if len(action.Routes) != 1 || action.Routes[0].Method != http.MethodPost || action.Routes[0].Pattern != "/api/v1/issues" {
-				t.Fatalf("the issue create names the routes %v", action.Routes)
-			}
-			return
-		}
-		t.Fatalf("the served catalogue holds no issue create: %d actions", len(body.Actions))
-	})
-	t.Run("v2", func(t *testing.T) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
-		}
-		testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
-		body := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response)
-		actions := map[string]core.GoingActionV2ForTest{}
-		for _, action := range body.Items {
-			actions[action.Action] = action
-		}
-		performed := 0
-		for tool, rows := range goingtools.WritesV2() {
-			_, served := actions[tool]
-			switch {
-			case len(rows) > 0:
-				performed++
-			case served:
-				t.Errorf("the catalogue serves %s, whose /api/v2 rows await their routes, so nothing can perform it", tool)
-			}
-		}
-		if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
-			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
-				len(body.Items), body.Total, body.Limit, performed)
-		}
-		if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
-			routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
-			t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
-		}
-		resolve := actions["dispatch_resolve_ask"].Routes
-		if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
-			resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
-			!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
-			!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
-			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
-		}
-	})
 }

@@ -1,0 +1,477 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+)
+
+const (
+	goingIssuePatch   = "PATCH /api/v2/issues/{key}"
+	goingAskState     = "PUT /api/v2/asks/{id}/state"
+	goingCatalogueFor = "build the catalogue of the served /api/v2 table"
+)
+
+func servedV2Routes() []core.ApiRouteForTest {
+	return api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
+}
+
+func TestTheGoingCatalogueIsTheServedRouteTable(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	if len(catalogue.Operations()) == 0 {
+		t.Fatal("the catalogue enumerated nothing: no operation was read from the served table")
+	}
+	operation, held := catalogue.Named(goingIssuePatch)
+	if !held {
+		t.Fatalf("the catalogue holds no %s, and the table serves it", goingIssuePatch)
+	}
+	switch {
+	case operation.Description == "":
+		t.Errorf("%s carries no description", goingIssuePatch)
+	case len(operation.Body) == 0:
+		t.Errorf("%s carries no body schema", goingIssuePatch)
+	case operation.Group != "issues":
+		t.Errorf("%s is grouped under %q, want issues", goingIssuePatch, operation.Group)
+	case !operation.Writes():
+		t.Errorf("%s is read as a read", goingIssuePatch)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(operation.Body, &body); err != nil {
+		t.Fatalf("the body schema of %s is no JSON schema: %v", goingIssuePatch, err)
+	}
+	if len(body) == 0 {
+		t.Errorf("the body schema of %s is empty", goingIssuePatch)
+	}
+	without := slices.DeleteFunc(slices.Clone(served), func(route core.ApiRouteForTest) bool {
+		return route.Method+" "+route.Pattern == goingIssuePatch
+	})
+	if len(without) == len(served) {
+		t.Fatalf("the control removed no route named %s", goingIssuePatch)
+	}
+	shorter, err := api.BuildGoingAPIForTest(without)
+	if err != nil {
+		t.Fatalf("%s without one route: %v", goingCatalogueFor, err)
+	}
+	if _, stale := shorter.Named(goingIssuePatch); stale {
+		t.Fatalf("the catalogue still holds %s after the table stopped serving it, so it is not read from the table", goingIssuePatch)
+	}
+}
+
+func TestEveryRouteAnUndoCallsRefusesAPlanThatChanged(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	byName := make(map[[2]string]core.ApiRouteForTest, len(served))
+	for _, route := range served {
+		byName[[2]string{route.Method, route.Pattern}] = route
+	}
+	mounts := catalogue.Mounts()
+	walked, leftOut, unpoliced := map[[2]string]bool{}, 0, 0
+	for _, operation := range catalogue.Operations() {
+		name := [2]string{operation.Undo.Method, operation.Undo.Pattern}
+		if !operation.Undo.Made() || walked[name] {
+			continue
+		}
+		walked[name] = true
+		route, held := byName[name]
+		if !held {
+			t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
+			continue
+		}
+		if _, own := catalogue.Named(name[0] + " " + name[1]); !own {
+			leftOut++
+		}
+		if !mounts[name] {
+			t.Errorf("%s %s reverses %s, and the catalogue does not mount it as a write the bar sends", name[0], name[1], operation.Name)
+		}
+		policed, refuses := api.PlanWritePolicyForTest(route, mounts)
+		if !policed {
+			unpoliced++
+			continue
+		}
+		if !refuses {
+			t.Errorf("%s %s reverses %s, and GOING_PLAN_CHANGED is not among its refusals", name[0], name[1], operation.Name)
+		}
+		without := maps.Clone(mounts)
+		delete(without, name)
+		if _, still := api.PlanWritePolicyForTest(route, without); still {
+			t.Errorf("the control: %s %s still refuses a plan that changed once the catalogue does not mount it", name[0], name[1])
+		}
+	}
+	if len(walked) == 0 {
+		t.Fatal("no operation of the catalogue declares an Undo, so no reversal route was walked")
+	}
+	t.Logf("%d reversal routes walked, %d of them not among the catalogue's own operations, %d whose refusals no list polices", len(walked), leftOut, unpoliced)
+}
+
+func TestTheGoingCatalogueHoldsOneOperationForEachArm(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, state := range []string{"answered", "resolved", "retracted", "declined"} {
+		name := goingAskState + " state=" + state
+		operation, held := catalogue.Named(name)
+		if !held {
+			if slices.ContainsFunc(catalogue.LeftOut(), func(left goingapi.LeftOut) bool { return left.Name == name }) {
+				continue
+			}
+			t.Errorf("the catalogue holds neither the operation %s nor a reason for leaving it out", name)
+			continue
+		}
+		if operation.Picks["state"] != state {
+			t.Errorf("%s picks state %v, want %q", name, operation.Picks["state"], state)
+		}
+		if len(operation.Body) == 0 {
+			t.Errorf("%s carries no body schema of its own", name)
+		}
+	}
+	if _, whole := catalogue.Named(goingAskState); whole {
+		t.Errorf("the catalogue offers %s whole as well as by its arms", goingAskState)
+	}
+}
+
+func TestTheGoingCatalogueLeavesOutWhatAPersonsSignInCannotCall(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	var daemon core.ApiRouteForTest
+	for _, route := range served {
+		if !core.CallerKindFactsPersonsOwnSignInOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) && route.Method != http.MethodGet {
+			daemon = route
+			break
+		}
+	}
+	if daemon.Pattern == "" {
+		t.Skip("the served table holds no write a person's own sign-in cannot call")
+	}
+	name := daemon.Method + " " + daemon.Pattern
+	if _, offered := catalogue.Named(name); offered {
+		t.Fatalf("the catalogue offers %s, which only %s may call", name, api.CallerKindNameForTest(daemon.Caller.Kind))
+	}
+	left := slices.IndexFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return out.Name == name })
+	if left < 0 {
+		t.Fatalf("the catalogue neither offers %s nor says why it leaves it out", name)
+	}
+	if reason := catalogue.LeftOut()[left].Reason; !strings.Contains(reason, api.CallerKindNameForTest(daemon.Caller.Kind)) {
+		t.Errorf("%s is left out as %q, which does not name its caller rule", name, reason)
+	}
+	asPerson := slices.Clone(served)
+	for at, route := range asPerson {
+		if route.Method+" "+route.Pattern == name {
+			asPerson[at].Caller = core.CallerRuleForTest{Kind: core.CallerPersonForTest}
+		}
+	}
+	opened, err := api.BuildGoingAPIForTest(asPerson)
+	if err != nil {
+		t.Fatalf("%s with that route opened to a person: %v", goingCatalogueFor, err)
+	}
+	if _, offered := opened.Named(name); !offered {
+		if slices.ContainsFunc(opened.LeftOut(), func(out goingapi.LeftOut) bool {
+			return strings.HasPrefix(out.Name, name) && out.Reason != ""
+		}) {
+			return
+		}
+		t.Fatalf("the control opened %s to a person and the catalogue still leaves it out, so the caller rule is not what it reads", name)
+	}
+}
+
+func TestTheGoingCatalogueOffersTheJSONFormOfAnUpload(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, name := range []string{"POST /api/v2/issues/{key}/artifacts", "POST /api/v2/projects/{key}/artifacts"} {
+		operation, offered := catalogue.Named(name)
+		if !offered {
+			t.Errorf("the catalogue does not offer %s, whose JSON body stores a markdown document", name)
+			continue
+		}
+		var body map[string]any
+		err := json.Unmarshal(operation.Body, &body)
+		properties, _ := catalogue.Schema(body)["properties"].(map[string]any)
+		if err != nil || properties["name"] == nil || properties["content"] == nil {
+			t.Errorf("%s offers the body %s, want the JSON form with its name and content (%v)", name, operation.Body, err)
+		}
+	}
+}
+
+func TestTheGoingCatalogueSaysWhichOperationsReplayUnderAKey(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	answered, held := catalogue.Named(goingAskState + " state=answered")
+	if !held || !answered.Keyed {
+		t.Errorf("the answer of an ask is offered %t and keyed %t, want a keyed operation", held, answered.Keyed)
+	}
+	patch, held := catalogue.Named(goingIssuePatch)
+	if !held || patch.Keyed {
+		t.Errorf("%s, whose keying is chosen per request, is offered %t and keyed %t, want an unkeyed operation", goingIssuePatch, held, patch.Keyed)
+	}
+	checked := 0
+	for _, route := range served {
+		operation, offered := catalogue.Named(route.Method + " " + route.Pattern)
+		if !offered || route.Method == http.MethodGet || !route.NoRequestKey {
+			continue
+		}
+		checked++
+		if operation.Keyed {
+			t.Errorf("%s keeps no request key and is offered as keyed", operation.Name)
+		}
+	}
+	if checked == 0 {
+		t.Log("UNKNOWN: the served table offers no write that keeps no request key, so that case was not read")
+	}
+}
+
+func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, tc := range []struct{ call, refused string }{
+		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"body":"The ferry is late."}}`, ""},
+		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"words":"The ferry is late."}}`, "body.words is no member this route takes"},
+	} {
+		call, err := goingapi.ParseCall(json.RawMessage(tc.call))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = catalogue.Resolve(call)
+		switch {
+		case tc.refused == "" && err != nil:
+			names := slices.Collect(maps.Keys(catalogue.Definitions()))
+			slices.Sort(names)
+			t.Errorf("%s was refused: %v; the catalogue holds %d schemas, first %q", tc.call, err, len(names), names[:min(len(names), 5)])
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s was answered %v, want a refusal naming %q", tc.call, err, tc.refused)
+		}
+	}
+}
+
+const goingAddedRoute = "POST /api/v2/issues/{key}/notes"
+
+func goingRouteNamed(t *testing.T, routes []core.ApiRouteForTest, name string) core.ApiRouteForTest {
+	t.Helper()
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
+	if at < 0 {
+		t.Fatalf("the served table holds no %s", name)
+	}
+	return routes[at]
+}
+
+func goingWithAddedRoute(t *testing.T, served []core.ApiRouteForTest, going goingapi.Declared, caller core.CallerKind) []core.ApiRouteForTest {
+	t.Helper()
+	added := goingRouteNamed(t, served, "POST /api/v2/issues/{key}/comments")
+	added.Pattern = strings.TrimPrefix(goingAddedRoute, "POST ")
+	added.Description = "A route this test adds to the table and no route file declares."
+	added.Going = going
+	added.Caller = core.CallerRuleForTest{Kind: caller}
+	return append(slices.Clone(served), added)
+}
+
+func goingAutoEverywhere(route core.ApiRouteForTest) core.ApiRouteForTest {
+	route.Going.Auto = true
+	arms := slices.Clone(route.Going.Arms)
+	for value := range route.Body.Arms {
+		if !slices.ContainsFunc(arms, func(arm goingapi.Arm) bool { return arm.Value == value }) {
+			arms = append(arms, goingapi.Arm{Value: value})
+		}
+	}
+	for at := range arms {
+		arms[at].Auto = true
+	}
+	route.Going.Arms = arms
+	return route
+}
+
+func goingDeclaredFor(route core.ApiRouteForTest, operation goingapi.Operation) (bool, goingapi.Undo) {
+	value, armed := operation.Picks[api.GoingAPIArmMemberForTest(route)]
+	if !armed {
+		return route.Going.Auto, route.Going.Undo
+	}
+	for _, arm := range route.Going.Arms {
+		if arm.Value == value {
+			return arm.Auto, arm.Undo
+		}
+	}
+	return false, goingapi.Undo{}
+}
+
+func goingWriteFaults(routes []core.ApiRouteForTest, catalogue goingapi.Catalogue) (faults []string, walked int) {
+	for _, route := range routes {
+		if route.Method == http.MethodGet {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		for _, operation := range catalogue.Operations() {
+			if operation.Name != name && !strings.HasPrefix(operation.Name, name+" ") {
+				continue
+			}
+			walked++
+			auto, undo := goingDeclaredFor(route, operation)
+			if operation.Waits() == "" && !auto {
+				faults = append(faults, fmt.Sprintf("%s may run in Auto-review on the bar's own judgment, and its route does not say so",
+					operation.Name))
+			}
+			if operation.Undo.Made() != undo.Made() || undo.Made() &&
+				(operation.Undo.Method != undo.Method || operation.Undo.Pattern != api.GoingAPIServedForTest(undo.Pattern)) {
+				faults = append(faults, fmt.Sprintf("%s offers the Undo %s %s, and its route declares %s %s", operation.Name,
+					operation.Undo.Method, operation.Undo.Pattern, undo.Method, undo.Pattern))
+			}
+		}
+	}
+	return faults, walked
+}
+
+func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	routes := goingWithAddedRoute(t, served, goingapi.Declared{}, core.CallerSignedInForTest)
+	catalogue, err := api.BuildGoingAPIForTest(routes)
+	if err != nil {
+		t.Fatalf("%s with a route the test adds: %v", goingCatalogueFor, err)
+	}
+	faults, walked := goingWriteFaults(routes, catalogue)
+	if walked == 0 {
+		t.Fatal("UNKNOWN: the walk read no write of the catalogue")
+	}
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	added, held := catalogue.Named(goingAddedRoute)
+	switch {
+	case !held:
+		t.Fatalf("the catalogue does not offer %s, the route the test added, so the walk could not judge it", goingAddedRoute)
+	case added.Waits() == "":
+		t.Errorf("%s, which declares nothing, may run in Auto-review", goingAddedRoute)
+	case added.Undo.Made():
+		t.Errorf("%s, which declares nothing, offers an Undo", goingAddedRoute)
+	}
+
+	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+		return http.StatusOK, json.RawMessage(`{}`), "", nil
+	}}
+	for path, undoes := range map[string]bool{"/api/v2/issues/FERRY-1/notes": false, "/api/v2/issues/FERRY-1/comments": true} {
+		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": path, "body": map[string]any{"body": "Late."}})
+		effect, err := goingplan.CallEffect(lookups, goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments},
+			http.StatusCreated, json.RawMessage(`{"id":"0b6c8f3e-1111-4222-8333-944455556666"}`))
+		if err != nil {
+			t.Fatalf("the effect of a row that calls %s: %v", path, err)
+		}
+		if (effect.Undo != nil) != undoes {
+			t.Errorf("a row that calls %s keeps an Undo %t, want %t", path, effect.Undo != nil, undoes)
+		}
+	}
+
+	if _, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, served, goingapi.Declared{Auto: true}, core.CallerSignedInForTest)); err == nil ||
+		!strings.Contains(err.Error(), "checks again inside the write") {
+		t.Errorf("%s took an added route that says it may run in Auto-review and keeps no issue change: %v", goingCatalogueFor, err)
+	}
+	withAuto, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, served, goingapi.Declared{Auto: true, Kept: goingapi.KeptFields}, core.CallerSignedInForTest))
+	if err != nil {
+		t.Fatalf("%s with an added kept route that says it may run in Auto-review: %v", goingCatalogueFor, err)
+	}
+	if faults, _ := goingWriteFaults(routes, withAuto); !slices.ContainsFunc(faults, func(fault string) bool {
+		return strings.HasPrefix(fault, goingAddedRoute+" may run in Auto-review")
+	}) {
+		t.Errorf("the control: an operation that may run in Auto-review while its route says nothing passed the walk (%q)", faults)
+	}
+	undone := goingWithAddedRoute(t, served, goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)
+	withUndo, err := api.BuildGoingAPIForTest(undone)
+	if err != nil {
+		t.Fatalf("%s with an added route that declares an Undo: %v", goingCatalogueFor, err)
+	}
+	if faults, _ := goingWriteFaults(routes, withUndo); !slices.ContainsFunc(faults, func(fault string) bool {
+		return strings.HasPrefix(fault, goingAddedRoute+" offers the Undo")
+	}) {
+		t.Errorf("the control: an Undo the route's declaration does not give passed the walk (%q)", faults)
+	}
+}
+
+func TestThePersonsOwnActsWaitForThemWhateverTheirRouteSays(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for name, own := range map[string]goingapi.Own{
+		"POST /api/v2/artifacts/{id}/reviews":                  goingapi.OwnReview,
+		"PUT /api/v2/issues/{key}/decisions/{block_id}/state":  goingapi.OwnApproval,
+		goingAskState + " state=answered":                      goingapi.OwnAnswer,
+		goingAskState + " state=declined":                      goingapi.OwnAnswer,
+		"PUT /api/v2/projects/{key}/access/persons/{email}":    goingapi.OwnAccess,
+		"POST /api/v2/broadcasts":                              goingapi.OwnBroadcast,
+		"POST /api/v2/artifacts/{id}/plan-reviews":             goingapi.OwnApproval,
+		"DELETE /api/v2/projects/{key}/access/persons/{email}": goingapi.OwnAccess,
+		"PUT /api/v2/members/{email}":                          goingapi.OwnAccess,
+	} {
+		offered := 0
+		for _, operation := range catalogue.Operations() {
+			if operation.Name != name && !strings.HasPrefix(operation.Name, name+" ") {
+				continue
+			}
+			offered++
+			if operation.Own != own || !strings.Contains(operation.Waits(), "is the person's own act") {
+				t.Errorf("%s is the person's own act %q and waits for %q, want %s", operation.Name, operation.Own, operation.Waits(), own)
+			}
+		}
+		if offered == 0 {
+			t.Errorf("UNKNOWN: the catalogue offers no operation of %s, so whether it waits was not read", name)
+			continue
+		}
+		routeName, _, _ := strings.Cut(name, " state=")
+		auto := slices.Clone(served)
+		for at, route := range auto {
+			if route.Method+" "+route.Pattern == routeName {
+				auto[at] = goingAutoEverywhere(route)
+			}
+		}
+		if _, err := api.BuildGoingAPIForTest(auto); err == nil || !strings.Contains(err.Error(), "waits for the person") {
+			t.Errorf("%s says it may run in Auto-review and the catalogue took it: %v", name, err)
+		}
+	}
+	approving := goingWithAddedRoute(t, served, goingapi.Declared{Auto: true}, core.CallerPersonApproveForTest)
+	if _, err := api.BuildGoingAPIForTest(approving); err == nil || !strings.Contains(err.Error(), "an approval") {
+		t.Errorf("a route added with the approve scope that says it may run in Auto-review was taken: %v", err)
+	}
+	waiting := goingWithAddedRoute(t, served, goingapi.Declared{}, core.CallerPersonApproveForTest)
+	built, err := api.BuildGoingAPIForTest(waiting)
+	if err != nil {
+		t.Fatalf("%s with an added route that takes the approve scope: %v", goingCatalogueFor, err)
+	}
+	if added, held := built.Named(goingAddedRoute); !held || added.Own != goingapi.OwnApproval {
+		t.Errorf("a route added with the approve scope is offered %t as %q, want an approval of the person's own", held, added.Own)
+	}
+}

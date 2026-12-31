@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -25,6 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&server{Server: s}).createAgentMessageV2,
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},

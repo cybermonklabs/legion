@@ -358,14 +358,6 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.Searc
 	return parameters, nil
 }
 
-type goingActionsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
-
-func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
-}
-
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {

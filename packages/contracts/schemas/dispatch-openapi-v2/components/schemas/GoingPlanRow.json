@@ -13,12 +13,19 @@
         "link",
         "claim",
         "create_plain",
-        "document"
+        "document",
+        "call"
       ],
       "type": "string"
     },
     "created": {
       "type": "string"
+    },
+    "editable": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "fields": {
       "items": {
@@ -44,8 +51,17 @@
     "reason": {
       "type": "string"
     },
+    "review": {
+      "$ref": "#/components/schemas/GoingPlanRowReview"
+    },
     "row": {
       "type": "integer"
+    },
+    "says": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/components/schemas/GoingPlanSource"
     },
     "state": {
       "enum": [
@@ -53,12 +69,22 @@
         "approved",
         "done",
         "failed",
-        "skipped"
+        "skipped",
+        "unknown"
       ],
       "type": "string"
     },
     "tool": {
       "type": "string"
+    },
+    "undoable": {
+      "type": "boolean"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanValue"
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -70,7 +96,8 @@
     "needs",
     "item",
     "before",
-    "after"
+    "after",
+    "undoable"
   ],
   "type": "object"
 }

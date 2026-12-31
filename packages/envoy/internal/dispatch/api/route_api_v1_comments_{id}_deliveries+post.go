@@ -17,10 +17,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).createCommentDelivery(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPost, "/comments/{id}/deliveries"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	Successor:  core.SuccessorIs(http.MethodPost, "/comments/{id}/deliveries"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.CommentDelivery{}, Request: createCommentDeliveryInput{},
 	},

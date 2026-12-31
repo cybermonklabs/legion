@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -330,15 +331,13 @@ const ControllerRuleForTest = ControllerRuleForAPI
 var CountAuthorFirstForTest = countAuthorFirst
 
 type GoingRouteMutationFieldsForTest struct {
-	Following *bool
-	Item      string
-	Keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
-	Sequence  *int
-	Session   string
+	Item     string
+	Keep     func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	Sequence *int
 }
 
 func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{following: f.Following, Item: f.Item, Keep: f.Keep, Sequence: f.Sequence, session: f.Session}
+	return &GoingRouteMutation{Item: f.Item, Keep: f.Keep, Sequence: f.Sequence}
 }
 
 const SearchNobodysItemForTest = searchNobodysItem
@@ -1452,6 +1451,7 @@ type ServerFieldsForTest struct {
 	BroadcastResolveBudget time.Duration
 	DeploysRefusal         string
 	Deps                   Deps
+	GoingAPI               goingapi.Catalogue
 	Lifetime               context.Context
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader

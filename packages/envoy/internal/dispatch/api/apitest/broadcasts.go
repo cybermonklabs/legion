@@ -112,6 +112,15 @@ const BroadcastSessions = `[
 	{"session_id":"reviewer","title":"Reviewer","capabilities":["aside"],"last_seen":100}
 ]`
 
+func SendTargets(response BroadcastResponse) []string {
+	targets := make([]string, 0, len(response.Recipients))
+	for _, recipient := range response.Recipients {
+		targets = append(targets, recipient.SessionID)
+	}
+	sort.Strings(targets)
+	return targets
+}
+
 func EqualStrings(got, want []string) bool {
 	if len(got) != len(want) {
 		return false

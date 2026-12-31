@@ -298,7 +298,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				refusal := GoingAgentRefusal(apicode.AgentCallRefused, "saved evidence has no readable source")
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
-			if goingWriteTool(tool) {
+			if goingDispatchWrite(tool, args) {
 				saved, err := a.savedGoingWrite(ctx, run.ID, step.Number)
 				if err != nil {
 					return nil, a.finishRefusedClaim(ctx, run, GoingAgentRefusal(apicode.AgentCallFailed, "the server could not check saved write evidence"))
@@ -348,7 +348,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		switch {
 		case errors.Is(err, identity.ErrSignInUnavailable):
 			refusal = GoingAgentRefusal(apicode.AgentSignInUnavailable, "the server could not confirm the reviewer's sign-in")
-		case goingApprovalDenied(err):
+		case GoingApprovalDenied(err):
 			refusal = GoingAgentRefusal(apicode.AgentCallRefused, "the approved plan is no longer available to its owner")
 		default:
 			refusal = GoingAgentRefusal(apicode.AgentCallFailed, "the server could not check the approved plan")

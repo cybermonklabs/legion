@@ -433,7 +433,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// is not written yet (writeAdviceBefore).
 	advice := s.writeAdviceBefore(
 		r.Context(), tx, RouteName(r.Context()), key, actor, model.IssueStatusTriage,
-		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels}, adviceAsks{},
+		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels}, AdviceAsks{},
 	)
 
 	// The write phase: the statements from here on run back to back.
@@ -908,7 +908,7 @@ func (s *Server) respondWithExistingExternalIssue(
 		}
 	}
 	advice := s.WriteAdvice(
-		r.Context(), adviceReadTx, RouteName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
+		r.Context(), adviceReadTx, RouteName(r.Context()), existingKey, actor, AdviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)

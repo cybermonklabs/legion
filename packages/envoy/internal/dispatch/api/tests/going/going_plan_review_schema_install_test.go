@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -26,32 +25,30 @@ func TestAnApprovalWhosePreviewTwoInstallsOvertakeAnswers503(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	const before, after = "North gate opens at eight.", "North gate opens at nine."
 	for _, row := range []struct {
-		tool      string
-		arguments func(alice http.Handler, issue, artifact string) any
+		name   string
+		change func(alice http.Handler, issue, artifact string) agentwire.PlanChange
 	}{
-		{testserver.CommandDocumentEditTool, func(alice http.Handler, _, artifact string) any {
-			return map[string]any{
-				"artifact":     artifact,
-				"ops":          []map[string]string{{"op": "replace", "find": before, "with": after}},
-				"precondition": map[string]any{"blocks": apitest.ReadDocumentPreconditionBlocks(t, alice, artifact)[:1]},
-				"summary":      "Give the new opening time",
-			}
+		{"a block edit", func(alice http.Handler, _, artifact string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/block-edits", map[string]any{
+				"version": 1,
+				"edits":   []map[string]string{{"block": apitest.ReadDocumentPreconditionBlocks(t, alice, artifact)[0].ID, "markdown": after}},
+			})
 		}},
-		{testserver.CommandSuggestTool, func(_ http.Handler, issue, artifact string) any {
-			return map[string]string{
-				"issue": issue, "artifact": artifact, "quote": before,
-				"replace_with": after, "body": "Give the new opening time.",
-			}
+		{"a suggestion", func(_ http.Handler, issue, artifact string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+				"body":       "Give the new opening time.",
+				"anchor":     map[string]string{"artifact": artifact, "quote": before},
+				"suggestion": map[string]string{"replace_with": after},
+			})
 		}},
 	} {
-		t.Run(row.tool, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			var approve func() *httptest.ResponseRecorder
 			overtaken := testwait.Until(t, "an approval that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
 				w := newHeaderCommandWitness(t)
 				issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan",
 					before+"\n"+strings.Repeat("\nA line of the plan.\n", 2000))
-				path, _ := w.Propose(t, "Change the opening time of the north gate.",
-					agentwire.PlanChange{Tool: row.tool, Arguments: apitest.CommandJSON(t, row.arguments(w.Alice, issue.Key, issue.PrimaryArtifactID))})
+				path, _ := w.Propose(t, "Change the opening time of the north gate.", row.change(w.Alice, issue.Key, issue.PrimaryArtifactID))
 				plan := w.ReadPlan(t, path)
 				approve = func() *httptest.ResponseRecorder {
 					return w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})

@@ -25,6 +25,7 @@ const (
 	ReadRoster       = "read_roster"
 	ReadProgress     = "read_progress"
 	ReadArchitecture = "read_architecture"
+	ToolDispatch     = "dispatch"
 )
 
 const (
@@ -71,10 +72,14 @@ type PlanChange struct {
 	Needs     []int           `json:"needs,omitempty"`
 }
 
+// PlanAnswer is the plan the server kept. Run holds the rows Auto-review approved, which the agent
+// writes now; RowsWait says that other rows wait for the person, so that the plan waits for them
+// once the rows of Run are written.
 type PlanAnswer struct {
-	Plan int           `json:"plan"`
-	Rows []PlanRowRead `json:"rows"`
-	Run  []PlanRun     `json:"run,omitempty"`
+	Plan     int           `json:"plan"`
+	Rows     []PlanRowRead `json:"rows"`
+	Run      []PlanRun     `json:"run,omitempty"`
+	RowsWait bool          `json:"rows_wait,omitempty"`
 }
 
 type PlanRowRead struct {
@@ -263,14 +268,20 @@ type ClaimedRun struct {
 	// LastClaim says that this claim of a run's approved changes is its last: a change not
 	// written now ends the run, so each change gets its own share of the turn and a final try.
 	LastClaim bool `json:"last_claim,omitempty"`
+	// RowsWait says that rows of the run's plan other than Rows wait for the person: once Rows are
+	// written, the run waits for them.
+	RowsWait bool `json:"rows_wait,omitempty"`
 }
 
-// RunPage is the page the person had open when they asked: its path, and the issue and project it
-// resolves to. It carries no block: the agent never reads the person's unresolved marks.
+// RunPage is the page the person had open when they asked: its path, the issue and project it
+// resolves to, the block selected on it and the agent session it shows, which the planner reads as
+// what words such as "this block" and "this agent" name.
 type RunPage struct {
 	Path    string `json:"path,omitempty"`
 	Issue   string `json:"issue,omitempty"`
 	Project string `json:"project,omitempty"`
+	Block   string `json:"block,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the

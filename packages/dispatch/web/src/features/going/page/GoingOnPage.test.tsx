@@ -259,7 +259,13 @@ test("a run that still works cannot be hidden from the page", async () => {
 test("the page bar counts only the changes the person kept ticked", async () => {
   const plan = changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]);
   act(() => {
-    keepChoices("run-1", { edits: {}, notKept: [], on: choicePlan(plan), ticks: { 1: false } });
+    keepChoices("run-1", {
+      edits: {},
+      notKept: [],
+      on: choicePlan(plan),
+      ticks: { 1: false },
+      values: {},
+    });
   });
   open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
   await waitFor(() => screen.getByTestId("going-page-bar"));

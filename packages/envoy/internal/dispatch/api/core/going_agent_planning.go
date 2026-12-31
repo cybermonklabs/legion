@@ -113,6 +113,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		if plan.State == agentwire.PlanWaiting {
 			claimed.Plan = agentwire.PlanWaiting
 		}
+		claimed.RowsWait = goingRowsWait(plan)
 	}
 	if claimed.Replied, err = goingRunReplied(ctx, pool, run.ID, false); err != nil {
 		return nil, err
@@ -127,8 +128,8 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err != nil {
 		return nil, err
 	}
-	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "") {
-		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project}
+	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "") {
+		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {

@@ -74,7 +74,7 @@ var sessionWritesSinceHumanQuery = `
 
 const adviceOpenAskLimit = 2
 
-type adviceAsks struct {
+type AdviceAsks struct {
 	excluded []string
 	opened   []string
 }
@@ -85,7 +85,7 @@ func (s *Server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	moved adviceAsks,
+	moved AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -238,7 +238,7 @@ func (s *Server) WriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	asks AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -260,7 +260,7 @@ func (s *Server) writeAdviceBefore(
 	actor model.Actor,
 	status string,
 	row adviceIssueRow,
-	asks adviceAsks,
+	asks AdviceAsks,
 ) *displaymodel.WriteAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, "", false, &row)
 }
@@ -271,7 +271,7 @@ func (s *Server) adviseWrite(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	asks AdviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -342,7 +342,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 	}
 }
 
-func (s *Server) supersededApprovalAdvice(
+func (s *Server) SupersededApprovalAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
 	ledger *docs.Ledger,
@@ -424,7 +424,7 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 	}
 }
 
-func (s *Server) movedApprovalRequestAdvice(
+func (s *Server) MovedApprovalRequestAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
 	ledger *docs.Ledger,

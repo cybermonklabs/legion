@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "field": {
+      "type": "string"
+    },
+    "record": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "record",
+    "words"
+  ],
+  "type": "object"
+}

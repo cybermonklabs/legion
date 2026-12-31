@@ -36,7 +36,7 @@ const (
 
 var _ changeplan.Source = (*Work)(nil)
 
-func (w *Work) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *Work) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
@@ -44,19 +44,47 @@ func (w *Work) read(ctx context.Context, path string, query url.Values, into any
 	answer, refusal := w.readAnswer(ctx, asked)
 	switch {
 	case refusal != nil:
-		return false, refusal
+		return answer, refusal
 	case ctx.Err() != nil:
-		return false, ctx.Err()
-	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
+		return answer, ctx.Err()
+	}
+	return answer, nil
+}
+
+func (w *Work) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	switch {
+	case err != nil:
+		return false, err
+	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone || answer.Status == http.StatusForbidden:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
-		return false, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
-			Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
+		return false, readFailed(path, answer)
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// Read reads a route of the plan's catalogue as the person. An answer the person may not have, a
+// 4xx, reads as nothing there.
+func (w *Work) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError:
+		return nil, false, nil
+	case answer.Status != http.StatusOK || answer.Cut:
+		return nil, false, readFailed(path, answer)
+	}
+	return answer.Body, true, nil
+}
+
+func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
+	return &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
+		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
 func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswer, *agentwire.Error) {
@@ -298,8 +326,30 @@ func (w *Work) comments(ctx context.Context, key string, offset int) (readCommen
 // People reads the people the person may list.
 func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
 	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
-	return people, err
+	for {
+		var answer struct {
+			Items []struct {
+				Login string  `json:"login"`
+				Name  *string `json:"name"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}
+		listed, err := w.read(ctx, "/api/v2/users",
+			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(len(people))}}, &answer)
+		if err != nil || !listed {
+			return people, err
+		}
+		for _, user := range answer.Items {
+			person := changeplan.Person{Email: user.Login}
+			if user.Name != nil {
+				person.Name = *user.Name
+			}
+			people = append(people, person)
+		}
+		if len(answer.Items) == 0 || len(people) >= answer.Total {
+			return people, nil
+		}
+	}
 }
 
 // Projects reads the projects the person may list.

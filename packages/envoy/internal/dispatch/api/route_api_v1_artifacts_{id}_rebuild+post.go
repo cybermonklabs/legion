@@ -37,7 +37,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
 	},
-	GoingExempt:   core.GoingWriteNoToolYet,
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,

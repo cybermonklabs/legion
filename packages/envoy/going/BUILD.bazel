@@ -15,6 +15,7 @@ go_library(
         "events.go",
         "filter.go",
         "groups.go",
+        "page.go",
         "prose.go",
         "record.go",
         "search.go",
@@ -39,6 +40,7 @@ go_test(
     size = "small",
     srcs = [
         "answer_check_test.go",
+        "answer_page_test.go",
         "answer_steps_test.go",
         "answer_text_test.go",
         "answerer_test.go",
@@ -48,6 +50,7 @@ go_test(
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
+        "page_test.go",
         "prose_test.go",
         "search_test.go",
         "token_test.go",

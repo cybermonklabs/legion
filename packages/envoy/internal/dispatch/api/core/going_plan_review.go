@@ -27,7 +27,7 @@ func (s *Server) ConfirmGoingSignInOn(ctx context.Context, q Queryer, grant Goin
 // credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
 // failed, which says nothing about the credential, so a retry has to run it again.
 func EndedSignInRefusal(err error, message string) error {
-	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+	if GoingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
 		return Errorf(apicode.GoingPlanChanged, "%s", message)
 	}
 	return err

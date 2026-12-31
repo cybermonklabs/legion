@@ -137,7 +137,6 @@ type RouteDecl struct {
 	AbsentFields       []asof.AbsentField
 	Freshness          Freshness
 	Deadline           Deadline
-	GoingExempt        string
 }
 
 var RouteDescriptionNumbers = message.NewPrinter(language.English)

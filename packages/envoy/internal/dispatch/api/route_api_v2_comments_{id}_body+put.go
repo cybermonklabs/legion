@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -41,6 +42,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
+		Going: goingapi.Declared{
+			Since: goingapi.Since{Read: "GET /comments/{id}/body", Members: []string{"body"}, Match: true},
+			Undo:  goingapi.Undo{Method: http.MethodPut, Pattern: "/comments/{id}/body", Earlier: []string{"body"}},
+		},
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
 			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,14 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
 			"Answers the project's access as the write left it.",
-		Handler:     (&server{Server: s}).putProjectAccess,
-		GoingExempt: core.GoingWriteProjectAccess,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       core.ScopeProjectForAPI,
-		ProjectOf:   core.ProjectPathProjectForAPI,
-		Resource:    "access", Kind: core.KindSingletonForAPI,
+		Handler:   (&server{Server: s}).putProjectAccess,
+		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:     core.ScopeProjectForAPI,
+		ProjectOf: core.ProjectPathProjectForAPI,
+		Resource:  "access", Kind: core.KindSingletonForAPI,
 		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}},
 	}
 })

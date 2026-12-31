@@ -15,8 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).convertPremortemRoute(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteLeftOutToolCall,
-	WriteClass:  core.ScopeProjectForAPI,
+	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: PremortemReport{}, Request: premortemConvertInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},

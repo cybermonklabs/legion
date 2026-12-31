@@ -31,16 +31,19 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"read " + path, "step model: " + savedNote, "step tool: " + label}, "\n"); got != want {
+	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"step model: " + savedNote, "frames " + question.FrameStep, "read " + path, "step model: " + savedNote, "step tool: " + label}, "\n"); got != want {
 		t.Fatalf("the read did\n%s\nwant\n%s", got, want)
 	}
 	seen := wire.seen()
-	tool := seen[len(seen)-1].step
-	if tool.Step != 6 || read.Step != 6 || read.Status != 200 || string(read.Body) != comments {
-		t.Errorf("the read saved step %d and answered %+v, want step 6 with the comments", tool.Step, read)
+	if started := seen[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":6,"call":1,"state":"running"}` {
+		t.Errorf("the read showed %s as it started, want its label as step 6, call 1, running", started)
 	}
-	if len(tool.Frames) != 1 || tool.Frames[0].Name != question.FrameStep || string(tool.Frames[0].Data) != `{"label":"`+label+`"}` {
-		t.Errorf("the step shows %+v, want one step frame with its label", tool.Frames)
+	tool := seen[len(seen)-1].step
+	if tool.Step != 7 || read.Step != 7 || read.Status != 200 || string(read.Body) != comments {
+		t.Errorf("the read saved step %d and answered %+v, want step 7 with the comments", tool.Step, read)
+	}
+	if len(tool.Frames) != 1 || tool.Frames[0].Name != question.FrameStep || string(tool.Frames[0].Data) != `{"label":"`+label+`","step":6,"call":1,"state":"done"}` {
+		t.Errorf("the step shows %+v, want one step frame with its label, done, as the step and call it started", tool.Frames)
 	}
 	saved, err := agentwire.ReadSavedResult(tool.Body)
 	if err != nil {
@@ -129,12 +132,15 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 	if err != nil || read.Step != 4 || read.Status != 200 || string(read.Body) != results {
 		t.Fatalf("the search answered step %d, status %d, %v, want step 4 with the results", read.Step, read.Status, err)
 	}
-	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"call " + agentwire.KindWebSearch, "step model: " + savedNote, "step tool: " + label}, "\n"); got != want {
+	if got, want := strings.Join(wire.said(), "\n"), strings.Join([]string{"step model: " + savedNote, "frames " + question.FrameStep, "call " + agentwire.KindWebSearch, "step tool: " + label}, "\n"); got != want {
 		t.Fatalf("the search did\n%s\nwant\n%s", got, want)
 	}
-	tool := wire.seen()[2].step
-	if tool.Kind != agentwire.StepTool || tool.Step != 4 || len(tool.Frames) != 1 || string(tool.Frames[0].Data) != `{"label":"`+label+`"}` {
-		t.Fatalf("the search's step = %+v, want a tool step that shows its label alone", tool)
+	if started := wire.seen()[1].frames.Frames[0].Data; string(started) != `{"label":"`+label+`","step":4,"call":1,"state":"running"}` {
+		t.Errorf("the search showed %s as it started, want its label as step 4, call 1, running", started)
+	}
+	tool := wire.seen()[3].step
+	if tool.Kind != agentwire.StepTool || tool.Step != 4 || len(tool.Frames) != 1 || string(tool.Frames[0].Data) != `{"label":"`+label+`","step":4,"call":1,"state":"done"}` {
+		t.Fatalf("the search's step = %+v, want a tool step that shows its label alone, done", tool)
 	}
 	saved, err := agentwire.ReadSavedResult(tool.Body)
 	if err != nil || saved.Tool != agentwire.KindWebSearch || string(saved.Arguments) != `{"query":"ferry timetables"}` || string(saved.Body) != results {
@@ -149,8 +155,8 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 		if _, err := asked.Outside(t.Context(), "Read it", outside); !errors.As(err, &unread) || unread.Reason == "" {
 			t.Errorf("%s answered %v, want the reason it was not read", name, err)
 		}
-		if after := wire.seen(); len(after) != before+1 {
-			t.Errorf("%s saved a step: %v", name, after[before:])
+		if after := wire.said()[before:]; strings.Join(after, "\n") != strings.Join([]string{"frames " + question.FrameStep, "call " + string(outside.Kind), "frames " + question.FrameStep}, "\n") {
+			t.Errorf("%s did %v, want its start, its call and its end, and no step", name, after)
 		}
 	}
 	var refusal *agentwire.Error

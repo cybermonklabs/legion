@@ -1323,7 +1323,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 			return model.Actor{}, err
 		}
 	}
-	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+	if goingActs(r.Context()) && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
 	}
 	person.Credential = actor.Credential
@@ -1785,7 +1785,7 @@ func (s *Server) ReadyPool() (*store.Pool, error) {
 }
 
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is
-// the lock requireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
+// the lock RequireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
 // issue still takes: a message, its deliveries and the agent's reply to one. The read is the
 // statement after the lock, sent with it, so it sees a close the lock's previous holder
 // committed while this one waited (store.LockOwnerAndRead).
@@ -1837,7 +1837,7 @@ const (
 var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
-// a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
+// a closed owner: the locked checks (RequireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
 // (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
 // makes: closedWrite names the writes that decide for themselves. open is what the owner's row

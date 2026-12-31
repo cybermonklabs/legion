@@ -7,7 +7,8 @@ import (
 )
 
 // WriteClass identifies what a plan row changes. CreatePlain creates an issue
-// without an initial document or message.
+// without an initial document or message. Call is a call of the dispatch tool,
+// which the server's catalogue describes.
 type WriteClass string
 
 const (
@@ -16,6 +17,7 @@ const (
 	Claim        WriteClass = "claim"
 	CreatePlain  WriteClass = "create_plain"
 	DocumentEdit WriteClass = "document"
+	Call         WriteClass = "call"
 )
 
 // UndoKind identifies the recorded way to reverse a write, if any.

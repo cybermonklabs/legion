@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -21,6 +22,8 @@ func AgentListenerSForTest(v *core.AgentListener) *server {
 	}(v.S)
 }
 
+var BuildGoingAPIForTest = buildGoingAPI
+
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
 var EdgeFamiliesForTest = edgeFamilies
@@ -29,13 +32,15 @@ var ErrGoingRunGoneForTest = errGoingRunGone
 
 var GoingAgentReadRouteForTest = goingAgentReadRoute
 
+var GoingAPIArmMemberForTest = goingAPIArmMember
+
+var GoingAPIServedForTest = goingAPIServed
+
 const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
 type GoingCapabilityForTest = goingCapability
-
-type GoingCatalogueBodyForTest = goingCatalogueBody
 
 const GoingEventsAfterForTest = goingEventsAfter
 
@@ -66,9 +71,17 @@ type GoingRunWithPlanForTest = goingRunWithPlan
 
 var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
+const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
+
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+var KeptGoingFieldForTest = keptGoingField
+
+var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
+
+func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
@@ -90,15 +103,9 @@ var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
 var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
-var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
-
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
-var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
-
 var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
-
-var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 var ServerGoingRunSightsForTest = (*server).GoingRunSights
 
@@ -115,4 +122,7 @@ var ServerReadFirstLineForTest = (*server).readFirstLine
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
+
+var ServerServeAgentReadForTest = (*server).ServeAgentRead
+
 var V2DecoderArmOfForTest = (*v2Decoder).armOf

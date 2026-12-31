@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const (
@@ -71,6 +72,9 @@ type Agent struct {
 	Writer Writer
 	// Proser is the model that words an answer as it streams.
 	Proser Proser
+	// Catalogue is the Dispatch API operations a plan's rows may call. The agent's main builds it
+	// from the route table the server mounts, in the same binary; nil plans with no operation.
+	Catalogue *goingapi.Catalogue
 	// Log says what the agent did. It names no person's words.
 	Log *slog.Logger
 	// Now reads the clock the agent dates its requests by.

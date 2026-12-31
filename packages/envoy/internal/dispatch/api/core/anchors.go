@@ -19,17 +19,6 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	if err != nil {
 		return nil, "", nil, err
 	}
-	mutation := GoingMutation(ctx)
-	if mutation != nil && kind == docs.MarkSuggestion {
-		if input.Quote == nil {
-			return nil, "", nil, ErrGoingMutation
-		}
-		ctx, err = mutation.guardDocument(ctx, artifact)
-		if err != nil {
-			return nil, "", nil, err
-		}
-	}
-
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
 	if input.Quote != nil {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,12 +18,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the new account status, with no token. Requires a same-origin browser request. " +
 			"A signed-in person without a verified browser principal, and every machine credential, " +
 			"are refused 403 BROWSER_SIGN_IN_REQUIRED, as GET /me/github-account refuses them.",
-		Handler:     (&Server{Server: s}).disconnectGitHubAccount,
-		GoingExempt: "only the signed-in person ends their own GitHub account link",
-		Resource:    "github-account", Kind: core.KindSingletonForAPI,
+		Handler:  (&Server{Server: s}).disconnectGitHubAccount,
+		Resource: "github-account", Kind: core.KindSingletonForAPI,
 		Scope:       core.ScopeSessionForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
 	}
 })

@@ -153,9 +153,9 @@ func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 		step := fmt.Sprint(11 + row)
 		execute(
 			`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+`', 1, `+fmt.Sprint(row)+
-				`, '{"tool": "dispatch_suggest"}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
+				`, '{"tool": "dispatch", "arguments": {"method": "POST", "path": "/api/v2/issues/DEMO-3/comments"}}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
 			`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
-				`', 'do', `+step+`, 1, 0, 'POST', '/api/v1/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
+				`', 'do', `+step+`, 1, 0, 'POST', '/api/v2/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
 	}
 	suggest := func(run, body string) {
 		execute(`insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', ` +

@@ -32,6 +32,13 @@ type CommandIssue struct {
 	Seq                        int
 }
 
+func CommandCall(t *testing.T, method, path string, body map[string]any) agentwire.PlanChange {
+	t.Helper()
+	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: CommandJSON(t, map[string]any{
+		"method": method, "path": path, "body": body,
+	})}
+}
+
 func CommandJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(value)

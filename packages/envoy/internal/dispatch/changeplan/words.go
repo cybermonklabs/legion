@@ -2,8 +2,6 @@ package changeplan
 
 import (
 	"fmt"
-	"iter"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -259,8 +257,6 @@ func counted(count int, noun string) string {
 	}
 	return fmt.Sprintf("%d %ss", count, noun)
 }
-
-func mapsKeys[V any](from map[string]V) iter.Seq[string] { return maps.Keys(from) }
 
 type answers map[string]agentloop.Decision
 

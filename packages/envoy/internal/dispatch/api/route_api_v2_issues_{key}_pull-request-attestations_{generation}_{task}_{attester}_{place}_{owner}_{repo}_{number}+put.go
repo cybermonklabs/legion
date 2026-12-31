@@ -24,7 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: attestationInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		GoingExempt: goingWriteLegionRecord,
 		Refusals:    attestationWriteRefusals(),
 		RefusalForm: core.RefusalProblem,
 	}

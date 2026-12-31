@@ -669,13 +669,14 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	composed := composedRoutes(s.Deps.Routes, routes)
-	registerGoingState(s, composed)
 	s.RouteIndex = routeIndexEntries(servedAt(core.ApiV1, composed))
 	v2Routes := servedAt(core.ApiV2, routes)
 	composedV2 := servedAt(core.ApiV2, composed)
 	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
 	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
 	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
+	registerGoingState(s, composed)
+	registerGoingAPI(s, v2Routes)
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -684,8 +685,8 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		registerGoingAgentRead(agentReads, route, handler)
-		registerGoingWrite(goingWrites, route, handler)
+		registerGoingAgentRead(s.GoingMounts, agentReads, route, handler)
+		registerGoingWrite(s.GoingMounts, goingWrites, route, handler)
 	}
 }
 
@@ -756,7 +757,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served))
+	return withMountedRoute(route, s.GoingMounts, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the

@@ -558,29 +558,6 @@ func TestAnApprovedRowOutwaitsItsWrite(t *testing.T) {
 	requireUsualIdleBound(t, database)
 }
 
-type slowPreviews struct {
-	docs.API
-	wait func()
-}
-
-func (s slowPreviews) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
-	s.wait()
-	return s.API.PreviewSuggestion(ctx, artifactID, quote, replacement, occurrence)
-}
-
-func TestAPlanAndItsReviewOutwaitTheDocumentTheyPreview(t *testing.T) {
-	t.Parallel()
-	database := withShortIdleBound(t, storetest.Open(t), nil)
-	w := testserver.NewCookieCommandWitness(t, database, false)
-	api.ServerDepsForTest(w.Server).Docs = slowPreviews{api.ServerDepsForTest(w.Server).Docs, func() {
-		testwait.Span(t, 3*shortIdleBound, "the plan's transaction sits idle while its document is read")
-	}}
-	document := testserver.SeedCommandDocument(t, w)
-	path, _ := w.Propose(t, "Suggest the new opening time", document.SuggestChange(t))
-	apitest.RequireCommandStatus(t, "approve the suggestion", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-	requireUsualIdleBound(t, database)
-}
-
 func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

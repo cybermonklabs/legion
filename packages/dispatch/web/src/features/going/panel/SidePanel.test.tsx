@@ -447,6 +447,102 @@ test("a follow-up keeps the earlier question and its answer above it, and brings
   }
 });
 
+test("a follow-up to the question the bar gave the panel carries that turn and says nothing is left out", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    expect(runsStarted(shell)[1]).toMatchObject({
+      continues: "run-1",
+      words: "which waits longest",
+    });
+    expect(panel().querySelector("[data-plan-carried]")?.textContent).toBeUndefined();
+    expect(
+      panel().querySelector(":scope [data-plan-turn] ~ [data-plan-answer]")?.textContent
+    ).toContain("DEMO-10 waits longest.");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a follow-up's answer that grows past the view's end keeps the new question at the top of the view", async () => {
+  const shell = openShell();
+  // A browser scrolls a view no further than its content reaches: while the new turn holds only
+  // its question, the view cannot bring it to the top. When the turn above then grows (its table
+  // is drawn), the browser moves the view by as much to keep what is shown in place, and says so
+  // with a scroll event, though the person scrolled nothing.
+  let reach = 300;
+  let above = 800;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(300);
+    above = 900;
+    reach = 400;
+    view.scrollTop = 400;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    reach = 2000;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
+    expect(view.scrollTop).toBe(900);
+  } finally {
+    place.mockRestore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    shell.restore();
+  }
+});
+
+test("a person who scrolls up while the answer grows keeps the place they scrolled to", async () => {
+  const shell = openShell();
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(800);
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
+    expect(view.scrollTop).toBe(200);
+  } finally {
+    place.mockRestore();
+    shell.restore();
+  }
+});
+
 test("after a reload the panel opens again with every turn of its conversation", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();
@@ -520,6 +616,21 @@ test("the panel's title is the conversation's first question, also after a follo
   try {
     await flush();
     expect(title()?.textContent).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
+  const shell = openShell({ signedIn: false });
+  try {
+    await askAtTheSide();
+    expect(runsStarted(shell)).toEqual([]);
+    shell.signIn();
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
   } finally {
     shell.restore();
   }

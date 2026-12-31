@@ -86,28 +86,58 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return err
 		}
-		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
+		if err := reader.Release(ctx, plan); err != nil {
 			return err
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err
 	})
-	return body, err
+	if err != nil {
+		return nil, err
+	}
+	reviewed, err := a.autoReview(ctx, request, plan)
+	if err != nil {
+		return nil, err
+	}
+	if reviewed != nil {
+		return json.Marshal(goingPlanCallAnswer(reviewed))
+	}
+	return body, nil
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 	answer := agentwire.PlanAnswer{Plan: plan.Number, Rows: make([]agentwire.PlanRowRead, 0, len(plan.Rows))}
 	for _, row := range plan.Rows {
-		answer.Rows = append(answer.Rows, agentwire.PlanRowRead{
+		read := agentwire.PlanRowRead{
 			Row: row.Number, Tool: row.Tool, Arguments: row.Arguments, Item: row.Item, Fields: row.Fields, Now: row.Before,
-		})
+		}
+		if row.Review != nil && row.Review.Outcome == goingplan.ReviewWaits {
+			read.Waits = []string{row.Review.Reason}
+		}
+		answer.Rows = append(answer.Rows, read)
+		if row.State == "approved" {
+			answer.Run = append(answer.Run, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number},
+				Tool: row.Tool, Arguments: row.Arguments})
+		}
 	}
+	answer.RowsWait = goingRowsWait(plan)
 	return answer
+}
+
+// goingRowsWait says that a row of the plan waits for the person, so that the plan waits for them
+// once its approved rows are written, as goingplan.KeepLanding decides.
+func goingRowsWait(plan *goingplan.Plan) bool {
+	for _, row := range plan.Rows {
+		if row.State == agentwire.StateWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 var goingPlanNames = []string{
 	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
-	"status", "assignee", "kind", "route", "rank", "priority_from",
+	"status", "assignee", "kind", "route", "rank", "priority_from", "method", "path", "query", "body",
 }
 
 func WithoutWords(written json.RawMessage) json.RawMessage {

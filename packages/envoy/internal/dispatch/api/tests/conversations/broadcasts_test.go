@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,7 +74,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	if len(messageIDs) != 2 {
 		t.Fatalf("recipients share a message: %#v", created.Recipients)
 	}
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("recipient sessions = %v", got)
 	}
 	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
@@ -101,7 +100,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	if stored.Delivery != "steer" || stored.Body != "Stand down and report status." {
 		t.Fatalf("stored broadcast = %#v", stored)
 	}
-	if got := sendTargets(stored); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(stored); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("stored recipients = %v", got)
 	}
 	for _, recipient := range stored.Recipients {
@@ -109,15 +108,6 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 			t.Fatalf("%s stored attempts = %#v", recipient.SessionID, recipient.Message.Deliveries)
 		}
 	}
-}
-
-func sendTargets(response apitest.BroadcastResponse) []string {
-	targets := make([]string, 0, len(response.Recipients))
-	for _, recipient := range response.Recipients {
-		targets = append(targets, recipient.SessionID)
-	}
-	sort.Strings(targets)
-	return targets
 }
 
 // LEGION-540. A broadcast's body is the text its author wrote, line breaks and Markdown
@@ -336,7 +326,7 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, response)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("recipients = %v, want both sessions the store holds", got)
 	}
 	if len(created.Excluded) != 0 {
@@ -399,7 +389,7 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 			retried.Code, retried.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, retried)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("the retry's recipients = %v, want both selected sessions", got)
 	}
 	if len(created.Excluded) != 0 {
@@ -510,7 +500,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 			retried.Code, retried.Body.String())
 	}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, retried)
-	if got := sendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
+	if got := apitest.SendTargets(created); !apitest.EqualStrings(got, []string{"planner", "tester"}) {
 		t.Fatalf("the retry's recipients = %v, want both selected sessions", got)
 	}
 	if len(created.Excluded) != 0 {

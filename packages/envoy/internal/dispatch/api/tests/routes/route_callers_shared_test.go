@@ -132,8 +132,9 @@ func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {
 		)
 		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
 		select run_id, plan, 0,
-			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
-				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			json_build_object('tool', 'dispatch', 'class', 'field',
+				'arguments', json_build_object('method', 'PATCH', 'path', '/api/v2/issues/' || $2::text,
+					'body', json_build_object('title', 'A proposed title'))),
 			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
 		from saved`, run, issue)
 	if err != nil || tag.RowsAffected() != 1 {

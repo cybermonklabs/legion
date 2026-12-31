@@ -251,7 +251,7 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 	}{
 		{
 			name:    "the own form's project lane beside every family of another project",
-			session: "ses_disjoint_dispatch_follows",
+			session: "ses_disjoint_follows",
 			follows: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"},
 			delivered: []string{
 				"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",

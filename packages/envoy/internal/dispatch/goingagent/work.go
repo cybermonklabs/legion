@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var (
@@ -54,6 +55,9 @@ type Work struct {
 
 	mu      sync.Mutex
 	offered map[string]string
+
+	holding bool
+	held    []heldRead
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
@@ -178,6 +182,9 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 			return "", refusal
 		}
 	}
+	if w.run.RowsWait {
+		return agentwire.StateWaiting, nil
+	}
 	return agentwire.StateDone, nil
 }
 
@@ -229,13 +236,17 @@ func passing(refusal *agentwire.Error) bool {
 
 func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if w.run.Page != nil {
-		asked.Issue, asked.Project = w.run.Page.Issue, w.run.Page.Project
+	if page := w.run.Page; page != nil {
+		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
 	}
 	for _, turn := range w.run.Earlier {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside})
 	}
-	outcome, err := changeplan.Plan(ctx, w, asked)
+	var catalogue goingapi.Catalogue
+	if w.a.Catalogue != nil {
+		catalogue = *w.a.Catalogue
+	}
+	outcome, err := changeplan.PlanChosen(ctx, w, asked, catalogue)
 	if err != nil {
 		return "", err
 	}
@@ -250,10 +261,18 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 	}
 	request := w.request(agentwire.KindPlan)
 	request.Proposal = outcome.Proposal
-	_, refusal := w.retried(ctx, request)
+	answer, refusal := w.retried(ctx, request)
 	switch {
 	case refusal == nil:
-		return agentwire.StateWaiting, nil
+		var plan agentwire.PlanAnswer
+		if err := json.Unmarshal(answer.Body, &plan); err != nil {
+			return "", fmt.Errorf("the kept plan: %w", err)
+		}
+		if len(plan.Run) == 0 {
+			return agentwire.StateWaiting, nil
+		}
+		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
+		return w.carryOut(ctx)
 	case refusal.Code == apicode.AgentCallRefused.FrameName():
 		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)

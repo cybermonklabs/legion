@@ -398,12 +398,10 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 			ticks := []apitest.CommandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
 			switch tc.field {
 			case "parent":
-				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update",
-					Arguments: apitest.CommandJSON(t, map[string]string{"issue": public, "parent": private})}}
+				changes = []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+public, map[string]any{"parent": private})}
 				rows, ticks = rows[:1], ticks[:1]
 			case "blocked_by":
-				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_blocker_add",
-					Arguments: apitest.CommandJSON(t, map[string]any{"issue": public, "blocked_by": []string{private}})}}
+				changes = []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+public, map[string]any{"needs_add": []string{private}})}
 				rows, ticks = rows[:1], ticks[:1]
 			}
 			path, client := w.Propose(t, "Change the targets", changes...)
@@ -492,10 +490,7 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 				apitest.CommandWitnessBob, project)
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
 
-			changes := []agentwire.PlanChange{{
-				Tool:      "dispatch_issue_update",
-				Arguments: apitest.CommandJSON(t, map[string]any{"issue": child, "parent": nil}),
-			}}
+			changes := []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": nil})}
 			ticks := []apitest.CommandTick{{Row: 0, Tick: true}}
 			rows := []int{0}
 			var sibling string

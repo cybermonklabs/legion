@@ -1112,7 +1112,7 @@ func (s *Server) PrepareIssueWrite(
 	if labelsAfter != nil {
 		afterRow.labels = *labelsAfter
 	}
-	advice := s.writeAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
+	advice := s.writeAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, AdviceAsks{
 		excluded: closingAsks.AskIDs(),
 		opened:   restored.Restored,
 	})

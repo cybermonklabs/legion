@@ -16,7 +16,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).recordSpecCheckResult(arg0, arg1)
 	},
-	GoingExempt: "only a CI job's results token writes it, and the going loop acts as an agent session",
 
 	WriteClass: core.ScopeProjectForAPI,
 	// The one results-list route (refuseLimitedToken): it writes the result of the run the

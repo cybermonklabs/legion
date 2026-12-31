@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
@@ -15,6 +16,7 @@ var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
@@ -41,9 +43,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED: a deployment serves no test model.",
-		Handler:     func(w http.ResponseWriter, r *http.Request) { (&server{Server: s}).askRoutes().Rewrite(w, r) },
-		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
+		Handler:  func(w http.ResponseWriter, r *http.Request) { (&server{Server: s}).askRoutes().Rewrite(w, r) },
+		Resource: "rewrites", Kind: core.KindCollectionForAPI,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
 		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},

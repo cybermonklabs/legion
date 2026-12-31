@@ -119,11 +119,11 @@ func ErrProjectNotFound() error {
 }
 
 func (s *Server) RequireOpenOwner(ctx context.Context, tx pgx.Tx, owner Owner) error {
-	_, err := s.requireOpenOwnerStatus(ctx, tx, owner)
+	_, err := s.RequireOpenOwnerStatus(ctx, tx, owner)
 	return err
 }
 
-func (s *Server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
+func (s *Server) RequireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
 	return s.LockOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
 }
 

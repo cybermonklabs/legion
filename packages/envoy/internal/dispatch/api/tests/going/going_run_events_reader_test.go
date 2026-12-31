@@ -238,8 +238,7 @@ func TestAnUndoThatDispatchRefusedTellsNoEvent(t *testing.T) {
 		map[string]any{"status": "testing"}, ""), http.StatusOK)
 	apitest.RequireCommandStatus(t, "give it to Legion", apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
-	path := w.CarryOutAll(t, "move it back to todo", agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	path := w.CarryOutAll(t, "move it back to todo", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 	before := w.RowsAndEnd(t, path)
 	line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
 	if len(line.Fields) != 1 || !strings.Contains(line.Fields[0].Message, issue+" stays todo") {
@@ -316,8 +315,7 @@ func TestAnUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 	apitest.RequireCommandStatus(t, "close the ferry work", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
 		"/api/v2/issues/"+issue, map[string]any{"status": "done"}, ""), http.StatusOK)
-	path := w.CarryOutAll(t, "reopen the ferry work", agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+	path := w.CarryOutAll(t, "reopen the ferry work", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 	apitest.RequireCommandStatus(t, "put the open vault work under the ferry work", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
 		"/api/v2/issues/"+private, map[string]any{"parent": issue}, ""), http.StatusOK)
 	send := func(key string) *httptest.ResponseRecorder {

@@ -571,7 +571,7 @@ func newestFileVersion(ctx context.Context, q Queryer, kind, artifactID string) 
 	return versions[0], nil
 }
 
-func (s *Server) personScoped(r *http.Request, actor model.Actor) bool {
+func (s *Server) PersonScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.CallerHoldsScope(r, model.ScopePerson)
 }
 
@@ -609,7 +609,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	personScoped := kind == "doc" && s.personScoped(r, actor)
+	personScoped := kind == "doc" && s.PersonScoped(r, actor)
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
 	}
@@ -634,7 +634,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	case target.IssueKey != nil:
-		issueStatus, err = s.requireOpenOwnerStatus(r.Context(), tx, IssueOwner(*target.IssueKey))
+		issueStatus, err = s.RequireOpenOwnerStatus(r.Context(), tx, IssueOwner(*target.IssueKey))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -705,7 +705,7 @@ func (s *Server) storeArtifact(
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
+		if err := RefuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -822,17 +822,17 @@ func (s *Server) storeArtifact(
 	var moved *displaymodel.MovedApprovalRequest
 	if kind == "doc" && !created {
 		route := RouteName(r.Context())
-		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID, version.Number,
+		superseded = s.SupersededApprovalAdvice(
+			r.Context(), tx, ledger, route, ArtifactIssueKey(artifact), artifact.ID, version.Number,
 		)
-		moved = s.movedApprovalRequestAdvice(
-			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID,
+		moved = s.MovedApprovalRequestAdvice(
+			r.Context(), tx, ledger, route, ArtifactIssueKey(artifact), artifact.ID,
 		)
 	}
 	var advice *displaymodel.WriteAdvice
 	if target.IssueKey != nil && issueStatus != nil {
 		advice = s.WriteAdvice(
-			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
+			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, AdviceAsks{}, *issueStatus, "", false,
 		)
 	}
 	var responsePayload any
@@ -1106,7 +1106,7 @@ func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := VersionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return ArtifactText{}, err
 	}
@@ -1999,14 +1999,14 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	if !ok {
 		return
 	}
-	personScoped := s.personScoped(r, actor)
+	personScoped := s.PersonScoped(r, actor)
 	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	SuccessorValue(r, "id", artifact.ID)
-	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
+	if err := EditedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -2029,12 +2029,12 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	defer tx.Rollback(r.Context())
 	eventOwner := OwnerForArtifact(artifact)
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
+	status, err := s.RequireOpenOwnerStatus(r.Context(), tx, eventOwner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
+	if err := RefuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -2048,12 +2048,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := GoingMutation(r.Context())
-	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -2107,17 +2101,17 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	var superseded *displaymodel.SupersededApproval
 	var moved *displaymodel.MovedApprovalRequest
 	if written != nil {
-		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID, written.Version.Number,
+		superseded = s.SupersededApprovalAdvice(
+			r.Context(), tx, ledger, RouteName(r.Context()), ArtifactIssueKey(artifact), artifact.ID, written.Version.Number,
 		)
-		moved = s.movedApprovalRequestAdvice(
-			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID,
+		moved = s.MovedApprovalRequestAdvice(
+			r.Context(), tx, ledger, RouteName(r.Context()), ArtifactIssueKey(artifact), artifact.ID,
 		)
 	}
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(
-			r.Context(), tx, RouteName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
+			r.Context(), tx, RouteName(r.Context()), *artifact.IssueKey, actor, AdviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
 	var version *model.Version
@@ -2137,18 +2131,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		Written:         edit.Written,
 		UnguardedBlocks: edit.UnguardedBlocks,
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		if version == nil {
-			s.WriteHandlerError(w, r, ErrGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = GoingValue(responsePayload)
-			return mutation.Keep(ctx, tx, nil, http.StatusOK)
-		}
-	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -2187,7 +2170,7 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 	return refusal
 }
 
-func artifactIssueKey(artifact model.Artifact) string {
+func ArtifactIssueKey(artifact model.Artifact) string {
 	if artifact.IssueKey == nil {
 		return ""
 	}
@@ -3026,7 +3009,7 @@ func readRetiredDocumentRefusal(ctx context.Context, q Queryer, artifact model.A
 	})
 }
 
-func editedDocumentRefusal(ctx context.Context, q Queryer, artifact model.Artifact) error {
+func EditedDocumentRefusal(ctx context.Context, q Queryer, artifact model.Artifact) error {
 	if artifact.Kind != "doc" {
 		return Errorf(apicode.NotDocument, "artifact is not a document")
 	}
@@ -3036,8 +3019,9 @@ func editedDocumentRefusal(ctx context.Context, q Queryer, artifact model.Artifa
 	return nil
 }
 
-// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
-func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
+// RefuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by the
+// write, once tx, which holds the owner's lock, reads that the document is retired.
+func RefuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
 		return fmt.Errorf("read whether the document is retired: %w", err)
@@ -3048,7 +3032,8 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
 }
 
-// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
+// RefuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
+// once tx, which holds the owner's lock, reads that the document is deleted.
 func RefuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := LiveArtifact(LoadArtifactRowByID(ctx, tx, artifactID))
 	return err

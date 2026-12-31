@@ -151,11 +151,6 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 
 const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
 
-func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
-}
-
 func referenceBlockIndexOwedDescription() string {
 	return core.BlockIndexOwedDescription("An unpinned reference to a block", core.BlockIndexOwedResolved) +
 		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed. " +

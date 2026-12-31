@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -274,7 +275,7 @@ type RouteRow struct {
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
 	Deadline               Deadline
-	GoingExempt            string
+	Going                  goingapi.Declared
 }
 
 func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {

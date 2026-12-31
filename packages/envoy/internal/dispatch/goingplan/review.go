@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"reflect"
 	"slices"
 
@@ -39,6 +38,9 @@ func SameBefore(a, b Observation) bool {
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it.
 func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+	if IsCall(row.Tool) && !row.Kept() {
+		return sameCallSinceShown(row, now, plan, landings)
+	}
 	shown := row.Observation
 	if SameBefore(shown, now) {
 		return true
@@ -189,83 +191,16 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if len(values) == 0 {
 		return row, nil
 	}
-	if row.Class == goingtools.DocumentEdit {
-		return Row{}, refusal("a changed document operation needs a new proposal and review")
+	if !IsCall(row.Tool) {
+		return Row{}, boundRowRefusal(row)
 	}
-	tool, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
-	}
-	for key, raw := range values {
-		if _, known := args[key]; !known {
-			return Row{}, refusal("%q is not shown on this row", key)
-		}
-		switch key {
-		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
-			return Row{}, refusal("%q cannot be changed in a review", key)
-		}
-		if SameValue(args[key], raw) {
-			continue
-		}
-		if hasSymbolicIssue(args[key]) {
-			return Row{}, refusal("%q is bound to a create in this plan", key)
-		}
-		value, err := decodeArguments(append(append([]byte(`{"value":`), raw...), '}'))
-		if err != nil || hasSymbolicIssue(value["value"]) {
-			return Row{}, refusal("%q cannot set a new symbolic dependency in a review", key)
-		}
-		args[key] = value["value"]
-	}
-	if err := checkArguments(tool, args); err != nil {
-		return Row{}, err
-	}
-	changes := make([]agentwire.PlanChange, len(earlier))
-	for i := range earlier {
-		changes[i] = earlier[i].Change()
-	}
-	if err := checkIssueRefs(tool, args, row.Needs, changes); err != nil {
-		return Row{}, err
-	}
-	row.Arguments, err = json.Marshal(args)
-	return row, err
-}
-
-func hasSymbolicIssue(value json.RawMessage) bool {
-	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
-	for {
-		if decoder.PeekKind() == jsontext.KindBeginObject {
-			if decoder.SkipValue() != nil {
-				return false
-			}
-			continue
-		}
-		token, err := decoder.ReadToken()
-		if err != nil {
-			return false
-		}
-		if token.Kind() == jsontext.KindString {
-			if _, found := issueRef(token.String()); found {
-				return true
-			}
-		}
-	}
+	return editCall(row, values)
 }
 
 // ResolveCreates uses only keys attached to committed creates of this plan.
 func ResolveCreates(row Row, created map[int]string) (Row, error) {
-	_, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
+	if !IsCall(row.Tool) {
+		return row, boundRowRefusal(row)
 	}
-	err = rewriteIssueRefs(args, row.Tool, func(create int) (string, error) {
-		if key := created[create]; key != "" {
-			return key, nil
-		}
-		return "", refusal("required create row %d did not create an issue", create)
-	})
-	if err != nil {
-		return Row{}, err
-	}
-	row.Arguments, err = json.Marshal(args)
-	return row, err
+	return resolveCallCreates(row, created)
 }

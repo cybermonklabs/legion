@@ -45,6 +45,4 @@ var ScanCommentForTest = ScanComment
 
 var V2AskListForTest = V2AskList
 
-var WithGoingMutationForTest = withGoingMutation
-
 var WriteReasoningPointerForTest = WriteReasoningPointer

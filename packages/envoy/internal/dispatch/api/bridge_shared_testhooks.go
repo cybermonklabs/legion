@@ -279,6 +279,8 @@ func GoingConversationReadGoingConversationForTest(v *goingConversationRead) goi
 	return v.goingConversation
 }
 
+type GoingApprovalModeForTest = goingApprovalMode
+
 const GoingGoneBatchForTest = goingGoneBatch
 
 var GoingItemTextForTest = goingItemText
@@ -541,7 +543,7 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, GoingAPI: f.GoingAPI, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 func NewStateTargetForTest(f core.StateTargetFieldsForTest) *stateTarget {
@@ -1119,7 +1121,9 @@ var WithDecodedV2ForTest = withDecodedV2
 
 var WithMountForTest = withMount
 
-var WithMountedRouteForTest = withMountedRoute
+func WithMountedRouteForTest(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
+	return withMountedRoute(route, nil, loneCRs, handler)
+}
 
 var WithStepActorForTest = withStepActor
 

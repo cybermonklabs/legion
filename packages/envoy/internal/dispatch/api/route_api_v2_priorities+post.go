@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PRIORITY_EXISTS. The new priority takes the last place of the order. A credential scoped to one project "+
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  (&server{Server: s}).createPriorityV2,
+		Going:    goingapi.Declared{People: []string{"owner"}},
 		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
 		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},

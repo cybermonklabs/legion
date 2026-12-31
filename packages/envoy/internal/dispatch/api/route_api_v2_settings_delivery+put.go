@@ -18,10 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{
 			sourceInputRefusal, deliverySettingsInvalidRefusal, deliveryRepositoryUnreadableRefusal, core.GitHubReadFailedRefusal,
 		}),
-		GoingExempt: core.GoingWriteNoToolYet,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deliverySettingsInput{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
-		Scope:       core.ScopeDeploymentForAPI,
-		OfINFRA979:  true,
+		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deliverySettingsInput{}},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
+		Scope:      core.ScopeDeploymentForAPI,
+		OfINFRA979: true,
 	}
 })
