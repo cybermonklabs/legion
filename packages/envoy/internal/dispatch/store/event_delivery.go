@@ -30,7 +30,7 @@ func (s *Store) SeedDeliveryState(ctx context.Context, safe int64, size int) (bo
 		return false, fmt.Errorf("seed event delivery state: begin: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, `lock table events in row share mode`); err != nil {
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
 		return false, fmt.Errorf("seed event delivery state: lock events: %w", err)
 	}
 	var cursor, through int64
