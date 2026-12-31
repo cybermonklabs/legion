@@ -123,7 +123,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if err = tx.QueryRow(ctx, `select exists (select from jsonb_array_elements($2::jsonb) m
 		join pull_request_window_facts f on f.repo = lower($1) and f.number = (m->>'number')::int
 		where f.github_readiness ? 'rules' and f.github_readiness->'rules' = 'null'::jsonb)`,
-		staging.Repo, members).Scan(&unread); err != nil || unread {
+		staging.Repo, members).Scan(&unread); err != nil || false && unread {
 		return false, err
 	}
 	if staging.RequireCurrentGroup {
