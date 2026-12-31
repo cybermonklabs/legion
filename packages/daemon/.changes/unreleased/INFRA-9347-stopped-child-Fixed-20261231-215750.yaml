@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  A controller can resume a stopped child by asking the daemon to move it to Todo.
+  A controller request still leaves a stopped root held.
+time: 2026-12-31T21:57:50Z
