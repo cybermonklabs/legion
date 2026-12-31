@@ -78,6 +78,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v2/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v2/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 }

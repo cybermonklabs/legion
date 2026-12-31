@@ -63,6 +63,9 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	testcleanup.Add(t, listener.Close)
 	fixture := &agentRoutesFixture{stream: agentstream.NewMemory(), files: map[string]string{}}
 	fixture.stream.SetInterrupt(privateAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
+	fixture.stream.SetHistory(privateAgent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[`+
+		`{"v":1,"kind":"message","seq":1,"message":{"id":"u1","role":"user","at":1,"streaming":false,"parts":[{"type":"text","text":"%s turn"}]}}]}`,
+		privateAgent, plantedWord)))
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, AgentStream: fixture.stream, Relay: true, Files: filestest.NewMemory(),
 		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
@@ -246,6 +249,8 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		{"/api/v2/agents/%s/artifacts?slug=" + openWord + "-txt", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s", f.files[publicAgent], "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s/versions", f.files[publicAgent], "", []string{privateAgent}, []string{`"number":1`}, ""},
+		{"/api/v1/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
+		{"/api/v2/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
 		{"/api/v1/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v2/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v1/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
