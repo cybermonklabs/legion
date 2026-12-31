@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -305,6 +306,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 				packageLines("frame", "FAIL") + traceSummary("16") + packageLines("", noStatement) + packageLines("frame", "FAIL\t"+record+"\t69.087s"),
 			"", "not covered: fails on the untouched v41.11.9 schema",
 		},
+		{"the display text of an empty package diagnostic against no package line", base, good + packageLines("", "no direct diagnostic (see any failing subtests)"), "package failure changed", ""},
+		{"one blank package line against no package line", base, good + packageLines("", ""), "package failure changed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
@@ -316,7 +319,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = compareReplay(&out, "v41.11.9", old, new)
+			err = compareReplay(&out, "v41.11.9", old, new, nil)
 			const excluded = "TestMigrateAppliesNothingASecondTime not covered: asserts no newer migration exists"
 			if !strings.Contains(out.String(), excluded) {
 				t.Errorf("output did not explain the exact-catalog exclusion: %q", out.String())
@@ -384,11 +387,29 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	result := func(name, action string) string {
 		return event(record, name, action, "")
 	}
+	const previous = "/work/runner-temp/daemon-rollback-1576877009/previous/packages/daemon/internal/"
+	const queuedOutside = "ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers="
+	callers := func(file, line string) string {
+		return strconv.Quote("[" + previous + "store/noticelog/noticelog.go:36 " + previous + "record/store_outbox_queue.go:104 " +
+			previous + "record/" + file + ":" + line + " " + previous + "record/scaffold_test.go:37]")
+	}
 	logged := func(at, row string) []string {
 		return []string{
 			"2026/12/31 " + at + " INFO outbox notice queued row=" + row + " kind=goal-check issue=LEGION-801",
-			"2026/12/31 " + at + ` ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers="[/work/runner-temp/daemon-rollback-1576877009/previous/packages/daemon/internal/store/noticelog/noticelog.go:36]"`,
+			"2026/12/31 " + at + " " + queuedOutside + callers("goal_checks_test.go", "139"),
 		}
+	}
+	files := map[string]string{
+		record + "/" + test: "internal/record/outbox_project_measure_test.go",
+		record + "/TestEveryProjectReadOfTreeStateRefusesUnderATreeScope": "internal/record/fence_reads_test.go",
+		record + "/TestAQueueThatOnlyFails":                               "internal/record/queue_test.go",
+	}
+	receipt := func(name string, untouchedForeign, untouchedInfo, migratedForeign, migratedInfo int) string {
+		return fmt.Sprintf("%s/%s notice records dropped: untouched %d of other tests' ERROR records and %d exact INFO records; candidate-migrated %d and %d\n",
+			record, name, untouchedForeign, untouchedInfo, migratedForeign, migratedInfo)
+	}
+	quietly := func(name, duration string, lines ...string) string {
+		return framed(name, "=== RUN   "+name) + output(name, lines...) + framed(name, "--- FAIL: "+name+" ("+duration+")") + result(name, "fail")
 	}
 	const header = "    outbox_project_measure_test.go:221: building the shared outbox fixture at 1x"
 	const captured = "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18"
@@ -649,6 +670,52 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		nameCase("each run's name before a quoted identifier", `    relation outbox_<id>"tenant" does not exist`, false),
 		nameCase("each run's name as a whole quoted identifier", `    relation "outbox_<id>" does not exist`, true),
 		nameCase("each run's name as the path of a connection string", "    dial postgres:///outbox_<id>?sslmode=disable", true),
+		nameCase("each run's name between doubled quotes inside one quoted identifier", `    relation "tenant""outbox_<id>""suffix" does not exist`, false),
+		{
+			name:     "the test's own ERROR record differs in its callers",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+callers("outbox_project_measure_test.go", "180"))),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("outbox_project_measure_test.go", "181"))),
+			wantError: changed(test, compared(captured)+"\n"+queuedOutside+callers("outbox_project_measure_test.go", "180"),
+				compared(captured)+"\n"+queuedOutside+callers("outbox_project_measure_test.go", "181")),
+			wantOutput: receipt(test, 2, 2, 2, 2),
+		},
+		{
+			name: "another test's ERROR record differs",
+			baseline: run(false, measured("01:00:44", "18.93s", captured,
+				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 "+queuedOutside+callers("clear_generation_test.go", "252"))),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"))),
+			wantOutput: receipt(test, 4, 2, 3, 2) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+		},
+		{
+			name:     "a notice record whose callers list cannot be parsed",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+`"not a list"`)),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+`"not a list"`)),
+			wantError: record + "/" + test + " has a notice record whose callers list cannot be parsed: 2026/12/31 01:00:44 " + queuedOutside + `"not a list"` + "\n" +
+				record + "/" + test + " has a notice record whose callers list cannot be parsed: 2026/12/31 01:14:17 " + queuedOutside + `"not a list"`,
+		},
+		{
+			name:     "an INFO record with another field key",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=old")),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new")),
+			wantError: changed(test, compared(captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=old"),
+				compared(captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new")),
+		},
+		{
+			name: "a test that prints no location line, whose file the previous release declares, beside another test's ERROR record that differs",
+			baseline: run(false, quietly("TestAQueueThatOnlyFails", "0.41s",
+				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "139"), "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			migrated: run(true, quietly("TestAQueueThatOnlyFails", "0.37s", "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"),
+				"2026/12/31 01:14:17 "+queuedOutside+callers("clear_generation_test.go", "252"), "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			wantOutput: receipt("TestAQueueThatOnlyFails", 1, 1, 2, 1) + record + "/TestAQueueThatOnlyFails not covered: fails on the untouched v41.29.0 schema\n--- FAIL: TestAQueueThatOnlyFails (<duration>)\n",
+		},
+		{
+			name:     "a test whose file the previous release does not declare, beside another test's ERROR record that differs",
+			baseline: run(false, quietly("TestUndeclaredQueue", "0.41s", "2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "139"))),
+			migrated: run(true, quietly("TestUndeclaredQueue", "0.37s", "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"))),
+			wantError: changed("TestUndeclaredQueue", "--- FAIL: TestUndeclaredQueue (<duration>)\n"+queuedOutside+callers("goal_checks_test.go", "139"),
+				"--- FAIL: TestUndeclaredQueue (<duration>)\n"+queuedOutside+callers("goal_checks_test.go", "146")),
+			wantOutput: record + "/TestUndeclaredQueue notice records dropped: none, because no single _test.go file of the previous release declares TestUndeclaredQueue\n",
+		},
 		{
 			name:      "an attribute that differs",
 			baseline:  run(false, attribute("old"), measured("01:00:44", "18.93s", captured)),
@@ -679,7 +746,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			err = compareReplay(&out, "v41.29.0", old, next)
+			err = compareReplay(&out, "v41.29.0", old, next, files)
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || err.Error() != tc.wantError) {
 				t.Errorf("compareReplay = %v\nwant %q", err, tc.wantError)
 			}
@@ -687,6 +754,37 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				t.Errorf("output = %q\nwant it to hold %q", out.String(), tc.wantOutput)
 			}
 		})
+	}
+}
+
+// TestTheReplayTakesEachTestsFileFromItsDeclarationInThePreviousTree writes a previous daemon tree
+// and reads which _test.go file declares each test function. A test that two files declare has no
+// single file, and neither a method nor a function outside a _test.go file is a test.
+func TestTheReplayTakesEachTestsFileFromItsDeclarationInThePreviousTree(t *testing.T) {
+	t.Parallel()
+	tree := t.TempDir()
+	for path, source := range map[string]string{
+		"internal/record/a_test.go": "package record\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n\ntype suite struct{}\n\nfunc (suite) TestMethod(t *testing.T) {}\n\nfunc helper() {}\n",
+		"internal/record/b_test.go": "package record_test\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tt.Run(\"TestInner\", func(t *testing.T) {})\n}\n",
+		"internal/store/c_test.go":  "package store\n\nimport \"testing\"\n\nfunc TestDup(t *testing.T) {}\n",
+		"internal/store/d_test.go":  "package store_test\n\nimport \"testing\"\n\nfunc TestDup(t *testing.T) {}\n",
+		"internal/store/e.go":       "package store\n\nimport \"testing\"\n\nfunc TestNotATest(t *testing.T) {}\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tree, path), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := replayTestFiles(tree)
+	want := map[string]string{
+		"github.com/sjawhar/legion/daemon/internal/record/TestA":  "internal/record/a_test.go",
+		"github.com/sjawhar/legion/daemon/internal/record/TestB":  "internal/record/b_test.go",
+		"github.com/sjawhar/legion/daemon/internal/store/TestDup": "",
+	}
+	if err != nil || !reflect.DeepEqual(files, want) {
+		t.Errorf("test files = %v, %v\nwant %v", files, err, want)
 	}
 }
 
