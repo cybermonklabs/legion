@@ -318,7 +318,7 @@ function ReferenceLists(): ReactNode {
         <IssueReferencedBy reference={REFERENCE} />
       </div>
       <div data-testid="details-references">
-        <IssueReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
+        <IssueReferencedBy pages={pages} reference={REFERENCE} retried={retried} />
       </div>
       <div data-testid="document-references">
         <ReferencedBy reference={DOCUMENT_REFERENCE} />

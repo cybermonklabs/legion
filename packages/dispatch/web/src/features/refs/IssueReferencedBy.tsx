@@ -18,7 +18,6 @@ import {
 interface IssueReferencedByProps
   extends ListPlace,
     Pick<ComponentProps<typeof ListDrawing>, "retried" | "retryRef"> {
-  page?: boolean;
   pages?: {
     readonly window: ReferencedByWindow;
     readonly words: ListMoreValue["words"];
@@ -27,18 +26,16 @@ interface IssueReferencedByProps
 }
 
 export function IssueReferencedBy({
-  page = false,
   pages,
   reference,
   ...drawing
 }: IssueReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const surface = page ? "details" : "header";
+  const surface = pages === undefined ? "header" : "details";
   const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
-  const paged = page ? pages : undefined;
-  const { list, state } = useReferencedByList(reference, surface, paged?.window);
+  const { list, state } = useReferencedByList(reference, surface, pages?.window);
   const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
   const { press } = usePressAndFocus();
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
@@ -59,7 +56,7 @@ export function IssueReferencedBy({
       edges={edges}
       empty={drawn.empty}
       loading={drawn.loading}
-      page={page}
+      page={pages !== undefined}
       retry={list.retry}
       sizeOf={(key) => sources.get(key)}
       under={(rowAt) => {
@@ -73,13 +70,13 @@ export function IssueReferencedBy({
           };
         }
         const onMore = () => void pressNext(rowAt, list.press);
-        if (paged !== undefined) {
+        if (pages !== undefined) {
           return {
             kind: "details",
             more:
               footer === undefined
                 ? null
-                : { held: footer.disabled, left: footer.left, onMore, words: paged.words },
+                : { held: footer.disabled, left: footer.left, onMore, words: pages.words },
           };
         }
         return {

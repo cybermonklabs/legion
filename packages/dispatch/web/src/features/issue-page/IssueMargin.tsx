@@ -671,7 +671,6 @@ export function IssueMarginPanel({
           {referencesOpen && readingReferences ? (
             <IssueReferencedBy
               className="w-full"
-              page
               pages={referencePages}
               reference={issueReference}
               {...referencesRetry}

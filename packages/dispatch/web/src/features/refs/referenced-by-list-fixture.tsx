@@ -251,7 +251,6 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   const retried = useRef(false);
   const list = !open ? null : form.page ? (
     <IssueReferencedBy
-      page
       pages={pages}
       reference={REFERENCE}
       retried={retried}
