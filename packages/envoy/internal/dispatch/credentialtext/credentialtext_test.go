@@ -14,6 +14,7 @@ func TestMaskReplacesWhatLooksLikeACredential(t *testing.T) {
 	for _, test := range []struct{ name, text, want string }{
 		{"a token of a known form", "Use gh" + "p_inventedtoken now", "Use [redacted] now"},
 		{"a known form beside a dash", "é" + "gh" + "p_inventedtoken-s" + "k-inventedtoken", "égh" + "p_inventedtoken-[redacted]"},
+		{"an agent token of Dispatch", "Use ds" + "p_inventedtoken now", "Use [redacted] now"},
 		{"a signed web token", "It was ey" + "JpbnZlbnRlZA.ey" + "JpbnZlbnRlZA.c2ln, I think", "It was [redacted], I think"},
 		{"a private key", "Key:\n-----BEGIN RSA PRIVATE" + " KEY-----\naW52\nZW50\n-----END RSA PRIVATE" + " KEY-----\nDone", "Key:\n[redacted]\nDone"},
 		{"a private key with no end", "Key:\n-----BEGIN PRIVATE" + " KEY-----\naW52\nZW50", "Key:\n[redacted]"},
@@ -49,11 +50,19 @@ func TestMaskKeepsWhatIsNoCredential(t *testing.T) {
 		"TestAReaderSeesTheNewestAnswer in a-long-branch-name-of-2026",
 		"The code is 123456 or AB12-CD34",
 		"tokens: 30000000 of input",
+		"dsp_token and mydsp_inventedtoken",
 		"https://example.com/back?decode=abc",
 	} {
 		if got := Mask(text).String(); got != text {
 			t.Errorf("Mask(%q) = %q, want it unchanged", text, got)
 		}
+	}
+}
+
+func TestMaskReadsManyNamesInOneWordOnce(t *testing.T) {
+	names := strings.Repeat("token:", 1<<18)
+	if Mask(names).String() != names || Mask("1"+names).String() != "1"+names {
+		t.Error("Mask changed a word of names without a value")
 	}
 }
 

@@ -2,10 +2,11 @@
 // Dispatch sends to a model or shows to an agent.
 //
 // Its rules decide what a model reads, and the model's error rates were measured with them. So a
-// change of one, a stricter one too, makes those rates unknown. MaskWithCodes is stricter than the
-// measured rules in one case: it also replaces six to eight digits before the full stop of a
-// sentence. That changes none of the measured requests, so the rates stand. The letters, digits
-// and spaces of the rules are Unicode's, where \b, \d and \s of regexp are ASCII's alone.
+// change of one, a stricter one too, makes those rates unknown. The rules are stricter than the
+// measured ones in two cases: they also replace an agent token of Dispatch, and MaskWithCodes six
+// to eight digits before the full stop of a sentence. Neither changes a measured request, so the
+// rates stand. The letters, digits and spaces of the rules are Unicode's, where \b, \d and \s of
+// regexp are ASCII's alone.
 package credentialtext
 
 import (
@@ -57,7 +58,7 @@ const (
 var (
 	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 	codeState  = regexp.MustCompile(`[A-Za-z0-9_-]{16,}#[A-Za-z0-9_-]{16,}`)
-	knownToken = regexp.MustCompile(`\b(?:gh[pousr]_|github_pat_|sk-|xox[abeprs]-|xapp-|AKIA|ASIA|ya29\.|glpat-|AIza|hf_|npm_|pypi-|dckr_pat_|tskey-|ops_|lin_api_|dp\.st\.)[A-Za-z0-9_\-.]{8,}`)
+	knownToken = regexp.MustCompile(`\b(?:gh[pousr]_|github_pat_|sk-|xox[abeprs]-|xapp-|AKIA|ASIA|ya29\.|glpat-|AIza|hf_|npm_|pypi-|dckr_pat_|tskey-|ops_|lin_api_|dp\.st\.|dsp_)[A-Za-z0-9_\-.]{8,}`)
 	webToken   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){1,2}`)
 	linkSecret = regexp.MustCompile(`(?i)([?&#](?:code|state|token|access_token|id_token|refresh_token|key|sig|signature|secret|password|code_challenge|X-Goog-Signature|X-Amz-Signature)=)[^` + space + `&#)\]>"']+`)
 	secretName = regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|secret|api[_ -]?key|token|bearer)(?:[` + space + `]*[:=][` + space + `]*|[` + space + `]+is[` + space + `]+)["'` + "`" + `]?`)
@@ -154,8 +155,11 @@ func replaceNamedSecrets(text string) string {
 			run := upTo(text[start:], func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("\"'`", r) })
 			runEnd, lastDigit = start+len(run), start+strings.LastIndexFunc(run, unicode.IsDigit)
 		}
+		if lastDigit < start {
+			continue
+		}
 		value := upTo(text[start:runEnd], func(r rune) bool { return strings.ContainsRune(",;)", r) })
-		if lastDigit < start || utf8.RuneCountInString(value) < 8 {
+		if utf8.RuneCountInString(value) < 8 {
 			continue
 		}
 		b.WriteString(text[written:start] + redacted)
