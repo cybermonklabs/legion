@@ -5659,7 +5659,7 @@ impl<'a> Engine<'a> {
             let waiting = self.store.waiting_apart(unit);
             left.had(unit, self.outputs_of(unit).chain(&waiting));
             if self.store.has_forgotten(unit) {
-                left.had_something(unit, self.outputs_of(unit));
+                left.had_something(unit, self.outputs_of(unit).chain(&waiting));
             }
         }
     }

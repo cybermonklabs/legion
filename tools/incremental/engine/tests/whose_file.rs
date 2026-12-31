@@ -270,6 +270,10 @@ impl<'s> Says<'s> {
                 ran.outputs.insert(format!("output {number}"), Output::Text("the same".to_owned()));
                 continue;
             }
+            if one == "may miss something" {
+                ran.complete = incremental::message::Complete::No("it skipped a part".into());
+                continue;
+            }
             if one == "fails" {
                 ran.ended = incremental::message::Ended::Failed;
                 continue;
@@ -4164,6 +4168,50 @@ fn who_reads_what_an_unused_unit_left_runs_after_a_collection_too() {
             if ends != "one ran, read ran" {
                 wrong.push(format!("collected: {is_collected}, {texts:?}: {ends}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The last result of `one` may miss something, so a collection takes it. The one before stays, with another text at the same place, and
+/// is of the same version or of another one, which this engine doesn't take in. It is still known from that one where the result was
+/// that went: `one` writes elsewhere now, or it is gone. After the collection nobody knows what the result had there, so the file of
+/// one that is gone stays.
+#[test]
+fn what_a_result_left_is_known_from_whichever_stay() {
+    let read = ("read", "read 1 reads out/b");
+    let mut wrong = Vec::new();
+    for case in 0..8 {
+        let (before, is_collected, is_gone) = (if case < 4 { "1" } else { "2" }, case & 2 > 0, case & 1 > 0);
+        let scratch = Scratch::new();
+        let mut says = Says::new(&scratch);
+        for (version, text) in [(before, "out/b = 2"), ("1", "out/b, may miss something")] {
+            says.version = version;
+            says.drive(&[("one", text), read], &["one"]);
+            says.drive(&[("one", text), read], &["read"]);
+        }
+        if is_collected {
+            scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), LOOKED_AT).unwrap();
+            let store = Store::open(&scratch.store_dir()).unwrap();
+            let stay: Vec<_> = store.records("one").iter().map(|record| record.maker.version.as_str()).collect();
+            assert_eq!(stay, [before], "the last one went, and the one before stays");
+        }
+        let all = [("one", "far/1"), read];
+        let (now, gone) = if is_gone { (&all[1..], vec!["one".to_owned()]) } else { (&all[..], vec![]) };
+        let ends = [0, 1].map(|_| {
+            says.with(now, |engine| {
+                engine.clear_gone(&gone.iter().cloned().collect()).unwrap();
+                words(&drive::drive(engine, &[], 1).unwrap())
+            })
+        });
+        let wanted = match (is_collected, is_gone) {
+            (_, false) => (["one ran, read ran", "one kept, read ran"], true),
+            (false, true) => (["read ran", "read kept"], false),
+            (true, true) => (["read ran", "read ran"], true),
+        };
+        let found = (ends.each_ref().map(String::as_str), scratch.path("out/b").exists());
+        if found != wanted {
+            wrong.push(format!("before it version {before}, collected: {is_collected}, gone: {is_gone}: {found:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

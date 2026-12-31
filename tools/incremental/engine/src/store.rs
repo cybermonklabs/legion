@@ -1072,7 +1072,12 @@ impl Store {
         for had in self.left(unit).filter(|had| counts(had)) {
             match &had.outputs {
                 Some(outputs) => add(outputs.clone()),
-                None => self.all(unit).iter().for_each(|record| add(places_of(&record.outputs))),
+                // The same places as those that stay, of whichever version these are.
+                None => {
+                    self.all(unit).iter().for_each(|record| add(places_of(&record.outputs)));
+                    let waiting = self.waiting.iter().flat_map(|one| one.file.outputs(unit));
+                    waiting.for_each(|outputs| add(places_of(&outputs)));
+                }
             }
         }
         all
