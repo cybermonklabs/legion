@@ -176,15 +176,41 @@ func readyWorkerAttemptOf(id, team, text string) dispatch.WorkflowAttempt {
 			Repository: "acme/widgets", Text: text}}
 }
 
-func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
+// newTaskReadyWorkerRig starts a native task tester on launch 1 of its task, bound and delivered. The first roster
+// pass admits the tester's claim itself (AdmitTaskClaim), so the claim is bound to no epoch of its tree's lifecycle.
+// Each configure changes the supervisor's Deps before the tester's machine is made.
+func newTaskReadyWorkerRig(t *testing.T, configure ...func(*supervise.Deps)) *readyWorkerRig {
+	t.Helper()
+	return newTaskReadyWorkerRigOf(t, false, configure...)
+}
+
+// newSeededTaskReadyWorkerRig is newTaskReadyWorkerRig whose tester's claim a workflow start seeded before the first
+// roster pass: the supervisor admitted it (Store.AdmitClaim), bound to its tree's lifecycle epoch, and the task
+// launches that claim (runSelectedTask), as it launches the idle rig's seeded workers.
+func newSeededTaskReadyWorkerRig(t *testing.T, configure ...func(*supervise.Deps)) *readyWorkerRig {
+	t.Helper()
+	return newTaskReadyWorkerRigOf(t, true, configure...)
+}
+
+func newTaskReadyWorkerRigOf(t *testing.T, seeded bool, configure ...func(*supervise.Deps)) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := newReadyWorkerBase(t)
 	rig.token = mustClaimToken(t, rig.issue.Key, claim.RoleTester)
 	onTheClaimsStore(rig.sup, rig.st, false)
 	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
+	for _, change := range configure {
+		change(&rig.sup.deps)
+	}
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	rig.rt.ScriptPodRepository(rig.token, rig.issue.Repo)
+	if seeded {
+		seed, err := rig.st.AdmitClaim(ctx, supervise.Claim{Token: rig.token, Project: "legion", Issue: rig.issue.Key, Tree: rig.issue.Tree,
+			Role: claim.RoleTester, State: supervise.StateQueued})
+		if err != nil || seed.TreeEpoch == 0 {
+			t.Fatalf("seed the tester's claim: bound to epoch %d, %v; want a bound epoch", seed.TreeEpoch, err)
+		}
+	}
 	take, err := rig.st.ReserveTaskTake(ctx, rig.issue.Key, readyWorkerTask, 5)
 	if err != nil {
 		t.Fatalf("reserve the tester's task: %v", err)
@@ -217,10 +243,15 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 func (r *readyWorkerRig) reconcile(stage string) {
 	r.t.Helper()
 	ctx := context.Background()
-	if err := r.tasks.settleTaskDeliveries(ctx, r.snapshot); err != nil {
+	// The roster pass reads the issue's whole workflow, whose task slots hold the tester's (applyTaskSnapshot).
+	snapshot := r.snapshot
+	if len(snapshot.Tasks) == 0 {
+		snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
+	}
+	if err := r.tasks.settleTaskDeliveries(ctx, snapshot); err != nil {
 		r.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
 	}
-	if err := r.tasks.launchSelectedTask(ctx, r.snapshot, r.slot); err != nil {
+	if err := r.tasks.launchSelectedTask(ctx, snapshot, r.slot); err != nil {
 		r.t.Fatalf("%s: %v", stage, err)
 	}
 	r.follow()
