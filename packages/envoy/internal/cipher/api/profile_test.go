@@ -383,8 +383,8 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 }
 
 // TestAnAppKeyRoleProfileIsAbsentAndAsksGitHubNothing: a role profile of a GitHub App key is
-// refused GITHUB_SESSION_PROFILE_ABSENT, and a grant of it an earlier broker made is live at no
-// release, Airlock connection or first call, so neither asks the App minter anything.
+// refused GITHUB_SESSION_PROFILE_ABSENT, the refusal asks the App minter for no token and no
+// metadata, and a legacy agent-secret request cannot select that profile.
 func TestAnAppKeyRoleProfileIsAbsentAndAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	const tester = "WIDGETS_TEST_SESSION"
