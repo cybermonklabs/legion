@@ -291,7 +291,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
   So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
   Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
-  A topic that no reader hands to a session keeps the route's existing source restriction, and source `envoy` is refused on every topic.
+  A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused on every topic.
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.

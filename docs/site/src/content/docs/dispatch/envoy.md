@@ -702,7 +702,11 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
 `notifications.envoy.github_rate.`, `notifications.envoy.list.`, `notifications.envoy.refused_message_end.`
 or `notifications.team.program.`, and a daemon's agent input
-(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
+(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. With
+`ENVOY_LISTENER_SOURCE_CHECK` on, it judges the sender before such a topic: a `source` that may not
+publish there is refused naming `source`, and a `source_session` that is a publisher's name is refused
+naming `source_session`. Two of these keep the refusal that names `topic`: `notifications.team.program.`,
+and a daemon's agent input, where only source `envoy` is refused naming `source`. The send route refuses sources `github`,
 `legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
