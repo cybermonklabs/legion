@@ -22,9 +22,10 @@ const startRuns = 20
 // TestStartToFirstRequest measures parent R19 (4) for envoy session list: the time from exec to
 // the fake listener's receipt of the first request, for envoy as the release builds it and for
 // today's envoy ps (the script that ENVOY_R19_TODAY names, with its http-url beside it). Both read
-// one envoy.json that names the listener and a literal token. Each runs 20 times, interleaved and
-// in alternating order, on this host, and the test logs both medians. It measures and holds no
-// bound; without ENVOY_R19_TODAY it skips.
+// one envoy.json that names the listener and a literal token, and both print JSON, since the
+// script's table needs column, which a build Job does not have. Each runs 20 times, interleaved
+// and in alternating order, on this host, and the test logs both medians. It measures and holds
+// no bound; without ENVOY_R19_TODAY it skips.
 func TestStartToFirstRequest(t *testing.T) {
 	today := os.Getenv("ENVOY_R19_TODAY")
 	if today == "" {
@@ -51,8 +52,8 @@ func TestStartToFirstRequest(t *testing.T) {
 		name string
 		argv []string
 	}{
-		{"envoy session list", []string{buildWithoutCgo(t, cmdtest.Command{Name: "envoy"}), "session", "list"}},
-		{"today's envoy ps", []string{today, "ps"}},
+		{"envoy session list", []string{buildWithoutCgo(t, cmdtest.Command{Name: "envoy"}), "session", "list", "--json"}},
+		{"today's envoy ps", []string{today, "ps", "--json"}},
 	}
 	took := make([][]time.Duration, len(commands))
 	for run := range startRuns {
