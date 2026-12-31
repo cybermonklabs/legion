@@ -87,6 +87,9 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+
 KNOWN_FAILURES = {
 }
 
@@ -247,6 +250,8 @@ def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
     if changed & {'', 'bazel/tools'}:
