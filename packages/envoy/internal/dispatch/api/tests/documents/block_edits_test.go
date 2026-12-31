@@ -598,6 +598,43 @@ func listItemBoxes(tree *pmdoc.Node) []string {
 	return items
 }
 
+func TestAMoveOfAnItemsOnlyParagraphBesideItsOwnItemLeavesTheDocument(t *testing.T) {
+	t.Parallel()
+	documentService, handler, _ := testserver.BrowserDocumentService(t)
+	const markdown = "- First\n- Second\n- Third\n"
+	for _, row := range []struct{ version, side, project string }{
+		{"/api/v1", "after", "MVA"}, {"/api/v1", "before", "MVB"},
+		{"/api/v2", "after", "MVC"}, {"/api/v2", "before", "MVD"},
+	} {
+		t.Run(row.version+" "+row.side, func(t *testing.T) {
+			document := apitest.CreateInteractionIssue(t, handler, row.project, "A move beside its own item", markdown).PrimaryArtifactID
+			peer := apitest.ConnectBrowserPeer(t, documentService, document)
+			testcleanup.Add(t, peer.Close)
+			peer.Barrier(t)
+			tree, err := pmdoc.Read(peer.Doc.GetXmlFragment("prosemirror"))
+			if err != nil {
+				t.Fatalf("read the browser peer's tree: %v", err)
+			}
+			item := tree.Children[0].Children[1]
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, row.version+"/artifacts/"+document+"/edits", map[string]any{
+				"ops": []map[string]any{{"op": "move", "block": item.Children[0].ID(), row.side: "block:" + item.ID()}},
+			}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[struct {
+				UnchangedOps []int `json:"unchanged_ops"`
+			}](t, response)
+			if !slices.Equal(answer.UnchangedOps, []int{0}) {
+				t.Errorf("unchanged_ops = %v, want the move, as for each move to where its block stands", answer.UnchangedOps)
+			}
+			if got := testserver.DocumentMarkdown(t, handler, document); got != markdown {
+				t.Errorf("the document after the move = %q, want %q", got, markdown)
+			}
+		})
+	}
+}
+
 func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

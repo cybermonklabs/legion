@@ -62,6 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CapabilityCallInvalid, Code: apicode.InvalidBody},
+			core.DocumentServiceDownRefusal,
 		},
 	}
 })

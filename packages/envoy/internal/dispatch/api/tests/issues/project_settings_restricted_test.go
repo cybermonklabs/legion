@@ -90,7 +90,7 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 					if row.seed != nil {
 						row.seed(t, path, project)
 					}
-					if listed := f.Send(t, put, base+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
+					if listed := f.Send(t, put, "/api/v2/projects/"+project+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
 						t.Fatalf("list limited member: %d %s", listed.Code, listed.Body.String())
 					}
 					f.MakePrivate(t, project)
@@ -136,7 +136,7 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 	}
 	const scopeProject = "NOCFG"
 	f.Project(t, scopeProject)
-	if listed := f.Send(t, put, "/api/v1/projects/"+scopeProject+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
+	if listed := f.Send(t, put, "/api/v2/projects/"+scopeProject+"/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner); listed.Code != ok {
 		t.Fatalf("list limited member for scope control: %d %s", listed.Code, listed.Body.String())
 	}
 	f.MakePrivate(t, scopeProject)
