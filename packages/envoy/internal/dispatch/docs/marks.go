@@ -498,7 +498,7 @@ var (
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
 		from ` + commentsAnchorTarget.from + `
-		where ` + commentsAnchorTarget.anchoredOn() + `
+		where ` + commentsAnchorTarget.anchoredOn() + ` and suggestion->>'accepted' is null
 	`
 )
 
