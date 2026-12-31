@@ -141,10 +141,7 @@ const readBatchSQL = `
 	order by r.first, r.id
 `
 
-// The rows of a marked event are its recipients whoever recorded them, at the commit or after it. No
-// build writes a mark after the commit; one that did would be obeyed here, and by a batch that read
-// the event before it (recordBatch). Catch-up rows describe prior deliveries and decide nothing;
-// including them would add copies.
+// Catch-up rows describe prior deliveries and decide nothing; including them would add copies.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
 	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
 	                                            'follows_thread', r.follows_thread)

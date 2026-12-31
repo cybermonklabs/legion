@@ -164,15 +164,10 @@ func reachedAddressee(subjects []string, dest destination) bool {
 	})
 }
 
-// unrecordedCopy is the subject of a role or a session that a batch reached and its record leaves out
-// of published_destinations, with why the event goes there.
 type unrecordedCopy struct {
 	kind, subject, reason string
 }
 
-// unrecordedCopies is each subject of a role or a session this batch reached that
-// model.MaxRecordedSubjectBytes keeps out of the event's published_destinations, as that constant's
-// doc says.
 func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
 		return nil

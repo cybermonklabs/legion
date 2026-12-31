@@ -184,8 +184,6 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 	}
 }
 
-// makePayloadUnreadable adds a number no float64 holds to the event's payload, and leaves its other
-// members as they are.
 func makePayloadUnreadable(t *testing.T, database *store.Store, eventID int64) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, eventID)

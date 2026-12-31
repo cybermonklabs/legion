@@ -104,9 +104,6 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 }
 
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
-	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
-	// it. A key answers for IdempotencyKeyTTL from its row, which is made before its write, but for a
-	// checked admission's (requestKeyExpired), whose answer then looks the recipients up.
 	deleted, err := store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool { return core.SweepStopped(ctx) })
 	if err := core.SweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
