@@ -86,6 +86,8 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
+	// latticeTrace, for tests, sees the Lattice save queue's steps (latticeStep) as they happen.
+	latticeTrace func(step latticeStep, path string)
 }
 
 func (c Config) cover() RoleCover {
