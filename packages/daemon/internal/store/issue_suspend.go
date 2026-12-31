@@ -42,6 +42,19 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
 			return nil
 		}
+		if close.Issue != close.Tree && !outOfWorkflow(status) {
+			// The hand-over of a child its root's close left unfinished moves the child to its own tree, where its work
+			// goes on in this Sandbox. A suspension of the old tree no longer applies to it once that hand-over is
+			// written; the child's own close, after it left the workflow, still deletes the Sandbox.
+			var handedOver bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from handovers
+				where issue = $1 and tree = $2 and not cancelled)`, close.Issue, close.Tree).Scan(&handedOver); err != nil {
+				return err
+			}
+			if handedOver {
+				return nil
+			}
+		}
 		var restarted bool
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from claims where project = $1 and issue = $2 and last_start_row > $3)
