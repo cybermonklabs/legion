@@ -466,6 +466,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
+	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, apiPool.Horizon)
 
 	rooms := roles.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool

@@ -2887,6 +2887,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 	deadline := time.Now().Add(within)
 	for {
 		binding := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, binding.err)
 		took := binding.bound() && binding.subject != before.subject && binding.hold.holder != before.hold.holder
 		if took && len(deliveryOutcomeFor(standby, durable).bound) > bound {
 			return binding
@@ -2942,9 +2943,10 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	testwait.Until(t, "two renewals of the original delivery hold while NATS is down", func() (string, bool) {
 		hold, err := readDurableHold(reading, pair.database, durable)
 		if err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
-		if !hold.found || !hold.live || hold.holder != binding.hold.holder || !hold.recordsSubject(binding.subject) {
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.subject != binding.subject {
 			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
@@ -2980,6 +2982,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		durable, binding.subject, binding.hold.holder), func() (withOutput[durableBinding], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("while waiting for %s to return after the link came back", durable))
 		back := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, back.err)
 		return readWith(back, outputs{{"A", pair.a}, {"B", pair.b}}),
 			back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
 	})
@@ -3096,7 +3099,7 @@ type durableBinding struct {
 
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
-		b.hold.found && b.hold.live && b.hold.recordsSubject(b.subject)
+		b.hold.found && b.hold.live && b.hold.subject == b.subject
 }
 
 func (b durableBinding) sameBinderAs(other durableBinding) bool {
@@ -3120,6 +3123,8 @@ type durableHold struct {
 	found   bool
 	holder  string
 	token   string
+	subject string
+	start   uint64
 	live    bool
 	expires time.Time
 }
@@ -3160,7 +3165,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 					strings.Join(bound, "\n"), pair.buffers())
 			}
 			bindings[durable] = binding
-			advanced = advanced && binding.hold.savedStart() > first[durable].hold.savedStart()
+			advanced = advanced && binding.hold.start > first[durable].hold.start
 		}
 		return readWith(bindings, lazyText(pair.buffers)), advanced && time.Since(started) >= oneBinderWindow
 	}).read
@@ -3171,7 +3176,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 				pair.name(standby), durable, pair.name(holders[durable]), pair.buffers())
 		}
 		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
-			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
+			first[durable].hold.start, last[durable].hold.start, last[durable])
 	}
 }
 
@@ -3198,6 +3203,10 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 			binding := first
 			binding.hold.token = "_INBOX.held start=20"
 			row.change(&binding)
+			var err error
+			if binding.hold.subject, binding.hold.start, err = parseIntakeHoldToken(binding.hold.token); err != nil {
+				t.Fatal(err)
+			}
 			if !binding.bound() {
 				t.Fatalf("%s is not bound, so bound and not the comparison would refuse it", binding)
 			}
@@ -3284,17 +3293,6 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	return subscribers, nil
 }
 
-func (h durableHold) recordsSubject(subject string) bool {
-	recorded, _, _ := strings.Cut(h.token, " start=")
-	return recorded == subject
-}
-
-func (h durableHold) savedStart() uint64 {
-	_, start, _ := strings.Cut(h.token, " start=")
-	sequence, _ := strconv.ParseUint(start, 10, 64)
-	return sequence
-}
-
 func readDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {
 	hold := durableHold{name: "delivery-intake-" + durable}
 	err := database.Pool.QueryRow(ctx,
@@ -3307,6 +3305,9 @@ func readDurableHold(ctx context.Context, database *store.Store, durable string)
 		return hold, fmt.Errorf("read the hold of %s: %w", durable, err)
 	}
 	hold.found = true
+	if hold.subject, hold.start, err = parseIntakeHoldToken(hold.token); err != nil {
+		return hold, answerError{fmt.Errorf("read the hold of %s: %w", durable, err)}
+	}
 	return hold, nil
 }
 
@@ -3354,6 +3355,7 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 			}
 		}
 		read := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, read.err)
 		bound := boundBy(pair, durable)
 		if read.bound() && len(bound) == 1 {
 			binding, holder = read, bound[0]
