@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,7 +112,8 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 
 func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "run-token")
+	const marker = "fixture-workflow-file-marker"
+	path := filepath.Join(t.TempDir(), marker)
 	write := func(token string) {
 		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
 			t.Fatal(err)
@@ -134,8 +136,25 @@ func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 		}
 		write("second.run.token\n")
 	}
+	checkRefusal := func(stage string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), MachineTokenFileVar) || strings.Contains(err.Error(), marker) {
+			t.Errorf("%s did not report a path-free error naming the setting", stage)
+		}
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path != "" {
+			t.Errorf("%s kept a configured path in the cause", stage)
+		}
+	}
 	write("  \n")
-	if _, _, err := source.Token(context.Background()); err == nil || !strings.Contains(err.Error(), path+" is empty") {
-		t.Errorf("Token from an empty file: %v, want an error naming %s", err, path)
+	_, _, err = source.Token(context.Background())
+	checkRefusal("empty token file", err)
+	if err := os.Remove(path); err != nil {
+		t.Fatal("remove the workflow token fixture")
+	}
+	_, _, err = source.Token(context.Background())
+	checkRefusal("missing token file", err)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Error("the missing token file lost its error identity")
 	}
 }
