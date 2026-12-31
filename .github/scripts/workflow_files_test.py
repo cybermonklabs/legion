@@ -508,17 +508,42 @@ class DispatchGraphCacheTest(unittest.TestCase):
                 self.assertEqual(keeper["runs-on"], ci[job]["runs-on"])
                 steps = ci[job]["steps"]
                 select = [step.get("id") for step in steps].index("affected")
-                named, = [step for step in steps[:select] if "ci-required.py graph-key " in step.get("run", "")]
+                named, = [step for step in steps[:select] if "ci-required.py graph-key " in shell_run(step)]
                 restore, = [step for step in steps[:select] if step.get("uses", "").startswith("actions/cache/restore@")]
-                # The base's checkout, whose ci-required.py the selection runs, names the key.
-                self.assertEqual(".", named["working-directory"])
-                self.assertIn('"$LEGION_BASE_SHA"', named["run"])
-                base_key = "dispatch-graph-${{ steps.%s.outputs.key }}-" % named["id"]
-                self.assertEqual({"path": save["with"]["path"], "key": base_key + "${{ env.LEGION_BASE_SHA }}",
-                                  "restore-keys": base_key}, restore["with"])
-                self.assertEqual("env.LEGION_PACKAGE_TESTS == 'required'", named["if"])
-                self.assertEqual("env.LEGION_PACKAGE_TESTS == 'required'", restore["if"])
-                self.assertEqual(read["env"]["LEGION_DISPATCH_GRAPH"], steps[select]["env"]["LEGION_DISPATCH_GRAPH"])
+                self.assertEqual(steps.index(named) + 1, steps.index(restore))
+                # The key step names a prefix of the key that main saves under; the restore takes the newest match.
+                self.assertEqual({"path": save["with"]["path"], "key": "${{ env.LEGION_GRAPH_KEY }}"}, restore["with"])
+                self.assertEqual("env.LEGION_GRAPH_KEY", restore["if"])
+                self.assertNotIn("LEGION_DISPATCH_GRAPH", steps[select].get("env", {}))
+        # The key step writes LEGION_DISPATCH_GRAPH from RUNNER_TEMP, where these name the graph from runner.temp.
+        self.assertEqual("${{ runner.temp }}/dispatch-graph", save["with"]["path"])
+        self.assertEqual("${{ runner.temp }}/dispatch-graph/graph.json", read["env"]["LEGION_DISPATCH_GRAPH"])
+
+    def test_the_key_step_names_the_key_of_the_base_for_a_required_selection_alone(self):
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_bytes())["jobs"]["ci"]["steps"]
+        named, = [step for step in steps if "ci-required.py graph-key " in shell_run(step)]
+        current = "import sys\nif sys.argv[1:] != ['graph-key', 'a' * 40]:\n    sys.exit(sys.argv)\nprint('k' * 64)\n"
+        broken = "import sys\nsys.exit('graph-key failed')  # 'graph-key'\n"
+        old = "import sys\nsys.exit('ran the selector of a base without the key')\n"
+        written = f"LEGION_GRAPH_KEY=dispatch-graph-{'k' * 64}-\nLEGION_DISPATCH_GRAPH={{runner}}/dispatch-graph/graph.json\n"
+        for name, selector, mode, status, expected in (("required", current, "required", 0, written),
+                                                       ("larger", current, "larger", 0, ""),
+                                                       ("push", current, "", 0, ""),
+                                                       ("a base without the key", old, "required", 0, ""),
+                                                       ("a key that fails", broken, "required", 1, "")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                temp = Path(temp).resolve()
+                (temp / "base/.github/scripts").mkdir(parents=True)
+                (temp / "base/.github/scripts/ci-required.py").write_text(selector)
+                (temp / "runner").mkdir()
+                (temp / "env").write_text("")
+                environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_WORKSPACE": str(temp / "base"),
+                               "GITHUB_ENV": str(temp / "env"), "RUNNER_TEMP": str(temp / "runner"),
+                               "LEGION_BASE_SHA": "a" * 40, "LEGION_PACKAGE_TESTS": mode}
+                ran = subprocess.run(["bash", "-c", named["run"]], cwd=ROOT, env=environment, capture_output=True,
+                                     text=True, timeout=30)
+                self.assertEqual(status, ran.returncode, ran.stdout + ran.stderr)
+                self.assertEqual(expected.format(runner=temp / "runner"), (temp / "env").read_text())
 
     def test_main_reads_a_graph_only_for_new_inputs_and_saves_it_before_it_checks_the_table(self):
         # A broken row then fails the job, while each selection on that commit still reads the saved graph.

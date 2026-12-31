@@ -529,28 +529,15 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
-      # .github/workflows/dispatch-graph.yaml keeps the Bazel graph of the small tests of packages/dispatch and of
-      # GRAPH_TESTS for each main commit, under the key of the commit's inputs of the graph. The required selection
-      # reads the graph of its comparison base's inputs from here, or asks Bazel.
-      - name: Name the comparison base's inputs of the Bazel graph
-        id: graph-inputs
-        if: env.LEGION_PACKAGE_TESTS == 'required'
-        working-directory: .
-        run: |
-          key=none
-          # A base from before the key has no graph-key command, and no graph is kept for it.
-          if grep -qF "'graph-key'" .github/scripts/ci-required.py; then
-            key=$(python3 -I .github/scripts/ci-required.py graph-key "$LEGION_BASE_SHA")
-          fi
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Name the graph's inputs
+        run: exec bash -e .github/scripts/ci-steps/graph-key.sh
 
-      - name: Restore the Bazel graph of the comparison base's inputs
-        if: env.LEGION_PACKAGE_TESTS == 'required'
+      - name: Restore the Bazel graph
+        if: env.LEGION_GRAPH_KEY
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dispatch-graph
-          key: dispatch-graph-${{ steps.graph-inputs.outputs.key }}-${{ env.LEGION_BASE_SHA }}
-          restore-keys: dispatch-graph-${{ steps.graph-inputs.outputs.key }}-
+          key: ${{ env.LEGION_GRAPH_KEY }}
 
       - name: Select affected targets with bazel-diff
         id: affected
@@ -558,7 +545,6 @@ jobs:
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
-          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
           # The plan's decision when this run has one, so every job of the run selects the same tests.
           LEGION_BUILD_SERVICE: ${{ (env.LEGION_RUN_BUILD_SERVICE == 'true' || (env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '')) && env.LEGION_BASE_SIGNS_IN != 'false' }}
           # Build and test's own switch (its BUILD_SERVICE), for the startup option of the queries in the tested checkout.
