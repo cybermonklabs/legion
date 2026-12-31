@@ -495,6 +495,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       }
       const add = Promise.withResolvers<HeldEnd>()
       if (held !== undefined) running.set(held, add)
+      if (held !== undefined) refused.add(held)
       try {
         if (relay === undefined) await queueMessage(command, thread, argument)
         else {
