@@ -113,7 +113,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.agent = newReasonAgent(t, rig, "a member's agent for another project", uuid.NewString(), apitest.SightSeen)
-	w.inside = newReasonAgent(t, rig, "a member's agent for each of their projects", uuid.NewString())
+	w.inside = newReasonAgent(t, rig, "a member's agent for the agent's project", uuid.NewString(), apitest.SightHidden)
 	w.inside.told = true
 	w.own = newReasonAgent(t, rig, "the agent itself", own, apitest.SightSeen)
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
@@ -128,15 +128,11 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	return w
 }
 
-func newReasonAgent(t *testing.T, rig *testserver.BrokerTokenRig, name, session string, projects ...string) reasonReader {
+func newReasonAgent(t *testing.T, rig *testserver.BrokerTokenRig, name, session, project string) reasonReader {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.ConsentedToken(caller.Jkt, "")
-	if len(projects) != 0 {
-		answer = apitest.LiveNamedToken(caller.Jkt)
-		answer.Projects = projects
-	}
-	answer.Session, answer.Person = session, apitest.SightControl
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = session, apitest.SightControl, []string{project}
 	token := "token-of-" + session
 	rig.Broker.Says(token, answer)
 	return reasonReader{name: name, session: session, token: token, caller: caller}
@@ -415,7 +411,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		return id
 	}
 
-	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessage)
+	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
 	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
