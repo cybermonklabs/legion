@@ -161,8 +161,6 @@ const cases: RouteCase[] = [
     path: "/api/overview/work/page",
     query: async (target) => ({ cursor: await workCursor(target) }),
     experiments: true,
-    // The OTHER project has no open-work row, so its cursor names no position.
-    answers: { other: 400 },
   },
   {
     path: "/api/overview/work/should-move/page",
@@ -385,6 +383,143 @@ test("Check-in names no issue of an unknown project as a merge's credit while a 
     credits: after.credits,
     named: after.text.includes("GHOST-1"),
   }).toEqual({ status: 200, credits: [null], named: false });
+});
+
+type WorkIssues = {
+  rows: { key: string; prerequisites: { key: string }[]; withheldPrerequisites: unknown }[];
+};
+const prerequisitesOf = ({ rows }: WorkIssues) =>
+  Object.fromEntries(
+    rows.map(({ key, prerequisites, withheldPrerequisites }) => [
+      key,
+      { named: prerequisites.map((item) => item.key), withheld: withheldPrerequisites },
+    ])
+  );
+const withheld = { count: 1, reason: "access_withdrawn" };
+
+/**
+ * Reads the open work of OTHER from Work, Overview and the Work page after OTHER-1, before and
+ * after a hold of DEMO. OTHER-1 waits on OTHER-2, which waits on DEMO-6; `blocker` replaces DEMO-6
+ * as the issue OTHER-2 waits on.
+ */
+async function otherOpenWork(blocker: string) {
+  const query = { ...window, project: "OTHER" };
+  const after = cursor([
+    service.generation(),
+    "open-work",
+    { kind: "project", project: "OTHER" },
+    windowMs.from,
+    windowMs.to,
+    fixtureCut.observedAt,
+    workGroups.indexOf("blocked"),
+    "OTHER-1",
+  ]);
+  const moveBlocker = service.db.query(
+    "UPDATE overview_work_edge SET blocker = ? WHERE issue_key = 'OTHER-2' AND blocker = ?"
+  );
+  const read = async () => {
+    const [work, overview, page] = await Promise.all([
+      call("/api/overview/work", query),
+      call("/api/overview", query),
+      call("/api/overview/work/page", { ...query, cursor: after }),
+    ]);
+    const first = JSON.parse(work.text);
+    return {
+      status: [work.status, overview.status, page.status],
+      work: prerequisitesOf(first.issues),
+      chain: first.prerequisiteChain.map(({ key }: { key: string }) => key),
+      chainWithheld: first.prerequisiteChainWithheld,
+      overview: prerequisitesOf(JSON.parse(overview.text).work.issues),
+      page: prerequisitesOf(JSON.parse(page.text).issues),
+      named: [work, overview, page].map(({ text }) => text.includes(blocker)),
+      shown: [work, overview, page].flatMap(({ text }) => shown(text)),
+    };
+  };
+  try {
+    if (blocker !== "DEMO-6" && moveBlocker.run(blocker, "DEMO-6").changes === 0)
+      throw new Error("The fixture records no link from OTHER-2 to DEMO-6.");
+    const before = await read();
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    return { before, after: await read() };
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    if (blocker !== "DEMO-6") moveBlocker.run("DEMO-6", blocker);
+  }
+}
+
+// Fails if Work, Overview or the Work page of a project that no hold covers names a withdrawn
+// issue as a prerequisite, or leaves it out without counting it.
+for (const [blocker, kind] of [
+  ["DEMO-6", "a held project's issue"],
+  ["GHOST-7", "an issue of no known project"],
+] as const)
+  test(`open work of another project withholds ${kind} as a prerequisite and counts it`, async () => {
+    const { before, after } = await otherOpenWork(blocker);
+    const open = { "OTHER-1": { named: ["OTHER-2"], withheld: null } };
+    expect(before).toMatchObject({
+      status: [200, 200, 200],
+      work: { ...open, "OTHER-2": { named: [blocker], withheld: null } },
+      chain: ["OTHER-1", "OTHER-2", blocker],
+      chainWithheld: null,
+      page: { "OTHER-2": { named: [blocker], withheld: null } },
+      named: [true, true, true],
+    });
+    const held = { ...open, "OTHER-2": { named: [], withheld } };
+    expect(after).toEqual({
+      status: [200, 200, 200],
+      work: held,
+      chain: ["OTHER-1", "OTHER-2"],
+      chainWithheld: withheld,
+      overview: held,
+      page: { "OTHER-2": { named: [], withheld } },
+      named: [false, false, false],
+      shown: [],
+    });
+  });
+
+// Fails if Check-in of a project that no hold covers names a held project's issue as the open
+// prerequisite a pull request waits on, or drops the wait.
+test("Check-in of another project withholds a held project's issue as an open prerequisite", async () => {
+  const pull = "repo = 'example/overview' AND number = 12";
+  const credit = service.db
+    .query<Record<string, string | number | null>, []>(`SELECT * FROM pulls_credit WHERE ${pull}`)
+    .get();
+  if (!credit) throw new Error("The fixture credits no issue with pull request 12.");
+  const shared = { ...credit, issue_key: "OTHER-2", project: "OTHER" };
+  service.db
+    .query(
+      `INSERT INTO pulls_credit (${Object.keys(shared).join(", ")})
+       VALUES (${Object.keys(shared)
+         .map(() => "?")
+         .join(", ")})`
+    )
+    .run(...Object.values(shared));
+  const query = { ...window, project: "OTHER", since: fixtureSince };
+  const waits = (text: string) => {
+    const found: string[] = [];
+    JSON.parse(text, (_key, value) => {
+      if (typeof value === "string" && value.includes(" waits on ")) found.push(value);
+      return value;
+    });
+    return found;
+  };
+  try {
+    const before = await call("/api/overview/checkin", query);
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    const after = await call("/api/overview/checkin", query);
+    expect({ status: before.status, waits: waits(before.text) }).toEqual({
+      status: 200,
+      waits: ["OTHER-2 waits on DEMO-6"],
+    });
+    expect({ status: after.status, waits: waits(after.text), shown: shown(after.text) }).toEqual({
+      status: 200,
+      waits: ["OTHER-2 waits on a prerequisite withheld because access to a project was withdrawn"],
+      shown: [],
+    });
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.run(`DELETE FROM pulls_credit WHERE ${pull} AND issue_key = 'OTHER-2'`);
+  }
 });
 
 // Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, or lists it for

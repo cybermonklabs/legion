@@ -221,6 +221,29 @@ for (const shown of pages)
     expect(await settled(client, rows)).toEqual({ refused: true, shown: [] });
   });
 
+// Fails if the Overview of a project that no hold covers still names a held project's issue as a
+// prerequisite after the hold, or leaves it out without saying that it is withheld and why.
+test("Overview: another project's open work shows a held project's prerequisite as withheld, with the reason", async () => {
+  const client = activityQueryClient();
+  show(client, overview, { scope: { kind: "project", project: "OTHER" }, window });
+  const work = () => document.querySelector('section[aria-label="Open work"]')?.textContent ?? "";
+  const withheld = "1 prerequisite is withheld because access to a project was withdrawn.";
+  await waitFor(() => expect(work()).toContain("DEMO-6"), { timeout: 4_000 });
+  expect(work()).not.toContain(withheld);
+  hold();
+  await client.refetchQueries({ predicate: ({ queryKey }) => queryKey[0] === "overview" });
+  await waitFor(() => expect(work()).toContain(withheld), { timeout: 4_000 });
+  expect({
+    named: document.body.textContent?.includes("DEMO-6"),
+    refused: document.body.textContent?.includes(accessMessage),
+    // Once in OTHER-2's row, once at the end of the chain.
+    withheld: document.querySelectorAll("[data-withheld-prerequisites]").length,
+    rows: [...document.querySelectorAll("[data-work-issue]")].map((row) =>
+      row.getAttribute("data-work-issue")
+    ),
+  }).toEqual({ named: false, refused: false, withheld: 2, rows: ["OTHER-1", "OTHER-2"] });
+});
+
 const job = { id: "0194224e-0000-7000-8000-0000000000a1", elapsedMs: 900 };
 const saved: AskJob = {
   ...job,

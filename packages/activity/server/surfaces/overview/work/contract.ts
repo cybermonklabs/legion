@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { issueKeySchema, pageSchema, timestampSchema } from "../../../../shared/contract";
+import {
+  issueKeySchema,
+  pageSchema,
+  timestampSchema,
+  withheldSchema,
+} from "../../../../shared/contract";
 import { claimsSchema } from "../figures";
 
 const count = z.int().nonnegative();
@@ -33,6 +38,11 @@ const workIssue = issue.extend({
   ownerEstimate: z.strictObject({ text, owner: text, at: timestampSchema, href: text }).nullable(),
   range: range.nullable(),
   prerequisites: z.array(prerequisite),
+  /**
+   * The recorded prerequisites left out of `prerequisites` because a hold withdraws them: an issue
+   * of a held project, or one whose project is not known while a hold is recorded. Null when none.
+   */
+  withheldPrerequisites: withheldSchema.nullable(),
 });
 const counts = z.strictObject({
   total: count,
@@ -152,6 +162,11 @@ export const workSchema = z
     shouldMove,
     /** One witnessed chain from the work that waits to the work it needs, not a critical path. */
     prerequisiteChain: z.array(issue),
+    /**
+     * Set when the chain stops before an issue that a hold withdraws, as `withheldPrerequisites`
+     * says; the chain then holds the issues before it. Null otherwise.
+     */
+    prerequisiteChainWithheld: withheldSchema.nullable(),
     history: history.nullable(),
     forecast: forecast.nullable(),
   })

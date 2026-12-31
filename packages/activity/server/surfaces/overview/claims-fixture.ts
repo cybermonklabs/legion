@@ -95,7 +95,27 @@ const sources: Sources = {
   },
 };
 
-const snapshot = (
+/** One Dispatch work snapshot as the fixture's store answers it. */
+export type WorkSnapshot = {
+  key: string;
+  event: string;
+  at: number;
+  observedAt: number;
+  project: string;
+  type: string;
+  title: string;
+  status: string;
+  owner: string;
+  priority: number | null;
+  resolvedPriority: number | null;
+  claimed: boolean;
+  ancestors: string[];
+  blockers: string[];
+  labels: string[];
+};
+
+/** One work snapshot of the issue `key`; the fixture's own issues are DEMO's, under DEMO-1. */
+export const workSnapshot = (
   key: string,
   event: number,
   at: number,
@@ -106,13 +126,15 @@ const snapshot = (
     priority?: number | null;
     resolvedPriority?: number | null;
     claimed?: boolean;
+    project?: string;
+    ancestors?: string[];
   } = {}
-) => ({
+): WorkSnapshot => ({
   key,
   event: String(event),
   at,
   observedAt: at + 500,
-  project: "DEMO",
+  project: options.project ?? "DEMO",
   type: options.type ?? "issue.created",
   title: `Example ${key}`,
   status,
@@ -120,20 +142,20 @@ const snapshot = (
   priority: options.priority ?? null,
   resolvedPriority: options.resolvedPriority ?? null,
   claimed: options.claimed ?? false,
-  ancestors: key === "DEMO-1" ? [] : ["DEMO-1"],
+  ancestors: options.ancestors ?? (key === "DEMO-1" ? [] : ["DEMO-1"]),
   blockers: options.blockers ?? [],
   labels: ["type:task"],
 });
 const snapshots = [
-  snapshot("DEMO-1", 1, created, "todo", { priority: 2, resolvedPriority: 2 }),
-  snapshot("DEMO-2", 2, created, "in_progress", { blockers: ["DEMO-6"], resolvedPriority: 2 }),
-  snapshot("DEMO-3", 3, created, "todo", { priority: 3, resolvedPriority: 3 }),
-  snapshot("DEMO-3", 4, to - 2 * hour, "done", {
+  workSnapshot("DEMO-1", 1, created, "todo", { priority: 2, resolvedPriority: 2 }),
+  workSnapshot("DEMO-2", 2, created, "in_progress", { blockers: ["DEMO-6"], resolvedPriority: 2 }),
+  workSnapshot("DEMO-3", 3, created, "todo", { priority: 3, resolvedPriority: 3 }),
+  workSnapshot("DEMO-3", 4, to - 2 * hour, "done", {
     type: "issue.updated",
     priority: 3,
     resolvedPriority: 3,
   }),
-  snapshot("DEMO-6", 5, created, "todo", { priority: 2, resolvedPriority: 2 }),
+  workSnapshot("DEMO-6", 5, created, "todo", { priority: 2, resolvedPriority: 2 }),
 ];
 
 const record = (
@@ -191,13 +213,13 @@ const records = [
   }),
 ];
 
-function overviewStore(failing: () => boolean): StoreReader {
+function overviewStore(failing: () => boolean, more: readonly WorkSnapshot[]): StoreReader {
   return async function* (sql, params, decode) {
     if (failing()) throw new Error("The fixture store refused the read.");
     const number = (name: string) => Number(params[name]);
     if (sql === workSnapshotsSql || sql === workSnapshotChangesSql) {
       const changes = sql === workSnapshotChangesSql;
-      for (const row of snapshots)
+      for (const row of [...snapshots, ...more])
         if (
           row.at <= number("to") &&
           row.observedAt <= number("observedAt") &&
@@ -332,14 +354,16 @@ function changing(
  * refresh: six issues under DEMO-1 (one with no snapshot, one created after the cut), two
  * linked sessions on two hosts, one merged and one open pull request, and check-in records.
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
- * `options.migrations` replaces the model's migrations, and `options.sources` adds to the core's
- * sources, for a test that serves more surfaces from the same model.
+ * `options.migrations` replaces the model's migrations, `options.sources` adds to the core's
+ * sources, and `options.snapshots` adds work snapshots to the store's, for a test that serves more
+ * surfaces from the same model.
  */
 export async function overviewFixture(
   path = ":memory:",
   options: {
     migrations?: readonly Migration[];
     sources?: (fixture: Sources) => Sources;
+    snapshots?: readonly WorkSnapshot[];
   } = {}
 ) {
   const model = openModel(
@@ -347,7 +371,7 @@ export async function overviewFixture(
     options.migrations ?? [...pullsMigrations, ...timelineMigrations, ...migrations]
   );
   const failing = { overview: false, pulls: false };
-  const store = overviewStore(() => failing.overview);
+  const store = overviewStore(() => failing.overview, options.snapshots ?? []);
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { pageSize } from "../../../../shared/contract";
+import { pageSize, type Withheld, withheldReason } from "../../../../shared/contract";
 import { HttpError } from "../../../http";
+import { withdrawnIssues } from "../../../model/issue-timeline";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import {
   type ClaimContext,
@@ -207,6 +208,11 @@ function forecastStatus({ db, read, observedAt }: WorkRead): ForecastStatus {
     .status;
 }
 
+/** How many rows a hold withholds, or null when it withholds none. */
+function withheldCount(count: number): Withheld | null {
+  return count > 0 ? { count, reason: withheldReason } : null;
+}
+
 function dispatchHref(origin: string | undefined, key: string, comment?: string) {
   if (!origin) return `dispatch://${key}${comment ? `/comment/${comment}` : ""}`;
   return new URL(`/issues/${key}${comment ? `/comments/${comment}` : ""}`, origin).href;
@@ -296,7 +302,15 @@ function readIssuePage(
     WHERE i.issue_key IN (${withinPage})
     ORDER BY i.issue_key, b.state IS 'done', e.blocker`)
     .all(pageBindings);
+  // A prerequisite can be an issue of another project, so a hold may withdraw it: it is counted
+  // and left out, never named.
+  const withdrawn = withdrawnIssues(db, [...new Set(witnessed.map(({ key }) => key))]);
+  const withheld = new Map<string, number>();
   for (const { issueKey, inScope, recordedAt, ...row } of witnessed) {
+    if (withdrawn.has(row.key)) {
+      withheld.set(issueKey, (withheld.get(issueKey) ?? 0) + 1);
+      continue;
+    }
     const item = {
       ...row,
       recordedAt: iso(recordedAt),
@@ -339,6 +353,7 @@ function readIssuePage(
       ownerEstimate: estimates.get(row.key) ?? null,
       range: range ? { from: iso(range.from), to: iso(range.to) } : null,
       prerequisites: prerequisites.get(row.key) ?? [],
+      withheldPrerequisites: withheldCount(withheld.get(row.key) ?? 0),
     };
   });
   return { rows, last, total };
@@ -359,6 +374,7 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
       counts: null,
       issues: { rows: [], last: null, total: null },
       prerequisiteChain: [],
+      prerequisiteChainWithheld: null,
       history: null,
       forecast: null,
     };
@@ -389,6 +405,7 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   const href = (key: string) => dispatchHref(dispatchOrigin, key);
 
   const chain: Issue[] = [];
+  let chainWithheld = false;
   const first = firstBlocked ?? firstUnresolved;
   if (first !== null) {
     const cut = { to, observedAt };
@@ -402,6 +419,11 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
     const seen: string[] = [];
     let row = current.get({ ...cut, key: first });
     while (row !== null && chain.length < 8) {
+      // The chain stops before an issue that a hold withdraws, and says that it does.
+      if (withdrawnIssues(db, [row.key]).size > 0) {
+        chainWithheld = true;
+        break;
+      }
       chain.push({ ...row, href: href(row.key) });
       seen.push(row.key);
       row = next.get({ ...cut, key: row.key, seen: JSON.stringify(seen) });
@@ -435,7 +457,8 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   return {
     counts,
     issues,
-    prerequisiteChain: chain.length > 1 ? chain : [],
+    prerequisiteChain: chain.length > 1 || chainWithheld ? chain : [],
+    prerequisiteChainWithheld: withheldCount(chainWithheld ? 1 : 0),
     history,
     forecast,
   };

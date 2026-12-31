@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useState } from "react";
 import type { ZodType } from "zod";
 import {
   type Coverage,
@@ -68,21 +68,32 @@ export function PagedRows<T>({
   reload: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const client = useQueryClient();
+  const start = { pages: [{ page: first, claim }], pageParams: [null] };
   const pages = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam, signal }) =>
       pageParam === null ? Promise.resolve({ page: first, claim }) : read(pageParam, signal),
     initialPageParam: null as string | null,
-    initialData: { pages: [{ page: first, claim }], pageParams: [null] },
+    initialData: start,
     getNextPageParam: (last) => last.page.next,
     enabled: false,
     retry: false,
   });
-  const rows = pages.data.pages.flatMap(({ page }) => page.rows);
+  // The parent keeps the same first page while a new read gives the same rows. A first page with
+  // other rows (a hold withheld some) starts the list over: the later pages it had read belong to
+  // the list it replaces, so they are not shown again.
+  const current = pages.data.pages[0]?.page === first;
+  useEffect(() => {
+    if (!current) client.setQueryData(queryKey, start);
+  });
+  const data = current ? pages.data : start;
+  const hasNextPage = current ? pages.hasNextPage : first.next !== null;
+  const rows = data.pages.flatMap(({ page }) => page.rows);
   const shown = folded && !open ? rows.filter((row) => !folded(row)) : rows;
   const said = ({ state, detail }: Coverage) => `${state}: ${detail ?? ""}`;
   const later = new Map(
-    pages.data.pages
+    data.pages
       .slice(1)
       .flatMap(({ claim: page }) =>
         page.state === "complete" || said(page) === said(claim) ? [] : [[said(page), page] as const]
@@ -90,7 +101,7 @@ export function PagedRows<T>({
   );
   async function showMore() {
     setOpen(true);
-    let next = pages.hasNextPage;
+    let next = hasNextPage;
     while (next) {
       const result = await pages.fetchNextPage();
       next = all && !result.isError && result.hasNextPage;
@@ -114,7 +125,7 @@ export function PagedRows<T>({
         </p>
       ))}
       {pages.error && <LoadError error={pages.error} reload={reload} action="Reload Overview" />}
-      {!pages.error && (pages.hasNextPage || shown.length < rows.length) && (
+      {!pages.error && (hasNextPage || shown.length < rows.length) && (
         <div className="overview-pager">
           <Button
             type="button"

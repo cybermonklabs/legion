@@ -9,7 +9,7 @@ import type { StoreReader } from "./sources/store";
 import type { MembershipRecord, Sources } from "./sources/types";
 import { loadSurfaceModules, type SurfaceChild } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
-import { fixtureCut, overviewFixture } from "./surfaces/overview/claims-fixture";
+import { fixtureCut, overviewFixture, workSnapshot } from "./surfaces/overview/claims-fixture";
 
 /** The caller every request of the hold service names. */
 export const caller = "reader@example.com";
@@ -30,13 +30,8 @@ function withOtherProjectAndExperiments(fixture: Sources): Sources {
     ...fixture,
     async *issues(cut, signal) {
       yield* fixture.issues(cut, signal);
-      yield {
-        key: "OTHER-1",
-        project: "OTHER",
-        title: "Example OTHER-1",
-        status: "todo",
-        ancestors: [],
-      };
+      for (const key of ["OTHER-1", "OTHER-2"])
+        yield { key, project: "OTHER", title: `Example ${key}`, status: "todo", ancestors: [] };
     },
     async *memberships(cut, signal) {
       yield* fixture.memberships(cut, signal);
@@ -96,6 +91,24 @@ function withOtherProjectAndExperiments(fixture: Sources): Sources {
   };
 }
 
+/**
+ * Open work of OTHER: OTHER-1 waits on OTHER-2, which waits on DEMO-6, a prerequisite of another
+ * project that the refresh keeps as Dispatch records it. OTHER-1 comes first in the open-work
+ * list, so OTHER-2 is also on the page after it.
+ */
+const otherWork = (
+  [
+    ["OTHER-1", "OTHER-2"],
+    ["OTHER-2", "DEMO-6"],
+  ] as const
+).map(([key, blocker], index) =>
+  workSnapshot(key, 20 + index, to - 5 * 3_600_000, "todo", {
+    project: "OTHER",
+    ancestors: [],
+    blockers: [blocker],
+  })
+);
+
 /** Check-in rows past one page on each project, so the continuation route has a cursor. */
 function plantCheckinPages(db: Database) {
   const comment = db
@@ -146,6 +159,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   const fixture = await overviewFixture(dbPath, {
     migrations: surfaces.flatMap((surface) => surface.migrations ?? []),
     sources: withOtherProjectAndExperiments,
+    snapshots: otherWork,
   });
   plantCheckinPages(fixture.db);
   // The routes run as in a read worker, over their own read model of the file.

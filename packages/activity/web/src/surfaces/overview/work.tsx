@@ -5,7 +5,7 @@ import {
   type Work,
   workPageSchema,
 } from "../../../../server/surfaces/overview/work/contract";
-import type { Receipt } from "../../../../shared/contract";
+import { type Receipt, withheldWords } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -29,6 +29,12 @@ export function rangeText(range: NonNullable<WorkRow["range"]>) {
   const from = formatUtcDate(range.from);
   const to = formatUtcDate(range.to);
   return from === to ? from : `${from} – ${to}`;
+}
+
+/** The words for prerequisites that a hold withholds: how many, and why. */
+function withheldPrerequisitesText(count: number) {
+  const one = count === 1;
+  return `${formatCount(count)} prerequisite${one ? " is" : "s are"} withheld because ${withheldWords}.`;
 }
 
 /** The third figure: the open issues with recorded activity, and how many of them are blocked. */
@@ -233,6 +239,11 @@ function WorkIssue({
           ))}
         </ul>
       )}
+      {issue.withheldPrerequisites && (
+        <p className="overview-blockers overview-muted" data-withheld-prerequisites>
+          {withheldPrerequisitesText(issue.withheldPrerequisites.count)}
+        </p>
+      )}
     </li>
   );
 }
@@ -288,7 +299,7 @@ export function WorkCards({
                 Open issues with a Dispatch change or an agent session in the store. Issues with
                 neither are not counted.
               </p>
-              {work.prerequisiteChain.length > 0 && (
+              {(work.prerequisiteChain.length > 0 || work.prerequisiteChainWithheld) && (
                 <div className="overview-section-note">
                   <h3 className="overview-item-title">One recorded prerequisite chain</h3>
                   <p className="overview-muted">Each issue in the chain waits on the next one.</p>
@@ -299,6 +310,12 @@ export function WorkCards({
                         <a href={href}>{key}</a>
                       </li>
                     ))}
+                    {work.prerequisiteChainWithheld && (
+                      <li data-withheld-prerequisites>
+                        {work.prerequisiteChain.length > 0 && <span aria-hidden="true">→ </span>}
+                        {withheldPrerequisitesText(work.prerequisiteChainWithheld.count)}
+                      </li>
+                    )}
                   </ol>
                 </div>
               )}

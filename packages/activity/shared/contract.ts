@@ -48,6 +48,19 @@ export const accessMessage = "Current access could not be verified.";
 /** The error code when Activity could not verify the caller's current access. Clients key on it,
  * never on the message. */
 export const accessUnverified = "access_unverified";
+/**
+ * Why a read withholds rows that it still counts: a project they belong or link to has a recorded
+ * hold (access to it was withdrawn), or their project is not known while a hold is recorded.
+ */
+export const withheldReason = "access_withdrawn";
+/** The words for `withheldReason`, after "withheld because". */
+export const withheldWords = "access to a project was withdrawn";
+/** How many of the rows a figure counts are withheld, and why. */
+export const withheldSchema = z.strictObject({
+  count: z.int().positive(),
+  reason: z.literal(withheldReason),
+});
+export type Withheld = z.infer<typeof withheldSchema>;
 
 const sessionTranscriptTables = [
   "transcripts.loads",

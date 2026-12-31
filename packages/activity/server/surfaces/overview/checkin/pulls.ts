@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
+import { withheldWords } from "../../../../shared/contract";
 import { HttpError } from "../../../http";
-import { issueTimelineVisibility } from "../../../model/issue-timeline";
+import { withdrawnIssues } from "../../../model/issue-timeline";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import type { MergedPull, OpenPull, PullHolds, readPullHolds } from "../../pulls/holds";
 import { type Production, readProduction } from "../deploys";
@@ -55,6 +56,9 @@ function notMergedReason(
   return "no_recorded_reason";
 }
 
+/** What a dependency hold names in place of a prerequisite that a recorded hold withdraws. */
+const withheldPrerequisite = `a prerequisite withheld because ${withheldWords}`;
+
 function dependencyHold(
   db: Database,
   read: SelectionRead,
@@ -63,6 +67,8 @@ function dependencyHold(
 ): Map<string, PullHold> {
   const unheld = rows.filter(({ hold }) => hold === null).flatMap(({ issueKeys }) => issueKeys);
   const waiting = openPrerequisites(db, [...new Set(unheld)], read.to, observedAt);
+  // A prerequisite can be an issue of another project, so a hold may withdraw it.
+  const withheld = withdrawnIssues(db, [...new Set([...waiting.values()].map((e) => e.blocker))]);
   const holds = new Map<string, PullHold>();
   for (const row of rows) {
     if (row.hold !== null) continue;
@@ -70,9 +76,10 @@ function dependencyHold(
     if (!edge) continue;
     const more = edge.open - 1;
     const others = more > 0 ? ` and ${more} more open prerequisite${more === 1 ? "" : "s"}` : "";
+    const blocker = withheld.has(edge.blocker) ? withheldPrerequisite : edge.blocker;
     holds.set(`${row.repo}#${row.number}`, {
       kind: "dependency",
-      label: `${edge.issueKey} waits on ${edge.blocker}${others}`,
+      label: `${edge.issueKey} waits on ${blocker}${others}`,
       outcome: null,
       at: iso(edge.linkedAt),
       receivedAt: iso(edge.linkObservedAt),
@@ -80,33 +87,6 @@ function dependencyHold(
     });
   }
   return holds;
-}
-
-/**
- * The issues among `keys` that a recorded hold withdraws. A credit can name an issue outside the
- * selection, so a selection that no hold covers could otherwise show a held project's issue key.
- * An issue without a snapshot has no known project, so it counts as withdrawn while any hold is
- * recorded.
- */
-function withdrawnIssues(db: Database, keys: readonly string[]): Set<string> {
-  if (keys.length === 0 || !issueTimelineVisibility(db).held) return new Set();
-  const projects = new Map(
-    db
-      .query<{ key: string; project: string }, [string]>(
-        "SELECT issue_key AS key, project FROM issues WHERE issue_key IN (SELECT value FROM json_each(?))"
-      )
-      .all(JSON.stringify(keys))
-      .map(({ key, project }) => [key, project])
-  );
-  const held = new Set(
-    [...new Set(projects.values())].filter((project) => issueTimelineVisibility(db, [project]).held)
-  );
-  return new Set(
-    keys.filter((key) => {
-      const project = projects.get(key);
-      return project === undefined || held.has(project);
-    })
-  );
 }
 
 function creditAtMerge(

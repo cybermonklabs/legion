@@ -79,6 +79,32 @@ export function issueTimelineVisibility(
   };
 }
 
+/**
+ * The issues among `keys` that a recorded hold withdraws: an issue of a held project, and, while
+ * any hold is recorded, an issue without an `issues` row, whose project is not known. A read that
+ * names issues outside its selection (a credit, a prerequisite) withholds these.
+ */
+export function withdrawnIssues(db: Database, keys: readonly string[]): Set<string> {
+  if (keys.length === 0 || !issueTimelineVisibility(db).held) return new Set();
+  const projects = new Map(
+    db
+      .query<{ key: string; project: string }, [string]>(
+        "SELECT issue_key AS key, project FROM issues WHERE issue_key IN (SELECT value FROM json_each(?))"
+      )
+      .all(JSON.stringify(keys))
+      .map(({ key, project }) => [key, project])
+  );
+  const held = new Set(
+    [...new Set(projects.values())].filter((project) => issueTimelineVisibility(db, [project]).held)
+  );
+  return new Set(
+    keys.filter((key) => {
+      const project = projects.get(key);
+      return project === undefined || held.has(project);
+    })
+  );
+}
+
 export type WholeIssueScope = Extract<Scope, { kind: "all" | "project" }>;
 type SavedWholeIssueScope =
   | Extract<WholeIssueScope, { kind: "project" }>
