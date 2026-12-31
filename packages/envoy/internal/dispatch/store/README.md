@@ -356,7 +356,7 @@ The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP
 Between the new `bm25` index's build and the swap's commit two valid `bm25` indexes stand on one column, and pg_textsearch refuses a read whose planner chose the other one (SQLSTATE 42809).
 So put nothing that can defer between that build, the swap and the drop: the builder takes the keys and reads the other builds before the first of them, and where it finds `<name>_next` already built, it swaps the names before it takes a key.
 Two cases can still refuse a read for longer, so check them before you change a `bm25` definition.
-The swap does not end the refusal where the replaced index has a narrower predicate than the new one, so a drop of `<name>_old` that defers prolongs it.
+The swap does not end the refusal where the replaced index has a narrower predicate than the new one, so a drop of `<name>_old` that defers, or that gives way to a migration of the table, prolongs it.
 A swap waits for a later pass where an earlier index of the list defers.
 
 **A search word count that is too high logs nothing.**
