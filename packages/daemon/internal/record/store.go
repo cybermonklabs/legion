@@ -735,8 +735,7 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 }
 
 // ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it that an earlier
-// release queued, claims of named. A claim of any other row stands. It locks what is named before it
-// reads which rows are of the notice.
+// release queued, claims of named. A claim of any other row stands.
 func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err

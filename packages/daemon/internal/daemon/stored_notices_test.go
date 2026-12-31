@@ -327,7 +327,16 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 		t.Parallel()
 		r := newStoredNoticeRig(t)
 		r.root(phase.Implementing, "in_progress")
-		cases := []storedNoticeCase{expiredNotice(), refusedNotice()}
+		catchUp, err := json.Marshal(record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of INFRA-12",
+			CatchUp: &record.CatchUp{Generation: 1, Launch: 99}})
+		if err != nil {
+			t.Fatalf("encode a catch-up without decisions: %v", err)
+		}
+		withoutDecisions := expiredNotice().with(t, "a catch-up without decisions that expired", "a-stored-notice-of-row-43",
+			func(body *listenerwire.RoleLaneException) {
+				body.PayloadSummary, body.Payload, body.DedupeKey = "catch-up on INFRA-12", string(catchUp), record.OutboxKey(43)
+			})
+		cases := []storedNoticeCase{expiredNotice(), refusedNotice(), withoutDecisions}
 		var last uint64
 		var ids []string
 		for _, c := range cases {

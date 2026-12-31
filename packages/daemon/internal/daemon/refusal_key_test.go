@@ -604,7 +604,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 		})
 	}
 	for _, row := range refusalRows {
-		failures := []listenerAnswer{answeredBusDown, answeredMaybe, answeredClaimUnread, answeredWrongHost, answeredUnauthorized, answeredUnsent, answeredUnread, answeredNot}
+		failures := []listenerAnswer{answeredBusDown, answeredMaybe, answeredClaimUnread, answeredWrongHost, answeredUnauthorized, answeredUnsent, answeredUnconfirmed, answeredUnread, answeredNot}
 		for _, failure := range failures {
 			t.Run("control: "+row.name+", "+failure.name, func(t *testing.T) {
 				t.Parallel()
