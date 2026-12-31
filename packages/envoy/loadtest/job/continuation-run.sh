@@ -783,7 +783,7 @@ run_built_test() {
   mkdir -p -- "$out/continuation-fixtures"
   (cd -- "$src/packages/envoy" && DISPATCH_TEST_DATABASE_URL=$test_db \
     ISSUE_CONTINUATION_CAPTURE_DIR=$out/continuation-fixtures GOWORK=off \
-    go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
+    go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
   upload "$out/built-test.log"
   tar -C "$out" -czf "$out/continuation-fixtures.tgz" continuation-fixtures
   upload "$out/continuation-fixtures.tgz"

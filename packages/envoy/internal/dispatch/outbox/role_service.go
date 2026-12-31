@@ -33,7 +33,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 	if forward.skip != "" || forward.heldState == heldStateUnresolved || feed && forward.err != nil {
 		return forward
 	}
-	second, _ := rolesend.SecondIssue(event.Payload)
+	second, _ := model.SecondIssue(event)
 	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
 		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
 	}}

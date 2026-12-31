@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An upload to a closed issue, whose Idempotency-Key expires while its body arrives, is now refused before Dispatch stores its file. Before, it got its 409 after the file was stored, and could leave a file that no document names.
+time: 2026-12-30T20:45:00Z
+custom:
+  Issue: INFRA-7170

@@ -747,7 +747,7 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 
 func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	t.Parallel()
-	rig := newServedRig(t, true, func(deps *Deps) { deps.sendEndsTime = 500 * time.Millisecond })
+	rig := newServedRig(t, true, func(deps *Deps) { setSendEndsTime(t, deps, 500*time.Millisecond) })
 	refusedCopy := rig.event(t)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	holder, err := rig.database.Pool.Begin(t.Context())
@@ -765,7 +765,7 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, relayIssue)
 	}
 	release()
-	rig.outbox.deps.sendEndsTime = 0
+	setSendEndsTime(t, &rig.outbox.deps, 0)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
 	rig.requireEventTold(t, refusedCopy, notDelivered, "(`key_taken`)", written(refusedCopy), sendAgain)
