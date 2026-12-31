@@ -83,7 +83,7 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
 		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
 	message := m.expiryCandidate(run.sessionID, streamID, stored)
-	untold := m.expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load()))
+	untold := expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load())) || m.receiptStands(run, streamID, stored)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay

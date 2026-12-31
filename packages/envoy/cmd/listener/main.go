@@ -1040,7 +1040,7 @@ func main() {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
 		if webhookCfg.GitHub.RepositoryCache {
-			logger.Info(webhook.RepositoryCacheEnvVar + "=on: a branch push, and a repository's rename, transfer or change of default branch, is also published on " + listenerwire.GitHubRepositoryCacheSubject)
+			logger.Info(webhook.RepositoryCacheEnvVar + "=on: a branch push, and a repository's rename, transfer or change of default branch, is published on " + listenerwire.GitHubRepositoryCacheSubject)
 		} else {
 			logger.Info(webhook.RepositoryCacheEnvVar + " unset: nothing is published on " + listenerwire.GitHubRepositoryCacheSubject)
 		}
