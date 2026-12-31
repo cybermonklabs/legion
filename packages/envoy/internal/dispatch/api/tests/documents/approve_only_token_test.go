@@ -97,21 +97,27 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 }
 
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
-// the registered table, its test hooks in: each caller-introspection route answers 200; each other
-// row the approve list does not name, GET /ws/live and GET /ws/doc/{room}, answers 403
-// APPROVE_ONLY_TOKEN; and each row the list names whole answers anything but that refusal.
+// the registered table, its test hooks in: each caller-introspection route answers 200; each hosted
+// CI row answers the hosted CI resolver's refusal (apitest.NotTheHostedCIResolversRefusal), since it
+// reads a GitHub-hosted job's Actions OIDC token alone; each other row the approve list does not
+// name, GET /ws/live and GET /ws/doc/{room}, answers 403 APPROVE_ONLY_TOKEN; and each row the list
+// names whole answers anything but that refusal.
 // TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks rows the list names by state. A walk
 // that walked nothing fails.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true})
-	walked, listed, introspection := 0, 0, 0
+	walked, listed, introspection, hosted := 0, 0, 0, 0
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
 	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {
 		name := route.Method + " " + route.Pattern
 		response := rig.Serve(walking.Probe(t, rig.Caller, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
+		case route.Caller.Kind == core.CallerHostedCI:
+			if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+				t.Errorf("%s is a hosted CI route and %s to the approve-only token; want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why)
+			}
 		case route.CallerIntrospection:
 			if response.Code != http.StatusOK {
 				t.Errorf("%s is caller introspection and answered the approve-only token %d %s; want 200", name, response.Code, response.Body.String())
@@ -122,7 +128,9 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		case !route.ApproveOnly && !refused:
 			t.Errorf("%s is not on the approve list and answered the approve-only token %d %s; want 403 %s", name, response.Code, response.Body.String(), contracts.DispatchApproveOnlyToken)
 		}
-		if route.ApproveOnly {
+		if route.Caller.Kind == core.CallerHostedCI {
+			hosted++
+		} else if route.ApproveOnly {
 			listed++
 		} else if route.CallerIntrospection {
 			introspection++
@@ -140,8 +148,8 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	if walked == 0 || listed == 0 {
 		t.Fatalf("walked %d rows, %d of them on the approve list; want both above zero", walked, listed)
 	}
-	t.Logf("walked %d rows of the table (test hooks in), GET %s and GET /ws/doc/{room}: %d on the approve list, %d for caller introspection, %d refused",
-		walked, core.LiveSocketPatternForTest, listed, introspection, walked-listed-introspection+2)
+	t.Logf("walked %d rows of the table (test hooks in), GET %s and GET /ws/doc/{room}: %d on the approve list, %d for caller introspection, %d hosted CI rows the hosted CI resolver refused, %d refused",
+		walked, core.LiveSocketPatternForTest, listed, introspection, hosted, walked-listed-introspection-hosted+2)
 }
 
 func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {

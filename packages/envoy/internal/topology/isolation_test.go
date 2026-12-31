@@ -150,8 +150,9 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable. Removing only
-// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
+// Applying as the topology service creates every declared store and durable, Dispatch's hosted CI
+// durable among them for a deployment that names a repository. Removing only clickhouse-ci's create
+// permission from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -166,7 +167,8 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+	table := topology.DeclaredFor([]string{"example-org/example-repo"})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, table)
 	require.NoError(t, err)
 	require.Equal(t, []reconcile.Change{
 		{Stream: "KV_" + topology.ListenerStateBucket},
@@ -176,6 +178,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_privacy_answer"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
+		{Stream: topology.CIEventsStream, Consumer: topology.HostedCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
@@ -189,8 +192,8 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
 	}, changes)
-	h.settle(t, topology.Declared())
-	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
+	h.settle(t, table)
+	differences, err := reconcile.Check(testwait.Context(t), conn, table)
 	require.NoError(t, err)
 	require.Empty(t, differences)
 
@@ -201,7 +204,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared())
+		_, err := reconcile.Apply(ctx, limited, table)
 		returned <- err
 	}()
 	create := createPrefix + "." + topology.CIEventsSubjects

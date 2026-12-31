@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -141,6 +142,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
 	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
+
+	reflect.TypeOf(hostedci.Answer{}):        "HostedCICensusAnswer",
+	reflect.TypeOf(hostedci.CensusRequest{}): "HostedCICensusRequest",
+	reflect.TypeOf(hostedci.Coverage{}):      "HostedCICoverage",
+	reflect.TypeOf(hostedci.Facts{}):         "HostedCIFacts",
+	reflect.TypeOf(hostedci.FactsRequest{}):  "HostedCIFactsRequest",
+	reflect.TypeOf(hostedci.JobFact{}):       "HostedCIJobFact",
+	reflect.TypeOf(hostedci.RunFact{}):       "HostedCIRunFact",
+	reflect.TypeOf(hostedci.Scope{}):         "HostedCIScope",
 }
 
 type rawFieldKeyOf struct {
@@ -192,6 +202,12 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(patchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(hostedci.Answer{}), "receipt"}: rawField{Fragment: map[string]any{
+		"type":                 "object",
+		"additionalProperties": map[string]any{},
+		"description": "the census receipt of the census contract, version 1, as its producer " +
+			"published it; present where state is complete",
+	}},
 	{reflect.TypeOf(referenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},

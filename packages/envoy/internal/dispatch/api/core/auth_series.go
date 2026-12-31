@@ -22,6 +22,7 @@ const (
 	authBrokerToken   authCredential = "broker_token"
 	authSharedToken   authCredential = "shared_token"
 	authServiceToken  authCredential = "service_token"
+	authHostedCIToken authCredential = "hosted_ci_token"
 	authNone          authCredential = "none"
 )
 
@@ -149,6 +150,8 @@ func authCredentialOf(presented credentialKind, signIn identity.Identity, r *htt
 		return authServiceToken
 	case credentialPersonalToken:
 		return authPersonalToken
+	case CredentialHostedCIToken:
+		return authHostedCIToken
 	}
 	return ""
 }

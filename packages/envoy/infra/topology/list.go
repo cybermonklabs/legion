@@ -63,10 +63,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 		if row.Object != nil {
 			kind = "object"
 		}
-		consumers := make([]string, 0, len(row.Consumers))
-		for _, consumer := range row.Consumers {
-			consumers = append(consumers, consumer.Config.Durable)
-		}
+		consumers := topology.ProvisionedDurables(row)
 		out.Stores = append(out.Stores, listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),

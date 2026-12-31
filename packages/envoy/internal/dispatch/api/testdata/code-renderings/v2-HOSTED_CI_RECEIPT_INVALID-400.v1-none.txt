@@ -1,0 +1,2 @@
+v2 problem v2 HOSTED_CI_RECEIPT_INVALID 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#hosted_ci_receipt_invalid","title":"Bad Request","status":400,"detail":"m","code":"HOSTED_CI_RECEIPT_INVALID","error":"m"}
+v2 v2 HOSTED_CI_RECEIPT_INVALID 400, v1 none	400	application/json	{}	{"code":"HOSTED_CI_RECEIPT_INVALID","error":"m"}

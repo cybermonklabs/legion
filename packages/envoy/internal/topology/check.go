@@ -191,6 +191,7 @@ const (
 	notDurable             = "nats-server makes no consumer of another name or durability in place"
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
+	changedDeliverPolicy   = "nats-server changes no consumer's deliver policy in place"
 	changedConsumerStorage = "nats-server changes no consumer's storage in place"
 	loweredAckPending      = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
 )
@@ -330,6 +331,9 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	if declared.AckPolicy != deployed.AckPolicy {
 		f.add("ack_policy", declared.AckPolicy, deployed.AckPolicy, changedAckPolicy, nil)
 	}
+	if declared.DeliverPolicy != deployed.DeliverPolicy {
+		f.add("deliver_policy", deliverPolicyName(declared.DeliverPolicy), deliverPolicyName(deployed.DeliverPolicy), changedDeliverPolicy, nil)
+	}
 	if !slices.Equal(filters(declared), filters(deployed)) {
 		f.add("filter_subject", strings.Join(filters(declared), ", "), strings.Join(filters(deployed), ", "), "", func(c *nats.ConsumerConfig) {
 			c.FilterSubject, c.FilterSubjects = declared.FilterSubject, slices.Clone(declared.FilterSubjects)
@@ -384,6 +388,18 @@ func replicasOf(config nats.ConsumerConfig, streamReplicas int) int {
 		return streamReplicas
 	}
 	return config.Replicas
+}
+
+func deliverPolicyName(policy nats.DeliverPolicy) string {
+	name, err := policy.MarshalJSON()
+	if err != nil {
+		return fmt.Sprint(int(policy))
+	}
+	var text string
+	if err := json.Unmarshal(name, &text); err != nil {
+		return string(name)
+	}
+	return text
 }
 
 func show(value any) string {
@@ -493,7 +509,7 @@ var consumerRules = map[string]Rule{
 	"durable_name":       declaredKey,
 	"name":               declaredKey,
 	"description":        serverDefault(""),
-	"deliver_policy":     serverDefault(`"all"`).refusedAlways("deliver policy can not be updated"),
+	"deliver_policy":     declaredKey,
 	"opt_start_seq":      serverDefault("").refusedAlways("start sequence can not be updated"),
 	"opt_start_time":     serverDefault("").refusedAlways("start time can not be updated"),
 	"ack_policy":         declaredKey,

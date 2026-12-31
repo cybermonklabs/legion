@@ -611,16 +611,22 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 }
 
 var callerUnadmitted = map[string]string{
-	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/session-moves":           callerNoBoxSession,
-	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"POST /api/v1/artifacts/{id}/restores":               callerNoRestore,
+	"POST /api/v2/artifacts/{id}/restores":               callerNoRestore,
+	"POST /api/v2/session-moves":                         callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":                 callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":                  "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"POST /api/v2/hosted-ci/facts":                       callerNoHostedJob,
+	"POST /api/v2/hosted-ci/census/requests":             callerNoHostedJob,
+	"GET /api/v2/hosted-ci/census/requests/{request_id}": callerNoHostedJob,
+	"PUT /api/v2/hosted-ci/census/{census_id}/receipt":   callerNoHostedJob,
 }
 
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
 
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
+
+const callerNoHostedJob = "a hosted CI route admits only a GitHub-hosted job's Actions OIDC token that one hosted CI grant admits, and no caller of these worlds presents one"
 
 func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
 	admitted := map[string]bool{}

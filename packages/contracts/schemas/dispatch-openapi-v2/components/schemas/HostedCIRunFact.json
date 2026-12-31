@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "conclusion": {
+      "type": "string"
+    },
+    "delivery_id": {
+      "type": "string"
+    },
+    "event": {
+      "type": "string"
+    },
+    "event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "head_branch": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "newest_attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "received_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "workflow_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "attempt",
+    "workflow_path",
+    "head_branch",
+    "head_sha",
+    "event",
+    "status",
+    "conclusion",
+    "delivery_id",
+    "event_at",
+    "received_at",
+    "newest_attempt"
+  ],
+  "type": "object"
+}

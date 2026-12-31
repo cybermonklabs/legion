@@ -119,8 +119,12 @@ func (mount callerMount) routerRefusal(reply callerReply, credential callerCrede
 	switch {
 	case !credential.resolves && reply.status == http.StatusUnauthorized:
 		return "a credential that does not resolve, 401", true
+	case mount.rule().Kind == core.CallerHostedCI && reply.status == http.StatusForbidden && reply.code == mount.CodeName(apicode.HostedCICallerRefused):
+		return "the hosted CI resolver, 403 " + reply.code + " of a deployment with no hosted CI grant or a token no grant admits", true
 	case !credential.resolves:
 		return "", false
+	case mount.rule().Kind == core.CallerHostedCI && reply.status == http.StatusUnauthorized && reply.code == mount.CodeName(apicode.Unauthorized):
+		return "the hosted CI resolver, 401 " + reply.code + " of a request with no Actions OIDC token", true
 	case reply.status == http.StatusConflict && reply.code == mount.CodeName(apicode.LoginChanged):
 		return "the login check of a write, 409 " + reply.code, true
 	case reply.status == http.StatusForbidden && reply.code == mount.CodeName(apicode.SignInRequired):
@@ -181,6 +185,9 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 }
 
 func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Request) string {
+	if mount.rule().Kind == core.CallerHostedCI {
+		return "a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone, through its own resolver"
+	}
 	presents, _ := w.served.CredentialOf(asked)
 	switch presents {
 	case core.CredentialBrokerToken, core.CredentialPersonalTokenForTest:

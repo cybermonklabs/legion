@@ -24,6 +24,11 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
     meaning:
       "a human's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
   },
+  "hosted-ci": {
+    label: "GitHub-hosted job only",
+    meaning:
+      "a GitHub-hosted job's Actions OIDC token that one `DISPATCH_HOSTED_CI_GRANTS` grant admits; every other credential is refused.",
+  },
 };
 
 const SCOPES = {

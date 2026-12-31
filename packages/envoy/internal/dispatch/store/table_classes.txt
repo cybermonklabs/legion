@@ -197,6 +197,12 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+hosted_ci_census_requests owned repositories
+hosted_ci_censuses owned repositories
+hosted_ci_coverage none repositories
+hosted_ci_holes owned repositories
+hosted_ci_jobs link repositories
+hosted_ci_runs link repositories
 index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -273,6 +274,94 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
+}
+
+// With ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES naming two repositories, check names Dispatch's hosted
+// CI durable missing, and apply makes it after ClickHouse's durable with those repositories' runs
+// and jobs alone, after which check finds nothing. With the variable then empty, apply sends no
+// write, check finds no difference, and the durable stays.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod; t.Setenv.
+func TestTopologyApplyAndCheckReadTheHostedCIRepositories(t *testing.T) {
+	const hostedMissing = "consumer dispatch-hosted-ci on stream ENVOY_CI_EVENTS is missing"
+	repositories := []string{"example-org/example-repo", "example-org/second-repo"}
+	t.Setenv(topology.HostedCIRepositoriesEnv, "example-org/example-repo,example-org/second-repo")
+	h := startHub(t, calloutBinary(t), false, "")
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Contains(t, lines(stdout.String()), hostedMissing)
+	stdout.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	made := madeLines()
+	at := slices.Index(made, "made consumer clickhouse-ci on stream ENVOY_CI_EVENTS")
+	require.GreaterOrEqual(t, at, 0)
+	require.Equal(t, slices.Insert(made, at+1, "made consumer dispatch-hosted-ci on stream ENVOY_CI_EVENTS"), lines(stdout.String()))
+	require.Empty(t, stderr.String())
+	h.settle(t)
+	testnats.AwaitConsumerCopies(t, h.admin, topology.CIEventsStream, topology.HostedCIDurable, 3)
+	info, err := h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
+	require.NoError(t, err)
+	require.Len(t, info.Config.FilterSubjects, 4)
+	require.Equal(t, topology.HostedCIFilterSubjects(repositories), info.Config.FilterSubjects)
+	stdout.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Empty(t, stdout.String())
+
+	t.Setenv(topology.HostedCIRepositoriesEnv, "")
+	watch := h.watchWrites(t)
+	for _, word := range []string{"apply", "check"} {
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args(word), &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String(), word)
+	}
+	require.Empty(t, stderr.String())
+	require.Empty(t, watch.take(t), "apply naming no repository must send no write")
+	_, err = h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
+	require.NoError(t, err, "apply naming no repository must leave the hosted CI durable")
+}
+
+// A value of ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES that is not sorted, comma-separated lower-case
+// owner/name, each once and with no space, is a usage error of apply and check, found before either
+// reads a credential or connects; the same command with a well-formed value goes on to fail at its
+// absent seed file.
+//
+//nolint:paralleltest // t.Setenv.
+func TestTopologyRefusesAMalformedHostedCIRepositoryList(t *testing.T) {
+	run := func(t *testing.T, word, value string) (int, string, string) {
+		t.Helper()
+		t.Setenv(topology.HostedCIRepositoriesEnv, value)
+		args := []string{word, "--servers", "nats://127.0.0.1:1", "--seed-file", filepath.Join(t.TempDir(), "absent.seed")}
+		var stdout, stderr bytes.Buffer
+		code := command.Command(testwait.Context(t), args, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	const notOwnerName, notSorted = "not a lower-case owner/name", "not sorted with each repository once"
+	cases := map[string]string{
+		"Example-Org/example-repo": notOwnerName, "example-org": notOwnerName, "example-org/": notOwnerName,
+		"/example-repo": notOwnerName, "example-org/example-repo,": notOwnerName, "example-org/*": notOwnerName,
+		"example-org/example>": notOwnerName, "example-org/example-repo/extra": notOwnerName,
+		"example org/example-repo": notOwnerName, " , ": notOwnerName, " ": notOwnerName,
+		"example-org/.example-repo": notOwnerName, "-example-org/example-repo": notOwnerName,
+		" example-org/example-repo": notOwnerName, "example-org/example-repo, example-org/second-repo": notOwnerName,
+		"example-org/second-repo,example-org/example-repo":  notSorted,
+		"example-org/example-repo,example-org/example-repo": notSorted,
+	}
+	for _, word := range []string{"apply", "check"} {
+		for value, want := range cases {
+			t.Run(word+"/"+value, func(t *testing.T) {
+				code, stdout, stderr := run(t, word, value)
+				require.Equal(t, 2, code, stderr)
+				require.Empty(t, stdout)
+				require.True(t, strings.HasPrefix(stderr, "envoy-infra topology "+word+": "+topology.HostedCIRepositoriesEnv+" holds "), stderr)
+				require.Contains(t, stderr, want)
+			})
+		}
+		t.Run(word+"/the control", func(t *testing.T) {
+			code, _, stderr := run(t, word, "example-org/example-repo,example-org/second.repo")
+			require.Equal(t, 1, code, stderr)
+			require.NotContains(t, stderr, topology.HostedCIRepositoriesEnv)
+		})
+	}
 }
 
 type brokenStdout struct{}

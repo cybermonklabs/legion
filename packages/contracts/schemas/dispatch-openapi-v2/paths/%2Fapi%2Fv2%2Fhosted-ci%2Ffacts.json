@@ -1,0 +1,115 @@
+{
+  "post": {
+    "description": "Read the stored outcome of one workflow run attempt, or of one job of it, as Dispatch's hosted CI worker copied it from the CI events stream: terminal only for a completed delivery of that exact run, attempt and job, with no conflict, no mismatch and no newer attempt; pending while it may still complete; and unknown, with a reason, for what the copy's coverage cannot vouch for. wait_seconds, 0 to 10, reads again every 200 ms until the answer is terminal or the wait ends. Dispatch reads no GitHub API for it. Only a GitHub-hosted job calls this route, with its GitHub Actions OIDC token as an Authorization: Bearer token. Dispatch judges that token against DISPATCH_HOSTED_CI_ISSUER, DISPATCH_HOSTED_CI_AUDIENCE and DISPATCH_HOSTED_CI_GRANTS alone, never as a service-account token or a broker token. A request with no bearer token shaped as a JWT is 401 UNAUTHORIZED; a token the issuer's keys, its audience or its lifetime refuse is 401 OIDC_TOKEN_INVALID; an issuer Dispatch cannot reach is 503 OIDC_ISSUER_UNAVAILABLE; and a verified token that no single grant admits, or a deployment with no grant or no issuer, is 403 HOSTED_CI_CALLER_REFUSED naming the failed rule, never a claim's value. A repository the caller's grant does not read is 403 HOSTED_CI_CALLER_REFUSED naming the rule read, and one whose copy this deployment cannot vouch for (the durable's filter does not name it, the worker has not read the durable yet, or nothing shows GitHub names it in lower case) is 409 HOSTED_CI_NOT_SERVED. A field that breaks the contract is 400 HOSTED_CI_INPUT.",
+    "operationId": "postApiV2HostedCiFacts",
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/HostedCIFactsRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HostedCIFacts"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "hosted-ci",
+    "x-cli": {
+      "no_command": "program-only:hosted-ci-jobs"
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "HOSTED_CI_CALLER_REFUSED": 403,
+      "HOSTED_CI_INPUT": 400,
+      "HOSTED_CI_NOT_SERVED": 409,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "LOGIN_CHANGED": 409,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "no-write"
+  }
+}

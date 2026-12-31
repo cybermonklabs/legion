@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type callbackCompletionClock struct{ *clocktest.Fake }
@@ -89,7 +90,7 @@ no_auth_user: "admin"
 			}
 			var stderr bytes.Buffer
 			var admissions int
-			wait := &grantWait{clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr,
+			wait := &grantWait{clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr, table: topology.Declared(),
 				admit: func(ctx context.Context, bounded bool) (*attempt, error) {
 					admissions++
 					if admissions == 1 {

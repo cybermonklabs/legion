@@ -147,7 +147,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if pass.asOf != "" {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 			}
-			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
+			walked, answered, present, refused, readOnly, scopes, undeclared, hosted := 0, 0, 0, 0, 0, 0, 0, 0
 			for _, route := range table {
 				name := route.Method + " " + route.Pattern
 				entry := testserver.DeclaredClass(route)
@@ -180,6 +180,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					}
 				}
 				switch {
+				case route.Caller.Kind == core.CallerHostedCI:
+					if len(recorder.Runs) != 0 {
+						t.Errorf("%s is a hosted CI route, and its handler ran %d times, want none", name, len(recorder.Runs))
+					}
+					if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+						t.Errorf("%s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why)
+					}
+					hosted++
 				case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.Runs))
@@ -242,8 +250,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if walked == 0 || walked != mounted {
 				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 			}
-			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
-				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare, %d hosted CI rows refused by the hosted CI resolver",
+				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared, hosted)
 		})
 	}
 }

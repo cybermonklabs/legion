@@ -509,8 +509,26 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v2/session-moves/consume", body: map[string]any{"session_id": apitest.TourSession,
 			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
 	})
+	add("POST /api/v2/hosted-ci/facts", func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/hosted-ci/facts", body: map[string]any{"repository": "example-org/example-repo",
+			"workflow": ".github/workflows/envoy.yaml", "ref": "refs/heads/main", "run_id": 30000001, "run_attempt": 1}}
+	})
+	add("POST /api/v2/hosted-ci/census/requests", func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/hosted-ci/census/requests", body: map[string]any{"version": 1, "scope": callerHostedCIScope}}
+	})
+	add("PUT /api/v2/hosted-ci/census/{census_id}/receipt", func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/hosted-ci/census/" + callerHostedCICensus + "/receipt?request_id=" + callerHostedCIRequest,
+			body: map[string]any{"version": 1, "census_id": callerHostedCICensus, "request_ids": []string{callerHostedCIRequest}, "scope": callerHostedCIScope}}
+	})
 	return requests
 }
+
+var callerHostedCIScope = map[string]string{"repository": "example-org/example-repo", "workflow": ".github/workflows/envoy.yaml", "branch": "main", "event": "workflow_dispatch"}
+
+const (
+	callerHostedCICensus  = "0123456789abcdef0123456789abcdef"
+	callerHostedCIRequest = "fedcba9876543210fedcba9876543210"
+)
 
 const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
 

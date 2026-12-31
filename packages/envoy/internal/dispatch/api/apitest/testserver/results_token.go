@@ -44,7 +44,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	const presented = "a-limited-token-walking-every-chain"
 	rig.Broker.Says(presented, token.Answer(caller.Jkt))
 
-	walked, listed, refusedV2, listedV2 := 0, 0, 0, 0
+	walked, listed, refusedV2, listedV2, hosted := 0, 0, 0, 0, 0
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		if route.Version == core.ApiV2ForTest && token.Listed(route) {
@@ -72,7 +72,12 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 			if ran != 0 {
 				t.Errorf("%s ran its handler %d times for %s, want none", name, ran, token.Kind)
 			}
-			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
+			if route.Caller.Kind == core.CallerHostedCI {
+				hosted++
+				if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+					t.Errorf("%s %s for %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why, token.Kind)
+				}
+			} else if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
 			}
 			if route.Version == core.ApiV2ForTest {
@@ -112,8 +117,8 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	if listed != len(token.ListAnswers) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.Kind, len(token.ListAnswers), token.ListAnswers)
 	}
-	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2), every refusal %s",
-		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
+	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2), every refusal %s but those of the %d hosted CI rows, which the hosted CI resolver refused",
+		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal, hosted)
 }
 
 func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
@@ -126,11 +131,16 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 	const presented = "a-limited-token-walking-the-mounted-server"
 	rig.Broker.Says(presented, token.Answer(caller.Jkt))
 
-	walked := 0
+	walked, hosted := 0, 0
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		response := rig.Serve(caller.presentingProbe(t, route, presented))
-		if !token.Listed(route) {
+		if !token.Listed(route) && route.Caller.Kind == core.CallerHostedCI {
+			hosted++
+			if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+				t.Errorf("%s %s for %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why, token.Kind)
+			}
+		} else if !token.Listed(route) {
 			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
 			}
@@ -154,5 +164,5 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 	if mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served)); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
-	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, core.LiveSocketPatternForTest, token.Kind)
+	t.Logf("walked %d rows of the mounted table (test hooks in), %d of them hosted CI rows the hosted CI resolver refused, GET %s and GET /ws/doc/{room} with %s", walked, hosted, core.LiveSocketPatternForTest, token.Kind)
 }

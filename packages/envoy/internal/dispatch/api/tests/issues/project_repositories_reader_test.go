@@ -89,7 +89,9 @@ var walkAccessAnswerRoutes = []string{
 // Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
 // the others. Sent to every other route the table mounts, test hooks and public routes included,
 // and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not
-// know gets, before the route reads anything; the repositories route answers a key no project has
+// know gets, before the route reads anything, but at each hosted CI route, which answers the hosted CI
+// resolver's refusal, since it reads a GitHub-hosted job's Actions OIDC token alone; the
+// repositories route answers a key no project has
 // 404 PROJECT_NOT_FOUND. In a deployment the reader is cipherd and the access account the secrets
 // broker's, two subjects. Controls: drop the access accounts' row from serviceSubjectLists, and the
 // access account's and the overlapping subject's answer reads are 401; name
@@ -154,7 +156,11 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
-				if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
+				if route.Caller.Kind == core.CallerHostedCI {
+					if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+						t.Errorf("%s at %s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, target, why)
+					}
+				} else if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
 				}
 			}

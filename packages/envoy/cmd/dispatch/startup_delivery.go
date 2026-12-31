@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
@@ -130,13 +131,33 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopCIIntake = stop
 			runner.recordJob(jobCIIntake)
 		}
+		stopHostedCIIntake := func() {}
+		if runner.allows(jobHostedCIIntake) {
+			if boot.HostedCI.Configured() {
+				stop, err := hostedci.StartIntake(ctx, state.connectIntake(), database.Pool, leases.hostedCIIntake, boot.HostedCI.Grants, state.met)
+				if err != nil {
+					slog.Error("dispatch: connect the hosted CI intake to NATS", "error", err)
+					cancel()
+					stopIntakes()
+					stopLegionIntake()
+					stopCIIntake()
+					state.stopGitHubRate()
+					state.exitBoot()
+				}
+				stopHostedCIIntake = stop
+				runner.recordJob(jobHostedCIIntake)
+			} else {
+				slog.Info("dispatch: the hosted CI intake is idle: no DISPATCH_HOSTED_CI_* setting is set")
+			}
+		}
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
 			stopCIIntake()
+			stopHostedCIIntake()
 		}
-	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
-		slog.Info("dispatch: no NATS client — the delivery intake, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
+	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) || runner.allows(jobHostedCIIntake) {
+		slog.Info("dispatch: no NATS client — the delivery intake, the Legion state intake, the CI intake and the hosted CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
@@ -152,7 +173,7 @@ func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name s
 
 func (state *startupState) startsIntakes() bool {
 	runner := &state.runner
-	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))
+	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) || runner.allows(jobHostedCIIntake))
 }
 
 func (state *startupState) deliveryGitHubReader() *githubapp.Client {

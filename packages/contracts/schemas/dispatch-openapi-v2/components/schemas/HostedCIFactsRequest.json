@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "job_id": {
+      "type": "integer"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "wait_seconds": {
+      "type": "integer"
+    },
+    "workflow": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "scope": {
+      "$ref": "#/components/schemas/HostedCIScope"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

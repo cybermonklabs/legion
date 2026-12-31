@@ -225,6 +225,9 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
 		return callerExpect(call.reads && (call.human || session), true)
 	},
+	core.CallerHostedCI: func(*callerWorld, callerMount, callerCall) callerAdmission {
+		return callerRefusesEarly
+	},
 	core.CallerWorkflowWaitSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
 		credential := call.Credential()

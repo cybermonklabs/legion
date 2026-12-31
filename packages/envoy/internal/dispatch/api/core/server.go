@@ -710,6 +710,9 @@ const (
 	// credentialPersonalToken is every other bearer, which only a personal token can be
 	// (personalTokenActor).
 	credentialPersonalToken
+	// CredentialHostedCIToken is a bearer shaped as a JWT on a hosted CI route, which only the
+	// hosted CI admission judges (Deps.HostedCI).
+	CredentialHostedCIToken
 )
 
 // PresentedCredential names the credential r presents to a server of deps, with the bearer token it

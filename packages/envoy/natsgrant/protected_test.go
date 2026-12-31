@@ -40,6 +40,7 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "dispatch-ci-notifications", family: "dispatch-reader"},
 		protectedTestName{name: "dispatch-ci", family: "provisioned", stream: "ENVOY_CI_COPIES"},
 		protectedTestName{name: "dispatch-ci-receipts", family: "provisioned", stream: "ENVOY_CI_RECEIPTS"},
+		protectedTestName{name: "dispatch-hosted-ci", family: "provisioned", stream: "ENVOY_CI_EVENTS"},
 		protectedTestName{name: "merge-bot-runner-events", family: "dispatch-reader"},
 		protectedTestName{name: "listener-ci-repairs", family: "ci-repairs"},
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},

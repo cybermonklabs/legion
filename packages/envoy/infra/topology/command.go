@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,6 +45,12 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
   Neither reads, reports or changes a stream the table does not declare.
+  ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES, read by apply and check, is the repositories, as sorted
+    lower-case owner/name, each once, joined by commas with no space, whose workflow runs and
+    jobs Dispatch's durable dispatch-hosted-ci on ENVOY_CI_EVENTS delivers. Where it names one,
+    the table holds that durable with those repositories' subjects alone, and apply makes it or
+    updates its filter in place; unset or empty, neither reads, makes, changes or deletes it. Any
+    other value is a usage error.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
@@ -158,6 +165,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	repositories, err := hostedCIRepositories(os.Getenv(topology.HostedCIRepositoriesEnv))
+	if err != nil {
+		return usage(err.Error())
+	}
+	table := topology.DeclaredFor(repositories)
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
@@ -173,7 +185,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, table: table}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -195,7 +207,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	differences, err := reconcile.Check(held.work, held, table)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -211,6 +223,24 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	return 0
+}
+
+var hostedCIRepository = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$`)
+
+func hostedCIRepositories(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	repositories := strings.Split(value, ",")
+	for i, entry := range repositories {
+		if !hostedCIRepository.MatchString(entry) {
+			return nil, fmt.Errorf("%s holds %q, not a lower-case owner/name", topology.HostedCIRepositoriesEnv, entry)
+		}
+		if i > 0 && entry <= repositories[i-1] {
+			return nil, fmt.Errorf("%s holds %q after %q, not sorted with each repository once", topology.HostedCIRepositoriesEnv, entry, repositories[i-1])
+		}
+	}
+	return repositories, nil
 }
 
 type attempt struct {
@@ -318,6 +348,7 @@ type grantWait struct {
 	held        *attempt
 	lastSubject string
 	lastRefusal error
+	table       []topology.Store
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
@@ -338,7 +369,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
+		changes, err := reconcile.Apply(g.held.work, g.held, g.table)
 		made = append(made, changes...)
 		subject, refused := g.held.refused()
 		if err == nil || !refused {

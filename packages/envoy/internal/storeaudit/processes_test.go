@@ -161,10 +161,21 @@ var testPeriods = map[string]string{
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 }
 
+var hostedCIRepositories = []string{"example-org/example-repo"}
+
+var hostedCISettings = map[string]string{
+	"DISPATCH_HOSTED_CI_ISSUER":   "https://token.actions.githubusercontent.com",
+	"DISPATCH_HOSTED_CI_AUDIENCE": "https://dispatch.example/hosted-ci",
+	"DISPATCH_HOSTED_CI_GRANTS": `[{"name":"storeaudit","repository_owner_id":"1000001","repository_id":"2000001",` +
+		`"ref":"refs/heads/main","job_workflow_ref":"example-org/example-repo/.github/workflows/envoy.yaml@refs/heads/main",` +
+		`"events":["push"],"read":["example-org/example-repo"]}]`,
+}
+
 func workerProcess() process {
 	p := dispatchProcess(dispatchWorker, "worker")
 	p.buildTags = "testhooks"
 	maps.Copy(p.settings, testPeriods)
+	maps.Copy(p.settings, hostedCISettings)
 	p.floor = 9
 	p.events = []event{reconnect, issueOutbox, roleRoutedOutbox}
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
@@ -173,6 +184,7 @@ func workerProcess() process {
 		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
+		durable{topology.CIEventsStream, topology.HostedCIDurable},
 	)
 	p.makes = "KV_envoy_webhook_redelivery"
 	return p

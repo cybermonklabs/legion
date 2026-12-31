@@ -476,9 +476,15 @@ func topologyPublish(t *testing.T) []string {
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+		var durables []string
 		for _, consumer := range store.Consumers {
-			durable := consumer.Config.Durable
-			require.NotEmpty(t, durable, "a declared consumer of %s names no durable", stream)
+			require.NotEmpty(t, consumer.Config.Durable, "a declared consumer of %s names no durable", stream)
+			durables = append(durables, consumer.Config.Durable)
+		}
+		if stream == "ENVOY_CI_EVENTS" {
+			durables = append(durables, "dispatch-hosted-ci")
+		}
+		for _, durable := range durables {
 			publish = append(publish,
 				"$JS.API.CONSUMER.INFO."+stream+"."+durable,
 				"$JS.API.CONSUMER.CREATE."+stream+"."+durable,
@@ -493,7 +499,9 @@ func topologyPublish(t *testing.T) []string {
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
+// state bucket and the CI events stream with ClickHouse's durable. The CI events stream's entries
+// also name Dispatch's hosted CI durable, which the provisioner makes where a deployment names
+// repositories (topology.DeclaredFor). No publish entry collides, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with the info, create or update of the notification stream, of the interest bucket's stream or
 // of a stream the table does not hold, with a stream's delete or purge, with the create of another
@@ -509,6 +517,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.dispatch-hosted-ci", "the grant names no hosted CI durable")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")

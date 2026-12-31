@@ -163,6 +163,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
 		})
 	})
+	add("GET /api/v2/hosted-ci/census/requests/{request_id}", func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(m, func(*testing.T) callerSend {
+			return callerSend{method: http.MethodGet, target: "/api/v2/hosted-ci/census/requests/" + callerHostedCIRequest}
+		})
+	})
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {

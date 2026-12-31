@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type heldRefusalLog struct {
@@ -97,7 +98,7 @@ no_auth_user: "admin"
 	}()
 	held := &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}
 	defer held.close()
-	wait := &grantWait{held: held, clock: clk, stderr: stderr}
+	wait := &grantWait{held: held, clock: clk, stderr: stderr, table: topology.Declared()}
 	type result struct {
 		changes []reconcile.Change
 		err     error

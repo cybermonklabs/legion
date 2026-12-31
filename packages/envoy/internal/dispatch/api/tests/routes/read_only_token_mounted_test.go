@@ -64,6 +64,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
 						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
 				}
+			case readWalkHostedCI:
+				if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+					t.Errorf("%s: %s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", token.Name, name, why)
+				}
 			case readWalkNoSession:
 				if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
 					t.Errorf("%s: %s answered %d %s, want 400 %s", token.Name, name, response.Code, response.Body.String(), apicode.ActorKind)

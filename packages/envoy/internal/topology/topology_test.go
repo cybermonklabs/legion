@@ -668,6 +668,10 @@ const (
 // metadata key, held at another value or lacked, apply and check the table with the CI events
 // stream declaring one (withStreamMetadata) or ClickHouse's durable declaring one
 // (withDurableMetadata).
+// A durable's deliver policy is a declared key: ClickHouse's durable remade at deliver policy new
+// differs from the row in that field alone; and with the row declaring it at new
+// (withDurableDeliverNew), the durable held at new differs in nothing and the durable held at all
+// differs in that field alone.
 // A metadata key no row declares whose name holds a newline is one difference too, and the line
 // that names it shows the name escaped, on one line.
 // A consumer of another kind than the declared pull durable also holds a key the declared durable
@@ -708,6 +712,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"max deliver", durableUpdated(func(c *nats.ConsumerConfig) { c.MaxDeliver = 5 }), events, durable, "max_deliver", true},
 		{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), events, durable, "num_replicas", true},
 		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), events, durable, "mem_storage", true},
+		{"deliver policy", durableRemade(func(c *nats.ConsumerConfig) { c.DeliverPolicy = nats.DeliverNewPolicy }), events, durable, "deliver_policy", true},
 		{"the server's own metadata", updated(events, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
 		{"a deleted store", func(t *testing.T, h *hub) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
@@ -735,6 +740,8 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{checkRow{"a declared stream metadata key lacked", updated(events, func(c *nats.StreamConfig) { delete(c.Metadata, streamMetadataKey) }), events, "", "metadata." + streamMetadataKey, true}, withStreamMetadata},
 		{checkRow{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 		{checkRow{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
+		{checkRow{"a declared deliver policy the durable holds", durableRemade(func(c *nats.ConsumerConfig) { c.DeliverPolicy = nats.DeliverNewPolicy }), "", "", "", false}, withDurableDeliverNew},
+		{checkRow{"a declared deliver policy the durable lacks", durableRemade(func(c *nats.ConsumerConfig) { c.DeliverPolicy = nats.DeliverAllPolicy }), events, durable, "deliver_policy", true}, withDurableDeliverNew},
 	} {
 		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
 			h.put(t, row.declare(eventsRow(t)))
@@ -935,6 +942,12 @@ const durableMetadataKey = "envoy.test.declared"
 func withDurableMetadata(row topology.Store) topology.Store {
 	row.Consumers = slices.Clone(row.Consumers)
 	row.Consumers[0].Config.Metadata = map[string]string{durableMetadataKey: "declared"}
+	return row
+}
+
+func withDurableDeliverNew(row topology.Store) topology.Store {
+	row.Consumers = slices.Clone(row.Consumers)
+	row.Consumers[0].Config.DeliverPolicy = nats.DeliverNewPolicy
 	return row
 }
 
@@ -1500,6 +1513,123 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	want := []reconcile.Difference{{Stream: events, Consumer: durable}}
 	if differences := h.check(t, stores); !slices.Equal(differences, want) {
 		t.Errorf("after Apply Check returned %v, want exactly %v", differences, want)
+	}
+}
+
+func ciEventsTable(t *testing.T, repositories ...string) []topology.Store {
+	t.Helper()
+	for _, store := range topology.DeclaredFor(repositories) {
+		if store.Name() == topology.CIEventsStream {
+			return []topology.Store{store}
+		}
+	}
+	t.Fatalf("DeclaredFor(%q) holds no row %s", repositories, topology.CIEventsStream)
+	return nil
+}
+
+func (h *hub) deliversNext(t *testing.T, sub *nats.Subscription, publish ...string) uint64 {
+	t.Helper()
+	for _, subject := range publish {
+		if _, err := h.admin.Publish(subject, []byte(subject), nats.ExpectStream(topology.CIEventsStream)); err != nil {
+			t.Fatalf("publish %s: %v", subject, err)
+		}
+	}
+	msgs, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch from %s: %d messages, %v; want one", topology.HostedCIDurable, len(msgs), err)
+	}
+	if want := publish[len(publish)-1]; msgs[0].Subject != want {
+		t.Fatalf("%s delivered %s, want %s", topology.HostedCIDurable, msgs[0].Subject, want)
+	}
+	meta, err := msgs[0].Metadata()
+	if err != nil {
+		t.Fatalf("read the delivery's metadata: %v", err)
+	}
+	if err := msgs[0].AckSync(nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("acknowledge %s: %v", msgs[0].Subject, err)
+	}
+	testwait.Until(t, fmt.Sprintf("%s to acknowledge stream sequence %d", topology.HostedCIDurable, meta.Sequence.Stream), func() (nats.SequenceInfo, bool) {
+		info, err := h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable)
+		if err != nil {
+			t.Fatalf("read %s: %v", topology.HostedCIDurable, err)
+		}
+		return info.AckFloor, info.AckFloor.Stream == meta.Sequence.Stream && info.NumAckPending == 0 && info.NumPending == 0
+	})
+	return meta.Sequence.Stream
+}
+
+// For a deployment that names a repository, Apply makes Dispatch's hosted CI durable with that
+// repository's runs and jobs alone. Where the deployment then names a second, Check names the
+// filter and Apply updates it in place: the durable keeps its creation time and acknowledgement
+// floor, delivers no acknowledged message again, and delivers the second repository's next run.
+// Where the deployment names none, Apply sends no write and Check finds no difference: neither
+// reads, changes or deletes the durable.
+func TestApplyMakesTheHostedCIDurableAndUpdatesItsRepositoriesInPlace(t *testing.T) {
+	t.Parallel()
+	const (
+		events = topology.CIEventsStream
+		hosted = topology.HostedCIDurable
+	)
+	h := startHub(t)
+	one := ciEventsTable(t, "example-org/example-repo")
+	made := []changeKey{{events, "", ""}, {events, topology.ClickHouseCIDurable, ""}, {events, hosted, ""}}
+	if changes := h.applied(t, one); !slices.Equal(changeKeys(changes), made) {
+		t.Fatalf("Apply returned %v, want the stream, ClickHouse's durable and %s made", changes, hosted)
+	}
+	sub, err := h.admin.PullSubscribe("", hosted, nats.Bind(events, hosted))
+	if err != nil {
+		t.Fatalf("bind %s: %v", hosted, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	acked := h.deliversNext(t, sub,
+		"notifications.ci.example-org.second-repo.workflow_job",
+		"notifications.ci.example-org.example-repo.workflow_job")
+	before, err := h.admin.ConsumerInfo(events, hosted)
+	if err != nil {
+		t.Fatalf("read %s before the update: %v", hosted, err)
+	}
+
+	two := ciEventsTable(t, "example-org/example-repo", "example-org/second-repo")
+	filter := []changeKey{{events, hosted, "filter_subject"}}
+	if differences := h.check(t, two); !slices.Equal(differenceKeys(differences), filter) {
+		t.Fatalf("Check returned %v, want the filter of %s alone", differences, hosted)
+	}
+	changes, err := h.apply(t, two)
+	if err != nil || !slices.Equal(changeKeys(changes), filter) {
+		t.Fatalf("Apply returned %v, %v; want the filter of %s alone", changes, err, hosted)
+	}
+	h.settle(t, two)
+	after, err := h.admin.ConsumerInfo(events, hosted)
+	if err != nil {
+		t.Fatalf("read %s after the update: %v", hosted, err)
+	}
+	if !after.Created.Equal(before.Created) {
+		t.Fatalf("Apply remade %s: created at %s before, %s afterwards", hosted, before.Created, after.Created)
+	}
+	if want := two[0].Consumers[1].Config.FilterSubjects; !slices.Equal(after.Config.FilterSubjects, want) || len(want) != 4 {
+		t.Fatalf("after the update %s filters %q, want %q", hosted, after.Config.FilterSubjects, want)
+	}
+	if after.AckFloor.Stream != acked || after.NumAckPending != 0 || after.NumPending != 0 || after.NumRedelivered != 0 {
+		t.Fatalf("after the update %s holds %+v, want its floor at %d and nothing to deliver again", hosted, after, acked)
+	}
+	h.deliversNext(t, sub,
+		"notifications.ci.example-org.other-repo.workflow_run",
+		"notifications.ci.example-org.second-repo.workflow_run")
+
+	none := ciEventsTable(t)
+	watch := h.watchWrites(t)
+	changes, err = h.apply(t, none)
+	if err != nil || len(changes) > 0 {
+		t.Fatalf("Apply naming no repository returned %v, %v; want no change", changes, err)
+	}
+	watch.requireNone(t, "Apply naming no repository")
+	if consumers := h.consumersOn(t, events); !slices.Equal(slices.Sorted(slices.Values(consumers)), []string{topology.ClickHouseCIDurable, hosted}) {
+		t.Fatalf("after Apply naming no repository %s holds %q, want ClickHouse's durable and %s", events, consumers, hosted)
+	}
+	for _, table := range [][]topology.Store{none, two} {
+		if differences := h.check(t, table); len(differences) > 0 {
+			t.Fatalf("Check of %d durables returned %v, want nothing", len(table[0].Consumers), differences)
+		}
 	}
 }
 

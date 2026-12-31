@@ -711,7 +711,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}
-	reads := 0
+	reads, hosted := 0, 0
 	var admittedRoutes, introspection []string
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
@@ -729,7 +729,16 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		mux := http.NewServeMux()
 		mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
 		request := class.Request(t, route.Method, path, testserver.RouteProbeBodyValue(route))
-		if got := answer(mux, request); got != want {
+		if route.Caller.Kind == core.CallerHostedCI {
+			hosted++
+			ran = 0
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if apitest.NotTheHostedCIResolversRefusal(response) != "" || ran != 0 {
+				t.Errorf("%s answered the %s token %d %s and ran its handler %d times, want the hosted CI resolver's refusal and no handler run, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
+					name, service, response.Code, response.Body.String(), ran)
+			}
+		} else if got := answer(mux, request); got != want {
 			t.Errorf("%s answered the %s token %+v, want %+v", name, service, got, want)
 		}
 		judged, err := api.ServerJudgeLimitedTokenForTest(served, t.Context(), nil, caller, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)
@@ -759,8 +768,8 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 			}
 		}
 	}
-	t.Logf("%s: walked %d rows and both sockets: %d own reads, %d for caller introspection, %d rows refused",
-		service, len(table), reads, len(introspection), len(table)-reads-len(introspection))
+	t.Logf("%s: walked %d rows and both sockets: %d own reads, %d for caller introspection, %d hosted CI rows the hosted CI resolver refused, %d rows refused",
+		service, len(table), reads, len(introspection), hosted, len(table)-reads-len(introspection)-hosted)
 	return admittedRoutes, expectedRefusal
 }
 

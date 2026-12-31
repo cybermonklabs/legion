@@ -398,7 +398,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		return apitest.DispatchRequest(t, handler, route.Method, target, nil, "alice")
 	}
-	answered := 0
+	answered, hosted := 0, 0
 	var unanswered []string
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
@@ -453,6 +453,15 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 			walkedTarget = target + "&" + walk
 		}
 		walked := send(walkedTarget)
+		if route.Caller.Kind == core.CallerHostedCI {
+			for path, response := range map[string]*httptest.ResponseRecorder{target: plain, walkedTarget: walked} {
+				if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+					t.Errorf("%s %s at %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why, path)
+				}
+			}
+			hosted++
+			continue
+		}
 		if signed && plain.Code != http.StatusOK {
 			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
 				name, plain.Code, target, apitest.FirstLine(plain.Body.String()))
@@ -501,7 +510,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		t.Fatalf("only %d of %d reads answered a row for the traversal probe, too few to prove anything; without a row: %s",
 			answered, reads, strings.Join(unanswered, ", "))
 	}
-	t.Logf("%d reads answered a row for the traversal probe", answered)
+	t.Logf("%d reads answered a row for the traversal probe, and the hosted CI resolver refused the %d hosted CI reads", answered, hosted)
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {

@@ -341,6 +341,10 @@ Every `dispatchMachineId` user also reserves Dispatch's fixed durables
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
+It also binds `dispatch-hosted-ci` on `ENVOY_CI_EVENTS`, which `envoy-infra topology apply` makes,
+and whose filter it sets, from the repositories `ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES` names: its
+grant holds that durable's info, pulls and acknowledgements and the stream's info, and no create,
+update or delete of it, so the durable is not among the names a user reserves.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty; `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);

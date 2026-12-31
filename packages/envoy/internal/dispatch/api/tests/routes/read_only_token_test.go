@@ -30,6 +30,8 @@ const readWalkRuleRefusal = "the caller rule's own refusal"
 
 const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
+const readWalkHostedCI = "the hosted CI resolver's refusal"
+
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.ApiRouteForTest) string {
 	code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
@@ -82,6 +84,9 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 }
 
 func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkToken) string {
+	if route.Caller.Kind == core.CallerHostedCI {
+		return readWalkHostedCI
+	}
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
 			return contracts.DispatchReadOnlyToken
@@ -149,7 +154,7 @@ func liveSocketAnswer(token testserver.ReadOnlyWalkToken) string {
 }
 
 type readOnlyTally struct {
-	walked, readOnly, cut, scopes, rule, served int
+	walked, readOnly, cut, scopes, rule, hosted, served int
 }
 
 func (tally *readOnlyTally) Count(want string) {
@@ -163,6 +168,8 @@ func (tally *readOnlyTally) Count(want string) {
 		tally.scopes++
 	case readWalkRuleRefusal, readWalkNoSession:
 		tally.rule++
+	case readWalkHostedCI:
+		tally.hosted++
 	case "":
 		tally.served++
 	}
@@ -207,6 +214,13 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
 						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
 				}
+			case readWalkHostedCI:
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.Name, name, ran)
+				}
+				if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+					t.Errorf("%s: %s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", token.Name, name, why)
+				}
 			case readWalkNoSession:
 				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
 					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want 400 %s and no handler",
@@ -238,11 +252,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.Name, tally.walked, mounted)
 		}
-		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
+		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.hosted + tally.served; classified != tally.walked {
 			t.Fatalf("%s: classified %d of %d walked rows", token.Name, classified, tally.walked)
 		}
-		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
-			token.Name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
+		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d hosted CI resolver refusals, %d served",
+			token.Name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.hosted, tally.served)
 	}
 }
 

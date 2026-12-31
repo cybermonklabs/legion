@@ -1995,6 +1995,18 @@ api.workflowWaitRequest task_wait.task_key none
 api.workflowWaitRequest task_wait.team_run none
 api.workflowWaitRequest task_wait.waiting_on none
 api.workflowWaitRequest task_wait.wake_at none
+hostedci.CensusRequest scope.branch none
+hostedci.CensusRequest scope.event none
+hostedci.CensusRequest scope.repository none
+hostedci.CensusRequest scope.workflow none
+hostedci.CensusRequest version none
+hostedci.FactsRequest job_id none
+hostedci.FactsRequest ref none
+hostedci.FactsRequest repository none
+hostedci.FactsRequest run_attempt none
+hostedci.FactsRequest run_id none
+hostedci.FactsRequest wait_seconds none
+hostedci.FactsRequest workflow none
 issues.StateInput actor.act.agent none
 issues.StateInput actor.act.run none
 issues.StateInput actor.act.scopes[] none
@@ -2034,6 +2046,7 @@ path attestations/{generation} none
 path attestations/{place} none
 path attestations/{task} none
 path blocks/{block_id} none
+path census/{census_id} none
 path comments/{id} none
 path compaction-pauses/{point} none
 path credential-grants/{id} none

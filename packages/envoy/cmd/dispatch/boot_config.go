@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -128,6 +129,7 @@ type bootConfig struct {
 	ConversationTreeOff bool
 	OutboxLaneWindow    int
 	SessionCopyForm     subjectnames.SessionCopyForm
+	HostedCI            hostedci.Settings
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

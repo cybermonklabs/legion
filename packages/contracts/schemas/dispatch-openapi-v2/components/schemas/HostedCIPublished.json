@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "census_id": {
+      "description": "The census the receipt was published for.",
+      "type": "string"
+    },
+    "created": {
+      "description": "True where this request published the receipt (201), false where the census already held the same receipt (200).",
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "census_id",
+    "created"
+  ],
+  "type": "object"
+}

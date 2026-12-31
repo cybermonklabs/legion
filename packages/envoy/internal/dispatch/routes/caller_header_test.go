@@ -276,11 +276,12 @@ type callerRow struct {
 }
 
 var tableRowTakes = map[string][]string{
-	"any":     {credentialCookie, credentialPersonal, credentialShared, credentialCut, credentialSession},
-	"bearer":  {credentialPersonal, credentialShared, credentialCut, credentialSession},
-	"browser": {credentialCookie},
-	"sign-in": {credentialCookie},
-	"public":  nil,
+	"any":       {credentialCookie, credentialPersonal, credentialShared, credentialCut, credentialSession},
+	"bearer":    {credentialPersonal, credentialShared, credentialCut, credentialSession},
+	"browser":   {credentialCookie},
+	"sign-in":   {credentialCookie},
+	"public":    nil,
+	"hosted-ci": nil,
 }
 
 func callerRowsBesideTheTable(room string) map[string]callerRow {

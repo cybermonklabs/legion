@@ -595,12 +595,14 @@ func DispatchOutboxInbox(machineID string) string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
-// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
-// session's agent stream control subject, the document-room subjects, the opening and the lines to
-// each session of the ACP relay (package acprelay), the read of the stream's
-// consumer names (migrationNames), with which the start of the listener beside envoy-dispatch, an
-// owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
-// own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
+// hosted CI reader's calls (the CI events stream's info and the info, pulls and acknowledgements
+// of dispatch-hosted-ci), the merge bot's runner durable's calls, the KV calls for its
+// webhook-redelivery bucket, every session's agent stream control subject, the document-room
+// subjects, the opening and the lines to each session of the ACP relay (package acprelay), the read
+// of the stream's consumer names (migrationNames), with which the start of the listener beside
+// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes
+// (envoy-dispatch's own start owns no stream; this user reads no consumer but Dispatch's durables
+// and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
@@ -618,10 +620,12 @@ func DispatchOutboxInbox(machineID string) string {
 // co-located listener can ask the same service as one of the cluster's.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
-// ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
-// either. The intake creates dispatch-ci-notifications on the notification stream itself with
-// action create (bus.Client.CreateCIDurable), as a release that reads the combined lane creates
-// dispatch-ci there.
+// ENVOY_CI_RECEIPTS, its provisioner makes dispatch-hosted-ci on ENVOY_CI_EVENTS with the
+// repositories a deployment names (topology.DeclaredFor), and Dispatch only binds them, so the
+// grant holds no create, update or delete of any of them. The intake creates
+// dispatch-ci-notifications on the notification stream
+// itself with action create (bus.Client.CreateCIDurable), as a release that reads the combined
+// lane creates dispatch-ci there.
 // The create of several filter subjects uses no filter token in its subject. The intake never
 // deletes a CI durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
@@ -704,6 +708,13 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		jsAPI+"CONSUMER.CREATE."+notificationConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
 		jsAck+notificationConsumer+".>",
+	)
+	hostedConsumer := topology.CIEventsStream + "." + topology.HostedCIDurable
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.CIEventsStream,
+		jsAPI+"CONSUMER.INFO."+hostedConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+hostedConsumer,
+		jsAck+hostedConsumer+".>",
 	)
 	durable := bus.DispatchMergeBotRunnerDurable
 	publish = append(publish,
@@ -1037,7 +1048,9 @@ func Topology() Permissions {
 			jsAPI+"STREAM.CREATE."+stream,
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
-		publish = append(publish, declaredConsumerCalls(store)...)
+		for _, durable := range topology.ProvisionedDurables(store) {
+			publish = append(publish, durableConsumerCalls(stream+"."+durable)...)
+		}
 	}
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
@@ -1045,14 +1058,17 @@ func Topology() Permissions {
 func declaredConsumerCalls(store topology.Store) []string {
 	var calls []string
 	for _, consumer := range store.Consumers {
-		durable := store.Name() + "." + consumer.Config.Durable
-		calls = append(calls,
-			jsAPI+"CONSUMER.INFO."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable+".>",
-		)
+		calls = append(calls, durableConsumerCalls(store.Name()+"."+consumer.Config.Durable)...)
 	}
 	return calls
+}
+
+func durableConsumerCalls(durable string) []string {
+	return []string{
+		jsAPI + "CONSUMER.INFO." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable + ".>",
+	}
 }
 
 const ReplyRoot = "_INBOX_envoy"

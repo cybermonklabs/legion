@@ -117,7 +117,10 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 //     the comparison passes over them, and their caller check admits the project's daemon;
 //   - the rows no daemon credential passes (fenceOuterRefusal), each answering its outer layer's
 //     own code; the walk must meet each of the three codes at least once, or the derivation reads
-//     no row it was written for.
+//     no row it was written for;
+//   - the hosted CI rows, each answering the hosted CI resolver's refusal
+//     (apitest.NotTheHostedCIResolversRefusal), since they read a GitHub-hosted job's Actions OIDC
+//     token alone, before the fence.
 //
 // It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
 // (server.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
@@ -137,7 +140,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	mounted := map[string]bool{}
 	rig.Served.FenceMounted = func(name string) { mounted[name] = true }
 	keys := map[string]string{}
-	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
+	raises, writes, refusedOutside, fenced, hosted := 0, 0, 0, 0, 0
 	outside := map[string]int{}
 	for index, route := range routes {
 		if route.Method == http.MethodGet {
@@ -179,6 +182,11 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 				t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
 					name, response.Code, response.Body.String(), ran)
 			}
+		case route.Caller.Kind == core.CallerHostedCI:
+			hosted++
+			if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+				t.Errorf("%s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why)
+			}
 		case outer != "":
 			refusedOutside++
 			outside[outer]++
@@ -216,8 +224,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		}
 	}
 
-	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows",
-		writes, fenced, refusedOutside, outside, raises)
+	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d refused by the hosted CI resolver, %d raise rows",
+		writes, fenced, refusedOutside, outside, hosted, raises)
 	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
 		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
 	}

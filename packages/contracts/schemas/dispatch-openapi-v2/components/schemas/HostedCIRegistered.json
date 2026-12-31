@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "request_id": {
+      "description": "The new census request's opaque id: 128 random bits in hex. Only the job that registered it reads it.",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "request_id"
+  ],
+  "type": "object"
+}

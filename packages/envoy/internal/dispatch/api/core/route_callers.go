@@ -64,6 +64,7 @@ const (
 	CallerWorkflowWaitSession
 	CallerIssueCloser
 	CallerResultSupersession
+	CallerHostedCI
 )
 
 type CallerRefusal func(s *Server, r *http.Request, actor model.Actor, human bool) bool
@@ -275,6 +276,10 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,
 			Message: "a signed-in person or a credential that proves its session must record the explanation",
 			Path:    "id", LateGate: (*Server).gateResultSupersession}
+	case CallerHostedCI:
+		return CallerKindFacts{Name: "callerHostedCI", Auth: "hosted-ci", code: apicode.HostedCICallerRefused,
+			Message: "only a GitHub-hosted job's Actions OIDC token that one DISPATCH_HOSTED_CI_GRANTS grant admits calls this route",
+			Refuses: refusesAllButAHostedJob}
 	}
 	return CallerKindFacts{}
 }

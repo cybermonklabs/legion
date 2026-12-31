@@ -51,7 +51,7 @@ func (c *cluster) applyTable(t testing.TB) {
 	conn, ctx := c.connect(t, 0), testwait.Context(t)
 	var changes []reconcile.Change
 	testwait.UntilPolling(t, poll, "the table's Apply", func() (string, bool) {
-		made, err := reconcile.Apply(ctx, conn, topology.Declared())
+		made, err := reconcile.Apply(ctx, conn, topology.DeclaredFor(hostedCIRepositories))
 		changes = append(changes, made...)
 		switch {
 		case err == nil:

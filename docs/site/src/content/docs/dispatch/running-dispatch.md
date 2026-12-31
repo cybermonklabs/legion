@@ -957,7 +957,8 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
   Without that line, the hour says nothing about refusals there.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
-`header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
+`header`, `personal_token`, `broker_token`, `shared_token`, `service_token`, `hosted_ci_token` or
+`none`), of the time
 each request and each socket upgrade spends resolving its credential and deciding what its caller
 sees and what its credential covers. Reads that run side by side count once, for the time they took
 together. It leaves out the handler's other work, rules on who may make one change to a record (its
