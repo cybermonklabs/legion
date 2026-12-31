@@ -1367,6 +1367,8 @@ var SearchMeaningRankedPageForTest = searchMeaningRankedPage
 
 var SearchMeaningScanForTest = &searchMeaningScan
 
+const SearchWordsMemoryForTest = searchWordsMemory
+
 const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count

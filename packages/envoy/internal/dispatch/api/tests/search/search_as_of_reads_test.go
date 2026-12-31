@@ -543,16 +543,16 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 }
 
 // TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach: the rows that a search by meaning at a cut
-// reads, of every table together, do not grow with the asks and the messages of its project: 2,000
-// more of each on another issue, half before the cut and half after it, whose texts are not embedded.
-// Nor does it write a temporary file. The first count is of a database that already holds as many of
-// each. The planner can take other scans of the same rows, so a count may rise by less than half a
-// group.
+// reads to rank its words and to build its page, of every table together, do not grow with the asks
+// and the messages of its project: 2,000 more of each on another issue, half before the cut and half
+// after it, which hold none of its words and whose texts are not embedded. Nor does it write a
+// temporary file. The first count is of a database that already holds as many of each. The planner
+// can take other scans of the same rows, so a count may rise by less than half a group.
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
-	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
+	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal, "+searchAtCutQuery+"?", "Yes", "No"), w.Message(t, "The western shoal is sounded, "+searchAtCutQuery+".")
 	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
@@ -563,13 +563,22 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	const added = 1000
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
-		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
+		hits := []string{"ask " + ask, "message " + message}
+		took := searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, hits)
+		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{core.SearchWordsMemoryForTest}, hits)
+		took.Rows, took.Scans = took.Rows+words.Rows, append(took.Scans, words.Scans...)
+		return took
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
+		// Each of the two is read alone and by its id, so a scan of its whole table that met it first would stop there and count as short.
+		apitest.SeedExec(t, w.database, "the ask and the message of the answer, behind the others", `
+			with paused as materialized (select set_config('session_replication_role', 'replica', true)),
+			asked as (update asks set question = question from paused where id = $1)
+			update messages set body = body from paused where id = $2`, ask, message)
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
