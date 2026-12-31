@@ -725,8 +725,18 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A session reads its own check-ins of every project: the prompt reaches it whatever its
-	// credential can see. It shows no mark, so it reads no silence.
-	found, err := readCheckIns(r.Context(), pool, false, `ci.session_id = $1 and ci.state <> 'removed'`, session.ID)
+	// credential can see. A credential that proves no session only names the one it acts as, so it
+	// reads the check-ins of the issues it sees. It shows no mark, so it reads no silence.
+	where, args := `ci.session_id = $1 and ci.state <> 'removed'`, []any{session.ID}
+	if !core.CredentialProvesSession(caller) {
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		where, args = where+` and `+inboxsql.ThreadVisible("i.project_key", "$2"), append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := readCheckIns(r.Context(), pool, false, where, args...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -754,8 +764,13 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	viewer, err := s.ViewerAt(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	ctx, id := r.Context(), r.PathValue("id")
-	tx, row, err := s.checkInReminderTx(ctx, id, session)
+	tx, row, err := s.checkInReminderTx(ctx, id, session, access.VisibilityArgument(viewer), core.CredentialProvesSession(caller))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -767,7 +782,8 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	due := checkins.NextDue(row.AnchorAt, row.IntervalHours)
 	switch {
 	case row.SessionID != session.ID:
-		err = core.Errorf(apicode.CheckInOtherSession, "check-in %s names session %s, and only it records its reminders", row.ID, row.SessionID)
+		// The caller may see the check-in, but the session it names is not the caller's to learn.
+		err = core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", row.ID)
 	case row.State == model.CheckInStateRemoved:
 		err = core.Errorf(apicode.CheckInRemoved, "check-in %s is removed", row.ID)
 	case !row.IssueOpen:
@@ -813,8 +829,11 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkInReminderTx opens the record of a reminder of check-in id under its issue's lock, with the
-// check-in's row locked too.
-func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor) (pgx.Tx, checkins.Row, error) {
+// check-in's row locked too. A check-in of an issue that sight, the caller's visibility argument,
+// does not see is missing, before any other refusal, unless proven, the caller's credential proves
+// its session, and the check-in names that session: a session records its own reminders of every
+// project, as it lists them.
+func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor, sight []byte, proven bool) (pgx.Tx, checkins.Row, error) {
 	missing := core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, checkins.Row{}, missing
@@ -824,7 +843,9 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 		return nil, checkins.Row{}, err
 	}
 	var issueKey string
-	err = pool.QueryRow(ctx, `select issue_key from check_ins where id = $1`, id).Scan(&issueKey)
+	var seen bool
+	err = pool.QueryRow(ctx, `select ci.issue_key, `+inboxsql.ThreadVisible("i.project_key", "$2")+`
+		from check_ins ci join issues i on i.key = ci.issue_key where ci.id = $1`, id, sight).Scan(&issueKey, &seen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, checkins.Row{}, missing
 	}
@@ -836,7 +857,9 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", session, nil)); err != nil {
 			return err
 		}
-		row, err = checkins.LoadForUpdate(ctx, tx, id)
+		if row, err = checkins.LoadForUpdate(ctx, tx, id); err == nil && !seen && !(proven && row.SessionID == session.ID) {
+			return missing
+		}
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -52,23 +54,31 @@ type notDueRefusal struct {
 }
 
 type sessionCheckIns struct {
-	Now      time.Time `json:"now"`
-	CheckIns []struct {
-		ID            string     `json:"id"`
-		IssueKey      string     `json:"issue_key"`
-		ThreadID      string     `json:"thread_id"`
-		ThreadURL     string     `json:"thread_url"`
-		State         string     `json:"state"`
-		IssueOpen     bool       `json:"issue_open"`
-		IntervalHours int        `json:"interval_hours"`
-		Prompt        string     `json:"prompt"`
-		NextDueAt     *time.Time `json:"next_due_at"`
-	} `json:"check_ins"`
+	Now      time.Time        `json:"now"`
+	CheckIns []sessionCheckIn `json:"check_ins"`
+}
+
+type sessionCheckIn struct {
+	ID            string     `json:"id"`
+	IssueKey      string     `json:"issue_key"`
+	ThreadID      string     `json:"thread_id"`
+	ThreadURL     string     `json:"thread_url"`
+	State         string     `json:"state"`
+	IssueOpen     bool       `json:"issue_open"`
+	IntervalHours int        `json:"interval_hours"`
+	Prompt        string     `json:"prompt"`
+	NextDueAt     *time.Time `json:"next_due_at"`
 }
 
 // asSession is the stand-in plugin's call: the session's request under the shared agent token,
 // naming the session in actor on a write and by the path on a read.
 func (f checkInFixture) asSession(t *testing.T, method, target, session, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.bearer(t, "agent-token", method, target, session, key)
+}
+
+// bearer is asSession under the bearer token.
+func (f checkInFixture) bearer(t *testing.T, token, method, target, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body io.Reader
 	if method != http.MethodGet {
@@ -80,7 +90,7 @@ func (f checkInFixture) asSession(t *testing.T, method, target, session, key str
 	}
 	request := httptest.NewRequest(method, target, body)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer agent-token")
+	request.Header.Set("Authorization", "Bearer "+token)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
@@ -711,6 +721,90 @@ func TestRecordRefusals(t *testing.T) {
 	if len(listed.CheckIns) != 4 {
 		t.Errorf("the session lists %d check-ins, want 4", len(listed.CheckIns))
 	}
+}
+
+// personTokenListing is a personal token of owner that acts for its person and lists projects:
+// an agent credential sees a private project only where its list names it.
+func personTokenListing(t *testing.T, f checkInFixture, owner string, projects ...string) string {
+	t.Helper()
+	plaintext, hash := api.NewAgentTokenForTest()
+	if _, err := f.Database.Pool.Exec(t.Context(), `insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects)
+		values ($1, 'listing', $2, $3, $4, $5)`, owner, hash[:], plaintext[len("dsp_"):len("dsp_")+api.AgentTokenPrefixLengthForTest],
+		[]string{model.ScopePerson}, projects); err != nil {
+		t.Fatalf("insert %s's personal token: %v", owner, err)
+	}
+	return plaintext
+}
+
+// TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue: a credential that proves no session
+// names the session it acts as, so the session's routes answer it only for the check-ins of issues
+// it sees. mallory, a full member whom the private project does not name, lists none of the
+// session's check-ins there and cannot use up their reminders, though alice, who owns the
+// project, lists them with the same kind of token. A caller that sees the check-in but is another
+// session learns no session from the refusal. The session's own broker token, which sees no
+// private project, still lists and records its own check-in.
+func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	// The clock reaches the due time at the wall clock, where the broker token's proof is made.
+	f := newCheckInFixtureServing(t, time.Now().UTC().Add(-2*time.Hour).Truncate(time.Second),
+		testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	mallory, alice := personTokenListing(t, f, "mallory", "ANS"), personTokenListing(t, f, "alice", "ANS")
+	sessionList := "/api/v2/agents/" + apitest.AnswersSession + "/check-ins"
+	listsTheCheckIn := func(step string, response *httptest.ResponseRecorder) bool {
+		t.Helper()
+		requireStatus(t, step, response, http.StatusOK, "")
+		return slices.ContainsFunc(apitest.DecodeBody[sessionCheckIns](t, response).CheckIns, func(listed sessionCheckIn) bool {
+			return listed.ID == view.ID
+		})
+	}
+
+	requireStatus(t, "mallory reads the issue's check-ins", f.bearer(t, mallory, http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins", "", ""),
+		http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if listsTheCheckIn("mallory lists the session's check-ins", f.bearer(t, mallory, http.MethodGet, sessionList, "", "")) {
+		t.Fatalf("mallory, who does not see %s, lists the session's check-in %s of it", f.Issue, view.ID)
+	}
+	if !listsTheCheckIn("alice lists the session's check-ins", f.bearer(t, alice, http.MethodGet, sessionList, "", "")) {
+		t.Fatalf("alice, who owns the project, does not list the session's check-in %s of %s", view.ID, f.Issue)
+	}
+
+	f.clock.Advance(2 * time.Hour)
+	const absent = "00000000-0000-4000-8000-000000000000"
+	hidden := f.bearer(t, mallory, http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders", apitest.AnswersSession, "")
+	missing := f.bearer(t, mallory, http.MethodPost, "/api/v2/check-ins/"+absent+"/reminders", apitest.AnswersSession, "")
+	requireStatus(t, "mallory records the session's reminder", hidden, http.StatusNotFound, "CHECK_IN_NOT_FOUND")
+	if a, b := strings.ReplaceAll(hidden.Body.String(), view.ID, "{id}"), strings.ReplaceAll(missing.Body.String(), absent, "{id}"); hidden.Code != missing.Code || a != b {
+		t.Fatalf("mallory's record of the hidden check-in answers %d %s, and of a missing one %d %s, want the same", hidden.Code, a, missing.Code, b)
+	}
+	if rows := f.reminderRows(t, view.ID); rows != 0 {
+		t.Fatalf("the check-in holds %d reminders after mallory's record, want none", rows)
+	}
+	other := f.bearer(t, alice, http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders", apitest.AnswersOther, "")
+	requireStatus(t, "alice's token records the reminder as another session", other, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+	if strings.Contains(other.Body.String(), apitest.AnswersSession) {
+		t.Fatalf("the refusal of another session names the check-in's session: %s", other.Body.String())
+	}
+
+	caller := testserver.NewBrokerCaller(t)
+	const own = "session-answers-broker-token"
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session = apitest.AnswersSession
+	broker.Says(own, answer)
+	itself := func(method, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		f.Handler.ServeHTTP(response, caller.Presenting(t, method, target, own, map[string]any{}))
+		return response
+	}
+	requireStatus(t, "the session's own token reads the issue's check-ins", itself(http.MethodGet, "/api/v2/issues/"+f.Issue+"/check-ins"),
+		http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if !listsTheCheckIn("the session's own token lists its check-ins", itself(http.MethodGet, sessionList)) {
+		t.Fatalf("the session's own token does not list its check-in %s", view.ID)
+	}
+	requireStatus(t, "the session's own token records its reminder", itself(http.MethodPost, "/api/v2/check-ins/"+view.ID+"/reminders"), http.StatusCreated, "")
 }
 
 func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
