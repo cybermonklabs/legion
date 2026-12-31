@@ -272,6 +272,7 @@ export function goPlainText(field: FormField, value: string): string {
     case "prior_id":
     case "digest":
     case "word":
+    case "subject":
     case "project":
     case "project_key":
       return value;

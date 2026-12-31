@@ -95,14 +95,15 @@ func (s rigStores) Ancestry(context.Context) (look.Ancestry, error) {
 
 type served struct {
 	*running
-	pass   *oldlog.Pass
-	passes context.CancelFunc
-	hold   chan struct{}
+	pass     *oldlog.Pass
+	passes   context.CancelFunc
+	hold     chan struct{}
+	readable func() bool
 }
 
 func (r *rig) served(start Start, set func(*Config, *Dependencies)) *served {
 	r.t.Helper()
-	s := &served{hold: make(chan struct{})}
+	s := &served{hold: make(chan struct{}), readable: func() bool { return true }}
 	s.running = r.runner(start, func(cfg *Config, d *Dependencies) {
 		d.Marked = func(session string, mark native.FanoutBehind, turn uint64) {
 			if err := s.pass.Join(session, mark, turn); err != nil {
@@ -120,8 +121,8 @@ func (r *rig) served(start Start, set func(*Config, *Dependencies)) *served {
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
 			return logread.StoredAt(ctx, r.js, bus.Stream, seq)
 		},
-		Lists: rigLists{}, Visible: fanouttest.FixtureVisibility{}, Routing: s.d.Routing, History: oldlog.NewWalker(rigStores{r}),
-		Slice: s.Runner, RightsReadable: func() bool { return true },
+		Lists: s.d.Lists, Visible: s.d.Visible, Routing: s.d.Routing, History: oldlog.NewWalker(rigStores{r}),
+		Slice: s.Runner, RightsReadable: func() bool { return s.readable() },
 		Lost: func(session string, _ uint64, hole *logread.Hole) {
 			r.t.Errorf("the pass lost %v for %s", hole, session)
 		},

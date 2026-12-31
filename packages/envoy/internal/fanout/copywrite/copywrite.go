@@ -529,7 +529,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			}
 		}
 		r.Before = pos.seq
-		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
+		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change, FirstSubject: req.copy.FirstSubject}
 		if req.copy.Kind == native.SessionLiveGap {
 			r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, MessageID: req.copy.MessageID, Change: req.copy.Change, Kind: native.SessionLiveGap}
 		}

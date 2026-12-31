@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/followers/server.go b/packages/envoy/internal/fanout/followers/server.go
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -83,7 +83,7 @@
+ 	list := s.memory.PrivateList()
+ 	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
+ 	answer := Answer{V: Version, Slice: slice, LogID: reading.LogID, LogSeq: reading.LogSeq, Followers: []string{}}
+-	if mailrules.ClosedLane(question.Topic) {
++	if mailrules.ClosedLane(question.Topic) && slice < 0 {
+ 		return answer
+ 	}
+ 	for _, follower := range reading.Followers {

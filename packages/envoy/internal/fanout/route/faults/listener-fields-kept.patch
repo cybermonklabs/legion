@@ -1,11 +1,12 @@
---- a/packages/envoy/internal/fanout/route/body.go
-+++ b/packages/envoy/internal/fanout/route/body.go
-@@ -119,7 +119,7 @@
- }
- 
- func (msg *mail) shown(text []byte) built {
--	text, err := frameprojects.WithoutListenerFields(text)
-+	_, err := frameprojects.WithoutListenerFields(text)
+diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -260,7 +260,7 @@
+ 	if verdict.Data == nil {
+ 		return verdict
+ 	}
+-	shown, err := frameprojects.WithoutListenerFields(verdict.Data)
++	shown, err := verdict.Data, error(nil)
  	if err != nil {
- 		return built{err: err}
+ 		return Verdict{Answer: Withheld, Err: err}
  	}
