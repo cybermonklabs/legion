@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { codexConversations, type RelayedFrame } from "./codex-record-fixture"
 
 const openConversation = codexConversations()
@@ -11,6 +15,7 @@ const TOPIC = `${ISSUE}.>`
 const FORMS = [ISSUE, TOPIC]
 const RELEASE = "POST /v1/interests/unsubscribe"
 const EVENT = "dispatch-7"
+const TEAM = "notifications.team.deploys"
 const ALICE = { kind: "user", id: "alice" }
 
 const removal: RelayedFrame = {
@@ -104,4 +109,71 @@ test("an unsubscribe that a kill cuts off leaves a follow made since, also at th
   await run.until("the registration", () => run.registrations.length > before)
   expect(run.releases.slice(released)).not.toContain(RELEASE)
   expect(forms(run.registrations.at(-1)?.topics)).toEqual(FORMS)
+})
+
+function followSavesHeldFromTheClaimOn(directory: string) {
+  const save = join(directory, "held-save-")
+  const preload = join(directory, "hold-follow-saves.ts")
+  writeFileSync(
+    preload,
+    `import { existsSync, writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
+const probe = await open(import.meta.path)
+const handles = Object.getPrototypeOf(probe)
+await probe.close()
+const { write } = handles
+let isHolding = false
+let saves = 0
+handles.write = async function (bytes, ...rest) {
+  isHolding ||= Buffer.isBuffer(bytes) && bytes.includes('"kind":"removal"')
+  if (isHolding && Buffer.isBuffer(bytes) && bytes.includes('"kind":"follow-change"')) {
+    saves += 1
+    const held = ${JSON.stringify(save)} + saves
+    writeFileSync(held, "")
+    while (!existsSync(held + ".through")) await delay(20)
+  }
+  return await write.call(this, bytes, ...rest)
+}
+`,
+  )
+  return {
+    preload,
+    isReached: (count: number) => existsSync(`${save}${count}`),
+    letThrough: (count: number) => writeFileSync(`${save}${count}.through`, ""),
+  }
+}
+
+test("a list of follows that waited behind the save of an unsubscribe does not bring the topic back after a kill", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD, { follows: FORMS })
+  const journal = run.rollout({ made: 1 })
+  const saves = followSavesHeldFromTheClaimOn(run.root)
+  run.refuseReleases(true)
+  await run.start(journal, { preload: saves.preload })
+  run.send(removal)
+  await run.until("the save of the claim", () => saves.isReached(1))
+  run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
+  await run.until(
+    "a registration with the other topic",
+    () => run.registrations.at(-1)?.topics.includes(TEAM) === true,
+  )
+  saves.letThrough(1)
+  await run.until("the save of the list", () => saves.isReached(2))
+  saves.letThrough(2)
+  const isListSaved = () =>
+    completeLines(readFileSync(codexHostRecordsFile(run.state, THREAD), "utf8")).some((line) => {
+      const { kind, payload } = JSON.parse(line)
+      return kind === "follow-change" && payload.added?.topics?.includes(TEAM)
+    })
+  await run.until("the list to be saved", isListSaved)
+  await run.kill()
+
+  run.refuseReleases(false)
+  const before = run.registrations.length
+  await run.start(journal)
+  await run.until("the report", () => run.unsubscribeReports.length > 0)
+  const since = run.registrations.slice(before).flatMap(({ topics }) => topics)
+  expect(since).toContain(TEAM)
+  expect(forms(since)).toEqual([])
 })

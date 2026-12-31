@@ -89,11 +89,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The request is saved in one batch with an ordinary `follow-change` (`removalClaim`), so a fork and an older plugin read it as any other unfollow.
   The follow change is the first record of the batch, so a kill that cuts the batch leaves the topic out and the request open.
   Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
+  Each save of the follows and each such batch go through one queue (`createFollowWriter`), and a list that was made before the batch is saved without the topics that the batch took out.
+  So no list that waited brings a topic back, and a follow made after the batch stays.
+  The second process also takes those topics, and no others, out of the follows that it compares its next list with, so its next save ends no follow of the first one.
+  The writer answers with the list that it saved where it is another one, and the delivery ledger keeps that one as saved, so a follow made again is not taken for a saved one.
   The host ends its follows and asks the listener only once the batch is saved, and the notice stays unanswered until then, so no restart undoes what the listener or Dispatch was told.
   While the records do not answer, the request therefore stays open and the follow goes on.
   A host whose start still has to bring follows back gives `followsBack`: no request is carried out before that, but the question for open requests goes out at once.
   At its turn at the listener, the unfollow leaves out each topic that is followed again by then.
-  Only a success of the listener confirms it; a 404 is asked again.
+  A request whose topics are all followed again is confirmed without asking the listener.
+  Any other request is confirmed only by a success of the listener; a 404 is asked again.
   Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.

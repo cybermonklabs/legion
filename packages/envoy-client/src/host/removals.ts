@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic } from "@legion/contracts";
+import type { LedgerState } from "../delivery-ledger";
 import {
   answeredByOlderBuild,
   type DispatchClient,
@@ -17,7 +18,7 @@ import {
   type MayWrite,
   type RecordView,
 } from "./records";
-import { savedFollows, unfollowChange } from "./saved-follows";
+import { followChange, followsAfter, savedFollows, unfollowChange } from "./saved-follows";
 
 export type Removal = HostRecordPayloads["removal"];
 
@@ -104,6 +105,51 @@ function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
   return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
+}
+
+export interface FollowRecords {
+  readonly binding: Binding;
+  readonly now: () => number;
+  inOrder<T>(write: () => Promise<T>): Promise<T>;
+  saved(): Promise<LedgerState | undefined>;
+  append(change: FollowPayload): Promise<unknown>;
+  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<RecordView | undefined>;
+}
+
+export interface FollowWriter {
+  save(list: LedgerState): Promise<LedgerState | undefined>;
+  claim(removal: Removal): Promise<RecordView | undefined>;
+}
+
+export function createFollowWriter(records: FollowRecords): FollowWriter {
+  let follows: LedgerState | undefined;
+  const unfollows: FollowPayload[] = [];
+  return {
+    save(list) {
+      const known = unfollows.length;
+      return records.inOrder(async () => {
+        const next = unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
+        follows ??= await records.saved();
+        const change = followChange(follows, next);
+        if (change !== undefined) await records.append(change);
+        follows = next;
+        return next === list ? undefined : next;
+      });
+    },
+    claim: (removal) =>
+      records.inOrder(async () => {
+        follows ??= await records.saved();
+        const claim = removalClaim(records.binding, removal, records.now());
+        const earlier = await records.appendIf(claim.records, claim.may);
+        const change =
+          earlier === undefined
+            ? claim.change
+            : unfollowChange(claimedBefore(earlier, removal).topics);
+        unfollows.push(change);
+        follows = followsAfter(follows, change);
+        return earlier;
+      }),
+  };
 }
 
 const isDispatchTopic = (topic: string): boolean =>

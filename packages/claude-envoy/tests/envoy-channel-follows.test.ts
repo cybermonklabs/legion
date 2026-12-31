@@ -1,8 +1,16 @@
 import { expect, setSystemTime, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
+import type { HostRecord } from "@legion/envoy-client/host/records"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
-import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
+import { createClaudeHostRecords } from "../src/claude-host-records"
+import { takeOverClaudeRecords } from "../src/claude-record-takeover"
+import { claudeHostRecordsFile } from "../src/claude-session"
+import {
+  executeEnvoyTool,
+  type OpenHostRecords,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import {
   roleStateFile,
@@ -208,18 +216,99 @@ function unsubscribing(
         reports.push(eventId)
       },
     }) as unknown as DispatchClient
-  const open = async (nats: FakeNats, extra: Parameters<typeof sessionOptions>[2] = {}) =>
-    await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-        connection: nats,
-        notifier: new FakeNotifier(),
-        client: registry.client,
-        dispatch,
-        ...extra,
-      }),
-    )
+  const options = (nats: FakeNats, extra: Parameters<typeof sessionOptions>[2] = {}) =>
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: new FakeNotifier(),
+      client: registry.client,
+      dispatch,
+      ...extra,
+    })
+  const open = async (...args: Parameters<typeof options>) =>
+    await startChannelSession(options(...args))
   const reported = () => waitFor(async () => reports.length > 0, "the report")
-  return { directory, registry, reports, lists, open, reported }
+  return { directory, registry, reports, lists, options, open, reported }
+}
+
+function followSavesHeldFromTheClaimOn(configDir: string) {
+  const held: PromiseWithResolvers<void>[] = []
+  let isHolding = false
+  let isOpen = false
+  const turnOf = async (batch: readonly HostRecord[]): Promise<void> => {
+    isHolding ||= batch.some(({ kind }) => kind === "removal")
+    if (!isHolding || isOpen || !batch.some(({ kind }) => kind === "follow-change")) return
+    const turn = Promise.withResolvers<void>()
+    held.push(turn)
+    await turn.promise
+  }
+  const open: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
+    const records = createClaudeHostRecords({ binding, configDir, steps })
+    const view = await takeOverClaudeRecords({
+      binding,
+      records,
+      stateDirectory: configDir,
+      listenerTopics,
+    })
+    if (view.kind !== "found") return view
+    const heldRecords: typeof records = {
+      ...records,
+      async append(address, batch) {
+        await turnOf(batch)
+        return await records.append(address, batch)
+      },
+      async appendIf(address, batch, may) {
+        await turnOf(batch)
+        return await records.appendIf(address, batch, may)
+      },
+    }
+    return { kind: "found", value: { records: heldRecords, view: view.value } }
+  }
+  return {
+    hostRecords: {
+      open,
+      file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
+    },
+    reached: (save: string) => waitFor(async () => held.length > 0, save),
+    letThrough: () => held.shift()?.resolve(),
+    open: () => {
+      isOpen = true
+      for (const turn of held.splice(0)) turn.resolve()
+    },
+  }
+}
+
+async function listMadeBeforeTheClaim() {
+  const { directory, registry, options, open } = unsubscribing(async () => [])
+  registry.releasable(false)
+  const saves = followSavesHeldFromTheClaimOn(directory)
+  const nats = new FakeNats()
+  const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
+  const end = async () => {
+    saves.open()
+    await session.shutdown()
+  }
+  const topicsAtTheNextStart = async (): Promise<readonly string[]> => {
+    const before = registry.registrations.length
+    const next = await open(new FakeNats())
+    try {
+      return registry.registrations.slice(before).flatMap(({ topics }) => topics)
+    } finally {
+      await next.shutdown()
+    }
+  }
+  try {
+    nats.emitRelay(SESSION, REMOVAL)
+    await saves.reached("the save of the claim")
+    const other = session.follow([TEAM])
+    await settled()
+    saves.letThrough()
+    await saves.reached("the save of the list")
+    await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
+    return { registry, saves, session, other, topicsAtTheNextStart, end }
+  } catch (error) {
+    await end()
+    throw error
+  }
 }
 
 test.each(["as a message", "in Dispatch's list at the start"] as const)(
@@ -308,6 +397,63 @@ test("an unsubscribe that a stop cuts off leaves a follow made since, also at th
     expect(issueTopics(registry.holds(SESSION))).toEqual(ISSUE_TOPICS)
   } finally {
     await next.shutdown()
+  }
+})
+
+test("a list of follows that waited behind the save of an unsubscribe brings the topic back at no start before the next save", async () => {
+  const { registry, saves, topicsAtTheNextStart, end } = await listMadeBeforeTheClaim()
+  try {
+    saves.letThrough()
+    await waitFor(
+      async () => registry.registrations.at(-1)?.topics.includes(TEAM) === true,
+      "the registration that follows the save of the list",
+    )
+    const topics = await topicsAtTheNextStart()
+    expect(topics).toContain(TEAM)
+    expect(issueTopics(topics)).toEqual([])
+  } finally {
+    await end()
+  }
+})
+
+test("a follow made again while such a list is in its save is there at the next start", async () => {
+  const { saves, session, other, topicsAtTheNextStart, end } = await listMadeBeforeTheClaim()
+  try {
+    const again = session.follow(REQUEST.topics)
+    await settled()
+    saves.open()
+    await Promise.all([other, again])
+    const topics = await topicsAtTheNextStart()
+    expect(topics).toContain(TEAM)
+    expect(issueTopics(topics)).toEqual(ISSUE_TOPICS)
+  } finally {
+    await end()
+  }
+})
+
+test("a terminal that hears late of an unsubscribe keeps the narrower follow that another one made since", async () => {
+  const { registry, open, reported } = unsubscribing(async () => [])
+  const nats = new FakeNats()
+  const lateNats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const session = await open(nats)
+  const late = await open(lateNats, { notifier })
+  try {
+    nats.emitRelay(SESSION, REMOVAL)
+    expect(await nats.settled(REMOVAL.reply)).toBe("done")
+    await reported()
+    await session.follow([ISSUE])
+
+    lateNats.emitRelay(SESSION, REMOVAL)
+    expect(await lateNats.settled(REMOVAL.reply)).toBe("done")
+    await late.follow([TEAM])
+    const topics = registry.registrations.at(-1)?.topics
+    expect(topics).toContain(TEAM)
+    expect(issueTopics(topics)).toEqual([ISSUE])
+    const post = { session: SESSION, topic: ISSUE, seq: 2, at: minutesFromNow(0) }
+    expect(await delivered(lateNats, notifier, post)).toEqual({ answer: "done", shown: 1 })
+  } finally {
+    await Promise.all([session.shutdown(), late.shutdown()])
   }
 })
 
