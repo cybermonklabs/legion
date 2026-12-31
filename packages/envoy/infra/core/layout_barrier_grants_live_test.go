@@ -254,7 +254,7 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 
 func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	t.Parallel()
-	buckets := []string{"KV_envoy_presence"}
+	buckets := []string{"KV_envoy_presence", "KV_envoy_fanout_liveness"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
@@ -263,7 +263,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 			mutate(&l)
 		}
 		sides, added := storeSides(t, l, buckets...)
-		fanout := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
+		fanout := fanoutFixture()
 		s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout)...))
 		for _, b := range buckets {
 			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
