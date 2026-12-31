@@ -264,7 +264,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-merger-test-reviewer")
 			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-			slots := generatedRoleSlots(heldTaskWorkflow(t, contract, f.TaskWorkflowRig), "work", "review")
+			slots := generatedRoleSlots(f.HeldWorkflow(t, contract), "work", "review")
 			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
 			if index < 0 || !slots[index].Ready {
 				t.Fatalf("the standing review produced no ready merger: %+v", slots)
@@ -310,7 +310,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			if !final.Protected {
 				apitest.WantStatus(t, "refuse an exact report for the unprotected merge",
 					sendReport(exact, uuid.NewString()), http.StatusBadRequest)
-				state := heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				state := f.HeldWorkflow(t, contract)
 				if apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report != nil {
 					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
 				}
@@ -354,20 +354,12 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			}
 			apitest.WantStatus(t, "refuse changed merge facts for an existing receipt",
 				sendReport(submission(apitest.TaskWorkflowHead, apitest.LifecycleNextHead, apitest.SettlementPull), uuid.NewString()), http.StatusConflict)
-			state := heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+			state := f.HeldWorkflow(t, contract)
 			if !apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report == nil {
 				t.Fatalf("the protected merge or the bound receipt is missing: %+v", state.Attempts)
 			}
 		})
 	}
-}
-
-func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
-	t.Helper()
-	response := apitest.WantStatus(t, "read the issue's task workflow",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }
 
 func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
