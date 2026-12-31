@@ -54,6 +54,7 @@ go_library(
 
 go_test(
     name = "envoysettings_test",
+    size = "small",
     srcs = ["settings_test.go"],
     deps = [
         ":envoysettings",
