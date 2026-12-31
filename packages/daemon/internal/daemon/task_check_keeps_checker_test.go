@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -506,6 +507,81 @@ func TestAnEarlierAttemptsLaunchByTheCheckerKeepsNoOtherTask(t *testing.T) {
 	rig.requireLive(checkerTask.key, why)
 	rig.requireReleased(builderTask.key, why)
 	rig.requireReleaseLine(why, map[string]string{builderTask.key: "done"}, map[string]string{checkerTask.key: "open production check"})
+}
+
+// A retro after the close that the check's worker also works keeps that worker's task, and the process its
+// launch runs, after the check closes: workflow's checkClosed queues no issue_close for that claim while the
+// retro still uses its session (retroHoldsCheck, workflow/retro.go:407-417). The retro's end releases the task.
+// Nothing starts the task again while only the retro keeps it.
+func TestARetroAfterTheCloseKeepsTheCheckersTaskAfterTheCheckCloses(t *testing.T) {
+	t.Parallel()
+	rig := newCheckerRig(t, checkerTask)
+	check := rig.openCheck(checkerTask.role)
+	rig.reconcile()
+	rig.requireLive(checkerTask.key, "the done issue's reconcile with an open production check")
+	if t.Failed() {
+		return
+	}
+	worker := rig.launched[checkerTask.key].launch.Claim
+	openCheckerRetro(t, rig, worker)
+	rig.closeCheck(check, record.CheckRecorded)
+	spawns := len(rig.r.rt.CallsOf("Spawn"))
+	rig.reconcile()
+	why := "the reconcile after the check closed while the retro after the close works the checker"
+	rig.requireLive(checkerTask.key, why)
+	rig.requireReleaseLine(why, nil, map[string]string{checkerTask.key: "works the retro after the close"})
+	if got := len(rig.r.rt.CallsOf("Spawn")) - spawns; got != 0 {
+		t.Errorf("%s: the daemon spawned %d processes, want none", why, got)
+	}
+	if t.Failed() {
+		return
+	}
+	endCheckerRetro(t, rig)
+	rig.reconcile()
+	rig.requireReleased(checkerTask.key, "the reconcile after the retro after the close ended")
+	rig.requireReleaseLine("the reconcile after the retro after the close ended", map[string]string{checkerTask.key: "done"}, nil)
+}
+
+// openCheckerRetro opens the retro after the close of the rig's issue, worked by agent, as workflow's
+// openRetroOn records it (OpenRetroAfterClose).
+func openCheckerRetro(t *testing.T, rig *checkerRig, agent claim.Token) {
+	t.Helper()
+	issue := readIssue(t, rig.st.Pool(), custodyTestIssue)
+	records := record.NewStore()
+	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, started.Add(-24*time.Hour), false); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, started); err != nil {
+			return err
+		}
+		return records.OpenRetroAfterClose(ctx, tx, issue.Key, issue.Generation, issue.Tree, started, agent, 0)
+	}); err != nil {
+		t.Fatalf("open the retro after the close of %s: %v", issue.Key, err)
+	}
+	open, err := store.ReadOnly(t.Context(), rig.st.Pool(), "read the open retros", func(ctx context.Context, tx pgx.Tx) ([]record.RunRetro, error) {
+		return records.OpenRetrosOfIssue(ctx, tx, issue.Key)
+	})
+	if err != nil || !slices.ContainsFunc(open, func(r record.RunRetro) bool { return r.Agent == agent }) {
+		t.Fatalf("premise: the open retros of %s are %+v (%v), want one worked by %s", issue.Key, open, err, agent)
+	}
+}
+
+// endCheckerRetro ends the retro after the close of the rig's issue with its report.
+func endCheckerRetro(t *testing.T, rig *checkerRig) {
+	t.Helper()
+	issue := readIssue(t, rig.st.Pool(), custodyTestIssue)
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, ended, err := record.NewStore().EndRetroAfterClose(ctx, tx, issue.Key, issue.Generation, time.Now().UTC().Truncate(time.Microsecond),
+			record.RetroOutcomePassed, record.RetroEndReport)
+		if err == nil && !ended {
+			err = fmt.Errorf("no open retro after the close of %s run %d", issue.Key, issue.Generation)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("end the retro after the close: %v", err)
+	}
 }
 
 func TestTheDoneReleaseLogsWhatItReleasedAndWhatItKept(t *testing.T) {

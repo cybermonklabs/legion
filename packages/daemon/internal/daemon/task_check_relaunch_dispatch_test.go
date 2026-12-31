@@ -822,12 +822,26 @@ func relaunchShow(snapshot dispatch.WorkflowSnapshot) string {
 // blockers (R22, spec#b-w-done), left the configured production check of the merge open (R13,
 // spec#b-w-retro-merge), so the check is still owed, and its checking session stays live and reachable after
 // the close (concepts.md:928-934, 980, 988-989). When the checker's process ends while the check is open, the
-// done issue's task reconcile starts it again once, also when Dispatch moves the production slot's readiness
-// between the daemon's read and its launch: Dispatch confirms exactly one launch 2, the daemon leaves no
-// unconfirmed launch behind, a second reconcile starts nothing more, a message then reaches the new process,
-// and the check's close releases the task.
+// done issue's task reconcile starts it again once: Dispatch confirms exactly one launch 2, the daemon leaves
+// no unconfirmed launch behind, a second reconcile starts nothing more, a message then reaches the new process,
+// and the check's close releases the task. Both paths of the launch are held: Dispatch confirms launch 2 on the
+// first try when nothing moves the production slot after the daemon's read, and Dispatch moves the slot's
+// readiness between the daemon's read and its launch.
 func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testing.T) {
 	t.Parallel()
+	for _, moved := range []bool{false, true} {
+		name := "launch 2 confirms on the first try"
+		if moved {
+			name = "Dispatch moves the production slot after the read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireOneRelaunch(t, moved)
+		})
+	}
+}
+
+func requireOneRelaunch(t *testing.T, moved bool) {
 	rig := newDispatchRelaunchRig(t, relaunchOrdinaryClose)
 	live := rig.starts()
 	rig.reconcile("the done issue's reconcile with its checker live")
@@ -841,11 +855,23 @@ func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testin
 	rig.endProcess()
 	_, totalBefore := rig.dispatchLaunches(rig.snapshot())
 	before := rig.starts()
-	// Dispatch moves the production slot after this reconcile's read, every time (reconcileMoved). So the daemon's
-	// confirm of launch 2 is refused as stale, and its issue worker relaunches on the event of that move
-	// (settleMovedSlot). A move with no event loses the relaunch (movedSlotEvents).
-	applied := rig.reconcileMoved("the first reconcile after the checker's process ended")
-	rig.settleMovedSlot("the relaunch after the checker's process ended", applied, func() bool { return rig.starts() != before })
+	if moved {
+		// Dispatch moves the production slot after this reconcile's read, every time (reconcileMoved). So the
+		// daemon's confirm of launch 2 is refused as stale, and its issue worker relaunches on the event of that
+		// move (settleMovedSlot). A move with no event loses the relaunch (movedSlotEvents).
+		applied := rig.reconcileMoved("the first reconcile after the checker's process ended")
+		rig.settleMovedSlot("the relaunch after the checker's process ended", applied, func() bool { return rig.starts() != before })
+	} else {
+		// Nothing is owed to the settler when the reconcile reads (quiet), so Dispatch confirms launch 2 on the
+		// daemon's first try: the reconcile returns no error and no event-driven retry runs.
+		rig.quiet("the first reconcile after the checker's process ended")
+		errs := len(rig.errs)
+		rig.reconcile("the first reconcile after the checker's process ended")
+		if got := rig.starts() - before; got != 1 || len(rig.errs) != errs {
+			t.Fatalf("the first reconcile after the checker's process ended, with nothing moved after its read, started %d processes "+
+				"and returned %v, want launch 2 started and confirmed on the first try", got, rig.errs[errs:])
+		}
+	}
 	snapshot := rig.snapshot()
 	launches, total := rig.dispatchLaunches(snapshot)
 	if got := rig.starts() - before; got != 1 {
