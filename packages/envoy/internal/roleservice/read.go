@@ -101,9 +101,14 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	}
 	sure = true
 	read := frameprojects.Read(body)
+	ceiling := r.by.Ceiling
+	seesAll := r.by.SeesAll && !ceiling.Known
+	names := func(project string) bool {
+		return (r.by.SeesAll || slices.Contains(r.by.Projects, project)) && (!ceiling.Known || slices.Contains(ceiling.Projects, project))
+	}
 	seesEvery := func() bool {
-		if r.by.SeesAll {
-			return true
+		if seesAll || ceiling.Known {
+			return seesAll
 		}
 		list := r.private(ctx)
 		sure = sure && list.known
@@ -116,13 +121,13 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 			sure = sure && answer != rolelease.Unknown
 			return answer == rolelease.Yes
 		},
-		SeesUnplaced: func() bool { return r.by.SeesAll }, SeesUnknownQuote: seesEvery, SeesCutReferences: seesEvery,
+		SeesUnplaced: func() bool { return seesAll }, SeesUnknownQuote: seesEvery, SeesCutReferences: seesEvery,
 		SeesResult: func(project string) bool {
-			return r.by.SeesAll || project != "" && (project == read.Owner || slices.Contains(r.by.Projects, project))
+			return seesAll || project != "" && (project == read.Owner || names(project))
 		},
-		KeepsUnsourced: r.by.SeesAll,
+		KeepsUnsourced: seesAll,
 	})
-	if err != nil || !bytes.Equal(text, body) {
+	if (err != nil || !bytes.Equal(text, body)) && !ceiling.Known {
 		switch list := r.private(ctx); {
 		case !list.known:
 			return nil, false, nil
