@@ -40,7 +40,7 @@ func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, 
 }
 
 func (state *startupState) awaitPrivateProjects() {
-	if state.privateProjectsCompared == nil {
+	if state.privateProjectsCompared == nil || state.ctx != nil {
 		return
 	}
 	started := time.Now()
