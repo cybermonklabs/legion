@@ -38,11 +38,12 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		want []toldNotice
 	}{
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
+			{outbox: "notice", kind: "worker-died"},
 		}},
+		// The controller gets no copy of a notice about the work inside an issue: the architect's
+		// own notice carries the failure record the copy carried.
 		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
-			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
+			{outbox: "notice", kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
