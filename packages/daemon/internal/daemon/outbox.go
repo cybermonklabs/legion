@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
@@ -92,7 +93,7 @@ type outbox struct {
 	trees                 outboxTrees
 	tokens                appauth.Tokens
 	handlers              []intake.Handler
-	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose          func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState            func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0          bool

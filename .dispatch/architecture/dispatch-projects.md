@@ -21,4 +21,5 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_projects.go
   - packages/envoy/internal/dispatch/api/core/deps_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_projects.go
+  - packages/envoy/dispatchwire/projects
 ---
