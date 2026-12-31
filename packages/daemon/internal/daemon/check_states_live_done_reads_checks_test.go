@@ -301,7 +301,7 @@ func (d *statesDoneRun) readCheck(issue *statesIssue, id, answer, reason string,
 }
 
 func (d *statesDoneRun) close(assertion string, issue *statesIssue, caller statesDoneCaller, include, dry bool, wantStatus int, wantCode string, wantText ...string) string {
-	input := map[string]any{"status": "done", "include_children": include, "dry_run": dry}
+	input := map[string]any{"status": "done", "include_children": include, "dry_run": dry, "include_parent": true}
 	if caller.name != d.person.name {
 		input["actor"] = map[string]string{"kind": "session", "id": caller.session}
 	}
