@@ -995,7 +995,6 @@ case "$command" in
     fi
     ;;
   gather-assets)
-    [ $# -ge 6 ] || fail_error "usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
     gather_assets "${@:2}"
     ;;
   fold-orphans)
