@@ -24,6 +24,7 @@ import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
+  MarkdownPortals,
   type PaintMarkdown,
   type PaintMarkdownInSlices,
   useRenderedMarkdown,
@@ -1298,7 +1299,7 @@ function GatedBody({
       <div data-gated-root ref={root} />
       <span data-paint={isPending ? "pending" : "settled"} hidden />
       <span data-shows={isSource ? "source" : "drawing"} hidden />
-      {portals}
+      <MarkdownPortals {...portals} />
     </>
   );
 }

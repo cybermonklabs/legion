@@ -446,10 +446,15 @@ export function ListDrawing({
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
-          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
-          <button className={`font-medium underline ${tokens.link}`} {...again.props} type="button">
+          <Button
+            {...again.props}
+            pending={again.out}
+            presentation="retry"
+            surface={page ? "page" : "app"}
+            variant="inline"
+          >
             {again.label}
-          </button>
+          </Button>
         </Unavailable>
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
