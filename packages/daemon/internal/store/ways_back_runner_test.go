@@ -357,6 +357,12 @@ func TestTheRunnerRefusesTheKeptForgottenWayBackAfterTheStepKeyWayBackAndChanges
 			if err := st.Pool().QueryRow(ctx, `select count(*) from daemon_boot`).Scan(&boots); err != nil {
 				t.Fatal(err)
 			}
+			// The newest migration of the store before the run: this release's, or a newer one that
+			// main adds. A refused run leaves it as it was.
+			newer, err := st.SchemaVersion(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
 			before := databaseState(t, st)
 			result, out := runTheRunner(t, st, waysback.Options{
 				Manifest:   runnerManifest(runnerVersions(t, func(v int) bool { return v < 20261229143831 })),
@@ -403,8 +409,8 @@ func TestTheRunnerRefusesTheKeptForgottenWayBackAfterTheStepKeyWayBackAndChanges
 				t.Fatalf("open the store again after the refusal: %v", err)
 			}
 			defer again.Close()
-			if version, err := again.SchemaVersion(ctx); err != nil || version != readmittedApprovalStepKeyVersion {
-				t.Fatalf("the newer release reads schema version %d (%v) after the refusal, want %d", version, err, readmittedApprovalStepKeyVersion)
+			if version, err := again.SchemaVersion(ctx); err != nil || version != newer {
+				t.Fatalf("the newer release reads schema version %d (%v) after the refusal, want the %d it read before the run", version, err, newer)
 			}
 		})
 	}
