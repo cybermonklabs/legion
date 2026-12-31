@@ -1208,7 +1208,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // (recorded), and so only while it is unpublished, a guard the update re-checks on the row it
 // locks: a former holder's late row for an event another holder published would follow the
 // catch-up pass's read of that event, so the session's full read would list it and its after read
-// never would. A row follows its destination: one that a fast batch's answer covered
+// never would. That limit stays for a session's late copy, whose row lateCopies writes once its
+// event is published. A row follows its destination: one that a fast batch's answer covered
 // (eventRecipient.Batched) is written only while the batch's take holds the hold. The update takes
 // an event for its other rows whoever holds the hold, as it does for a destination it adds: a role
 // left out of published_destinations is recorded in its row alone. The rows are inserted in the
