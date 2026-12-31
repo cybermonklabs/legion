@@ -241,7 +241,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		var scan missedStopScan
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
-				return err
+				return q.releaseBeforeResume(ctx, snapshot, err)
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
@@ -293,7 +293,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				applied = hint.Event
 			}
 			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
-				return err
+				return q.releaseBeforeResume(ctx, snapshot, err)
 			}
 		}
 		if hint.ParentChanged {
@@ -1691,6 +1691,15 @@ func (w *workflowRuntime) clearedOutsideTakes(ctx context.Context, client dispat
 	return cleared, nil
 }
 
+var errStopReleasePending = errors.New("waits for its task custody to be released")
+
+func (q *taskIssueQueue) releaseBeforeResume(ctx context.Context, snapshot dispatch.WorkflowSnapshot, err error) error {
+	if errors.Is(err, errStopReleasePending) {
+		return errors.Join(err, q.apply(ctx, snapshot))
+	}
+	return err
+}
+
 func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) ([]string, error) {
 	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var team string
@@ -1743,7 +1752,7 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 		}
 	}
 	if pending {
-		return nil, fmt.Errorf("resume of %s waits for its task custody to be released", snapshot.Issue)
+		return nil, fmt.Errorf("resume of %s %w", snapshot.Issue, errStopReleasePending)
 	}
 	return sources, nil
 }
