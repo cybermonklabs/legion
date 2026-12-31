@@ -43,17 +43,23 @@ type ForeignEntry struct {
 }
 
 // PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
-// after that, whether another process wrote or deleted a key that it was about to, whether the bucket
-// carries the mark without which a listener that has just started takes every project for public, the
-// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and
-// the projects it left as they were because no switch explains them. A key that it wrote over such an
-// entry is in Put too, and a deletion of one is in Foreign alone.
+// after that, whether another process wrote or deleted a key or the mark that it was about to, whether the
+// bucket carries the mark without which a listener that has just started takes every project for public, the
+// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and the
+// projects it left as they were because no switch explains them. A key that it wrote over such an entry is
+// in Put too, and a deletion of one is in Foreign alone. Rewritten names the keys that it wrote again as
+// they stood, a deletion as a deletion, because the stream's leader listed them and did not give them, or
+// because somebody else than Dispatch deleted the key. Refused names the keys, the mark among them, whose
+// write the leader refused because it finds no number for them. Where another process moved the mark, a Sync
+// has not compared the two stores.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Overtaken    bool
 	Marked       bool
 	Put, Deleted []string
 	Foreign      []ForeignEntry
+	Rewritten    []string
+	Refused      []string
 	Unexplained  []UnexplainedProject
 }
 
@@ -111,7 +117,10 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		}
 		return says, nil
 	})
-	result := PrivateProjectsSync{Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Put: synced.Put, Deleted: synced.Deleted}
+	result := PrivateProjectsSync{
+		Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked,
+		Put: synced.Put, Deleted: synced.Deleted, Rewritten: synced.Rewritten, Refused: synced.Refused,
+	}
 	for _, entry := range synced.Foreign {
 		result.Foreign = append(result.Foreign, ForeignEntry(entry))
 	}

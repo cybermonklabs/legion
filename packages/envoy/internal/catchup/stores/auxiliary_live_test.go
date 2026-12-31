@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
@@ -138,6 +140,57 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	got, err = store.ReadPrivateProjects(testnats.Context(t))
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
 	require.Equal(t, PrivateProjects{}, got)
+}
+
+func TestPrivateProjectsReadWhatTheirWriterStored(t *testing.T) {
+	t.Parallel()
+	cluster, admin, js := recordsCluster(t)
+	const stream = "KV_" + bus.PrivateProjectsBucket
+	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
+	createStream(t, cluster, logConfig("log-a"))
+	for _, row := range topology.Declared() {
+		if row.Name() == stream {
+			config := row.Config()
+			config.Metadata = map[string]string{bus.StreamIDMetadataKey: "private-a"}
+			createStream(t, cluster, config)
+		}
+	}
+	writer, err := bus.ConnectPrivateProjects(cluster.URLs(), bus.WithName("private-projects-writer"),
+		bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	store := connectedStore(t, cluster.URL())
+	for _, step := range []struct {
+		revision int64
+		state    string
+		stored   string
+		projects []string
+	}{
+		{123, privacyentry.Preparing, "123 preparing", []string{"PRJ"}},
+		{124, privacyentry.Committed, "124 committed", []string{"PRJ"}},
+		{125, privacyentry.Cancelled, "", nil},
+	} {
+		synced, err := writer.Sync(testnats.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+			return map[string]bus.ProjectPrivacy{"PRJ": {Explained: true, Newest: step.revision, NewestState: step.state}}, nil
+		})
+		require.NoError(t, err, step.state)
+		require.True(t, synced.Compared, step.state)
+		stored, err := js.GetLastMsg(stream, prefix+"PRJ")
+		require.NoError(t, err, step.state)
+		require.Equal(t, step.stored, string(stored.Data), step.state)
+		got, err := store.ReadPrivateProjects(testnats.Context(t))
+		require.NoError(t, err, step.state)
+		require.Equal(t, step.projects, got.Projects, step.state)
+		require.NotZero(t, got.Synced.Seq, step.state)
+	}
+	for project, channels := range map[string][]string{"EMPTY": {}, "NAMED": {"C0123456789"}} {
+		value := privacyentry.Encode(privacyentry.Entry{Revision: 126, State: privacyentry.Preparing, SlackChannels: channels})
+		_, err := kvpublish.Update(testnats.Context(t), admin, prefix+project, value, 0)
+		require.NoError(t, err)
+	}
+	got, err := store.ReadPrivateProjects(testnats.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, []string{"EMPTY", "NAMED"}, got.Projects)
 }
 
 func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {
