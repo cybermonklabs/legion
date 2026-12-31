@@ -44,3 +44,5 @@ func servedAt(version core.ApiVersion, routes []core.ApiRoute) []core.ApiRoute {
 	}
 	return served
 }
+
+// This comment exercises the OpenAPI check selection in CI.
