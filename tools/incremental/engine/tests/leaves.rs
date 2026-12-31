@@ -8,7 +8,8 @@ mod common;
 
 use common::*;
 use incremental::drive::{self, End};
-use incremental::message::{Asked, Ran, Unit};
+use incremental::message::{Asked, Question, Ran, Unit};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -138,5 +139,34 @@ fn a_unit_that_the_project_no_longer_has_keeps_nothing() {
         drop(engine);
         let lock = scratch.path("out/lock");
         assert_eq!(lock.exists(), listed, "listed: {listed}, out holds {:?}", names(&scratch.path("out")));
+    }
+}
+
+/// As the first case, where `maker` makes `make` and each of `first` and `last`, which come before and after it, makes a unit
+/// of its own: what `make` leaves holds whichever listing comes after it, and a listing again of `maker`.
+#[test]
+fn a_file_that_a_made_unit_leaves_stays_beside_the_listings_of_other_makers() {
+    for leaves in [&["out/lock"][..], &[]] {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("out")).unwrap();
+        let maker = |name: &str| Unit { makes: true, ..unit(name) };
+        for which in ["a lock", "b", "a lock", "b"] {
+            scratch.write("which", which);
+            let units = vec![maker("first"), maker("maker"), maker("last")];
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Units(Some(of)) if of == "maker" => value(json!([make(leaves)])),
+                Question::Units(Some(of)) => value(json!([unit(&format!("{of}@x"))])),
+                _ => yes(asked),
+            };
+            let mut plugin = Closures::new(units, answer, |name| run(&scratch, name));
+            let ends: BTreeMap<String, End> = scratch.drive(&mut plugin);
+            assert!(ends.contains_key("make") && ends.contains_key("last@x"), "{which}: {ends:?}");
+        }
+        assert_eq!(
+            scratch.path("out/lock").exists(),
+            !leaves.is_empty(),
+            "leaves {leaves:?}: {:?}",
+            names(&scratch.path("out"))
+        );
     }
 }

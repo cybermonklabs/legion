@@ -265,8 +265,9 @@ pub struct Engine<'a> {
     made_in_run: HashMap<String, BTreeSet<String>>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
-    /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]).
-    leaves: HashMap<String, Rc<[Below]>>,
+    /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]),
+    /// with the listing that gave them, by its key in `listed`.
+    leaves: HashMap<String, (Option<String>, Rc<[Below]>)>,
     /// The names that the store made itself since the plug-in heard of them last ([`Plugin::named`]).
     named: RefCell<Vec<OwnName>>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
@@ -2565,21 +2566,24 @@ impl<'a> Engine<'a> {
             .ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))?;
         let units: Rc<[Unit]> = units.into();
         self.take_lists(units.iter())?;
-        self.listed.insert(of_unit, (answer, units.clone()));
-        self.leaves = self
-            .listed
-            .values()
-            .flat_map(|(_, units)| units.iter())
-            .filter(|unit| !unit.leaves.is_empty())
-            .map(|unit| (unit.unit.clone(), unit.leaves.as_slice().into()))
-            .collect();
+        let replaced = self.listed.insert(of_unit.clone(), (answer, units.clone()));
+        // Kept up to date by this one listing: built again from every listing, it cost each new listing all listed units,
+        // which is the square of the units where each of many units makes a few.
+        for unit in replaced.iter().flat_map(|(_, before)| before.iter()) {
+            if self.leaves.get(&unit.unit).is_some_and(|(of, _)| *of == of_unit) {
+                self.leaves.remove(&unit.unit);
+            }
+        }
+        for unit in units.iter().filter(|unit| !unit.leaves.is_empty()) {
+            self.leaves.insert(unit.unit.clone(), (of_unit.clone(), unit.leaves.as_slice().into()));
+        }
         Ok(units)
     }
 
     /// Whether this unit, as the project lists it now, keeps a file at this path beside its results, which no result need name
     /// ([`Unit::leaves`]): such a file is nobody's leftover.
     fn leaves_at(&self, unit: &str, path: &Below) -> bool {
-        self.leaves.get(unit).is_some_and(|leaves| leaves.contains(path))
+        self.leaves.get(unit).is_some_and(|(_, leaves)| leaves.contains(path))
     }
 
     /// The units whose newest result rests on something that the engine sees as another thing today: a file, a directory,
