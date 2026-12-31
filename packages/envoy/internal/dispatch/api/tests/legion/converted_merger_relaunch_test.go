@@ -757,6 +757,29 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 	}
 }
 
+// TestAConvertedMergerWithNoProducerSaysSoForAFailingReport imports a converted merger with live
+// launch 1 on the settlement pull request at TaskWorkflowHead, and no task whose result binds that
+// pull request. A failing report of the merger would return the work it merges, but it merges
+// none: Dispatch refuses the report, and the refusal says that no single producer's result binds
+// the pull request.
+func TestAConvertedMergerWithNoProducerSaysSoForAFailingReport(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	merger, binding := uuid.NewString(), uuid.NewString()
+	worker := f.Worker(t, "session-lone-merger")
+	tasks, attempts := convertedSettlement(f, uuid.NewString(), merger, binding, f.Worker(t, "session-lone-implementer"), worker)
+	importConvertedPlan(t, f.TaskWorkflowRig, f.Team, tasks[1:], attempts[1:])
+	refused := apitest.DecodeBody[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, apitest.WantStatus(t, "the converted merger's failing report with no producer", f.Submit(t, merger, binding, worker,
+		report.Facts{Summary: "Required check CI / Startup failed at this head.", Commit: apitest.TaskWorkflowHead, Verdict: "fail"}),
+		http.StatusConflict))
+	if refused.Code != "RUN_REPORT_CONFLICT" || refused.Error != "no single producer's result binds this merger's pull request, so it has no work to return" {
+		t.Fatalf("the converted merger's failing report with no producer was refused with %+v", refused)
+	}
+}
+
 func importConvertedPlan(t *testing.T, rig testserver.TaskWorkflowRig, team string, tasks, attempts []map[string]any) {
 	t.Helper()
 	importID, planID := uuid.NewString(), uuid.NewString()
