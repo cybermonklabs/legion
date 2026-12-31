@@ -26,10 +26,10 @@ const (
 
 const RequesterPerson claim.Role = "person"
 
-const DefectClosedByPerson = "closed_by_person"
-
-// DefectHeadMerged ends an unmerged-head reason a counted read found held by a merged head.
-const DefectHeadMerged = "head_merged"
+const (
+	DefectClosedByPerson      = "closed_by_person"
+	DefectClosedOutOfWorkflow = "closed_out_of_workflow"
+)
 
 type Defect struct {
 	ID             int64
@@ -120,16 +120,15 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-// LiveUnmergedHeads reads every unmerged-head reason of the issue that still stands, whether a
-// change carries it or not. A reason recorded outside a change has no carried_by and no merged_at,
-// so the carried-only read never compared its head and the reason outlived the merge that answered
-// it.
-func (s *Postgres) LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error) {
+func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
+	if generation > maxInt64 {
+		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
+	}
 	rows, err := tx.Query(ctx, `select head, unmerged_task from defects
-		where issue = $1 and `+liveUnmergedHead+` and head <> ''
-		order by head`, issue)
+		where issue = $1 and carried_by <= $2 and `+pendingUnmergedHeadProof+` and head <> ''
+		order by head`, issue, int64(generation))
 	if err != nil {
-		return nil, fmt.Errorf("read the live task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnmergedHead, error) {
 		var head UnmergedHead
@@ -137,45 +136,24 @@ func (s *Postgres) LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue strin
 		return head, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the live task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
 	}
 	return heads, nil
 }
 
-// ProveUnmergedHeads ends each live unmerged-head reason whose head a counted read found held by a
-// merged head. The read's comparison is the whole evidence: no merge of a change and no person's
-// write ends one of these. The row is withdrawn as well as proved, because a reason a change does
-// not carry has no merge time and would otherwise stay open: open to the close wait, which then
-// closes nothing, and gone from the next change, which then opens for nothing.
-func (s *Postgres) ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, heads []string, at time.Time) error {
+func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
 	if len(heads) == 0 {
 		return nil
 	}
-	// liveUnmergedHead already restricts the rows to withdrawn_at is null, so both columns are set
-	// outright.
-	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3, withdrawn_at = $3, withdraw_reason = $4
-		where issue = $1 and head = any($2) and `+liveUnmergedHead,
-		issue, heads, at, DefectHeadMerged); err != nil {
-		return fmt.Errorf("record containment of %s's task heads: %w", issue, err)
+	if generation > maxInt64 {
+		return fmt.Errorf("record containment of %s's carried heads: generation %d does not fit a bigint", issue, generation)
+	}
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4
+		where issue = $1 and carried_by <= $2 and head = any($3) and `+pendingUnmergedHeadProof,
+		issue, int64(generation), heads, at); err != nil {
+		return fmt.Errorf("record containment of %s's carried heads: %w", issue, err)
 	}
 	return nil
-}
-
-func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from defects where issue = any($1) and kind = $2 and role = $3 and `+openDefect,
-		keys, string(DefectKindRequest), string(RequesterPerson))
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	open := make(map[string]bool, len(issues))
-	for _, issue := range issues {
-		open[issue] = true
-	}
-	return open, nil
 }
 
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
@@ -250,6 +228,21 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// RetractCheckResultDefect withdraws the check defect with the same result identity.
+func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
+	if issue == "" || check == "" || result == "" || at.IsZero() {
+		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
+	}
+	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
+		where issue = $1 and check_block = $2 and result_id = $3 and head = $4 and kind = 'check' and `+openDefect,
+		issue, check, result, head, at)
+	if err != nil {
+		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error {
 	if generation == 0 || generation > maxInt64 {
 		return fmt.Errorf("carry the defects %v of %s: generation %d is no generation of a change", ids, issue, generation)
@@ -264,19 +257,15 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-// CarryNextChangeDefects carries the reasons ids names and every other live unmerged-head reason
-// whose head is not in pending. A caller that read a counted answer passes the heads it found an
-// open pull request of the issue still holds, so a change it opens for another reason does not
-// take them; a caller that passes none carries every live reason, as before.
-func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64, pending []string) ([]Defect, error) {
+func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error) {
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
 	}
 	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
 		update defects set carried_by = $2, carried_task = '', merged_at = null
-		where issue = $1 and ((id = any($3) and `+openDefect+`) or (`+liveUnmergedHead+` and not (head = any(coalesce($4::text[], '{}')))))
+		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
 		returning *
-	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids, pending)
+	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids)
 }
 
 func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
@@ -290,18 +279,18 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
+func (s *Postgres) CloseDefectsAtClose(ctx context.Context, tx pgx.Tx, issue, person, reason string, at time.Time) ([]int64, []Defect, error) {
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
 		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
 		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
 		returning id`,
-		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
+		issue, person, at, reason, string(DefectKindRequest), string(RequesterPerson))
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	ended, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	slices.Sort(ended)
 	left, err := s.OpenDefects(ctx, tx, issue)

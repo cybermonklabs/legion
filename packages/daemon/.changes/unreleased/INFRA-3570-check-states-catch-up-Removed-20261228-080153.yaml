@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  The daemon's boot no longer reads the Dispatch event log of each issue for the
+  `check.state_changed` events it missed. The boot probe `catch up the check states the daemon
+  missed` is gone, and nothing reads or writes the cursor columns `issues.check_states_seq`
+  (migration `20261207134403_check_states_seq`) and `issues.check_states_serial` (migration
+  `20261224064840_check_states_serial`) any more. Both columns stay, so a rollback needs no step.
+  Dispatch holds each check's state. The boot's roster pass reads each open issue's task
+  workflow, where a check that passed shows as the standing pass of its task, so a state Dispatch
+  recorded while the daemon was down still counts after the boot without a replay of the event
+  log.
+time: 2026-12-28T08:01:53Z
+custom:
+  Issue: INFRA-3570

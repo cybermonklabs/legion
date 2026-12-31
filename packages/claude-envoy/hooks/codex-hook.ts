@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
@@ -11,9 +10,9 @@ import { version as codexPackageVersion } from "../codex/package.json" with { ty
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
+import { serveCodexSession } from "../src/codex/codex-served-session"
 import {
   type CodexSessionRecord,
-  codexEndedFile,
   codexExecutable,
   codexHome,
   codexProcessId,
@@ -25,12 +24,16 @@ import {
   recordOfProcess,
   sharedAppServer,
   sharedCodexRecordFile,
-  writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { codexSources } from "../src/codex/codex-transcript-sources"
+import {
+  keepTranscriptSources,
+  reportUnkeptSources,
+  SOURCES_READ_MS,
+} from "../src/transcript-sources"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
@@ -80,7 +83,8 @@ async function sessionEnd(raw: unknown): Promise<void> {
   const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
   for (const { file, shared } of files) {
     const record = await readCodexSessionRecord(file)
-    if (record?.session_id === input.session_id) records.push({ file, shared, record })
+    if (record === undefined) continue
+    if (!shared || record.session_id === input.session_id) records.push({ file, shared, record })
   }
   if (records.length === 0) return
   let failure = ""
@@ -100,6 +104,29 @@ async function sessionEnd(raw: unknown): Promise<void> {
       if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
     } else await markSessionEnded(pluginData, pid, input.session_id)
   }
+}
+
+async function keepSources(
+  transcript: string,
+  { session_id, source }: z.infer<typeof SessionStartInput>,
+  home: string,
+  readMs: number,
+): Promise<void> {
+  await reportUnkeptSources(() =>
+    keepTranscriptSources({
+      session: registeredCodexSession(process.env) ?? session_id,
+      sources: (kept) =>
+        codexSources({
+          home,
+          kept,
+          readUntil: performance.now() + Math.min(readMs, SOURCES_READ_MS),
+          rollout: transcript,
+          source,
+          thread: session_id,
+        }),
+      transcript,
+    }),
+  )
 }
 
 async function sessionStart(raw: unknown): Promise<void> {
@@ -128,9 +155,11 @@ async function sessionStart(raw: unknown): Promise<void> {
           `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read (${failure}); it gets no Envoy messages\n`,
         )
       } else {
+        const home = codexHome(process.env)
+        await keepSources(input.transcript_path, input, home, readMs())
         const record = {
           codex_executable: codexExecutable(pid) ?? null,
-          codex_home: codexHome(process.env),
+          codex_home: home,
           codex_started: started,
           cwd: input.cwd,
           session_id: input.session_id,
@@ -190,9 +219,7 @@ async function sessionStart(raw: unknown): Promise<void> {
             })
           }
         } else {
-          await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
-          await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
-          await writeSessionHandoff(sessionHandoffFile(pluginData, pid), input.session_id)
+          await serveCodexSession(pluginData, pid, record)
         }
       }
     } catch (error) {

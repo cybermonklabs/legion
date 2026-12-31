@@ -35,6 +35,8 @@ const (
 
 const pgDiskInitName = "data.init"
 
+const pgDiskBrokenName = "data.broken"
+
 const pgDiskWait = testPGResetBound
 
 type pgDiskRig struct {
@@ -90,9 +92,22 @@ func (r *pgDiskRig) start(t *testing.T, port int) {
 	r.port = port
 	r.dsn = r.databaseDSN("legion_test")
 	r.cfg.testPG.dsn = r.dsn
-	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg)); err != nil {
+	if err := r.ensure(); err != nil {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
+}
+
+func (r *pgDiskRig) ensure() error {
+	return runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg))
+}
+
+func (r *pgDiskRig) serverLog(t *testing.T) string {
+	t.Helper()
+	held, err := os.ReadFile(testPGLog(r.cfg.RolesDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(held)
 }
 
 const pgDiskClusterVariable = "LEGION_TEST_TESTPG_CLUSTER"
@@ -537,18 +552,17 @@ func (r *pgDiskRig) assertReset(t *testing.T) string {
 		t.Errorf("after the reset the cluster still holds %s, want none of the databases made before it", made)
 	}
 	r.answers(t)
-	if aside := filepath.Join(r.dir, testPGSetAsideName); pgDiskExists(t, aside) {
-		t.Errorf("after the reset %s is still there, want the old cluster deleted", aside)
+	for _, name := range []string{testPGSetAsideName, pgDiskBrokenName} {
+		if aside := filepath.Join(r.dir, name); pgDiskExists(t, aside) {
+			t.Errorf("after the reset %s is still there, want the old cluster deleted", aside)
+		}
 	}
 	lines := r.resetLines()
 	if len(lines) != 1 {
 		t.Fatalf("the container's log holds %d reset lines, want one:\n%s", len(lines), r.log)
 	}
-	server, err := os.ReadFile(testPGLog(r.cfg.RolesDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(server), lines[0]+"\n") {
+	server := r.serverLog(t)
+	if !strings.Contains(server, lines[0]+"\n") {
 		t.Errorf("the server's log holds no line %q:\n%s", lines[0], server)
 	}
 	if !strings.Contains(lines[0], "reset of the cluster in "+own+":") {
@@ -646,6 +660,9 @@ func TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer(t *testing.T) {
 	r.start(t, 5432)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.script(t, "stop")
+	if err := os.MkdirAll(filepath.Join(r.dir, pgDiskBrokenName, "base"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	r.check(pgDiskUnder)
 	line := r.assertReset(t)
 	if !strings.Contains(line, "read no databases") || strings.Contains(line, "tpg_one") {
@@ -953,6 +970,23 @@ func (r *pgDiskRig) binWithInitdb(t *testing.T, initdb string) string {
 	return bin
 }
 
+func (r *pgDiskRig) initdbThatKillsItsStart() string {
+	return "#!/bin/sh\n" +
+		"pgdata= previous=\n" +
+		"for arg in \"$@\"; do\n" +
+		"\t[ \"$previous\" != --pgdata ] || pgdata=$arg\n" +
+		"\tprevious=$arg\n" +
+		"done\n" +
+		"'" + filepath.Join(r.bin, "initdb") + "' \"$@\" &\n" +
+		"real=$!\n" +
+		"while [ ! -f \"$pgdata/PG_VERSION\" ]; do\n" +
+		"\tkill -0 \"$real\" 2> /dev/null || exit 1\n" +
+		"\tsleep 0.01\n" +
+		"done\n" +
+		"kill -KILL \"$real\" \"$PPID\"\n" +
+		"exit 1\n"
+}
+
 func (r *pgDiskRig) running(t *testing.T) map[int]string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
@@ -1030,21 +1064,7 @@ func TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmp
 	t.Parallel()
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	initdb := "#!/bin/sh\n" +
-		"pgdata= previous=\n" +
-		"for arg in \"$@\"; do\n" +
-		"\t[ \"$previous\" != --pgdata ] || pgdata=$arg\n" +
-		"\tprevious=$arg\n" +
-		"done\n" +
-		"'" + filepath.Join(r.bin, "initdb") + "' \"$@\" &\n" +
-		"real=$!\n" +
-		"while [ ! -f \"$pgdata/PG_VERSION\" ]; do\n" +
-		"\tkill -0 \"$real\" 2> /dev/null || exit 1\n" +
-		"\tsleep 0.01\n" +
-		"done\n" +
-		"kill -KILL \"$real\" \"$PPID\"\n" +
-		"exit 1\n"
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
+	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, r.initdbThatKillsItsStart()))
 	r.check(pgDiskUnder)
 	assertHeld(t, r.assertCutAfterTheRename(t), "tpg_one", "tpg_two")
 	if init := filepath.Join(r.dir, pgDiskInitName); !pgDiskExists(t, filepath.Join(init, "PG_VERSION")) {
@@ -1251,11 +1271,8 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	}
 	r.initdbTakes(t, cluster)
 	r.check(pgDiskUnder)
-	server, err := os.ReadFile(testPGLog(r.cfg.RolesDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(server), pgDiskInitdbRefuses) {
+	server := r.serverLog(t)
+	if strings.Contains(server, pgDiskInitdbRefuses) {
 		t.Fatalf("the reset made no cluster: %s", server)
 	}
 	if lines := r.resetLines(); len(lines) != 1 || !strings.Contains(lines[0], "reset of the cluster in "+data+":") {

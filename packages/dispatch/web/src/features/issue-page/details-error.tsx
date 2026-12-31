@@ -11,9 +11,9 @@ import {
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import { pageChrome } from "./page-structure";
+import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
@@ -21,7 +21,7 @@ export interface DetailsErrorLineProps {
   readonly failure?: number;
   readonly message: string;
   readonly onRetry?: () => void;
-  readonly refused?: boolean;
+  readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
   readonly retrying?: boolean;
@@ -32,7 +32,7 @@ export function DetailsErrorLine({
   failure,
   message,
   onRetry,
-  refused = false,
+  refused,
   retryRef,
   retried,
   retrying = false,
@@ -53,20 +53,17 @@ export function DetailsErrorLine({
         </p>
       )}
       {onRetry === undefined ? null : (
-        <button
-          aria-busy={retrying || undefined}
-          aria-disabled={refused || undefined}
-          className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
+        <PageButton
           onClick={() => {
             if (retried !== undefined) retried.current = true;
             onRetry();
           }}
+          pending={retrying}
           ref={retryRef}
-          type="button"
-          {...pageChrome}
+          {...(refused === undefined ? {} : { refused })}
         >
           {CONTROL_LABELS.retry}
-        </button>
+        </PageButton>
       )}
     </div>
   );
@@ -118,7 +115,7 @@ export interface RowWrite<Variables> {
   readonly error: unknown;
   readonly isError: boolean;
   readonly isPending: boolean;
-  readonly method: WriteMethod | undefined;
+  readonly method?: WriteMethod | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -101,11 +100,10 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 			t.Fatalf("the previous holder's claim: %d %s", recorder.Code, recorder.Body.String())
 		}
 		bustest.FillStream(t, client)
-		for try := range 3 {
+		for range 3 {
 			recorder := claim(claimant, role)
-			if !strings.Contains(recorder.Body.String(), bus.ErrStreamFull.Error()) {
-				t.Fatalf("try %d answered %s; want the full stream's refusal of the record named", try, recorder.Body.String())
-			}
+			requireClaimFaultAnswered(t, recorder, rig.harness.logs.String(), listenerwire.CodeRoleClaimNotWritten,
+				errTakeoverUnrecorded.Error()+" (role "+role+")", role, previous, claimant, bus.ErrStreamFull.Error())
 			wroteNothing(t, recorder, role)
 		}
 		if got := records(role); got != 0 {

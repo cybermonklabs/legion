@@ -1,32 +1,38 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
-var routePostIssuesKeyArtifacts = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Description: "Upload an issue document or file. " + artifactUploadText + " " + artifactUploadPreconditionText +
-			" " + artifactUploadRoleText + " " + artifactUploadAnswerText + " " + artifactUploadRefusals("") +
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Description: "Upload an issue document or file. " + core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText +
+			" " + artifactUploadRoleText + " " + core.ArtifactUploadAnswerText + " " + core.ArtifactUploadRefusals("") + " " + core.DocumentLiveRefusalText +
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
 			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
-			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead.",
-		Handler:  s.uploadIssueArtifactV2,
-		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: writeAdvice{},
-			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
+			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
+			"An issue that does not exist when the upload reads it after the body, before the upload takes the issue's " +
+			"owner lock, is answered 404 NOT_FOUND.",
+		Handler:  (&server{Server: s}).uploadIssueArtifactV2,
+		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{core.DocumentWriteAdvice{}}, Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		WritesContent:      true,
-		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		Replay:             core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
 		RefusesClosedOwner: true,
-		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
-				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
-		),
+		Refusals: core.DocumentUploadRefusals(core.PlanDocumentWriteRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, roleDocumentNameRefusal,
+			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal,
+			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, core.RetiredDecisionsWrittenRefusal,
+			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound}, core.IssueClosedRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
+func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	tree := valid.Node()
-	budget := pmdoc.NewWriteBudget()
 	at, ok := pmdoc.ContainingTextblock(tree, match.From)
 	if !ok {
 		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
@@ -25,7 +24,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -56,7 +55,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	next = settleAccepted(valid, next, found, with, nil)
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -70,6 +69,9 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	}
 	if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	if !inline {
+		carryReplacedBlockIDs(next, at, match, replacement)
 	}
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
@@ -94,8 +96,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
+	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "", kept)
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {

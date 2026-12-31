@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Tasks in one issue can merge separate pull requests as they finish. A task that needs a separately delivered change can start after that change merges. The issue stays open until all its tasks finish and the agreed checks pass.
+time: 2026-12-24T17:48:28Z
+custom:
+  Issue: INFRA-3570

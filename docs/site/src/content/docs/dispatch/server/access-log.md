@@ -6,7 +6,7 @@ title: Access log
 Dispatch logs a line like this for a request:
 
 ```json
-{"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0,"commit":"0123456789abcdef0123456789abcdef01234567","credential":"shared-token"}
+{"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"horizon_wait_ms":0,"github_calls":0,"commit":"0123456789abcdef0123456789abcdef01234567","credential":"shared-token"}
 ```
 
 In Cloud Logging, the members are the entry's `jsonPayload`, and `severity` sets the entry's own severity.
@@ -14,11 +14,34 @@ Stored logs and rolled-back processes can also hold the same fields as slog text
 A saved search for the text form, such as `msg="dispatch: request"` or `elapsed_ms=`, finds no JSON line: search for `jsonPayload.message="dispatch: request"` and the other `jsonPayload` fields.
 Match the message whole, because the previous-shared-token warning starts with the same words.
 
+`commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
+It is empty for a build with no commit stamp.
+
+`horizon_wait_ms` is the time that the request's reads waited for a safe horizon of the event log, added together.
+Reads that one request runs side by side each add their own wait, so it can pass `elapsed_ms`.
+It leaves out the wait of a live socket, whose first subscription after a start can wait for the horizon too.
+It overlaps `db_ms` and `db_wait_ms`, so do not add the three: a request that starts an observation of the horizon counts that observation's statements and its wait for a connection there too, and a request that joins one does not.
+
+To see what made that wait long, read the `dispatch: event horizon lag behind the head` lines of the same process and the same seconds, with `horizon=events`:
+
+- `acquire_max_ms` is the longest wait of an observation for its database connection.
+
+- `observe_max_ms` is the longest time that an observation's statements took.
+
+- `persist_max_ms` is the longest write of the horizon to `event_horizon`, which only the request that started the observation waits for.
+
+- A long `lag_ms` with a `safe_horizon` that does not move shows that the newer events were not proven safe in that time.
+  It does not show why, and names no write that held them back.
+
+Each maximum covers the calls that ended since that horizon's previous line, the failed ones too, and is `0` where none ended or each took less than a millisecond.
+A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
+The maxima cover every caller of the process, so they do not prove which observation one request waited for.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
-A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
+A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
@@ -26,8 +49,6 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `"aborted":true`, but net/http closes the connection and sends none.
 
-`packages/dispatch/e2e/tools/reference/prof.py` matches `status`, `elapsed_ms`, `bytes` and `db_ms` side by side in the text form of the line, so no field may go between them.
-Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
 Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
 So two equal values mean the same search only within one process.
 
@@ -36,11 +57,42 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Access writer
 
-A log pipe that stops reading holds no request on its access line: the lines wait in a bounded queue, and a goroutine of their own writes them.
-A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each line under `written`, `dropped`, `failed` or `abandoned`.
-No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARN line names their count.
-A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
-Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
+A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
+Both use bounded queues with writer goroutines.
+Until the diagnostic queue starts, before the server listens, diagnostics go straight to standard error, and a logger made in that time writes to the queue once it has started.
+The serving diagnostic queue and the stop-report queue each hold at most 4,096 writes or 8 MiB of queued data, and one write can hold several lines, as a search coverage report does.
+The access queue has the same limits.
+Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
+Each writer bounds the sum of its line-buffer capacities at 24 MiB, or 72 MiB across the three writers, excluding allocator and queue bookkeeping overhead.
+Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buffers larger than 2 KiB are not kept for reuse.
+A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
+Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
+Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
+
+Shutdown gives application requests and documents their drain budgets before closing the access writer.
+It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
+That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
+A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
+A stop first switches the default diagnostic logger to a separate, empty stop-report queue and only then ends the server's jobs, so a full request-diagnostic queue does not cost a job its last lines, also before the server opens its routes.
+Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
+Exit joins its writes only after access-line accounting, within the exit budget.
+The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+Neither the drain nor the possible metrics response waits for those pipe writes.
+
+## Upload alignment
+
+Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
+
+```text
+msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```
+
+`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
+It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
+A markless open anchor counts when its stored block id identifies one such live block.
+An upload under both bounds logs zero, even when it deletes anchored text.
+An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
 
 ## Handler error lines
 

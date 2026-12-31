@@ -46,7 +46,7 @@ const (
 	issueListV2PriorityGateMixName = "routes-INFRA-7548-v2-priority-gate.txt"
 )
 
-var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName, issueListV1TenfoldMixName}
 
 var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
 
@@ -127,6 +127,9 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	}
 	for n := range 100 {
 		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
+	}
+	for place := 2; place <= issueListPriorities; place++ {
+		c.Priorities = append(c.Priorities, issuelistseed.PriorityList{ID: fmt.Sprintf("priority-%02d", place), Issues: 3000 - 200*place})
 	}
 	return c
 }
@@ -2006,6 +2009,90 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheIssueListSeedsPlanIsRefusedWithNoDatabase holds `loadgen seed-issue-lists -plan-only`, by
+// which stack.sh asks whether a corpus can be written before it drops a seed: LOADTEST_ROOT names no
+// stack, so a call that read one would fail where the plan can be written.
+func TestTheIssueListSeedsPlanIsRefusedWithNoDatabase(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-issues", "178440"}, ""},
+		{[]string{"-profile", "tenfold"}, ""},
+		{nil, ""},
+		{[]string{"-issues", "400000"}, "the most whose ranks keep their numbers' order"},
+		{[]string{"-profile", "tenfold", "-issues", "178440"}, "takes no -profile tenfold"},
+		{[]string{"-profile", "nosuch"}, `-profile "nosuch" is none of`},
+	} {
+		err := runSeedIssueLists(append([]string{"-plan-only"}, c.args...))
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("seed-issue-lists -plan-only %v ended with %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
+// (issueListProfile, then seedIssueLists): with no --issues it seeds the profile -profile names,
+// Production by default, with a positive count issuelistseed.ProductionAt of that count, and a
+// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 1000, the
+// counts it reads back by SQL hold production's 25 projects, each at its size scaled from 17,502 to
+// 1,000, within one, summing to 1,000, the largest P01, as the corpus it answers and the corpus file
+// it writes both say.
+func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
+	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
+	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
+		t.Errorf("seed-issue-lists with no --issues takes %s (%v), want Production", profile, err)
+	}
+	if profile, err := issueListProfile(tenfold, 0); err != nil || profile != issuelistseed.Tenfold {
+		t.Errorf("seed-issue-lists -profile tenfold takes %s (%v), want Tenfold", profile, err)
+	}
+	if profile, err := issueListProfile(production, -1); err == nil {
+		t.Errorf("seed-issue-lists --issues -1 took %s, want a refusal", profile)
+	}
+	if profile, err := issueListProfile(tenfold, 100); err == nil {
+		t.Errorf("seed-issue-lists -profile tenfold --issues 100 took %s, want a refusal", profile)
+	}
+	const issues = 1000
+	profile, err := issueListProfile(production, issues)
+	if err != nil || profile != issuelistseed.ProductionAt(issues) {
+		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
+	}
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, profile, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		got, scaled := counts.Projects[i], size*issues/17502
+		if got.Issues < scaled || got.Issues > scaled+1 || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want production's %d scaled to %d, within one, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, scaled, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != issues || corpus.Issues != issues || counts.Events != corpus.Events || counts.Open != corpus.Open {
+		t.Errorf("%d issues (%d open) and %d events read back, want %d and the corpus's %d open and %d events", counts.Issues, counts.Open, counts.Events, issues, corpus.Open, corpus.Events)
+	}
+	if corpus.LargestProject != "P01" || counts.Projects[0].Key != "P01" {
+		t.Errorf("the corpus names %s its largest project and %s holds the most issues, want P01", corpus.LargestProject, counts.Projects[0].Key)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Profile != "production-at(1000)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(1000) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	}
 }
 
 // TestTheIssueListSeedReadsBackItsCorpus seeds Tenth's corpus, Production's shape at a tenth of

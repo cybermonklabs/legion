@@ -161,8 +161,29 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	return names
 }
 
+func wakeConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
+}
+
+func keptConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
+}
+
+func keptNoticeFilter(project string) string {
+	return keptNoticePrefix + project + ".>"
+}
+
+func changingNames(project string) []string {
+	return []string{dispatchConsumerName(project), wakeConsumerName(project), keptConsumerName(project)}
+}
+
+func ownWakeNames(project string) []string {
+	return []string{consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateWake),
+		consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)}
+}
+
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+	return append(changingNames(project), ownWakeNames(project)...)
 }
 
 func isFresh(logical, physical string) bool {
@@ -264,13 +285,13 @@ func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 	created := c.created(t)
 	seen := map[string]bool{}
 	for _, name := range created {
-		if seen[name] {
+		if seen[name] && !slices.Contains(ownWakeNames(project), name) {
 			t.Fatalf("%s was sent to the server's create twice: %v", name, created)
 		}
 		seen[name] = true
 	}
 	for _, name := range c.touched(t) {
-		if slices.Contains(fixedNames(project), name) {
+		if slices.Contains(changingNames(project), name) {
 			t.Fatalf("the fixed name %s was sent to the server: creates %v", name, created)
 		}
 	}
@@ -396,11 +417,12 @@ func operatorCleanup(t testing.TB, pool *pgxpool.Pool, stream jetstream.Stream, 
 	if err != nil {
 		t.Fatalf("the naming of %s in %s: %v", logical, rigFamily(), err)
 	}
-	return consumernames.New(consumernames.Config{
+	deleted, _, err := consumernames.New(consumernames.Config{
 		Store: storeOf(t, rigFamily(), pool), Server: operatorServer{stream},
 		Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey, Owner: "the operator's cleanup",
 		Floor:       func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID:    func(context.Context) (string, error) { return "", nil },
 		CreateBound: createBound,
 	}).Cleanup(context.Background(), logical)
+	return deleted, err
 }

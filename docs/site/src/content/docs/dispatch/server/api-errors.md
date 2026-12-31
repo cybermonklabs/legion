@@ -5,8 +5,12 @@ title: API errors
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
-For the API's refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+
+Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
+The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
+It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 
@@ -32,14 +36,20 @@ If the refusal instead says the head moved, read again first because another reb
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
 When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
+A document at its item limit gets its IDs only once it has room again.
+Deleting text makes no room at once: the document keeps the deleted items, and a later compaction only merges neighbouring ones.
+Close it in every browser, wait two minutes, then edit it through the API: an edit that would pass the limit rebuilds the document's history without the deleted items and gives each block its ID.
+Dispatch itself opens such a document every ten minutes to try again, so if the edit is refused because the document is open, wait the two minutes that the refusal names and send the edit again.
 
 ## Closing issues with merged work
 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
+`409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
+Read the issue and retry; with an `Idempotency-Key`, keep the same key.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself is replayed under that key; after you fix the cause, send the close with a new key.
+Any other `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

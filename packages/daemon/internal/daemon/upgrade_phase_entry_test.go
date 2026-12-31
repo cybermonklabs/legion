@@ -1,37 +1,28 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -128,17 +119,26 @@ type upgradeShape struct {
 	owedDelivered bool
 	wantGiven     int64
 	wantServed    int64
-	wantResume    bool
-	wantTask      string
 }
 
 func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *testing.T) {
 	t.Parallel()
+	t.Run("upgrade to Dispatch tasks", func(t *testing.T) {
+		checkPhaseEntryUpgrade(t, false)
+	})
+	t.Run("phase entry rollback and roll-forward", func(t *testing.T) {
+		checkPhaseEntryUpgrade(t, true)
+	})
+}
+
+func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
+	t.Helper()
 	ctx := context.Background()
 	st := preEntryStore(t)
 	pool := st.Pool()
 	log := quietLogger()
 	records := record.NewStore()
+	const deliveryTask = "Test the change. Issue: UPGRADE-802. Phase: testing."
 
 	shapes := []upgradeShape{
 		{key: "UPGRADE-801", title: "the claim that confirmed its assignment", assignment: "a-801",
@@ -148,10 +148,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			claimed: true, state: supervise.StateWorking, session: "ses-802", delivery: "a-802",
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
-			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
+			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803"},
 		{key: "UPGRADE-805", title: "the claim whose session ended", assignment: "a-805",
-			claimed: true, state: supervise.StateQueued, session: "ses-805", wantResume: true},
-		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
+			claimed: true, state: supervise.StateQueued, session: "ses-805"},
+		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806"},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
 			owedTask: "Test the change. Issue: UPGRADE-807. Phase: testing. Handoff: test version 1."},
@@ -202,7 +202,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			if err := putPreEntryIssue(ctx, tx, issues[shape.key]); err != nil {
 				return err
 			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: shape.key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			// The release before the entry wrote its slot row as this insert. Today's PutSlot also reads
+			// admission_slot_reservations, a table that release's schema does not hold.
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+				shape.key, index, time.Now().UTC()); err != nil {
 				return err
 			}
 		}
@@ -231,7 +234,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
 				generation, queued_at, marked_by, interrupted, assignment)
 				values ($1, $2, $3, 'testing', 1, now(), '', false, $4)`,
-				string(tokens[shape.key]), "outbox:"+shape.key, "Test the change. Issue: "+shape.key+". Phase: testing.",
+				string(tokens[shape.key]), "outbox:"+shape.key, deliveryTask,
 				shape.delivery); err != nil {
 				t.Fatalf("record the delivery in flight on %s: %v", shape.key, err)
 			}
@@ -275,13 +278,16 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		t.Fatal("raising a phases row's entry before the migration was taken, want the column to be unknown: the fixture is not the old shape")
 	}
 
-	applied, err := st.Migrate(ctx)
-	if err != nil {
-		t.Fatalf("run the upgrade: %v", err)
-	}
-	if want := 1 + migrationsAbove(t); applied != want {
-		t.Fatalf("the upgrade applied %d migrations, want the phase entry and the %d above the older release's newest: every other migration is the fixture's own",
-			applied, want-1)
+	if wayBack {
+		applyPhaseEntryMigration(t, st)
+	} else {
+		applied, err := st.Migrate(ctx)
+		if err != nil {
+			t.Fatalf("run the upgrade: %v", err)
+		}
+		if want := 1 + migrationsAbove(t); applied != want {
+			t.Fatalf("the upgrade applied %d migrations, want %d including the phase entry", applied, want)
+		}
 	}
 
 	for _, shape := range shapes {
@@ -323,93 +329,102 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		}
 	}
 
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
-		log: log, entrySweep: 10 * time.Millisecond}
+	w := &workflowRuntime{pool: pool, records: records, dispatchProject: upgradeProject, bootID: "test-boot", log: log}
 	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
-	if err := w.openUncountedRuns(ctx); err != nil {
-		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
-	}
-	swept := func() (n int) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events
-			where event_id like 'entry-sweep:UPGRADE:test-boot:%'`).Scan(&n); err != nil {
-			t.Fatalf("read the sweeps applied: %v", err)
-		}
-		return n
+	if wayBack {
+		upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
+		upgradeRollForwardRetainsTheNewClaimEntry(t, st, w, root)
+		return
 	}
 
-	sweeping, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
-	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
-	stop()
-	testwait.Receive(t, "the entry sweep's loop to end", done)
-	sweeps := swept()
-	for i := range 3 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
-	}
-
-	for i, shape := range shapes {
-		if shape.wantResume {
-			shapes[i].wantTask = resumeTaskOf(t, pool, engine, shape.key)
-			continue
-		}
-		shapes[i].wantTask = shape.owedTask
-	}
+	applyFactPass(t, pool, upgradeRoot, "upgrade-pass", w.handlers...)
 	for _, shape := range shapes {
-		starts := sweptStarts(t, pool, shape.key)
-		if left, has := leftRows[shape.key]; has {
-			starts = slices.DeleteFunc(starts, func(start sweptStart) bool { return start.id == left })
+		stage, err := store.ReadTaskWorkflowImport(ctx, pool, shape.key)
+		if err != nil || stage.ID == "" || stage.Imported {
+			t.Fatalf("retained import of %s = %+v, %v, want the staged predecessor state", shape.key, stage, err)
 		}
-		if shape.wantTask == "" {
-			if len(starts) != 0 {
-				t.Fatalf("the sweep sent %s (%s) %+v, want nothing: the claim given entry %d under a row at entry 1 is owed no second task",
-					shape.key, shape.title, starts, shape.wantGiven)
+		var source struct {
+			Phases []struct {
+				Claim string `json:"claim"`
+				Entry int64  `json:"entry"`
+				Task  string `json:"entry_task"`
+			} `json:"phases"`
+			Outbox []record.OutboxRow `json:"outbox"`
+		}
+		if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+			t.Fatal(err)
+		}
+		if len(source.Phases) != 1 || source.Phases[0].Claim != string(tokens[shape.key]) ||
+			source.Phases[0].Entry != 1 || source.Phases[0].Task != shape.owedTask {
+			t.Fatalf("the import of %s retained phase rows %+v, want its tester at entry 1 carrying %q", shape.key, source.Phases, shape.owedTask)
+		}
+		type start struct {
+			id         int64
+			assignment string
+			task       string
+			entry      int64
+			resend     bool
+		}
+		var want, staged []start
+		if id, found := leftRows[shape.key]; found {
+			want = append(want, start{id: id, assignment: shape.assignment + "-left", task: shape.leftTask})
+		}
+		if id, found := owedRows[shape.key]; found {
+			want = append(want, start{id: id, assignment: shape.assignment, task: shape.owedTask, entry: 1, resend: shape.wantGiven > 0})
+		}
+		for _, row := range source.Outbox {
+			if row.Kind != record.OutboxKindSupervise {
+				continue
 			}
-			continue
+			decoded, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("decode retained supervise row %d of %s: %v", row.ID, shape.key, err)
+			}
+			request := decoded.(record.SuperviseRequest)
+			if row.Issue != shape.key || request.Tree != root.Key || request.Claim != "" ||
+				request.Op != "start" || request.Role != claim.RoleTester || request.Phase != phase.Testing ||
+				request.Generation != 1 || !request.NeedsSlot {
+				t.Fatalf("retained row %d on %s = %+v, want a positional tester start for %s in tree %s at generation 1 waiting for a slot",
+					row.ID, row.Issue, request, shape.key, root.Key)
+			}
+			staged = append(staged, start{id: row.ID, assignment: request.Assignment, task: request.Task, entry: request.Entry, resend: request.ResendEntry})
 		}
-		if len(starts) != 1 {
-			t.Fatalf("the sweep sent %s (%s) %+v, want the one start carrying the work of entry 1", shape.key, shape.title, starts)
+		if !slices.Equal(staged, want) {
+			t.Fatalf("the staged starts of %s = %+v, want %+v", shape.key, staged, want)
 		}
-		want := sweptStart{id: starts[0].id, role: claim.RoleTester, task: shape.wantTask, entry: 1}
-		if starts[0] != want {
-			t.Fatalf("the start the sweep sent %s (%s) = %+v, want %+v: the upgrade put that role at entry 1 with that work",
-				shape.key, shape.title, starts[0], want)
+		if live := sweptStarts(t, pool, shape.key); len(live) != 0 {
+			t.Fatalf("the admission pass left live positional starts for %s: %+v", shape.key, live)
 		}
-		if owed, owes := owedRows[shape.key]; owes && starts[0].id != owed {
-			t.Fatalf("the start %s holds is row %d, not the row %d its issue already owed: the row owed is the start of entry 1, so the sweep writes no second one",
-				shape.key, starts[0].id, owed)
-		}
-	}
-	if n := swept(); n != sweeps {
-		t.Fatalf("sweeps applied = %d, want the %d the ticker applied: a later sweep must be read as writing nothing more, and one owed nothing takes no fact", n, sweeps)
 	}
 
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateQueued || c.Session != "ses-805" {
-		t.Fatalf("the claim of UPGRADE-805 = state %q on session %q, want %q on ses-805: the sweep writes a start, and only that start resumes the session the claim kept",
-			c.State, c.Session, supervise.StateQueued)
+	if c, found := held[tokens["UPGRADE-805"]]; !found || c.State != supervise.StateQueued ||
+		c.Session != "ses-805" || c.Locator != nil {
+		t.Fatalf("the claim of UPGRADE-805 = %+v (found %t), want queued, retaining ses-805, without a process", c, found)
 	}
 
-	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
-	for i := range 2 {
-		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+5)*time.Second))
+	for _, shape := range shapes {
+		c, found := held[tokens[shape.key]]
+		if !shape.claimed {
+			if found {
+				t.Fatalf("the admission pass created a claim for %s: %+v", shape.key, c)
+			}
+			continue
+		}
+		if !found {
+			t.Fatalf("the admission pass lost the claim for %s", shape.key)
+		}
+		if shape.delivery == "" && c.Pending != nil {
+			t.Fatalf("the admission pass queued a legacy delivery for %s: %+v", shape.key, c.Pending)
+		}
+		if shape.delivery != "" && (c.Pending == nil || c.Pending.ID != "outbox:"+shape.key ||
+			c.Pending.Entry != 1 || c.Pending.Task != deliveryTask) {
+			t.Fatalf("the admission pass left delivery %+v for %s, want its original task at entry 1", c.Pending, shape.key)
+		}
 	}
-	if starts := sweptStarts(t, pool, "UPGRADE-807"); len(starts) != 1 || starts[0].id != owedRows["UPGRADE-807"] {
-		t.Fatalf("the start rows of UPGRADE-807 once the row it owed had run = %+v, want that one row %d: its claim was given that entry, so the sweep sends no second task",
-			starts, owedRows["UPGRADE-807"])
-	}
-
-	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-808"], held[tokens["UPGRADE-808"]], owedRows["UPGRADE-808"], true)
-
-	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-810"], held[tokens["UPGRADE-810"]], owedRows["UPGRADE-810"], false)
-
-	upgradeCompletionAccepted(t, st, engine, issues["UPGRADE-803"], held[tokens["UPGRADE-803"]])
-	upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
-	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
 }
 
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
@@ -438,100 +453,4 @@ func stampOf(t *testing.T, pool *store.Pool, row int64) (int64, bool) {
 		t.Fatalf("read the start row %d after the upgrade: %v", row, err)
 	}
 	return entry, resend
-}
-
-func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.Issue, held supervise.Claim, owed int64, resend bool) {
-	t.Helper()
-	ctx := context.Background()
-	pool := st.Pool()
-	var payload []byte
-	if err := pool.QueryRow(ctx, "select payload from outbox where id = $1", owed).Scan(&payload); err != nil {
-		t.Fatalf("read the start row %d %s still owes its tester: %v", owed, issue.Key, err)
-	}
-	row := record.OutboxRow{ID: owed, Kind: record.OutboxKindSupervise, Issue: issue.Key,
-		Payload: json.RawMessage(payload), NextAt: time.Now()}
-	decoded, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the start row %d %s still owes its tester: %v", owed, issue.Key, err)
-	}
-	request, ok := decoded.(record.SuperviseRequest)
-	if !ok || request.Entry != 1 || request.ResendEntry != resend {
-		t.Fatalf("the start row %d %s still owes its tester = %+v, want a supervise start of entry 1 marked a resend %v: the fill stamps the entry the row's delivery records, and the mark where its claim already holds that entry",
-			owed, issue.Key, decoded, resend)
-	}
-
-	project, err := claim.ProjectToken(upgradeProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sup := newSupervisor(ctx, st, project, strings.ToUpper(project), t.TempDir(), quietLogger())
-	sup.deps = supervise.Deps{
-		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24,
-	}
-	t.Cleanup(sup.stop)
-	machine, _, err := createPinnedForTest(t, sup, ctx, held)
-	if err != nil {
-		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
-	}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: upgradeProject, records: record.NewStore(),
-		supervisor: sup, trees: st, tokens: outboxTokens{}, project: project, stateDir: t.TempDir(),
-		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("run the start row %d %s still owed its tester: %v", owed, issue.Key, err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-
-	if pending := machine.Claim().Pending; pending == nil || pending.Task != request.Task || pending.Entry != 1 {
-		t.Fatalf("the delivery the owed start made = %+v, want its own task at entry 1: the row carries the entry to the claim", pending)
-	}
-	var given int64
-	if err := pool.QueryRow(ctx, "select given_entry from claims where token = $1", string(held.Token)).Scan(&given); err != nil {
-		t.Fatalf("read the entry the record holds %s's tester as given: %v", issue.Key, err)
-	}
-	if given != 1 {
-		t.Fatalf("the claim of %s was given entry %d once the start it owed ran, want 1: a claim at its role's entry is holding that entry's work, and the sweep sends it nothing",
-			issue.Key, given)
-	}
-}
-
-func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.Engine, issue record.Issue, c supervise.Claim) {
-	t.Helper()
-	ctx := context.Background()
-	if c.ServingEntry(c.Role) != 0 {
-		t.Fatalf("the claim of %s serves entry %d after the upgrade, want 0: the fill gives a claim that was never given its entry none",
-			issue.Key, c.ServingEntry(c.Role))
-	}
-	project, err := claim.ProjectToken(upgradeProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
-	if _, _, err := createPinnedForTest(t, sup, ctx, c); err != nil {
-		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
-	}
-	grants := credential.New(nil)
-	grant, err := grants.Mint(c)
-	if err != nil {
-		t.Fatalf("mint the grant %s's tester completes with: %v", issue.Key, err)
-	}
-	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: sup, Project: project, DispatchProject: upgradeProject,
-		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Completions: completionRunner(st.Pool(), engine),
-		Record: record.NewStore(), Grants: grants, Dispatch: handoffs, Log: quietLogger(),
-	}).Handler
-	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		Report: handoffs.report("test", c.Session)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the completion of %s's testing turn = %d %s, want 200: the upgrade left no assignment for it to be refused against",
-			issue.Key, recorder.Code, strings.TrimSpace(recorder.Body.String()))
-	}
 }

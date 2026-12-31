@@ -19,11 +19,19 @@ import (
 var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"check_result_supersessions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
+var emptyAtEveryCut = map[string]bool{
+	"graph_tuples": true, "artifact_version_counts": true,
+	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"workflow_tuples": true, "workflow_nodes": true,
+	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
+}
 
 type column struct{ name, kind, collation string }
 
@@ -245,6 +253,37 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
+
+	const earlier = "00000000-0000-4000-8000-00000000a101"
+	const later = "00000000-0000-4000-8000-00000000a102"
+	w.exec(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, created_at) values
+		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
+		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
+		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at, earlier_context, later_context)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4,
+		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
+		earlier, later, w.encode(alice), made.Add(2*time.Minute))
+
+	w.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', $2)`, strings.Repeat("c", 40), made)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
+	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+	w.exec(`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'ASOF-1', 'default/work')`)
+	const run = "00000000-0000-4000-8000-0000000000b1"
+	w.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
+	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
+	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'asof-plan', 'plan', 'project', 'live',
+			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,
+		made, w.encode(alice))
+	w.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'asof-plan', 'part_of', 'issue', 'ASOF-1', $1, $2, 0)`, made, w.encode(alice))
 
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
@@ -1149,6 +1188,50 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 				}
 				if *got != check.want {
 					t.Errorf("%s version_count at cut %s = %d, want %d", label, row.cut, *got, check.want)
+				}
+			}
+		})
+	}
+}
+
+// A create dates the first version with the start of its transaction, and the document's own row with
+// a later reading of the clock (docs.QueueNewArtifact). The row's time alone would leave the document
+// out at the very time that its first version names.
+func TestADocumentIsReadFromTheTimeOfItsFirstVersion(t *testing.T) {
+	w := newWorld(t)
+	w.project("ASFV", "carol", when(t, "2026-11-10T08:00:00Z"))
+	first := when(t, "2026-11-10T09:00:00.5Z")
+	created := first.Add(94 * time.Millisecond)
+	for _, document := range []struct {
+		slug     string
+		versions int
+		from     time.Time
+	}{
+		{"written-with-its-first-version", 2, first},
+		{"without-a-version", 0, created},
+	} {
+		t.Run(document.slug, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				values ('ASFV', $1, $1, 'doc', $2, $3) returning id::text`, document.slug, w.encode(alice), created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			for number := range document.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`,
+					id, number+1, first.Add(time.Duration(number)*time.Hour))
+			}
+			for _, row := range []struct {
+				cut  time.Time
+				want int
+			}{{document.from.Add(-time.Microsecond), 0}, {document.from, 1}, {created, 1}} {
+				var found int
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut.Format(time.RFC3339Nano)),
+					`select count(*) from artifacts where id = $1`, id).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				if found != row.want {
+					t.Errorf("the read at %s finds the document %d times, want %d", row.cut.Format(time.RFC3339Nano), found, row.want)
 				}
 			}
 		})

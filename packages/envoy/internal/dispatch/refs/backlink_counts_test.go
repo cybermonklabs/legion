@@ -404,6 +404,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
+	}
 	return backlinkFixture{
 		database:     database,
 		manyArms:     "CORE-1",

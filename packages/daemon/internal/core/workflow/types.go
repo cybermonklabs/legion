@@ -62,7 +62,8 @@ type State struct {
 	Lingers     bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
-	Attests     bool
+	Attests     bool // The run records task attestations.
+	OwnerAlone  bool // The issue's recorded experiment assignment waives independence.
 	Evidence    []Attestation
 	Told        []Told
 	PullRequest PullRequest
@@ -76,6 +77,8 @@ type State struct {
 	LastEffect  core.EffectID
 
 	OutOfWorkflow bool
+
+	DispatchOwnsJoinStarts bool
 
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait
@@ -116,13 +119,11 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo              string
-	Number            int64
-	Task              string
-	Branch            string
-	WorkingCopy       string
-	CleanReviewFrom   string
-	PendingReviewFrom string
+	Repo        string
+	Number      int64
+	Task        string
+	Branch      string
+	WorkingCopy string
 
 	Pushes             []Push
 	MergeState         string
@@ -161,13 +162,10 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
-	PassedHeadOnMain  bool
-	EndedUnmerged     bool
-	ReadCompared      []Input
-	ReadComparedKnown bool
-	PullRepo          string
-	PullNumber        int64
-	Forward           Forward
+	PassedHeadOnMain bool
+	EndedUnmerged    bool
+	PullRepo         string
+	PullNumber       int64
 }
 
 type LineStep struct {
@@ -354,29 +352,27 @@ type WorkPoint struct {
 }
 
 type Report struct {
-	Key          string
-	Claim        string
-	Role         string
-	Task         string
-	Generation   int64
-	Serving      int64
-	ClaimHolds   string
-	Entry        int64
-	Commit       string
-	Verdict      string
-	Summary      string
-	ReturnTo     int64
-	FailedTasks  []string
-	Body         string
-	Record       string
-	Version      int64
-	Session      string
-	GitHubUnread bool
-	Rating       int64
-	Reason       string
-	OwnClaim     bool
-	Read         AttestationRead
-	Place        int64
+	Key         string
+	Claim       string
+	Role        string
+	Task        string
+	Generation  int64
+	Serving     int64
+	ClaimHolds  string
+	Entry       int64
+	Commit      string
+	Verdict     string
+	Summary     string
+	ReturnTo    int64
+	FailedTasks []string
+	Body        string
+	Record      string
+	Version     int64
+	Session     string
+	Rating      int64
+	Reason      string
+	OwnClaim    bool
+	Place       int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -428,7 +424,6 @@ const EventPullRequest EventKind = "pull_request"
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Tells       bool
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -453,11 +448,11 @@ const (
 	EffectRoleMessage EffectKind = "role_message"
 )
 
-const EffectJudgeClose EffectKind = "judge_close"
-
 const EffectRound EffectKind = "round"
 
 const EffectTakeMerge EffectKind = "take_merge"
+
+const EffectEnterVerifying EffectKind = "enter_verifying"
 
 // EffectStartCarriedTask starts a step after its input revisions have been saved.
 // RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
@@ -492,17 +487,15 @@ type Effect struct {
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview
-	Inputs    ReadInputs
 	AgentWait AgentWaitIdentity
 
 	Message Message
-	Forward ReadForward
 	Defect  Defect
 
+	MergeEarly    bool   `json:",omitempty"`
 	CarriedTask   string `json:",omitempty"`
 	RestartFrom   Phase  `json:",omitempty"`
 	RestartReason string `json:",omitempty"`
-	JoinWaited    bool   `json:"-"`
 }
 
 const (
@@ -556,10 +549,9 @@ type Handoff struct {
 }
 
 const (
-	NoticePhaseFinished      = "phase-finished"
-	NoticePullRequestMissing = "pull-request-missing"
-	NoticeReviewStuck        = "review-stuck"
-	NoticeRestartsStopped    = "worker-restarts-stopped"
+	NoticePhaseFinished   = "phase-finished"
+	NoticeReviewStuck     = "review-stuck"
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 type Notice struct {

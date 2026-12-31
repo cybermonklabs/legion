@@ -18,29 +18,51 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
 			return nil, err
 		}
 		return &cipherclient.Token{AccessToken: token}, nil
-	}, now: time.Now}
+	}, now: time.Now, drop: func(*cipherclient.Token) {}, admitted: func() {}}
 	return credential.option(), credential.sign
 }
 
 func SessionKeeper(run func(context.Context, func(context.Context, *cipherclient.Token) error) error,
 	renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token) Keeper {
-	return &sessionCredential{run: run, renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+	return &sessionCredential{run: run, renewal: renewal, presented: presented}
 }
 
 func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token, conn reconnector) func(context.Context, *cipherclient.Token) error {
-	credential := &sessionCredential{renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+	credential := &sessionCredential{renewal: renewal, presented: presented}
 	return credential.onToken(conn)
 }
 
+func latest(n int64) int64 { return n - 1 }
+
+// ServiceOn is Service on clk, whose keeper draws the latest moment for each login.
 func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
+	return ServiceDrawing(reader, clk, latest)
+}
+
+func ServiceDrawing(reader TokenReader, clk clock.Clock, draw func(n int64) int64) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, draw
+	return option, keeper
+}
+
+func RenewalOf(keeper Keeper, loggedIn, expiry time.Time) time.Time {
+	return keeper.(*serviceCredential).renewal(loggedIn, expiry)
+}
+
+// ServiceLivingOn is Service on a hub that ends each login life after it began, whose keeper starts
+// to log in again renewBefore its end at the latest.
+func ServiceLivingOn(reader TokenReader, life, renewBefore time.Duration) (nats.Option, Keeper) {
+	option, keeper := Service(reader)
+	credential := keeper.(*serviceCredential)
+	credential.life, credential.renewBefore = life, renewBefore
 	return option, keeper
 }
 
 func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	option, keeper := StepDown(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, latest
 	return option, keeper
 }
 

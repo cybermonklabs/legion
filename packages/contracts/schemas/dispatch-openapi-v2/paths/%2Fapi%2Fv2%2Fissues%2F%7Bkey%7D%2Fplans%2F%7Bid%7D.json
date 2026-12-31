@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Write the plan one run of the issue ran from, a bearer naming its session in actor: the Legion daemon writes it under the uuid it derives for the run's plan, when the run's work starts and again at each later version of the owner's plan that Legion takes. source is owner, with the document artifact_id and the version of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose experiment's group takes none from its owner, with neither; each task's id is unique in the plan and its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), each step at a place of its own, the role one a step record's role takes, since each run of the step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and a task written without needs answers them null, as not recorded; its attesters are the steps of the plan that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for none required, and a task written without attesters answers them null, as not recorded. An optional block_id distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same version can fill missing attesters and block identities without overwriting held values. The default plan counts as version 0. The first write sets the generation. An unchanged body answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is missing to it. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes a write too, and a write that sets a field appends one plan.recorded, carrying the plan as this route answers it and changed, the fields that write set. A write at the version the plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no field, or one sent again, appends none. The event is published on notifications.dispatch.record.\u003cPROJECT\u003e.\u003cKEY\u003e.plan.recorded, with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and notifies nobody. Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. A value outside its form, a need or an attester that names no task of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a step whose role a step record refuses naming the step and its role, and an id whose plan is another issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
+    "description": "Select a task plan under the original issue. Each runnable task has one role. Needs can name local tasks, selected tasks in other issues, or whole issues. A task's child_issue binds the existing child named in the plan document. The taking daemon relays the current plan_attempt and the holder's proven architect_session. To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. To select new text for an imported positional plan, send the selected previous_version, the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. For an imported positional plan, write the plan one run of the issue ran from, a bearer naming its session in actor: the Legion daemon writes it under the uuid it derives for the run's plan, when the run's work starts and again at each later version of the owner's plan that Legion takes. source is owner, with the document artifact_id and the version of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose experiment's group takes none from its owner, with neither; each task's id is unique in the plan and its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), each step at a place of its own, the role one a step record's role takes, since each run of the step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and a task written without needs answers them null, as not recorded; its attesters are the steps of the plan that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for none required, and a task written without attesters answers them null, as not recorded. An optional block_id distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same version can fill missing attesters and block identities without overwriting held values. The default plan counts as version 0. The first write sets the generation. An unchanged body answers the plan and writes nothing. The write records the plan under the given id. Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, and archives for removed work. Only the proven daemon of the issue's project can select this form. A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). A write that meets other writes of the same parents or dependencies at each of its attempts is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. For a positional record, the actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes a write too, and a write that sets a field appends one plan.recorded, carrying the plan as this route answers it and changed, the fields that write set. A write at the version the plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. A repeat with different input is 400 PLAN_INPUT. The event is published on notifications.dispatch.record.\u003cPROJECT\u003e.\u003cKEY\u003e.plan.recorded, with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and notifies nobody. Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. A value outside its form, a need or an attester that names no task of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a step whose role a step record refuses naming the step and its role, and an id whose plan is another issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
     "operationId": "putApiV2IssuesByKeyPlansById",
     "parameters": [
       {
@@ -16,6 +16,36 @@
         "in": "path",
         "required": true,
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
           "type": "string"
         }
       },
@@ -40,36 +70,68 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/PlanRecord"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -91,6 +153,10 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -117,12 +183,17 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "STEP_WRITER": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

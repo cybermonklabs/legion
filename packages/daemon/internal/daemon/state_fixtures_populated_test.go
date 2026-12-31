@@ -523,7 +523,7 @@ func populatedOutbox(s *seeding) populatedRows {
 }
 
 func populatedDeployment(s *seeding) composition {
-	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
+	cfg := apifixture.LoadSettings(s.t, apifixture.SettingsFile)
 	cfg.DispatchTokenBroker, cfg.DispatchTokenFile = true, ""
 	cfg.Models = []string{"checker-model"}
 	for _, booted := range []time.Time{at(18, 14, 3, 27), at(19, 6, 12, 0), at(21, 2, 44, 9), at(22, 9, 15, 2)} {

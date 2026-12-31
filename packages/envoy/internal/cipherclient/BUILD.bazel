@@ -20,6 +20,9 @@ go_library(
         "remedy.go",
         "signinauthority.go",
         "signinstore.go",
+        "signinstore_other.go",
+        "signinstore_unix.go",
+        "signinstore_windows.go",
         "source.go",
         "testhooks.go",  # keep
         "tokenfile.go",
@@ -30,6 +33,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -52,7 +56,45 @@ go_library(
         "@com_github_googleapis_enterprise_certificate_proxy//client/util",
         "@com_google_cloud_go_auth//credentials",
         "@org_golang_x_oauth2//:oauth2",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -78,6 +120,7 @@ go_test(
         "issuer_ended_test.go",
         "lifetimebound_test.go",
         "machine_identities_test.go",
+        "mailpath_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
         "pool_printed_test.go",

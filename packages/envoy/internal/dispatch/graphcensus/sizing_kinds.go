@@ -3,15 +3,15 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -83,7 +83,7 @@ const movedParents = "block_parent_moved"
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
 //   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
-//     three base attributes (its project being its document's), its in_document and its part_of;
+//     state (its document states its visibility and its project), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
 //     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
 //     parent moved, the retraction of the old parent and the assertion of the new; and a block
@@ -121,9 +121,10 @@ const movedParents = "block_parent_moved"
 //     #b-r-constraint-risk), every one of them assumed.
 //
 // Every node of an issue, a document, an ask, a message, a comment and a block states its project
-// or its parties beside its visibility and state, written by the create that makes it: each of
-// those kinds' terms counts that tuple, and none has a second term for its node, which its own
-// term counts already.
+// or its parties beside its visibility and state, written by the create that makes it, but for a
+// block, which leaves out the project and the visibility that its document states: each of those
+// kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
+// already. The parties of a block of a session's document are in no term.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -166,9 +167,9 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from comment_fallback_copies f
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
 	}, {
-		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 5,
-		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its visibility," +
-			" state and project, its in_document and its part_of",
+		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 3,
+		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its state," +
+			" its in_document and its part_of, without the parties that a block of a session's document also states",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,
@@ -444,7 +445,7 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from sized_texts t
 			where not t.written
 			  and exists (select 1 from asks k where k.block_artifact_id = t.artifact_id and k.block_id = t.block_id
-			              and k.state = 'answered'))`,
+			              and ` + askrows.RowAnsweredOf("k") + `))`,
 	}, {
 		Name: "block_move", MovedBy: movedWithAsks, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, since the one writer of a moved_to out of a block is the decisions step's" +
@@ -563,15 +564,15 @@ func storeKinds() []StoreKind {
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a role's topic with a name after the prefix, or a session's topic on either form
-// of its copy that names a session (model.SessionOfTopicSQL), and that name inside the store's
-// address bound, since the outbox leaves out a delivered_to whose far end is past it
-// (outbox.deliveredGraph). topic is the SQL expression that holds the topic. The role prefix is
-// ASCII, so the bytes past it are the name's.
+// nodeOfSubject): a role's topic that names a claim (subjectnames.RoleClaimSQL), or a session's
+// topic on any form of its copy that names a session (subjectnames.AgentSessionSQL), and that name
+// inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
+// past it (outbox.deliveredGraph). topic is the SQL expression that holds the topic.
 func reachesANode(topic string) string {
-	role := `(` + topic + ` like '` + contracts.RoleTopicPrefix + `_%' and octet_length(` + topic + `) - ` +
-		strconv.Itoa(len(contracts.RoleTopicPrefix)) + ` <= ` + addressBound + `)`
-	return `(` + role + ` or coalesce(octet_length(` + model.SessionOfTopicSQL(topic) + `) between 1 and ` + addressBound + `, false))`
+	reaches := func(name string) string {
+		return `coalesce(octet_length(` + name + `) between 1 and ` + addressBound + `, false)`
+	}
+	return `(` + reaches(subjectnames.RoleClaimSQL(topic)) + ` or ` + reaches(subjectnames.AgentSessionSQL(topic)) + `)`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

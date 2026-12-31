@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -24,27 +26,6 @@ import (
 // test binary starts.
 func init() { graphcensus.ImportedDrives = importedDrives }
 
-// importedDrives are the drives of every site the register of the store's writers lists in api,
-// docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
-// through its HTTP routes, the settle of a delivery through the send the stand-in listener
-// answers, and the settlement and the block-index tick through the document service. They run in
-// this order over one database, each needing what the ones before it wrote: an issue with its
-// spec, an upload and an edit of a document, a comment on the issue and one anchored to the
-// document mentioning a session whose send is held, that send's settle, a reply to a mention whose
-// send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
-// spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
-//
-// The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
-// order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
-// maintenance sweep ends, a run an hour old the maintenance sweep states gone, the issue's title,
-// the question of an ask alice opens and a comment of alice's each written for a run she asked,
-// a message of alice's edited, a comment of hers deleted and a message of hers deleted, each for
-// a run she asked, a lens with a finding, a finding, a risk and a constraint, a pointer appended
-// and one retargeted, and the lens's state.
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
@@ -147,6 +128,26 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: sessionNodeCounted,
 	}, {
+		Name: "refs/comment_anchor_spelling.go#Queue", Database: r.database,
+		Sites: []string{"refs/comment_anchor_spelling.go#Queue"},
+		Ready: func(t *testing.T) {
+			if _, err := r.database.Pool.Exec(ctx, `
+				update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1
+			`, r.mentioned, "{"+r.notes+"}"); err != nil {
+				t.Fatalf("spell the anchored comment's document as a release before migration 0148 did: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			rewritten, err := r.documents.FillAnchorArtifactSpellings(ctx)
+			if err != nil {
+				t.Fatalf("run the anchor artifact spelling fill: %v", err)
+			}
+			if rewritten != 1 {
+				t.Fatalf("the fill rewrote %d row(s), want the one comment this drive spelled in a legacy form", rewritten)
+			}
+		},
+		Counts: map[graphcensus.StoredKind][]string{},
+	}, {
 		// The reply answers an attempt the listener refused, which the answer flips to sent: a
 		// delivery its session is owed a node for, and the one write that states it delivered.
 		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
@@ -181,7 +182,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// relay's settle of its attempt records.
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#prepareStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -225,10 +226,66 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
+		Name:  "api/task_dependent_notices.go#appendTaskNoticeMessages",
+		Sites: []string{"api/task_dependent_notices.go#appendTaskNoticeMessages"}, Database: r.database,
+		Ready: func(t *testing.T) {
+			plan, attempt := uuid.NewString(), uuid.NewString()
+			r.putTaskPlan(t, plan, map[string]any{
+				"source": "default", "generation": 1, "tasks": []map[string]string{
+					{"id": "keep", "role": "implementer"}, {"id": "drop", "role": "implementer"},
+				},
+			})
+			// The plan has a live launch that has yet to report.
+			tx, err := r.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `
+				with attempt as (
+					insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+					select issue_key, $2, task_key, task_id, gen_random_uuid(), 'SIZE', $3, 0,
+					       jsonb_build_object('id', task_id, 'role', 'implementer')
+					from workflow_task_slots where issue_key = $1 and task_id = 'drop'
+					returning issue_key, id, task_key, task_id
+				), held as (
+					update workflow_task_slots s set attempt = a.id from attempt a
+					where s.issue_key = a.issue_key and s.task_key = a.task_key
+				)
+				insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+				select issue_key, id, 1, task_id, 'task', 0, 1, $4, gen_random_uuid() from attempt`,
+				r.issue, attempt, plan, refusedSession); err != nil {
+				t.Fatalf("seed the running task: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the running task: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			const reason = "The selected plan no longer needs this work."
+			r.putTaskPlan(t, uuid.NewString(), map[string]any{
+				"source": "default", "generation": 2,
+				"tasks":         []map[string]string{{"id": "keep", "role": "implementer"}},
+				"cancellations": []map[string]string{{"task": "drop", "reason": reason}},
+			})
+			var message string
+			if err := r.database.Pool.QueryRow(t.Context(), `
+				select id::text from messages where issue_key is null and target = $1 and body = $2`,
+				"session:"+refusedSession, "Task `drop` was cancelled. Reason: "+reason).Scan(&message); err != nil {
+				t.Fatalf("read the cancellation notice: %v", err)
+			}
+			r.settledAttempts(t, "message", message, model.DeliveryStateFailed)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+		},
+	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
-		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		// the asker's follow, planned in the create's read phase (asks.Open).
+		Name: "a new ask", Database: r.database,
+		Sites: []string{"asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -263,8 +320,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
 		// event it appends after it.
-		Name: "api/server.go#appendCausingEvent", Database: r.database,
-		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#Follow", "asks/followers.go#queueFollow"},
+		Name: "a follow of an ask", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPut, "/api/v1/asks/"+r.ask+"/followers/ses_follower",
 				map[string]any{"actor": sessionActor("ses_follower")}, "", http.StatusNoContent)
@@ -273,8 +330,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// The spec's approval request, which a session opens: the request's node, in the spec's
 		// project, and the requester's follow.
-		Name: "api/reviews.go#openApprovalAsk", Database: r.database,
-		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "a new approval request", Database: r.database,
+		Sites: []string{"asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_requester")}, "", http.StatusCreated)
@@ -283,8 +340,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// That request renewed by another session while it waits on the person: a retry, which
 		// appends no event.
-		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "an approval request again, on a retry", Database: r.database,
+		Sites: []string{"asks/followers.go#queue", "asks/followers.go#QueueCaused"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_retry")}, "", http.StatusOK)
@@ -293,8 +350,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A new version of the spec moves the request to its agent, and a session asking for the
 		// approval again hands it back to the person.
-		Name: "api/reviews.go#renewApprovalAsk, handing the request back", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "an approval request again, handing it back", Database: r.database,
+		Sites: []string{"asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "spec.md", "content": "# Spec\n\nWhat the writers write, read once more.\n",
@@ -311,8 +368,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
 		// and follows it for that session.
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
-			"asks/followers.go#queueFollow"},
+		Sites: []string{"docs/settlement.go#appendEvents", "asks/open.go#Open", "asks/event.go#Append", "asks/followers.go#queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
 				"actor": sessionActor("ses_editor"),
@@ -432,7 +488,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
+		Sites: []string{"api/issue_patch.go#prepareIssueWrite"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
@@ -443,8 +499,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// An ask alice opens on the issue, its question reworded for a run she asked: the ask's node
 		// named changed by it. The ask is one of its own, so the ask ses_asker opened keeps the
 		// question alice's answer of it confirms (askDrives).
-		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
-		Sites: []string{"api/asks.go#writeAskEdit"},
+		Name: "an ask's new words, made for a run", Database: r.database,
+		Sites: []string{"asks/reword.go#planWordsForRun", "asks/event.go#Append"},
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID
@@ -501,8 +557,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue deleted for a run she asked: the message's node named
 		// changed by it.
-		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
+		Name: "api/message_corrections.go#deleteMessageAttempt, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAttempt"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID
@@ -633,6 +689,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
@@ -644,7 +702,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its
-// two base attributes, its in_document and its part_of, which the term block counts; a session's
+// state, its in_document and its part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
 // term session counts; a run's interaction node, with its base attributes, its words, ends_at and
 // source values and its authored_by, which the term interaction counts, and the one frame value of
@@ -654,11 +712,9 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 // ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+		{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+		{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
+		{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
 	}
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},

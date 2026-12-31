@@ -18,22 +18,31 @@ import type { ReactNode } from "react";
 
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
+import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery } from "../api/queries";
+import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
-import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
+import type {
+  AuthenticatedUser,
+  DispatchEvent,
+  LegionIssueResponse,
+  LiveServerFrame,
+} from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
+import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
 import {
+  errorFrame,
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
   RESTART_RECONNECT_MS,
+  snapshotFrame,
 } from "./live-socket-harness";
 
 let sockets: FakeLiveSockets;
@@ -342,6 +351,107 @@ test.each(["1800000000000", "3", "0"])(
 );
 
 const advance = (ms: number) => tick(ms, 50);
+
+const PLANNING: LegionIssueResponse = planningBody;
+
+async function openRefusedView(queryClient: QueryClient, code: string) {
+  jest.useFakeTimers();
+  const observed = ["CORE-1", "CORE-2", "CORE-3"].map((key) =>
+    new QueryObserver(queryClient, legionIssueQuery(key)).subscribe(() => {})
+  );
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  const { socket, sub } = openFeed("5");
+  await advance(50);
+  const asked = (issue: string) =>
+    socket.subscribes().filter(({ view }) => view.kind === "legion_issue" && view.issue === issue);
+  receive(
+    socket,
+    ...asked("CORE-1").map((frame) => errorFrame(frame.sub, code, "not found")),
+    ...asked("CORE-2").map((frame) => snapshotFrame(frame.sub, PLANNING)),
+    ...asked("CORE-3").map((frame) => errorFrame(frame.sub, "INVALID_QUERY", "not a query"))
+  );
+  await advance(200);
+  return {
+    asked,
+    socket,
+    stop: () => {
+      hook.unmount();
+      for (const unsubscribe of observed) unsubscribe();
+      realClock();
+    },
+    sub,
+  };
+}
+
+test.each([
+  { code: "NOT_FOUND", type: "project.access_changed" },
+  { code: "PROJECT_NOT_FOUND", type: "access_group.changed" },
+])(
+  "a batch of $type events asks once more for the live view refused $code, and for no other",
+  async ({ code, type }) => {
+    const queryClient = newClient();
+    const { asked, socket, stop, sub } = await openRefusedView(queryClient, code);
+    try {
+      const first = asked("CORE-1");
+      expect(first).toHaveLength(1);
+      const changed = (id: number) => ({ ...quietEvent(id), payload: {}, type });
+      receive(socket, eventFrame(sub, changed(6)), eventFrame(sub, changed(7)));
+      await advance(200);
+      expect(asked("CORE-1")).toEqual([...first, ...first]);
+      expect(asked("CORE-2")).toHaveLength(1);
+      expect(asked("CORE-3")).toHaveLength(1);
+
+      receive(socket, ...first.map((frame) => snapshotFrame(frame.sub, PLANNING)));
+      const shown = queryClient.getQueryState(legionIssueQuery("CORE-1").queryKey);
+      expect(shown).toMatchObject({ data: PLANNING, error: null, status: "success" });
+      receive(socket, eventFrame(sub, changed(8)));
+      await advance(200);
+      expect(asked("CORE-1")).toHaveLength(2);
+    } finally {
+      stop();
+    }
+  }
+);
+
+test.each(["NOT_FOUND", "PROJECT_NOT_FOUND"])(
+  "a live view that was shown and then refused %s holds no data until it is asked for again and shown",
+  async (code) => {
+    const queryClient = newClient();
+    const { asked, socket, stop, sub } = await openRefusedView(queryClient, "INVALID_QUERY");
+    try {
+      const shown = asked("CORE-2");
+      const state = () => queryClient.getQueryState(legionIssueQuery("CORE-2").queryKey);
+      expect(shown).toHaveLength(1);
+      expect(state()).toMatchObject({ data: PLANNING, error: null, status: "success" });
+
+      receive(socket, ...shown.map((frame) => errorFrame(frame.sub, code, "not found")));
+      expect(state()).toMatchObject({ error: { code }, status: "error" });
+      expect(state()?.data).toBeUndefined();
+
+      const changed = { ...quietEvent(6), payload: {}, type: "project.access_changed" };
+      receive(socket, eventFrame(sub, changed));
+      await advance(200);
+      expect(asked("CORE-2")).toEqual([...shown, ...shown]);
+      receive(socket, ...shown.map((frame) => snapshotFrame(frame.sub, PLANNING)));
+      expect(state()).toMatchObject({ data: PLANNING, error: null, status: "success" });
+    } finally {
+      stop();
+    }
+  }
+);
+
+test("a page that missed events asks once more for the live view that it was refused", async () => {
+  const { asked, socket, stop, sub } = await openRefusedView(newClient(), "NOT_FOUND");
+  try {
+    receive(socket, { type: "ended", sub, reason: "dropped" });
+    receive(socket, { type: "events_start", sub, since: "9", replay_complete: false });
+    await advance(300);
+    expect(asked("CORE-1")).toHaveLength(2);
+    expect(asked("CORE-2")).toHaveLength(1);
+  } finally {
+    stop();
+  }
+});
 
 const compatibilityKeys = [
   ["issue", "CORE-1"],
@@ -686,6 +796,77 @@ test("an empty log's head is resumed from like any other", () => {
     receive(socket, { type: "events_start", sub, since: "0", replay_complete: true });
     expect(rotate().subscribed("events").resume).toEqual({ since: "0" });
   } finally {
+    hook.unmount();
+  }
+});
+
+test("a live plan answer survives an older issue ask read until a later read lands", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  signIn(client);
+  const baseEvent = quietEvent(2);
+  const event: Extract<DispatchEvent, { type: "ask.answered" }> = {
+    ...baseEvent,
+    actor: { id: "bob", kind: "user" },
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: {
+        artifact_id: "plan-doc",
+        block_id: null,
+        mark_id: "plan-mark",
+        orphaned: false,
+        quote: "Publish the notes",
+        version: 1,
+      },
+      answer: { at: baseEvent.created_at, selected: [], text: "Publish them.", user: "bob" },
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      author: { id: "session-1", kind: "session" },
+      block_id: null,
+      created_at: baseEvent.created_at,
+      edited_at: null,
+      id: "plan-ask",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [],
+      question: "Which approach?",
+      state: "answered",
+      urgency: "med",
+    },
+    type: "ask.answered",
+  };
+  const planAsk = { ...event.payload, answer: null, state: "open" as const };
+  const pending = issueAsk({ id: "pending-ask" });
+  const rows = [planAsk, pending];
+  const issueAsks = issueAsksQuery("CORE-1").queryKey;
+  const specAsks = issueDocumentAsksQuery("CORE-1", "spec-doc").queryKey;
+  const otherIssueAsks = issueAsksQuery("CORE-2").queryKey;
+  client.setQueryData(specAsks, [pending]);
+  client.setQueryData(otherIssueAsks, []);
+
+  const snapshot = Promise.withResolvers<typeof rows>();
+  const olderRead = client.fetchQuery({ queryFn: () => snapshot.promise, queryKey: issueAsks });
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+  try {
+    const { socket, sub } = openFeed("0", true);
+    receive(socket, eventFrame(sub, event));
+    snapshot.resolve(rows);
+    await olderRead;
+
+    expect(client.getQueryData<typeof rows>(issueAsks)).toEqual(rows);
+    expect(Array.from(client.askListAnswers(issueAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
+    expect(Array.from(client.askListAnswers(specAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
+    expect(client.askListAnswers(otherIssueAsks)).toBeUndefined();
+
+    await client.fetchQuery({ queryFn: async () => [event.payload, pending], queryKey: issueAsks });
+    expect(client.askListAnswers(issueAsks)).toBeUndefined();
+  } finally {
+    snapshot.resolve(rows);
     hook.unmount();
   }
 });

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // placementAccount is the account BROKER_NATS_ACCOUNT names in these tests. It is not $G, so a
@@ -145,6 +146,7 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 		req = serviceRequest(occupant.Kind + "-token")
 		req.User = occupant.User
 	}
+	req.Received = r.deps.now()
 	req.ServerTags = tags
 	return req
 }
@@ -154,9 +156,8 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
 	req := r.request(t, occupant, tags)
-	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, anchor, decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now())
 	return decision, user, refused
 }
 
@@ -226,7 +227,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 }
 
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
+// account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
@@ -235,7 +236,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -572,14 +573,14 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-wildcard", "$SYS", pingWildcard, false},
 		{"without-jsz", "$SYS", withoutJsz, false},
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
-		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
+		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, "$SYS", user.Audience)
@@ -600,10 +601,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	t.Parallel()
 	before := testnats.NewCalloutKeys(t)
-	beforeURL := testnats.StartWithCallout(t, before)
+	beforeURL := startPatientCallout(t, before)
 	after := testnats.NewCalloutKeys(t)
 	_, afterURL := testnats.StartConfig(t,
-		"server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
+		withHubTimeout(t, "server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}), patientTimeout(t)),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
 	for _, server := range []struct {
@@ -699,7 +700,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSListener)
 	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)

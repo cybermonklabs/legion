@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +20,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var maintainEvery int64 = 32768
@@ -55,8 +56,6 @@ var repackPause func()
 var baseMovePause func(base string)
 
 var remergePause func(merge string)
-
-var gitWaitDelay = 10 * time.Second
 
 const defaultStall = 30 * time.Second
 const fetchedRefs = "refs/fetched/"
@@ -105,17 +104,6 @@ func (r *repository) objectFormat() string {
 		return *format
 	}
 	return "sha1"
-}
-
-func objectFormatOf(sha string) string {
-	switch {
-	case !shaRule.MatchString(sha):
-		return ""
-	case len(sha) == 64:
-		return "sha256"
-	default:
-		return "sha1"
-	}
 }
 
 type gitRunner struct {
@@ -286,21 +274,29 @@ func (c *memoCache[K, V]) clear() {
 }
 
 func (h *handler) repository(repo string) (*repository, error) {
+	return h.repositoryByIdentity(repo, 0)
+}
+
+func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository, error) {
 	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}
-	h.reposMu.Lock()
-	defer h.reposMu.Unlock()
-	if r := h.repos[repo]; r != nil {
-		return r, nil
-	}
 	owner, name, _ := strings.Cut(repo, "/")
-	rel, err := filepath.Rel(h.gitDir, filepath.Join(h.gitDir, owner, name))
-	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+	key := filepath.Join(owner, name)
+	if identity > 0 {
+		key = filepath.Join(".review-repositories", strconv.FormatInt(identity, 10), key)
+	}
+	dir := filepath.Join(h.gitDir, key)
+	rel, err := filepath.Rel(h.gitDir, dir)
+	if err != nil || !filepath.IsLocal(rel) || rel != key {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
-	dir := filepath.Join(h.gitDir, rel)
+	h.reposMu.Lock()
+	defer h.reposMu.Unlock()
+	if r := h.repos[key]; r != nil {
+		return r, nil
+	}
 	r := &repository{
 		gitSpace:         h.gitSpace,
 		dir:              dir,
@@ -320,7 +316,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
 	}
-	h.repos[repo] = r
+	h.repos[key] = r
 	return r, nil
 }
 
@@ -363,17 +359,12 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	if r.gitSpace != nil {
-		if err := r.gitSpace(); err != nil {
-			if !r.maintaining.Load() && r.storeOver() {
-				r.startMaintenance(ctx)
-			}
-			return false, err
-		}
+	if err := r.refuseWithoutSpace(ctx); err != nil {
+		return false, err
 	}
 	named := ""
 	for _, sha := range shas {
-		if named = objectFormatOf(sha); named != "" {
+		if named = commitid.FormatName(sha); named != "" {
 			break
 		}
 	}
@@ -455,11 +446,29 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-func (r *repository) create(ctx context.Context, named string) error {
+func (r *repository) refuseWithoutSpace(ctx context.Context) error {
+	if r.gitSpace == nil {
+		return nil
+	}
+	err := r.gitSpace()
+	if err != nil && !r.maintaining.Load() && r.storeOver() {
+		r.startMaintenance(ctx)
+	}
+	return err
+}
+
+func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
+	}
+	return nil
+}
+
+func (r *repository) create(ctx context.Context, named string) error {
+	if err := r.makeDirs(); err != nil {
+		return err
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
 		if r.format.Load() == nil {
@@ -720,7 +729,7 @@ func (r *repository) precedes(ctx context.Context, base, recorded string) (bool,
 	if err == nil {
 		return true, nil
 	}
-	if exitOne(err) {
+	if ExitedOne(err) {
 		return false, nil
 	}
 	return false, err
@@ -1065,14 +1074,14 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 				pause(commit[0])
 			}
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
-			if exitOne(err) {
+			if ExitedOne(err) {
 				return true, nil
 			}
 			if err != nil {
 				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
-			if !shaRule.MatchString(tree) {
+			if !commitid.Valid(tree) {
 				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
 			return tree != commit[1], nil
@@ -1170,7 +1179,7 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 		return nil, err
 	}
 	hash := strings.TrimSpace(string(out))
-	if !shaRule.MatchString(hash) {
+	if !commitid.Valid(hash) {
 		return nil, fmt.Errorf("git pack-objects named no pack it wrote: %q", hash)
 	}
 	name := "pack-" + hash
@@ -1316,10 +1325,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 			config = append(config, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime="+strconv.Itoa(max(1, int(g.repo.stall/time.Second))))
 		}
 	}
-	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
-	cmd.Dir = g.dir
-	cmd.WaitDelay = gitWaitDelay
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(g.repo.home), "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+g.repo.store(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
 	}
@@ -1337,21 +1343,11 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
 		proxyPassword = g.via.proxy.password()
 	}
-	cmd.Env = env
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 	started := time.Now()
-	err := cmd.Run()
+	out, err := GitCommand{Dir: g.dir, Env: env, Config: config, Stdin: stdin}.Run(ctx, args...)
 	g.repo.recordGit(gitSubcommand(args), time.Since(started))
-	if err != nil {
-		if ctx.Err() != nil {
-			return stdout.Bytes(), ctx.Err()
-		}
-		message := strings.TrimSpace(stderr.String())
+	if failed, ok := errors.AsType[*GitError](err); ok {
+		message := failed.Message
 		for _, secret := range []string{g.via.token, auth, proxyPassword} {
 			if secret != "" {
 				message = strings.ReplaceAll(message, secret, "[redacted]")
@@ -1360,9 +1356,9 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		if len(message) > 2048 {
 			message = message[:2048]
 		}
-		return stdout.Bytes(), &gitError{cause: err, message: message}
+		return out, &GitError{Cause: failed.Cause, Message: message}
 	}
-	return stdout.Bytes(), nil
+	return out, err
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -1378,7 +1374,7 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	if err == nil {
 		return true, nil
 	}
-	if exitOne(err) {
+	if ExitedOne(err) {
 		return false, nil
 	}
 	return false, err
@@ -1387,25 +1383,6 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 func (g *gitRunner) initBare(ctx context.Context) error {
 	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
 	return err
-}
-
-type gitError struct {
-	cause   error
-	message string
-}
-
-func (e *gitError) Error() string {
-	if e.message == "" {
-		return "git: " + e.cause.Error()
-	}
-	return "git: " + e.message
-}
-
-func (e *gitError) Unwrap() error { return e.cause }
-
-func exitOne(err error) bool {
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
 func (r *repository) proxyAuthority(ca string) (string, error) {

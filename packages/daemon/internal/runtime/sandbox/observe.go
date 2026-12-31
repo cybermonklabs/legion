@@ -52,6 +52,33 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	name := r.sandboxOf(token)
+	s, err := r.readSandbox(ctx, name)
+	if err != nil || s == nil {
+		return runtime.Locator{}, false, err
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
+		return runtime.Locator{}, false, nil
+	}
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return runtime.Locator{}, false, nil
+	}
+	state, connected := r.launchers.State(token, string(pod.UID))
+	if !connected {
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
+	}
+	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
+		slot, _ := token.Slot()
+		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+	}
+	return runtime.Locator{}, false, nil
+}
+
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return runtime.Observation{}, err
@@ -226,7 +253,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if status == nil {
 		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	exited := exitedGeneration(state, loc.Sandbox.Generation)
 	if connected && !exited && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
@@ -258,6 +285,11 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	case state.Child != nil && state.Child.Generation != loc.Sandbox.Generation:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s runs generation %d, not the recorded %d",
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
+	case exited && state.LastExit.Code == shimwire.LauncherExitMissingCheckout:
+		ended := observe(runtime.Gone, "pod %s (uid %s) role %s could not prepare the requested checkout for generation %d",
+			name, pod.UID, role, loc.Sandbox.Generation)
+		ended.Cause.Kind = runtime.DeathMissingCheckout
+		return ended
 	case exited && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))

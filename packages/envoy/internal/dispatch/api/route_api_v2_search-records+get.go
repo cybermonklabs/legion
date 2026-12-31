@@ -8,21 +8,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-records", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightFiltered,
-		Read:  readNoHistory,
-		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/search-records", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightFilteredForAPI,
+		Read:  core.ReadNoHistory,
+		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
-			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
+			strconv.Itoa(core.WholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
-			"search_id its answer carried), searched_at, source, the caller recorded for the search " +
+			"search_id its answer carried, if it answered), searched_at, source, the caller recorded for the search " +
 			"(caller_kind and caller_id; a broker token keeps its writer even when its access line names " +
 			"its proved session), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words (their first " + strconv.Itoa(contracts.SearchQueryMax) + " UTF-16 units) and " +
@@ -33,17 +34,26 @@ var _ = declareRow(func(s *server) routeRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
+			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
+			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
+			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
+			"beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
+			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
+			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
+			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
+			"every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
-			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
-			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
-			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
+			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
+			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
+			"record an older build stored); total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +
@@ -60,7 +70,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"member; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			") only to a caller who may see a project the key can name and " +
+			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
+			"beside the projects the search named, each project the key can name that projects does not list; " +
+			"these are not projects the record leaves out. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
@@ -76,16 +90,17 @@ var _ = declareRow(func(s *server) routeRow {
 			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
-			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
+			core.SearchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",
-		Handler:  s.listSearchRecords,
-		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
-		TimeFields: []string{"searched_at"},
-		Query:      searchRecordsQuery{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[searchRecordRead]{}},
-		List:       searchRecordsList,
-		Refusals:   listRefusals(positionRefusal, searchRecordsWindowRefusal),
+		Handler:  (&server{Server: s}).listSearchRecords,
+		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
+		TimeFields:  []string{"searched_at"},
+		Query:       searchRecordsQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:        searchRecordsList,
+		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

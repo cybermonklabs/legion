@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { usePaletteMark } from "./PaletteScope";
 
 const TEXT_SIZED_BOX =
   "relative block min-w-0 after:invisible after:block after:whitespace-pre-wrap after:break-words after:content-[attr(data-text)_'_']";
@@ -31,7 +32,9 @@ export function InlineTextarea({ focusShownBy, label, ...props }: InlineTextarea
     <span className={TEXT_SIZED_BOX} data-text={props.value || props.placeholder}>
       <textarea
         {...props}
+        {...usePaletteMark()}
         aria-label={label}
+        aria-labelledby={undefined}
         className={`${APP_FLOORS_OFF} ${FOCUS[focusShownBy]} absolute inset-0 size-full resize-none overflow-hidden [text-align:inherit] placeholder:text-empty-state`}
       />
     </span>

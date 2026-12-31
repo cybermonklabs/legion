@@ -16,6 +16,8 @@ import (
 
 type documentCursor interface {
 	heldThrough() int64
+	historyGeneration() int64
+	resolved(ctx context.Context) error
 	droppedRefusal() bool
 	outlivedDelete(deletes int64) bool
 }
@@ -38,9 +40,10 @@ const (
 const closeMargin = 2 * time.Second
 
 const appendGateStatement = `
-	select h.latest, h.oldest, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
+	select h.latest, h.oldest, h.generation, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
 	from (
 		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
+			` + historyGenerationSQL + ` as generation,
 			(select ceiling from doc_checkpoints where artifact_id = $1) as ceiling
 		from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)
 	) h
@@ -55,6 +58,7 @@ const appendGateStatement = `
 type appendGateRead struct {
 	latest       int64
 	oldest       int64
+	generation   int64
 	closedFor    *time.Duration
 	pruneCeiling *int64
 	deleted      bool
@@ -68,6 +72,7 @@ func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
 	read.latest = pending.head
 	if pending.rebuilt {
 		read.oldest = 0
+		read.generation = pending.generation
 	}
 	return read
 }
@@ -76,9 +81,13 @@ func (read appendGateRead) historyIntact(through int64) bool {
 	return read.oldest != 0 && read.oldest <= through
 }
 
+func (read appendGateRead) historyHead() historyHead {
+	return historyHead{head: read.latest, generation: read.generation}
+}
+
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
+	if err := row.Scan(&read.latest, &read.oldest, &read.generation, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {
@@ -103,7 +112,11 @@ type appendGate struct {
 	read appendGateRead
 }
 
-func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
+type statementQueue interface {
+	Queue(sql string, args ...any) *pgx.QueuedQuery
+}
+
+func queueAppendGate(b statementQueue, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate
@@ -139,7 +152,7 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -150,7 +163,8 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 		return 0, 0, false, fmt.Errorf("%w: room %s was loaded before the document's delete number %d",
 			ErrDocumentDeleted, room, read.deletes)
 	}
-	through := cursor.heldThrough()
+	stand := standOf(cursor)
+	through := stand.through
 	latest, admitted = read.latest, len(updates)
 	if kind == appendBrowser && read.deleted {
 		return 0, 0, false, fmt.Errorf("%w: room %s's document was deleted", ErrDocumentDeleted, room)
@@ -169,23 +183,33 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 		updates = updates[:admitted]
 	}
 	switch {
-	case historyReplaced(through, latest, read.historyIntact(through)):
+	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
-			if holdsErr != nil {
-				return 0, 0, false, holdsErr
+			holds, err := replacedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
+			if err != nil {
+				return 0, 0, false, err
 			}
 			if holds {
 				return latest, admitted, true, nil
 			}
 		}
-		return 0, 0, false, fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-			ErrRoomBehindHead, room, through, latest)
+		return 0, 0, false, fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
+			ErrRoomBehindHead, room, through, stand.generation, latest, read.generation)
 	case kind == appendDerived && through != latest:
 		return 0, 0, false, fmt.Errorf("%w: room %s holds the document through update %d, the stored document stands at %d",
 			ErrRoomBehindHead, room, through, latest)
 	}
 	return latest, admitted, false, nil
+}
+
+func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
+	err = idleWhileLoading(ctx, tx, func() error {
+		return loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
+			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
+			return err
+		}))
+	})
+	return holds && err == nil, err
 }
 
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
@@ -194,22 +218,21 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err != nil {
 		return false, err
 	}
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
+	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
 	defer doc.Destroy()
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return false, err
-	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := cuts.restore(ctx, doc); err != nil {
 		return false, err
 	}
 	if parksOrGuards(doc) {
 		return false, nil
 	}
 	for _, update := range updates {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
@@ -217,11 +240,18 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 			return false, nil
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
-func historyReplaced(through, latest int64, intact bool) bool {
-	return latest < through || (through > 0 && !intact)
+func historyReplaced(stand roomStand, latest, generation int64, intact bool) bool {
+	return generation > stand.generation || latest < stand.through || (stand.through > 0 && !intact)
+}
+
+func roomOffHistory(stand roomStand, stored historyHead) bool {
+	return stored.generation > stand.generation || stand.through != stored.head
 }
 
 type roomCursorContextKey struct{}

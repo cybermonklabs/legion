@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var routePatchIssuesKey = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -28,13 +30,14 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"notifies nobody; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
-			"(any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
+			"(any status but done, or, for retro, any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
 			"issues, in key order, each such child but one of a private project that the "+
 			"request's credential, naming one project, does not name, so issues can be empty. A design_gates step "+
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
-			limitedAssigneeDescription+
+			core.LimitedAssigneeDescription+
+			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
@@ -49,10 +52,11 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
-			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
+			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
+			dependencyConflictText+
 			childReopenRuleText+
 			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
@@ -100,32 +104,34 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Handler:  s.patchIssueV2,
-		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
-			Refusals: []routeAnswer{
-				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
-				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
-				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
-				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
-				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},
-				{Status: http.StatusForbidden, Body: statusChangeRefusal{}},
-				{Status: http.StatusNotFound, Body: statusChangeRefusal{}},
-				{Status: http.StatusUnprocessableEntity, Body: statusChangeRefusal{}},
-				{Status: http.StatusTooManyRequests, Body: statusChangeRefusal{}},
-				{Status: http.StatusInternalServerError, Body: statusChangeRefusal{}},
-				{Status: http.StatusServiceUnavailable, Body: statusChangeRefusal{}},
+			"404 ISSUE_NOT_FOUND."+core.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+		Handler:  (&server{Server: s}).patchIssueV2,
+		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchIssueV2Input{}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
+			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
+				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
+				{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
+				{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusOK, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusBadRequest, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusUnauthorized, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusRequestEntityTooLarge, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
+				{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedFor(),
-		Refusals: documentRefusals(issueFieldRefusals(
-			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		KeyedFor: (&server{Server: s}).patchIssueKeyedFor(),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
+			core.IssueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, graphMovedRefusal, core.IssueClosedRefusal, core.DocumentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -133,17 +139,20 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
-			issueStatusInvalidRefusal,
-			parentStatusConflictRefusal,
+			core.IssueStatusInvalidRefusal,
+			core.ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
+			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			rankInvalidRefusal,
+			core.RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-		)...),
+			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
+		)...)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

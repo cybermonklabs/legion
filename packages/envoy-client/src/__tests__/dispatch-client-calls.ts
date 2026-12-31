@@ -24,7 +24,19 @@ const AT = { asOf: "2026-11-10T12:00:00Z" };
 
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
-  issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
+  applyConversationNodes: (client) =>
+    client.applyConversationNodes("DSP-1", {
+      actor,
+      ops: [
+        {
+          op: "create",
+          kind: "requirement",
+          under: "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
+          text: "A reload keeps every saved row.",
+        },
+      ],
+    }),
+  issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
@@ -101,6 +113,45 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
+  mergedWorkflowPull: (client) =>
+    client.mergedWorkflowPull("DSP-1", {
+      claim: "legion-dsp-1-implementer",
+      launch: 1,
+      repository: "acme/widgets",
+      branch: "legion/DSP-1",
+      head: "1".repeat(40),
+    }),
+  writePersonWait: (client) => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    return Promise.allSettled([
+      client.writePersonWait("DSP-1", id, {
+        ask_id: "00000000-0000-4000-8000-000000000002",
+        ask_revision: 8,
+        deadline: AT.asOf,
+      }),
+      client.writePersonWait("DSP-1", id, { answer_event_id: 12, disposition: "received" }),
+    ]);
+  },
+  reportWorkflowRun: (client) =>
+    client.reportWorkflowRun(
+      "DSP-1",
+      "00000000-0000-4000-8000-000000000001",
+      {
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        summary: "Tests pass.",
+        verdict: "pass",
+        body: "{}",
+      },
+      undefined,
+      "bound-report-attempt"
+    ),
+  readWorkflowRunReportReceipt: (client) =>
+    client.readWorkflowRunReportReceipt("DSP-1", "00000000-0000-4000-8000-000000000001", {
+      launch: 1,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      receiptId: "00000000-0000-4000-8000-000000000003",
+    }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),
@@ -153,6 +204,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
   renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
+  getArtifactReviews: (client) => client.getArtifactReviews("artifact-1"),
   getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
   followAsk: (client) => client.followAsk("ask-1", "session-1", actor),

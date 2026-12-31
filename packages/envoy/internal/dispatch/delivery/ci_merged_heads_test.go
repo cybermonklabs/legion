@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -78,7 +80,7 @@ func wantKept(t *testing.T, what string, kept map[string]keptRun, record cirecor
 func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
 		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
@@ -138,11 +140,12 @@ func deliverClose(t *testing.T, client *envoybustest.Client, number int, deliver
 	awaitAcknowledged(t, client)
 }
 
-func settleChecks(t *testing.T, client *envoybustest.Client, number int, sha string) {
+func settleChecks(t *testing.T, client *envoybustest.Client, number int, sha string) (delivery string) {
 	t.Helper()
-	publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
+	delivery = publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
 		settlementPayload(marksRepo, number, sha))
 	awaitAcknowledged(t, client)
+	return delivery
 }
 
 func headState(t *testing.T, ctx context.Context, pool *store.Pool, number int) (state, head string) {
@@ -193,42 +196,51 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 
 func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Parallel()
+	start := func(t *testing.T, bucket bool) (r *recordWatchRig, client *envoybustest.Client, wantGivenUp func(t *testing.T, part eventPart, delivery string, number int, head string)) {
+		r = newRecordWatchRig(t, testnats.URL(t))
+		logs := captureIntakeLogs(t)
+		if bucket {
+			r.openBucket()
+		}
+		client = r.startKeyedIntake()
+		awaitBoundDurable(t, client)
+		return r, client, func(t *testing.T, part eventPart, delivery string, number int, head string) {
+			t.Helper()
+			var found []map[string]any
+			for _, line := range messagesOf(logs(), eventGivenUpLine) {
+				if line["part"] == string(part) {
+					found = append(found, line)
+				}
+			}
+			named := fmt.Sprintf("%s#%d at %s", marksRepo, number, head)
+			if len(found) != 1 || found[0]["level"] != "ERROR" || found[0]["delivery_guid"] != delivery || !strings.Contains(fmt.Sprint(found[0]["error"]), named) {
+				t.Errorf("the lines of the %s part that was given up are %v, want one ERROR of delivery %s with %q", part, found, delivery, named)
+			}
+			if counted := r.keyed.outcomes.counts()[string(part)+" "+outcomeGaveUp]; counted != 1 {
+				t.Errorf("%d %s parts are counted as given up, want one", counted, part)
+			}
+			if back := messagesOf(logs(), eventHandedBackLine); len(back) != 0 {
+				t.Errorf("an event was handed back: %v", back)
+			}
+		}
+	}
 	t.Run("no CI bucket", func(t *testing.T) {
 		t.Parallel()
-		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
-		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
-		head := sha("c")
-		deliverClose(t, client, 103, testID(t), head, true)
+		r, client, wantGivenUp := start(t, false)
+		head, merge := sha("c"), testID(t)
+		deliverClose(t, client, 103, merge, head, true)
 		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
 			t.Fatalf("#103 is %s, want merged", state)
 		}
+		wantGivenUp(t, partPullRequest, merge, 103, head)
+		wantGivenUp(t, partChecks, settleChecks(t, client, 103, head), 103, head)
 		if kept := keptRuns(t, r.ctx, r.pool, head); len(kept) != 0 {
-			t.Fatalf("the merge of #103 with no CI bucket kept %v, want nothing", kept)
-		}
-		warned := false
-		for _, record := range logs() {
-			if record["msg"] == mergedHeadHandBackLine {
-				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
-			}
-			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == cievidence.BucketName &&
-				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
-				warned = true
-			}
-		}
-		if !warned {
-			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, cievidence.BucketName, head, logs())
+			t.Fatalf("the merge and the settlement of #103 with no CI bucket kept %v, want nothing", kept)
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {
 		t.Parallel()
-		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
-		r.openBucket()
-		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
-
+		r, client, wantGivenUp := start(t, true)
 		unrecorded := sha("c")
 		deliverClose(t, client, 103, testID(t), unrecorded, true)
 		if state, _ := headState(t, r.ctx, r.pool, 103); state != "merged" {
@@ -237,24 +249,47 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 		if kept := keptRuns(t, r.ctx, r.pool, unrecorded); len(kept) != 0 {
 			t.Fatalf("the merge of #103, whose head has no record, kept %v, want nothing", kept)
 		}
+		if counted := r.keyed.outcomes.counts(); len(counted) != 0 {
+			t.Fatalf("the merge of #103, whose head has no record, counts %v as not applied, want nothing", counted)
+		}
 
-		overflowed := sha("d")
+		overflowed, merge := sha("d"), testID(t)
 		r.overflow(104, overflowed)
-		deliverClose(t, client, 104, testID(t), overflowed, true)
+		deliverClose(t, client, 104, merge, overflowed, true)
+		wantGivenUp(t, partPullRequest, merge, 104, overflowed)
 		if kept := keptRuns(t, r.ctx, r.pool, overflowed); len(kept) != 0 {
 			t.Fatalf("the merge of #104, whose record overflowed, kept %d runs, want none", len(kept))
 		}
-		warned := false
-		for _, record := range logs() {
-			if record["level"] == "WARN" && record["msg"] == mergedHeadOverflowLine &&
-				record["repo"] == marksRepo && record["number"] == float64(104) && record["sha"] == overflowed {
-				warned = true
-			}
-		}
-		if !warned {
-			t.Fatalf("no WARN %q names acme/tools#104 at %.7s; the lines are %v", mergedHeadOverflowLine, overflowed, logs())
-		}
 	})
+}
+
+func TestAMergedHeadsCIRunsAreGivenUpOnlyWhereNoLaterReadHasThem(t *testing.T) {
+	t.Parallel()
+	pool, _ := deliveryTestPool(t)
+	const number = firstEventNumber
+	eventCaseNamed(t, "settlement of a merged pull request").seed(t, pool, number)
+	sources := map[string]eventPart{mergedHeadSourceMerge: partPullRequest, mergedHeadSourceSettlement: partChecks}
+	for _, row := range []struct {
+		name          string
+		read          error
+		before, atEnd fate
+	}{
+		{"the head's one record overflowed", &cirecord.OverflowError{}, giveUp, giveUp},
+		{"NATS holds no CI bucket", natsgo.ErrBucketNotFound, giveUp, giveUp},
+		{"one of the head's records overflowed, and another can answer once it expires", &cirecord.OverflowError{MultiKey: true}, handBack, keep},
+		{"NATS is away", errors.New("NATS is away"), handBack, keep},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := pullRequestWriter{pool: pool, mergedHeadRecords: windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, false, row.read })}
+			for source, part := range sources {
+				failure := partFailure{part, w.keepMergedHeadCI(t.Context(), deliveryRepo, number, eventHead(number), source)}
+				if before, atEnd := fateOf(failure, false), fateOf(failure, true); before != row.before || atEnd != row.atEnd {
+					t.Errorf("the %s: %s, and %s at the limit; want %s and %s: %v", source, before, atEnd, row.before, row.atEnd, failure.err)
+				}
+			}
+		})
+	}
 }
 
 type failingFirstRecords struct {
@@ -309,7 +344,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
 
-	merge := closeEnvelope(105, head, true)
+	merge := withTestIDs(closeEnvelope(105, head, true), marksRepo, 105)
 	merge["head_repo"] = marksRepo
 	merge["title"] = "A change"
 	merge["body"] = "Follows ACME-1."
@@ -317,7 +352,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	awaitAcknowledged(t, client)
 	handBacks := 0
 	for _, record := range logs() {
-		if record["level"] == "WARN" && record["msg"] == mergedHeadHandBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
+		if record["level"] == "WARN" && record["msg"] == eventHandedBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
 			handBacks++
 		}
 	}

@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: callerRule{Kind: callerBearer, Refusal: apicode.HandoffForbidden}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.HandoffForbidden}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
@@ -33,16 +34,17 @@ var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
 			"and appends handoff.recorded, "+
 			"which never carries the body, only the body's waits_for where that is a non-empty list of texts. "+
 			"404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
-		Handler:  s.createIssueHandoffV2,
-		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: createHandoffV2Input{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: model.HandoffSummary{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler:  (&server{Server: s}).createIssueHandoffV2,
+		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createHandoffV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.HandoffSummary{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
+			{Condition: apicode.HandoffBodyPastCap, Code: apicode.CapExceededTooLarge},
 		},
-		DecisionBlockExempt: handoffExemption,
+		RefusalForm: core.RefusalProblem,
 	}
 })

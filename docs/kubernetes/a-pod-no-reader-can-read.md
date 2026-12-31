@@ -5,7 +5,9 @@ A role's shim built before that read sends the `workspace-work` frame on to Oh M
 The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
 A new connection of the role, after a relaunch, is asked once.
-A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
+A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words, except for two compatibility cases on older readers.
+When a first read carries a 64-digit merged head and that reader refuses that exact head by index, the daemon asks the same reader once more without 64-digit merged heads while keeping every 40-digit head, the pod, the issue, the read budget and every side-head or all-head guard; a timeout, malformed answer, generic error or any other refusal is not retried.
+When an ordinary read is refused for a 64-digit side head, the daemon falls back to the pod launcher's all-head read.
 After a shim's refusal in a `response` frame, the daemon reads through the pod's launcher, where its hello says `readsWorkspace`, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`).
 All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod, and the daemon asks the shim of no other role.
 A read through the reviewer, whose shim reads only its own clone, goes to that launcher, or else to the shim of another role whose process runs in the pod.
@@ -63,7 +65,7 @@ Each copy tells its reader never to delete the pod or its Sandbox.
 The architect's copy also tells the architect never to confirm the release.
 The controller's copy names this section for the full rules.
 The architect's copy names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where the notice names work, and in the text of the ask.
-The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
+The daemon sends no role a message for such a pod, since no reader can show what a role would have to save.
 The architect's copy waits while that architect is absent.
 Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
 
@@ -81,10 +83,7 @@ Where the architect's copy ends with no delivery, the `outcome` of its record be
 
 - `the listener could not forward it (<why>), and it was sent again the most times a notice is`
 
-A listener's report of a failed forward after the publish takes back the record's `delivered`.
-While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
-Where no copy is queued, the record says why the notice was not delivered.
-The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
+While a copy that a receipt timeout queued waits, the record holds no end, and that copy writes the end when it ends.
 The controller's copy waits for a live controller, as every controller notice does.
 While the project is paused, both rows stay queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
@@ -103,9 +102,19 @@ The pod's observation records that read as its newest.
 
 The known-work step comes first: where the notice names work that an earlier read found, ask nobody for a confirmation.
 Do not infer that no work is known from `podHold.reason`.
-Have a role of the issue in the pod, other than the reviewer, push that work to `legion/<KEY>`.
-Start one first, as below, where none runs.
-Wait for a later read to find that work gone before asking a person.
+Have each role of the issue in the pod resolve the work it wrote.
+A role may discard its own unpublished work that it chooses to abandon.
+The role pushes deliverable work to its assigned branch when safe and permitted.
+If the role cannot safely push work it wants to keep there, it saves its own work in a separate copy on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
+It verifies that the ref points to the recorded commit, then fetches it as an origin tracking ref in the copy the daemon reads if that copy has the same origin.
+The fetch can clear a hold for an unchanged original commit reached by the ref.
+The author can remove its unpublished changes from the original copy after confirming the recorded recovery commit fully preserves the work it wants to keep.
+The role leaves mixed, inherited or uncertain work in place and reports it to the architect, who decides.
+The architect can have a role with permission to preserve the work push it to the assigned branch if safe, or use the manual carry steps to save it on a new recovery branch.
+If the decision needs a person, the architect uses the pod-release ask on the root issue to ask what work to keep or discard.
+The question starts with `Pod release of <KEY>`, names the pod and quotes the work that was reported.
+To obtain the next read, start a role other than the reviewer as described below if none runs.
+Wait for a later read to find no unpushed work before asking a person whether a pod with no reader may go.
 This also applies where the architect's copy was not delivered and a shim refused.
 To carry the work out by hand instead, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 
@@ -162,7 +171,7 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The decline on record found work or records an ordinary failed read.
 
 - The no-reader decline keeps work that an earlier read of the same pod found.
-  A role must push that work, and a read must find it gone.
+  Resolve the known work as described above and wait for a read that finds no unpushed work.
 
 A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
 That turn's work can write to the disk.

@@ -4,9 +4,12 @@ go_library(
     name = "conflicts",
     srcs = [
         "client.go",
+        "file_list_bases.go",
+        "gitcommand.go",
         "gitrepo.go",
         "method.go",
         "packs.go",
+        "review_comparison.go",
         "stage.go",
         "staging_refs.go",
         "stats.go",
@@ -14,6 +17,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/commitid"],
 )
 
 go_test(
@@ -21,11 +25,13 @@ go_test(
     srcs = [
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
+        "commit_id_forms_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
         "main_test.go",
         "maintain_test.go",
         "method_test.go",
+        "review_comparison_test.go",
         "sha256_test.go",
         "stage_push_again_test.go",
         "stage_test.go",
@@ -39,7 +45,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",

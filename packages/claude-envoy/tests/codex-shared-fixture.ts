@@ -1,5 +1,12 @@
 import { afterEach } from "bun:test"
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -36,7 +43,9 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -45,7 +54,48 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
+export const POD_SESSION = "019c0000-1234-7000-8000-000000000001"
 const socketPrefix = "codex-shared-socket"
+
+export function threadWhoami(
+  run: { readonly serversDirectory: string; readonly toolSignal: AbortSignal },
+  thread: string,
+) {
+  return callSharedCodexTool(
+    run.serversDirectory,
+    { args: {}, name: "envoy_whoami", thread },
+    run.toolSignal,
+  )
+}
+
+export function sideCodex(
+  root: string,
+  mayAnswer?: string,
+): { readonly codex: string; readonly fork: string } {
+  const fork = join(root, "fork.json")
+  const codex = join(root, "side-codex")
+  writeFileSync(
+    codex,
+    `#!${process.execPath}
+    import { existsSync, renameSync, writeFileSync } from "node:fs"
+    import { createInterface } from "node:readline"
+    const mayAnswer = ${JSON.stringify(mayAnswer ?? null)}
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line)
+      if (method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {} }))
+      if (method === "thread/fork") {
+        writeFileSync(${JSON.stringify(`${fork}.part`)}, JSON.stringify(params))
+        renameSync(${JSON.stringify(`${fork}.part`)}, ${JSON.stringify(fork)})
+        while (mayAnswer !== null && !existsSync(mayAnswer)) await Bun.sleep(20)
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "probe stops at fork" } }))
+        break
+      }
+    }
+    `,
+    { mode: 0o755 },
+  )
+  return { codex, fork }
+}
 
 export function sharedCodexFixture() {
   const stops: Stop[] = []
@@ -128,6 +178,7 @@ async function startSharedAppServer(
     readonly podSession?: string
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
+    readonly dispatch?: (request: Request) => Promise<Response>
   } = {},
 ) {
   const root = makeDirectory()
@@ -176,7 +227,7 @@ async function startSharedAppServer(
         } else {
           tradedSession = session
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
-          response = cipherTokenResponse(accessToken, 900, "pod-credential")
+          response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
         }
         const body = (await response.clone().json()) as { error_description?: string }
         exchangeResponses.set(session, {
@@ -257,7 +308,10 @@ async function startSharedAppServer(
         await options.beforeDeregister?.(session)
         return new Response(null, { status: 200 })
       }
-      return Response.json({ error: "not found" }, { status: 404 })
+      return (
+        (await options.dispatch?.(request)) ??
+        Response.json({ error: "not found" }, { status: 404 })
+      )
     },
   })
   stops.push(async () => {
@@ -286,6 +340,9 @@ async function startSharedAppServer(
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
+    ...(options.dispatch === undefined
+      ? {}
+      : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
   }
   const describeServices = (): string =>
@@ -372,6 +429,7 @@ function startCodex(
     codex,
     [
       "#!/bin/sh",
+      queueAppServer(queuedDirectory),
       `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
       `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
       `mv "$call/args.part" "$call/args"`,
@@ -430,8 +488,8 @@ function startCodex(
       const delay = timers.setTimeout
       let ending = ${options.endingCatchUps ?? 0}
       spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
-        if (ms !== 1_000 || options?.signal === undefined || ending-- > 0)
-          return delay(ms, value, options)
+        const catchUp = ms === 1_000 && value === undefined && options?.signal !== undefined
+        if (!catchUp || ending-- > 0) return delay(ms, value, options)
         held("catch-up")
         return delay(${LONGEST_TIMER_MS}, value, options)
       })
@@ -530,11 +588,13 @@ function startCodex(
     thread: string,
     directory: string,
     source = "startup",
-    transcriptPath: string | null = null,
+    transcriptPath?: string,
     executable = codex,
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
+    const defaultPath = join(root, `${thread}.jsonl`)
+    if (transcriptPath === undefined) appendFileSync(defaultPath, "")
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {
@@ -544,7 +604,7 @@ function startCodex(
       cwd,
       session_id: thread,
       source,
-      transcript_path: transcriptPath,
+      transcript_path: transcriptPath ?? defaultPath,
     }
     if (options.legacy === true) {
       await settledFact(
@@ -746,5 +806,9 @@ function startCodex(
     stderr,
     toolSignal: stopped.signal,
     until: untilFact,
+    waitingIn: (thread: string): readonly string[] =>
+      queuedCalls(queuedDirectory).flatMap((queued) =>
+        queued.thread === thread ? [queued.text] : [],
+      ),
   }
 }

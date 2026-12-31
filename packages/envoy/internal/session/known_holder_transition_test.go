@@ -63,7 +63,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 		{"chunks keep the holder of the current key", key},
 		{"chunks keep the holder of an earlier key", "ada-earlier-key-thumbprint"},
 	} {
-		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite"} {
+		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite", "expiry rewrite", "metadata rewrite of a damaged record"} {
 			t.Run(kept.name+"/"+name, func(t *testing.T) {
 				id := strings.ReplaceAll(t.Name(), "/", "_")
 				ctx := testwait.Context(t)
@@ -130,7 +130,21 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					holds := func(context.Context) (SessionEntry, bool, error) {
 						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 					}
-					if err := known.RecordClaimScopeWithin(ctx, id, []string{"PRIV"}, claim, holds, nil); err != nil {
+					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "expiry rewrite":
+					if err := known.UpdateExpiry(ctx, id, func(record *KnownSession, _ uint64) error {
+						record.Expiry = &KnownExpiry{StreamID: "stream-a", RegisteredAfter: 7}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case "metadata rewrite of a damaged record":
+					if err := kv.Delete(layout.Keys()[0]); err != nil {
+						t.Fatal(err)
+					}
+					if err := known.RecordWithin(ctx, KnownSession{SessionID: id, Title: "metadata rewrite", Topics: []string{"holder"}}, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "last-seen rewrite":

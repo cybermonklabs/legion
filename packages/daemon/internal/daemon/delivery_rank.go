@@ -17,6 +17,16 @@ import (
 
 const rankRetryBase = time.Second
 
+type heardProjects struct {
+	projects []string
+	unknown  bool
+}
+
+func (h heardProjects) has(project string) bool {
+	_, found := slices.BinarySearch(h.projects, project)
+	return found && !h.unknown
+}
+
 func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 	clock := w.rankReadClock()
 	setProjects := w.setRankProjects
@@ -25,14 +35,15 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 	}
 	var decided, expiryID uint64
 	var expires, retryFilters, retryRead time.Time
-	var projects, subscribed []string
+	var projects []string
+	var heard heardProjects
 	var failures int
 	for ctx.Err() == nil {
 		if id, decision := w.admission.RankDecision(); id != decided {
 			decided, failures, retryRead = id, 0, time.Time{}
 			projects = w.foreignRankProjects(decision.ReadSet.Projects)
 			expiryID, expires = id, decision.Deadline()
-			if setProjects == nil || slices.Equal(projects, subscribed) {
+			if setProjects == nil || !heard.unknown && slices.Equal(projects, heard.projects) {
 				retryFilters = time.Time{}
 			} else if retryFilters.IsZero() {
 				retryFilters = clock.Now()
@@ -40,10 +51,8 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		}
 		if !retryFilters.IsZero() && !clock.Now().Before(retryFilters) {
 			retryFilters = time.Time{}
-			if w.updateRankProjects(ctx, setProjects, projects) != nil {
+			if heard = w.updateRankProjects(ctx, setProjects, heard, projects); heard.unknown {
 				retryFilters = clock.Now().Add(rankRetryBase)
-			} else {
-				subscribed = projects
 			}
 		}
 		if !expires.IsZero() && !clock.Now().Before(expires) {
@@ -55,8 +64,8 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		if !clock.Now().Before(retryRead) {
 			retryRead = time.Time{}
 			if ask, ok := w.admission.TakeRankAsk(); ok {
-				read, heard := w.fetchWatchedDeliveryRank(ctx, ask, setProjects, subscribed)
-				subscribed = heard
+				var read intake.RankDecisionRead
+				read, heard = w.fetchWatchedDeliveryRank(ctx, ask, setProjects, heard)
 				id := fmt.Sprintf("delivery-rank:%s:%s:%d", ask.Project, w.bootID, ask.ID)
 				w.applyRankFact(ctx, id, read)
 				if taken, _ := w.admission.RankDecision(); taken != ask.ID {
@@ -65,6 +74,9 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 				}
 				continue
 			}
+		}
+		if heard.unknown && retryFilters.IsZero() {
+			retryFilters = clock.Now().Add(rankRetryBase)
 		}
 		if !waitForRank(ctx, clock, w.rankWake, expires, retryFilters, retryRead) {
 			return
@@ -78,38 +90,39 @@ func (w *workflowRuntime) foreignRankProjects(projects map[string]int64) []strin
 	})
 }
 
-func (w *workflowRuntime) updateRankProjects(ctx context.Context, setProjects func(context.Context, []string) error, projects []string) error {
+func (w *workflowRuntime) updateRankProjects(ctx context.Context, setProjects func(context.Context, []string) error, heard heardProjects, projects []string) heardProjects {
 	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := setProjects(attempt, projects)
-	if err != nil && ctx.Err() == nil {
-		w.log.Warn("update the rank project's event subjects", "error", err)
+	if err := setProjects(attempt, projects); err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("update the rank project's event subjects", "error", err)
+		}
+		return heardProjects{projects: heard.projects, unknown: true}
 	}
-	return err
+	return heardProjects{projects: projects}
 }
 
-func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask intake.RankAsk, setProjects func(context.Context, []string) error, subscribed []string) (intake.RankDecisionRead, []string) {
+func (w *workflowRuntime) fetchWatchedDeliveryRank(ctx context.Context, ask intake.RankAsk, setProjects func(context.Context, []string) error, heard heardProjects) (intake.RankDecisionRead, heardProjects) {
 	for {
 		read := w.fetchDeliveryRank(ctx, ask)
 		if setProjects == nil || read.Answer == nil || ctx.Err() != nil {
-			return read, subscribed
+			return read, heard
 		}
 		var missing []string
 		for project := range read.Answer.ReadSet.Projects {
-			if _, heard := slices.BinarySearch(subscribed, project); project != w.dispatchProject && !heard {
+			if project != w.dispatchProject && !heard.has(project) {
 				missing = append(missing, project)
 			}
 		}
 		if len(missing) == 0 {
-			return read, subscribed
+			return read, heard
 		}
-		expanded := slices.Concat(subscribed, missing)
+		expanded := slices.Concat(heard.projects, missing)
 		slices.Sort(expanded)
-		if err := w.updateRankProjects(ctx, setProjects, expanded); err != nil {
+		if heard = w.updateRankProjects(ctx, setProjects, heard, slices.Compact(expanded)); heard.unknown {
 			slices.Sort(missing)
-			return intake.RankDecisionRead{Ask: ask, Unread: fmt.Sprintf("The Dispatch consumer cannot hear rank updates for %v yet.", missing)}, subscribed
+			return intake.RankDecisionRead{Ask: ask, Unread: fmt.Sprintf("The Dispatch consumer cannot hear rank updates for %v yet.", missing)}, heard
 		}
-		subscribed = expanded
 	}
 }
 
@@ -198,7 +211,7 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		if _, err := intake.ApplyFact(ctx, w.pool, "delivery-rank", id, fact, w.handlers...); err != nil {
+		if _, err := w.applyAdmissionFact(ctx, "delivery-rank", id, fact); err != nil {
 			w.log.Warn("apply delivery rank", "event_id", id, "error", err)
 			if backoff.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
 				return

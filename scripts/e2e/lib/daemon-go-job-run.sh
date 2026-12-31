@@ -60,15 +60,184 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_batch_program is the batcher. It writes each batch as one line, a JSON object with one key,
+# daemon_go_batch, whose value is the list of the batch's lines: an event as its JSON object, any other line as
+# a JSON string. The key marks a batch for every reader (scripts/e2e/docs/daemon-go-job.md); no other line that
+# reaches stdout has it. A batch line is at most LIMIT bytes long before its newline, and LIMIT is at most 16,383,
+# because the container runtime splits a log line of 16 KiB or more; a line that does not fit in a batch of its
+# own goes to stdout unchanged.
+daemon_go_batch_program='
+import json, os, select, signal, sys, time
+
+head, tail = b"{\"daemon_go_batch\":[", b"]}"
+line_max = 16383
+limit, window = min(int(sys.argv[1]), line_max), float(sys.argv[2])
+source, out = sys.stdin.fileno(), sys.stdout.buffer
+frame = len(head) + len(tail)
+# size is the length, without its newline, of the line that flush would write now.
+batch, size, opened, pending, stopping = [], frame, None, b"", False
+wake, woken = os.pipe()
+os.set_blocking(wake, False)
+os.set_blocking(woken, False)
+signal.set_wakeup_fd(woken)
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, lambda *_: None)
+if len(sys.argv) > 3:
+    os.write(int(sys.argv[3]), b"r")
+    os.close(int(sys.argv[3]))
+
+def write(data):
+    out.write(data)
+    out.flush()
+
+def flush():
+    global batch, size, opened
+    if batch:
+        write(head + b",".join(batch) + tail + b"\n")
+    batch, size, opened = [], frame, None
+
+# Python reads NaN and Infinity, which JSON lacks; a line that holds one is text, so each batch stays JSON.
+def constant(name):
+    raise ValueError(name)
+
+def add(raw, newline=b"\n"):
+    global size, opened
+    text = raw.decode("utf-8", "replace")
+    try:
+        event = isinstance(json.loads(text, parse_constant=constant), dict)
+    except Exception:
+        # A line that does not parse, as one nested deeper than Python recurses, is text.
+        event = False
+    item = text.encode() if event else json.dumps(text).encode()
+    if frame + len(item) > limit:
+        flush()
+        write(raw + newline)
+        return
+    if batch and size + 1 + len(item) > limit:
+        flush()
+    size += len(item) + (1 if batch else 0)
+    batch.append(item)
+    if opened is None:
+        opened = time.monotonic()
+
+while True:
+    wait = None if opened is None else max(0.0, opened + window - time.monotonic())
+    ready = select.select([source, wake], [], [], wait)[0]
+    if wake in ready:
+        try:
+            os.read(wake, 512)
+        except BlockingIOError:
+            pass
+        stopping = True
+        flush()
+    if source in ready:
+        chunk = os.read(source, 1 << 16)
+        if not chunk:
+            break
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            add(line)
+        if stopping or (opened is not None and time.monotonic() - opened >= window):
+            flush()
+    elif not ready:
+        flush()
+if pending:
+    add(pending, b"")
+flush()
+# Python sets TERM, INT and HUP back to their defaults as it finalizes; os._exit skips that, so a stop signal
+# that comes after the last flush cannot end the batcher with status 143.
+os._exit(0)
+'
+
+# daemon_go_wait PID waits for PID to end, through any trap that interrupts the wait, and returns its status.
+# A wait that a trap interrupts returns above 128 while PID runs on; once PID has ended, bash keeps its
+# status for the last wait, even when an earlier wait or its SIGCHLD handler reaped it.
+daemon_go_wait() {
+  while kill -0 "$1" 2>/dev/null; do wait "$1" 2>/dev/null || true; done
+  wait "$1"
+}
+
+# daemon_go_pipe FIFO opens FIFO as a pipe, and sets daemon_go_pipe_r and daemon_go_pipe_w to its read and write
+# ends. A FIFO that this shell holds open for reading and writing has a reader and a writer, so neither open blocks.
+daemon_go_pipe() {
+  local both opened=0
+  exec {both}<>"$1" || return 1
+  exec {daemon_go_pipe_r}<"$1" {daemon_go_pipe_w}>"$1" || opened=1
+  exec {both}>&-
+  return "$opened"
+}
+
+# daemon_go_stop SIGNAL is the trap of SIGNAL while daemon_go_run_tests runs: it stops go test and tells the
+# batcher to write each line as soon as it reads it.
+daemon_go_stop() {
+  daemon_go_stopped=${daemon_go_stopped:-$1}
+  [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true
+  [ -z "$daemon_go_batcher" ] || kill -TERM "$daemon_go_batcher" 2>/dev/null || true
+}
+
+# daemon_go_run_tests LOG ERR COMMAND... runs COMMAND, appends its stdout to LOG and its stderr to ERR, writes its
+# stdout to this shell's stdout in batches, and sets status to its exit status. The shell owns the three pipes,
+# so no stage blocks on an open, and a stage that cannot start closes its ends as it exits. The batcher says it
+# is ready only once it handles TERM, INT and HUP, and COMMAND starts only then. A batcher that ends without
+# saying so leaves tee to write each line to stdout as it is, as before batching, with one warning. On one of
+# those signals, the runner stops COMMAND, has the batcher flush at once and after each read, waits until tee
+# and the batcher have written every line, and then raises the signal again. The runner sets no trap of its own
+# for these signals, so this function leaves them at their defaults when it returns.
 daemon_go_run_tests() {
-  local log=$1 err=$2
+  local log=$1 err=$2 pipes made=0 ready='' batcher teer='' tee_status=0 batch_status=0
+  local events_r events_w batches_r batches_w ready_r ready_w
   shift 2
-  set +e
-  "$@" 2>>"$err" | tee -a "$log"
-  local -a statuses=("${PIPESTATUS[@]}")
-  set -e
-  [ "${statuses[1]}" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
-  status=${statuses[0]}
+  status=0
+  pipes=$(mktemp -d) || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  { mkfifo "$pipes/events" "$pipes/batches" "$pipes/ready" &&
+    daemon_go_pipe "$pipes/events" && events_r=$daemon_go_pipe_r events_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/batches" && batches_r=$daemon_go_pipe_r batches_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/ready" && ready_r=$daemon_go_pipe_r ready_w=$daemon_go_pipe_w; } || made=$?
+  rm -rf "$pipes"
+  [ "$made" -eq 0 ] || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  daemon_go_producer='' daemon_go_batcher='' daemon_go_stopped=''
+  trap 'daemon_go_stop TERM' TERM
+  trap 'daemon_go_stop INT' INT
+  trap 'daemon_go_stop HUP' HUP
+  (exec python3 -c "$daemon_go_batch_program" 15000 1 3 <&"$batches_r" 3>&"$ready_w" \
+    {events_r}<&- {events_w}>&- {batches_r}<&- {batches_w}>&- {ready_r}<&- {ready_w}>&-) &
+  batcher=$!
+  exec {batches_r}<&- {ready_w}>&-
+  until read -r -n 1 -u "$ready_r" ready || [ "$?" -le 128 ]; do :; done
+  exec {ready_r}<&-
+  if [ "$ready" = r ]; then
+    daemon_go_batcher=$batcher
+  else
+    exec {batches_w}>&-
+    daemon_go_wait "$batcher" || batch_status=$?
+    batcher=''
+    exec {batches_w}>&1
+    [ -n "$daemon_go_stopped" ] ||
+      echo "the step's batcher did not start (exit $batch_status): its stdout gets each line of $log unbatched" >&2
+    batch_status=0
+  fi
+  if [ -z "$daemon_go_stopped" ]; then
+    (trap '' TERM INT HUP; exec tee -a -p "$log" <&"$events_r" >&"$batches_w" {events_r}<&- {events_w}>&- {batches_w}>&-) &
+    teer=$!
+    # env gives COMMAND SIGINT and SIGQUIT at their defaults, which bash ignores in a background job.
+    env --default-signal=INT,QUIT "$@" >&"$events_w" 2>>"$err" <&0 {events_r}<&- {events_w}>&- {batches_w}>&- &
+    daemon_go_producer=$!
+  fi
+  exec {events_r}<&- {events_w}>&- {batches_w}>&-
+  [ -z "$daemon_go_stopped" ] || daemon_go_stop "$daemon_go_stopped"
+  if [ -n "$daemon_go_producer" ]; then daemon_go_wait "$daemon_go_producer" || status=$?; fi
+  daemon_go_producer=''
+  [ -z "$teer" ] || daemon_go_wait "$teer" || tee_status=$?
+  [ -z "$batcher" ] || daemon_go_wait "$batcher" || batch_status=$?
+  daemon_go_batcher=''
+  trap - TERM INT HUP
+  [ "$tee_status" -eq 0 ] || echo "step could not write its log: $log" >&2
+  [ "$batch_status" -eq 0 ] || echo "the step's batched stdout stopped (exit $batch_status): Cloud Logging lacks the rest of its events, which $log keeps" >&2
+  if [ -n "$daemon_go_stopped" ]; then
+    [ -n "$teer" ] || status=$((128 + $(kill -l "$daemon_go_stopped")))
+    kill -s "$daemon_go_stopped" "$BASHPID"
+  fi
+  [ "$tee_status" -eq 0 ] || return 3
 }
 
 daemon_go_shared_executable() {
@@ -106,6 +275,7 @@ daemon_go_nats_server() {
 
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from owner=packages/envoy
+  local -a stamp=()
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   while [ ! -f "$owner/go.mod" ]; do
     case $owner in
@@ -124,7 +294,9 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build -modfile="$copy/go.mod" \
+    { [ -n "$older" ] || [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] ||
+      mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh); } &&
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build "${stamp[@]}" -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
@@ -482,7 +654,7 @@ daemon_go_step_record() {
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
   local database_kind database_from
-  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local -a race=() stamp=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
   source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
@@ -580,7 +752,8 @@ daemon_go_main() {
     to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
   step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh)
+  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${stamp[@]}")
   : >"$scratch/step-records.ndjson"
   : >"$scratch/subtest-skips.tsv"
   : >"$scratch/verdict-rows.tsv"

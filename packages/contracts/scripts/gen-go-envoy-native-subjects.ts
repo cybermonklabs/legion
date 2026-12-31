@@ -34,11 +34,9 @@ import {
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_INBOX_ROOT,
   ENVOY_MAILBOX_FENCE_PREFIX,
-  ENVOY_MARK_OWNER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_NOTICE_PREFIX,
-  ENVOY_OWNER_WAKE_PREFIX,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
@@ -54,6 +52,8 @@ import {
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_INBOX_PREFIX,
+  ENVOY_SESSION_LIST_MAX_BYTES,
+  ENVOY_SESSION_LIST_PREFIX,
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
@@ -84,6 +84,7 @@ import "regexp"
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
+	SessionListPrefix = ${JSON.stringify(ENVOY_SESSION_LIST_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
 	MailboxFencePrefix = ${JSON.stringify(ENVOY_MAILBOX_FENCE_PREFIX)}
 	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
@@ -95,8 +96,6 @@ const (
 	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
 	RetirePrefix = ${JSON.stringify(ENVOY_RETIRE_PREFIX)}
 	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
-	MarkOwnerPrefix = ${JSON.stringify(ENVOY_MARK_OWNER_PREFIX)}
-	OwnerWakePrefix = ${JSON.stringify(ENVOY_OWNER_WAKE_PREFIX)}
 	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
 	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
@@ -150,6 +149,10 @@ const (
 // RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
 // SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
 const RoleMaxBytes = ${ENVOY_ROLE_MAX_BYTES}
+
+// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
+// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
+const SessionListMaxBytes = ${ENVOY_SESSION_LIST_MAX_BYTES}
 
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and

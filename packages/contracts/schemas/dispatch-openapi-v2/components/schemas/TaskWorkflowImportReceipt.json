@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "import_id": {
+      "type": "string"
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "import_id",
+    "plan_id"
+  ],
+  "type": "object"
+}

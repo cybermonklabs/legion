@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,100 +34,110 @@ type retractedResult struct {
 
 func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultRetractionInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
-	if reason == "" {
-		writeError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	reason := retractionReason(input.Reason)
+	if err := retractionReasonRefusal(reason); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !requireUUIDPath(w, r, "result", apicode.ResultIDInput) {
+	if !core.RequireUUIDPath(w, r, "result", apicode.ResultIDInput) {
 		return
 	}
 	retraction, ok := s.retractCheckResultAs(w, r, actor, r.PathValue("id"), reason, nil)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, retraction)
+	core.WriteJSON(w, http.StatusCreated, retraction)
 }
 
 func (s *server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
-	person := s.callerHoldsScope(r, model.ScopePerson)
-	callerProject, _, err := s.callerProject(r)
+	person := s.CallerHoldsScope(r, model.ScopePerson)
+	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	tx, err := s.begin(r.Context())
+	if !s.RequireCallerReads(w, r, missingResultV1(resultID), core.ProjectPathResultForAPI) {
+		return model.CheckResultRetraction{}, false
+	}
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	defer tx.Rollback(r.Context())
 
 	result, err := readRetractedResult(r.Context(), tx, resultID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	if err := refuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	if err := s.refuseRetractionBy(r.Context(), tx, actor, person, result); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
+	repeats, err := repeatsStandingRetraction(r.Context(), tx, resultID, unchanged)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if unchangedHolds {
+	if repeats {
 		return model.CheckResultRetraction{}, true
 	}
 
-	event, err := s.appendEvent(r.Context(), tx, issueOwner(result.CheckIssueKey).event(
-		"result.retracted", actor, model.CheckResultRetractedEventPayload{
+	event, err := s.AppendEvent(r.Context(), tx, model.ResultRetracted.New(
+		core.IssueOwner(result.CheckIssueKey).Event("", actor, nil), actor, model.CheckResultRetractedEventPayload{
 			ResultID: resultID, Issue: result.IssueKey, CheckIssue: result.CheckIssueKey,
 			CheckBlockID: result.CheckBlockID, CommitSHA: result.CommitSHA, Reason: reason,
 		}))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	seq := int64(event.Seq)
 	retraction := model.CheckResultRetraction{
-		ResultID: resultID, Reason: reason, Session: sessionOf(actor), Actor: actor, EventSeq: &seq,
+		ResultID: resultID, Reason: reason, Session: core.SessionOf(actor), Actor: actor, EventSeq: &seq,
 	}
 	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	return retraction, true
 }
 
-func resultRetractionRefusal(
-	ctx context.Context, q queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
+func retractionReasonRefusal(reason string) error {
+	if reason == "" {
+		return core.Errorf(apicode.RetractionInput,
+			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	}
+	return nil
+}
+
+func repeatsStandingRetraction(
+	ctx context.Context, q core.Queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
 ) (bool, error) {
 	retracted, err := resultIsRetracted(ctx, q, resultID)
 	if err != nil || !retracted {
@@ -140,13 +152,25 @@ func resultRetractionRefusal(
 			return true, nil
 		}
 	}
-	return false, errorf(apicode.ResultRetracted,
+	return false, core.Errorf(apicode.ResultRetracted,
 		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
+}
+
+func retractionReason(raw string) string {
+	return strings.TrimSpace(pmdoc.LineFeeds(raw))
+}
+
+func retractionUnchangedBy(body retractResultStateInput, actor model.Actor) func(model.CheckResultRetracted) bool {
+	return func(standing model.CheckResultRetracted) bool {
+		present := body
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
+		return apiform.ChangesNothing(body, present, apiform.SetBy(apiform.IdentityOf(standing.Actor)), apiform.IdentityOf(actor))
+	}
 }
 
 // refuseRetractionBy refuses every caller but the three a retraction belongs to:
 func (s *server) refuseRetractionBy(
-	ctx context.Context, q queryer, actor model.Actor, person bool, result retractedResult,
+	ctx context.Context, q core.Queryer, actor model.Actor, person bool, result retractedResult,
 ) error {
 	session := ""
 	if actor.Kind == "session" {
@@ -165,12 +189,12 @@ func (s *server) refuseRetractionBy(
 	if session != "" && session == holder {
 		return nil
 	}
-	return errorf(apicode.RetractionForbidden,
+	return core.Errorf(apicode.RetractionForbidden,
 		"three callers retract this result: the session that recorded it, the session holding the Dispatch claim of %s, and a person. Take that claim, or send the request with a personal token.",
 		result.IssueKey)
 }
 
-func claimingSession(ctx context.Context, q queryer, key string) (string, error) {
+func claimingSession(ctx context.Context, q core.Queryer, key string) (string, error) {
 	var holder string
 	if err := q.QueryRow(ctx, `
 		select coalesce(case when claimed_by ->> 'kind' = 'session' then claimed_by ->> 'id' end, '')
@@ -182,15 +206,15 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 }
 
 // (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
-func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
+func readRetractedResult(ctx context.Context, q core.Queryer, id string) (retractedResult, error) {
 	var result retractedResult
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select issue_key, check_issue_key, check_block_id, commit_sha, session
 		from check_results where id = $1
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return retractedResult{}, errorf(apicode.ResultNotFound, "result not found")
+		return retractedResult{}, missingResultV1(id)
 	}
 	if err != nil {
 		return retractedResult{}, fmt.Errorf("read result %s: %w", id, err)
@@ -198,34 +222,42 @@ func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedRe
 	return result, nil
 }
 
+func missingResultV1(string) error {
+	return core.Errorf(apicode.ResultNotFound, "result not found")
+}
+
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
 // does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
-func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue string) error {
+func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
 	if caller == "" {
 		return nil
 	}
-	project, private, err := checkIssueProject(ctx, q, caller, checkIssue)
+	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
-		return outsideProjectScopeError(caller)
+	if !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
+		return core.OutsideProjectScopeError(caller)
 	}
 	return nil
 }
 
 // (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
-func projectOfRetractedCheck(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+func projectOfRetractedCheck(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+	id, ok := access.CanonicalID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
+	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c
 		join issues i on i.key = c.check_issue_key
 		join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
-func resultIsRetracted(ctx context.Context, q queryer, id string) (bool, error) {
+func resultIsRetracted(ctx context.Context, q core.Queryer, id string) (bool, error) {
 	var retracted bool
 	err := q.QueryRow(ctx, `select true from check_result_retractions where result_id = $1`, id).Scan(&retracted)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -237,7 +269,7 @@ func resultIsRetracted(ctx context.Context, q queryer, id string) (bool, error) 
 	return true, nil
 }
 
-func standingRetraction(ctx context.Context, q queryer, id string) (model.CheckResultRetracted, error) {
+func standingRetraction(ctx context.Context, q core.Queryer, id string) (model.CheckResultRetracted, error) {
 	var retraction model.CheckResultRetracted
 	var actorJSON []byte
 	if err := q.QueryRow(ctx, `
@@ -251,40 +283,8 @@ func standingRetraction(ctx context.Context, q queryer, id string) (model.CheckR
 	return retraction, nil
 }
 
-func loadCheckResultRetractions(
-	ctx context.Context, q queryer, artifactID string,
-) (map[string]model.CheckResultRetracted, error) {
-	rows, err := q.Query(ctx, `
-		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
-		from check_result_retractions retraction
-		join check_results result on result.id = retraction.result_id
-		where result.check_artifact_id = $1::uuid
-	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	retractions := map[string]model.CheckResultRetracted{}
-	for rows.Next() {
-		var id string
-		var retraction model.CheckResultRetracted
-		var actorJSON []byte
-		if err := rows.Scan(&id, &retraction.Reason, &actorJSON, &retraction.CreatedAt); err != nil {
-			return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
-		}
-		if err := json.Unmarshal(actorJSON, &retraction.Actor); err != nil {
-			return nil, fmt.Errorf("decode a retraction's actor: %w", err)
-		}
-		retractions[id] = retraction
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
-	}
-	return retractions, nil
-}
-
 func insertCheckResultRetraction(ctx context.Context, tx pgx.Tx, retraction *model.CheckResultRetraction) error {
-	actorJSON, err := encodeJSON(retraction.Actor)
+	actorJSON, err := core.EncodeJSON(retraction.Actor)
 	if err != nil {
 		return err
 	}

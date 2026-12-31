@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -44,6 +45,8 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
+	"KV_envoy_privacy_answer":     "STORE",
+	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -54,7 +57,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
-	"KV_envoy_session_ends":       "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
@@ -271,6 +273,23 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 		"operator-roleleases", "operator-rolesuccession", "operator-presence", "operator-redelivery", "operator-store",
 	}, users)
 	require.ElementsMatch(t, users, OperatorUsers())
+}
+
+// StoreAccountWords names the word of every store account of every step. None is the token under
+// which the role service answers a listener beside its per-account prefixes, or a listener's right
+// to that account's deliveries would reach the role service's answers.
+func TestNoStoreAccountsWordIsTheRoleServicesReplyToken(t *testing.T) {
+	t.Parallel()
+	var words []string
+	for _, step := range declaredSteps {
+		for _, a := range declared(t, step, Inputs{}).StoreAccounts() {
+			if word := AccountWord(a.Name); !slices.Contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	require.ElementsMatch(t, words, StoreAccountWords())
+	require.NotContains(t, words, native.RoleReplyToken)
 }
 
 func accountsMissingINFO(l Layout) []string {
@@ -843,6 +862,18 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 }
 
+func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
+	t.Parallel()
+	for stream, account := range containmentHolders {
+		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
+		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
+		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
+	}
+	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
+		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
+	}
+}
+
 // The stores a step moves out of the global account are every store at the first hold, each once
 // and named by its stream, and none at the containment cut, whose moves all leave JETSTREAM; with no
 // layout there are none.
@@ -1097,6 +1128,7 @@ var writerFamilyRows = []struct {
 	family, stream string
 	writers        []string
 }{
+	{"notifications.envoy.brokerwake.*", "ENVOY_NOTIFICATIONS", []string{"BROKER_WAKE"}},
 	{"notifications.envoy.mailbox.session.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.mailbox.fence.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
@@ -1107,11 +1139,13 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 }
 
-// Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account
-// that holds its stream into its writers' accounts alone, the expiry notices into CLIENTS and ROLE
-// both: the holder exports it once, as a same-name service whose one response carries the stored
+// Each protected family whose writer sits in FANOUT or ROLE, and the notice lane, crosses at each
+// step from the account that holds its stream into its writers' accounts alone, the expiry notices
+// into CLIENTS and ROLE both, the notice lane into CLIENTS and neither of its other writers'
+// accounts: the holder exports it once, as a same-name service whose one response carries the stored
 // publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
 // under its own name; and no other import or export of any account carries a subject of it. Every
 // fixture input leaves the crossings as the bare declaration has them.
@@ -1438,23 +1472,17 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
-func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
+	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
 	first := declared(t, StepFirstHold, Inputs{})
-	contained := declared(t, StepContainment, Inputs{})
-	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
-		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
-			stream := "KV_" + bucket
-			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-			}
-			services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
-			require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
-			require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
-		})
+	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
+	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
+		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 	}
+	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
+	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
+	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
 }
 
 func storeCalls(stream string) []string {

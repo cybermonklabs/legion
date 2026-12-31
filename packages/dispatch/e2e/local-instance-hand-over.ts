@@ -24,11 +24,13 @@ export function handOverMessage(handOver: HandOver): string {
   ].filter((variable) => env[variable] !== undefined);
   const harnessEnvironment = [
     `DATABASE_URL=${shellQuote(database.url)}`,
+    ...(handOver.supplied && env.PGPORT ? [`PGPORT=${shellQuote(env.PGPORT)}`] : []),
     ...Object.entries(handOver.ports).map(([variable, port]) => `${variable}=${port}`),
     ...switches.map((variable) => `${variable}=${shellQuote(env[variable] ?? "")}`),
   ].join(" ");
   const receivingShellGuard = passwordLeftOut
     ? `sh -c ${shellQuote(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: `${PGSERVICE+x}` is shell text for sh, which expands it to x when PGSERVICE is set, even to an empty value
         'if [ "${PGSERVICE+x}" = x ]; then ' +
           "printf '%s\\n' 'refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)' >&2; " +
           'exit 2; fi; exec "$@"'

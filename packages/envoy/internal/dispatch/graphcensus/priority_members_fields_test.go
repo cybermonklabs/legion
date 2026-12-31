@@ -194,7 +194,7 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 	execIssues(t, database, "write the hour of the other row's newest event apart from its stored time",
 		`update priority_members set newest_event_hour = '2026-01-01 05:00:00+00' where issue_key = $1`, other)
 
-	report, err := CensusPriorityMembers(context.Background(), database)
+	report, err := CensusPriorityMembers(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("census priority_members: %v", err)
 	}

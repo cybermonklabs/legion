@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,24 +25,74 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 type Store struct {
-	Pool                           *Pool
+	Pool *Pool
+	storeSettings
+	ranking                    atomic.Pointer[SearchRanking]
+	searchItemsQueueRows       atomic.Int64
+	searchItemsQueueFiles      atomic.Int64
+	searchItemsQueueFilesFirst atomic.Bool
+	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
+	system                     *Store
+	owable                     struct {
+		once    sync.Once
+		indexes []OwableIndex
+		err     error
+	}
+}
+
+type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
-	recipientsCatchUp              recipientsCatchUp
+	FileSearch                     FileSearch
+	searchIndexStepTimeout         time.Duration
+	searchIndexStepLockTimeout     time.Duration
+	searchIndexStepIdleTimeout     time.Duration
+	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
-	beforeStep                     func(ctx context.Context, migration pgmigrate.Migration) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexHooks               searchIndexHooks
 	locking                        pgmigrate.Locking
-	ranking                        atomic.Pointer[SearchRanking]
-	searchItemsQueueRows           atomic.Int64
+	largeTableBytes                int64
+	budget                         time.Duration
+	retired                        []retiredIndex
+	markedBuildBytes               func(ctx context.Context, q pgmigrate.Querier, table string) (int64, error)
+	migrations                     []pgmigrate.Migration
+	owedIndexBuildTimeout          time.Duration
+	owedIndexDropTimeout           time.Duration
+	afterOwedBuildFailure          func(ctx context.Context, index IndexName)
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool: pool,
+		storeSettings: storeSettings{
+			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
+			locking:                 s.locking,
+		},
+		system: s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -69,15 +120,21 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	roles              roles.Set
-	sizes              PoolSizes
-	leaseCallers       *LeaseCallers
-	budget             int
-	hasBudget          bool
-	maxConnIdleTime    time.Duration
-	hasMaxConnIdleTime bool
-	idleSessionEnded   func(EndedSession)
-	decorators         []Decorator
+	roles               roles.Set
+	sizes               PoolSizes
+	leaseCallers        *LeaseCallers
+	budget              int
+	hasBudget           bool
+	maxConnIdleTime     time.Duration
+	hasMaxConnIdleTime  bool
+	idleSessionEnded    func(EndedSession)
+	largeTableBytes     int64
+	hasLargeTableBytes  bool
+	extraMigrations     fs.FS
+	indexBuildBudget    time.Duration
+	hasIndexBuildBudget bool
+	retired             []string
+	decorators          []Decorator
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -141,7 +198,32 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, options, sizes)
+	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
+		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
+	}
+	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
+		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
+	}
+	retired, err := parseRetiredIndexes(options.retired)
+	if err != nil {
+		return nil, err
+	}
+	var migrations []pgmigrate.Migration
+	if options.extraMigrations != nil {
+		var err error
+		if migrations, err = extendedMigrations(options.extraMigrations); err != nil {
+			return nil, fmt.Errorf("the extra migrations refused: %w", err)
+		}
+	}
+	s, err := open(ctx, databaseURL, options, sizes)
+	if err != nil {
+		return nil, err
+	}
+	s.largeTableBytes = options.largeTableBytes
+	s.budget = options.indexBuildBudget
+	s.retired = retired
+	s.migrations = migrations
+	return s, nil
 }
 
 func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
@@ -155,22 +237,29 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if declared {
 		return nil, fmt.Errorf(
 			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
-			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, poolTable[sharedPool].DefaultFor(options.roles))
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
+	}
+	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
+		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if options.maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
+	cancels := &poolCancels{}
+	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -186,6 +275,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
+		cancels:          cancels,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
@@ -196,7 +286,15 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	return &Store{Pool: wrapped}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit":                           "off",
+	"default_transaction_isolation": "read committed",
+	"datestyle":                     "ISO",
+	"intervalstyle":                 "postgres",
+	"bytea_output":                  "hex",
+	"extra_float_digits":            "3",
+	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -204,14 +302,22 @@ func applySessionSettings(config *pgx.ConnConfig) {
 	}
 }
 
+// PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
+// starts with jit off. Where the client of a request ends it while one of the request's statements
+// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
+// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
+// The health, room-appends, listen and lease pools keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
+	cancelOnRequestAbort(config)
 	return config, nil
 }
 
@@ -220,6 +326,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -254,115 +362,8 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
+	return s.migrateSet(ctx, s.migrationSet, math.MaxInt)
 }
-
-func (s *Store) MigrateForServing(ctx context.Context) error {
-	return s.migrateForServing(ctx, embeddedMigrations)
-}
-
-func (s *Store) migrateForServing(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
-	migrations, err := s.loadSet(load)
-	if err != nil {
-		return err
-	}
-	_, err = s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
-		return servingSelection(migrations, recorded)
-	})
-	return err
-}
-
-func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
-	return s.migrateDeferredIndexes(ctx, embeddedMigrations)
-}
-
-func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
-	migrations, err := s.loadSet(load)
-	if err != nil {
-		return err
-	}
-	rows, err := pgmigrate.ReadRecorded(ctx, s.Pool, versionTable)
-	if err != nil {
-		return err
-	}
-	read := make(map[int]bool, len(rows))
-	for _, row := range rows {
-		read[row.Version] = true
-	}
-	pending := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		if read[m.Version] {
-			return false
-		}
-		return deferredIndexVersion(m.Version) || coversDeferredIndex(m) && !slices.ContainsFunc(m.Baseline.Covers, func(c pgmigrate.Covered) bool { return !read[c.Version] })
-	})
-	if !pending {
-		return nil
-	}
-	recorded, err := s.prepareVersionTable(ctx, migrations)
-	if err != nil {
-		return err
-	}
-	byVersion := make(map[int]pgmigrate.Migration, len(migrations))
-	coveredIndexes := map[int]bool{}
-	for _, m := range migrations {
-		byVersion[m.Version] = m
-		if coversDeferredIndex(m) {
-			for _, c := range m.Baseline.Covers {
-				if deferredIndexVersion(c.Version) {
-					coveredIndexes[c.Version] = true
-				}
-			}
-		}
-	}
-	var failures []error
-	recordBaselines := func() {
-		if _, err := s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
-			serving := servingSelection(migrations, recorded)
-			return func(version int) bool {
-				m, ok := byVersion[version]
-				return ok && coversDeferredIndex(m) && serving(version)
-			}
-		}); err != nil {
-			failures = append(failures, err)
-		}
-	}
-	if len(recorded) != 0 {
-		recordBaselines()
-	}
-	for _, migration := range migrations {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		if !deferredIndexVersion(migration.Version) || recorded[migration.Version] {
-			continue
-		}
-		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
-			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
-			if ctx.Err() != nil {
-				return errors.Join(failures...)
-			}
-			slog.ErrorContext(ctx, "dispatch: deferred index migration failed", "migration", migration.Name, "error", err)
-		}
-		if coveredIndexes[migration.Version] {
-			if err := ctx.Err(); err != nil {
-				return errors.Join(append(failures, err)...)
-			}
-			recordBaselines()
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func deferredIndexVersion(version int) bool {
-	switch version {
-	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
-		return true
-	}
-	return false
-}
-
-const deferredIndexKey int64 = 0x494e424f58494458
 
 func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
 	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
@@ -373,16 +374,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 }
 
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
-	on := &Store{
-		Pool:                           s.Pool,
-		TextVersionsReachMargin:        s.TextVersionsReachMargin,
-		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
-		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
-		beforeBaseline:                 s.beforeBaseline,
-		inBaseline:                     s.inBaseline,
-		retirementHooks:                s.retirementHooks,
-		locking:                        s.locking,
-	}
+	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
@@ -393,7 +385,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 }
 
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
-	return s.migrateSet(ctx, embeddedMigrations, version)
+	return s.migrateSet(ctx, s.migrationSet, version)
 }
 
 func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
@@ -415,12 +407,6 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 func Migrations() fs.FS {
 	return migrationFiles
 }
-
-var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
-		return earlierTexts
-	})
-})
 
 func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migration) pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
 	set, err := pgmigrate.LoadBuilt(fsys, dir)
@@ -588,21 +574,22 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
-	return s.applySelection(ctx, migrations, func(map[int]bool) func(int) bool { return selected })
+func (s *Store) migrationRun() pgmigrate.Locking {
+	run := s.locking.ForRun()
+	run.GiveWayTo, run.GiveWayKey = IndexBuildApplication, OwedIndexLockKey
+	return run
 }
 
-func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migration, selection func(recorded map[int]bool) func(int) bool) ([]int, error) {
-	run := s.locking.ForRun()
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	run := s.migrationRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return nil, err
 	}
-	selected := selection(recorded)
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)
@@ -621,21 +608,22 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		applied = append(applied, versions...)
-		if err := s.vacuumRewritten(ctx, run, rewritten); err != nil {
+		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
 			return applied, err
 		}
-		plan = pgmigrate.PlanRun(migrations, recorded, selection(recorded))
+		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
-	for _, migration := range plan.Steps {
-		if s.beforeStep != nil {
-			if err := s.beforeStep(ctx, migration); err != nil {
-				return applied, err
-			}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
 		}
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration)
+	}
+	step := &indexBuildStep{budget: s.budget}
+	for _, migration := range plan.Steps {
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -643,12 +631,21 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, s.grantVersionTable(ctx, run)
+	return applied, s.grantRunnerTables(ctx, run)
 }
 
 const migrationLockKey int64 = 8150001
 
 const migrationKeyName = "the migration key"
+
+// deferredIndexKey is the advisory key under which a process of the release before this one builds
+// the six index migrations that release defers, in its migrate run or after a step-off process
+// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
+// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// and no progress row, holding a snapshot that a search index build's last wait would wait for:
+// a search index build reads this key before its first drop or build of each index and defers while a
+// session holds it, which a session does only while a process of that release runs.
+const deferredIndexKey int64 = 0x494e424f58494458
 
 const (
 	KeyPollFirstPause = 50 * time.Millisecond
@@ -738,7 +735,10 @@ func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration
 
 func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
-	conn := pooled.Conn()
+	return s.unlockKey(pooled.Conn(), key, name)
+}
+
+func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
@@ -780,6 +780,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			`); err != nil {
 				return fmt.Errorf("create schema migrations table: %w", err)
 			}
+			if _, err := tx.Exec(ctx, indexBuildDeclarations); err != nil {
+				return fmt.Errorf("create the index build declarations table: %w", err)
+			}
 			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, func(columns map[string]string) []string {
 				if widen && columns["version"] == "integer" {
 					return []string{"alter column version type bigint"}
@@ -808,16 +811,16 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
 	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
 		ran = ran || recorded
 		return err
 	}
@@ -829,9 +832,9 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
 	if migration.NonTransactional {
-		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
+		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
 	var fixes []pgmigrate.Fix
 	var ran bool
@@ -858,15 +861,25 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
+		if migration.Name == ownerLockGateContractMigration {
+			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
+				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
+			}
+		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
 		if migration.Name == documentBlockPositionMigration {
-			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
 				return executeError{err}
 			}
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		if err := quietly(ctx, tx, migration.Version, func() error {
+			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		}); err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
@@ -884,25 +897,18 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (ran bool, err error) {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (ran bool, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
 	conn := pooled.Conn()
-	key, lockName, keyName := migrationLockKey, migrationLockName, migrationKeyName
-	exec := locking.ExecNonTransactional
-	if deferredIndexVersion(migration.Version) {
-		key, lockName, keyName = deferredIndexKey, "the deferred index advisory lock", "the deferred index key"
-		locking.WatchConn = s.searchIndexWatchConn
-		exec = locking.ExecNonTransactionalWaiting
-	}
-	if err := s.pollSessionKey(ctx, conn, key, lockName); err != nil {
+	if err := s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName); err != nil {
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
@@ -917,16 +923,24 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return false, nil
 	}
-	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+	if index, ok := indexBuildOf(migration); ok {
+		return s.applyMarkedBuild(ctx, locking, conn, step, markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+	}
+	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err
 	}
-	if s.afterNonTransactionalStatement != nil {
-		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
-			return false, err
-		}
+	if err := s.afterStatement(ctx, conn); err != nil {
+		return false, err
 	}
 	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (s *Store) afterStatement(ctx context.Context, conn *pgx.Conn) error {
+	if s.afterNonTransactionalStatement == nil {
+		return nil
+	}
+	return s.afterNonTransactionalStatement(ctx, conn)
 }

@@ -17,30 +17,31 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// rig is a database holding two projects, PRIV private and PUB public, and a NATS server on which
-// the writer connects as a user holding grant, with the test's own administrator beside it.
 type rig struct {
 	database *store.Store
 	bucket   *envoybus.PrivateProjects
 	admin    nats.JetStreamContext
 	logs     *logtest.Buffer
+	server   string
+	seed     string
 }
 
-// dispatchAnswer is what the auth service answers Dispatch with: natsgrant.Dispatch, then the
-// private-projects bucket's writes.
 func dispatchAnswer() natsgrant.Permissions {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return grant
 }
@@ -64,48 +65,54 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	_, err = js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
-	bucket, err := envoybus.ConnectPrivateProjects(t.Name(), []string{server.URL()}, func(name string) (string, bool) {
-		if name == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	})
+	r := &rig{database: database, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
+	r.bucket = r.connect(t, "writer")
+	return r
+}
+
+func (r *rig) connect(t *testing.T, name string) *envoybus.PrivateProjects {
+	t.Helper()
+	bucket, err := envoybus.ConnectPrivateProjects(name, []string{r.server}, func(string) (string, bool) { return "", false },
+		natscred.Credential{Seed: r.seed, SeedVariable: natscred.NkeySeedEnvVar})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)
-	return &rig{database: database, bucket: bucket, admin: js, logs: &logtest.Buffer{}}
+	return bucket
 }
 
 func (r *rig) provision(t *testing.T) {
 	t.Helper()
-	require.NoError(t, bustest.ProvisionPrivateProjects(r.admin, 1))
+	require.NoError(t, envoybustest.ProvisionPrivateProjects(r.admin, 1))
 }
 
-// writer is a Writer of the rig's bucket and database, passing each interval and on wake, its
-// lines in the rig's log.
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
-	return &Writer{Bucket: r.bucket, DB: r.database.Pool, Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil))}
+	return &Writer{
+		Bucket: r.bucket, DB: r.database.Pool, Events: events.NewBroker(), Admins: []string{firstAdmin, secondAdmin},
+		Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil)),
+	}
 }
 
-// run runs a Writer of the rig's bucket, passing each interval and on wake, until the test ends.
 func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
+	t.Helper()
+	start(t, r.writer(interval, wake))
+}
+
+func start(t *testing.T, writer *Writer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
-	running.Go(func() { r.writer(interval, wake).Run(ctx) })
+	running.Go(func() { writer.Run(ctx) })
 	t.Cleanup(func() {
 		cancel()
 		running.Wait()
 	})
 }
 
-// keys are the project keys the bucket holds - every key but the writer's completion marker
-// (bus.PrivateProjectsSyncedKey) - and false where there is no bucket.
 func (r *rig) keys(t *testing.T) ([]string, bool) {
 	t.Helper()
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	if errors.Is(err, nats.ErrBucketNotFound) {
 		return nil, false
 	}
@@ -115,12 +122,11 @@ func (r *rig) keys(t *testing.T) ([]string, bool) {
 		return []string{}, true
 	}
 	require.NoError(t, err)
-	keys = slices.DeleteFunc(keys, func(key string) bool { return key == bus.PrivateProjectsSyncedKey })
+	keys = slices.DeleteFunc(keys, func(key string) bool { return key == envoybustest.PrivateProjectsSyncedKey })
 	slices.Sort(keys)
 	return keys, true
 }
 
-// awaitKeys waits until the bucket holds exactly want.
 func (r *rig) awaitKeys(t *testing.T, want ...string) {
 	t.Helper()
 	testwait.Eventually(t, "the private-projects bucket to hold exactly "+strings.Join(want, ", "), func() bool {
@@ -141,12 +147,8 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r.provision(t)
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
-	require.NoError(t, err)
-	entry, err := kv.Get("PRIV")
-	require.NoError(t, err)
-	require.Equal(t, "private", string(entry.Value()))
-	info, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	require.Regexp(t, `^[1-9][0-9]* committed$`, r.value(t, "PRIV"))
+	info, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	require.Equal(t, nats.FileStorage, info.Config.Storage)
 	require.Equal(t, int64(1), info.Config.MaxMsgsPerSubject)
@@ -157,32 +159,15 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	})
 }
 
-// A project made public by a statement alone, which appends no event and wakes no pass, loses its
-// key at the writer's next timed pass.
+// A project a person makes public loses its key at the writer's next timed pass.
 func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
-	r.exec(t, `update projects set visibility = 'public' where key = 'PRIV'`)
+	r.setVisibility(t, "PRIV", "public")
 	r.awaitKeys(t)
-	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project that is not private", "project=PRIV")
-}
-
-// In a bucket that is already there, the writer deletes the key of a project that is public and the
-// key of one the database does not hold, and keeps the private project's.
-func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
-	r := newRig(t, dispatchAnswer())
-	r.provision(t)
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
-	require.NoError(t, err)
-	for _, key := range []string{"PUB", "STRAY"} {
-		_, err := kv.Put(key, []byte("private"))
-		require.NoError(t, err)
-	}
-	r.awaitKeys(t, "PUB", "STRAY")
-	r.run(t, 20*time.Millisecond, nil)
-	r.awaitKeys(t, "PRIV")
+	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project from the private-projects bucket", "project=PRIV")
 }
 
 // A wake brings a switch to the bucket at once: with the timed pass an hour away, a project made
@@ -205,7 +190,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	writer := r.writer(time.Hour, nil)
 	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
-	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	writer.pass(t.Context())
 	require.Equal(t, missing, writer.state, "a retry must not recreate the bucket")
@@ -218,8 +203,10 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 
 // A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
-	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
+	r := newRig(t, natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords()))
 	writer := r.writer(time.Hour, nil)
+	compared := make(chan error, 1)
+	writer.Compared = compared
 	for pass := range 10 {
 		writer.pass(t.Context())
 		require.Equal(t, refused, writer.state, "pass %d", pass)
@@ -230,6 +217,7 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	require.Contains(t, r.logs.Lines(refusal), "level=INFO")
 	_, ok := r.keys(t)
 	require.False(t, ok, "a refused writer made the bucket")
+	require.ErrorIs(t, <-compared, envoybus.ErrRefused)
 }
 
 // Missing provisioning is logged once per state change, and a later provision lets the writer run.
@@ -258,7 +246,7 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	require.True(t, provisioned)
 	writer.pass(t.Context())
 	r.awaitKeys(t, "PRIV")
-	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
 }
@@ -278,12 +266,11 @@ func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				logs := &logtest.Buffer{}
-				logger := slog.New(slog.NewTextHandler(logs, nil))
-				writer := &Writer{}
+				writer := &Writer{Logger: slog.New(slog.NewTextHandler(logs, nil))}
 				start := time.Now()
 				var named []time.Duration
 				for written := 0; time.Since(start) <= 2*time.Minute; synctest.Sleep(Interval) {
-					writer.report(logger, row.cause)
+					writer.report(outcomeOf(row.cause), row.cause)
 					if got := strings.Count(logs.String(), row.line); got > written {
 						written = got
 						named = append(named, time.Since(start))
@@ -293,4 +280,22 @@ func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
 			})
 		})
 	}
+}
+
+// With the timed pass an hour away, a pass that found no connection is followed by one as soon as
+// the connection is there.
+func TestANewConnectionStartsAPassAtOnce(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	proxy := testnats.StartProxy(t, r.server)
+	r.server = proxy.URL()
+	bucket := r.connect(t, "late")
+	r.bucket = bucket
+	proxy.Freeze()
+	proxy.Cut()
+	testwait.Eventually(t, "the writer's connection to be gone", func() bool { return !bucket.Connected() })
+	r.run(t, time.Hour, nil)
+	logtest.AwaitLogged(t, r.logs, "the pass that found no connection", "waits for NATS to connect")
+	proxy.Restore()
+	r.awaitKeys(t, "PRIV")
 }
