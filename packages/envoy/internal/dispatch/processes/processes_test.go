@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1194,7 +1195,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 		t.Fatalf("open the transaction holding the registry's lock: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatalf("take the registry's lock: %v", err)
 	}
 	change(tx)
@@ -1203,7 +1204,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 	}
 }
 
-// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
+// holdsRegistryLock reads whether backend pid holds the registry's lock (LockRegistry), on
 // database's own connection, which no link carries. It takes no *testing.T, since it runs on the
 // goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
 // half as classid and its low half as objid, with objsubid 1.
@@ -1214,7 +1215,7 @@ func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 			select from pg_locks
 			 where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
 			   and database = (select oid from pg_database where datname = current_database())
-			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), registryLock).Scan(&locked)
+			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), advisorystore.ProcessRegistryKey).Scan(&locked)
 	return locked, err
 }
 
@@ -1833,7 +1834,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatal(err)
 	}
 	instance := Instance{SigningKeys: keys, GoingRunShape: newer + 1}

@@ -425,7 +425,7 @@ func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
 	return model.CommentDeliveryEvent.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil),
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor),
 		actor,
 		model.CommentDeliveryEventPayload{
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
@@ -614,7 +614,7 @@ func (s *Server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 		return model.Event{}, err
 	}
 	payload.AskSessions = sessions
-	event := model.CommentCreated.New(owner.Event("", comment.Author, nil), comment.Author, payload)
+	event := model.CommentCreated.New(owner.Event(comment.Author), comment.Author, payload)
 	event.CreatedAt = comment.CreatedAt
 	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
 		return model.Event{}, err
@@ -927,11 +927,24 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
-		return
+		var stored bool
+		err := tx.QueryRow(r.Context(), `
+			select exists (
+				select from comment_deliveries
+				where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
+				  and (reply_id is not null or state = 'failed' and error = $4)
+			)
+		`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored)
+		if err == nil && !stored {
+			err = core.DeletedPostError(refs.ItemComment)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	var plan commentReplyPlan
-	if input.Body != nil {
+	if input.Body != nil && comment.DeletedAt == nil {
 		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1173,7 +1186,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	event, err := s.AppendEvent(r.Context(), tx, model.CommentAnswered.New(
-		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event(actor), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
