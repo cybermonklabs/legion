@@ -393,7 +393,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	r.h.Reconcile()
 	if seed != nil {
-		seed.requireReviews(t, numbers)
+		seed.requireReconciled(t, numbers)
 	}
 	if !cold {
 		r.h.Exec("analyze")

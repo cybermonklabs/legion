@@ -184,11 +184,25 @@ func (s *verdictSeed) requireEqual(t *testing.T, numbers []int) {
 	t.Logf("verdict seed: compared all columns in %d pull-request tables and counted rows in all %d catalog tables for %d set-based and %d intake pull requests", checked, len(s.tables), len(s.bulk), len(s.intake))
 }
 
-func (s *verdictSeed) requireReviews(t *testing.T, numbers []int) {
+func (s *verdictSeed) requireReconciled(t *testing.T, numbers []int) {
 	const table = "public.pull_request_reviews"
 	after := s.snapshot(t, []string{table})
 	if !s.requireTable(t, table, s.before[table], after[table], numbers) {
 		t.Fatal("verdict seed: reconciliation recorded no approvals")
+	}
+	rows, err := s.h.Store.Pool.Query(t.Context(), `select number from pull_request_window_facts
+		where repo = $1 and number = any($2::int[]) and mergeable_head = head_sha
+			and mergeable_base_ref = 'main' and mergeable_read_at is not null and conflicting_head is null
+		order by number`, mergewindowtest.Repo, numbers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergeable, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mergeable, numbers) {
+		t.Fatalf("verdict seed: reconciliation recorded current-head mergeability for %d of %d pull requests", len(mergeable), len(numbers))
 	}
 }
 
@@ -199,6 +213,14 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 		}
 	}
 	byPull := make(map[int][]verdictSeedRow)
+	var intakeReference []verdictSeedRow
+	var idColumn string
+	switch table {
+	case "public.check_states_owed", "public.merge_window_events":
+		idColumn = "id"
+	case "public.pull_request_event_window_checks":
+		idColumn = "version"
+	}
 	seenIDs := make(map[int64]bool)
 	added := 0
 	for encoded, count := range after {
@@ -206,12 +228,7 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 		if count == 0 {
 			continue
 		}
-		decoder := json.NewDecoder(strings.NewReader(encoded))
-		decoder.UseNumber()
-		var row verdictSeedRow
-		if err := decoder.Decode(&row); err != nil {
-			t.Fatal(err)
-		}
+		row := decodeVerdictSeedRow(t, encoded)
 		var owner string
 		switch table {
 		case "public.check_state_pull_scope_owed", "public.check_states_owed", "public.issue_external_links":
@@ -226,15 +243,14 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 		if err != nil || !slices.Contains(numbers, n) {
 			t.Fatalf("verdict seed: %s row has no fixture pull request: %s", table, encoded)
 		}
-		if value := row["id"]; value != nil {
-			if table == "public.check_states_owed" || table == "public.merge_window_events" {
-				checkVerdictGeneratedID(t, table, "id", value, count, seenIDs)
-				delete(row, "id")
-			}
+		if idColumn != "" {
+			checkVerdictGeneratedID(t, table, idColumn, row[idColumn], count, seenIDs)
+			delete(row, idColumn)
 		}
-		if table == "public.pull_request_event_window_checks" {
-			checkVerdictGeneratedID(t, table, "version", row["version"], count, seenIDs)
-			delete(row, "version")
+		if n == s.reference {
+			reference := decodeVerdictSeedRow(t, encoded)
+			delete(reference, idColumn)
+			intakeReference = append(intakeReference, slices.Repeat([]verdictSeedRow{reference}, count)...)
 		}
 		byPull[n] = append(byPull[n], slices.Repeat([]verdictSeedRow{row}, count)...)
 		added += count
@@ -246,20 +262,40 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 	if wantPerPull == 0 || added != wantPerPull*len(numbers) {
 		t.Fatalf("verdict seed: %s added %d rows, want %d per pull request from intake #%d across %d pulls", table, added, wantPerPull, s.reference, len(numbers))
 	}
-	want := s.shape(t, table, s.reference, 0, byPull[s.reference])
+	var referenceShift time.Duration
+	wantSeeded := s.shape(t, table, s.reference, &referenceShift, byPull[s.reference])
+	wantIntake := s.shape(t, table, s.reference, nil, intakeReference)
 	for _, n := range numbers {
 		if len(byPull[n]) != wantPerPull {
 			t.Fatalf("verdict seed: %s pull request #%d has %d rows, want %d from intake #%d", table, n, len(byPull[n]), wantPerPull, s.reference)
 		}
-		if s.intake[n] {
+		if n == s.reference {
 			continue
 		}
-		got := s.shape(t, table, n, time.Duration(n-s.reference)*time.Microsecond, byPull[n])
+		want := wantSeeded
+		offset := time.Duration(n-s.reference) * time.Microsecond
+		shift := &offset
+		if s.intake[n] {
+			want = wantIntake
+			shift = nil
+		}
+		got := s.shape(t, table, n, shift, byPull[n])
 		if !slices.Equal(got, want) {
 			t.Fatalf("verdict seed: %s pull request #%d differs from intake #%d\ngot  %s\nwant %s", table, n, s.reference, got, want)
 		}
 	}
 	return true
+}
+
+func decodeVerdictSeedRow(t *testing.T, encoded string) verdictSeedRow {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(encoded))
+	decoder.UseNumber()
+	var row verdictSeedRow
+	if err := decoder.Decode(&row); err != nil {
+		t.Fatal(err)
+	}
+	return row
 }
 
 func checkVerdictGeneratedID(t *testing.T, table, field string, value any, count int, seen map[int64]bool) {
@@ -271,7 +307,7 @@ func checkVerdictGeneratedID(t *testing.T, table, field string, value any, count
 	seen[id] = true
 }
 
-func (s *verdictSeed) shape(t *testing.T, table string, number int, shift time.Duration, rows []verdictSeedRow) []string {
+func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.Duration, rows []verdictSeedRow) []string {
 	t.Helper()
 	out := make([]string, 0, len(rows))
 	head := fmt.Sprintf("%040x", number)
@@ -291,7 +327,11 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift time.D
 			if err != nil {
 				t.Fatalf("verdict seed: %s pull request #%d: %s has no timestamp: %v", table, number, key, fields[key])
 			}
-			fields[key] = at.Add(-shift).UTC().Format(time.RFC3339Nano)
+			if shift == nil {
+				fields[key] = true
+				return
+			}
+			fields[key] = at.Add(-*shift).UTC().Format(time.RFC3339Nano)
 		}
 		if row["number"] != nil {
 			match(row, "number", json.Number(n))
