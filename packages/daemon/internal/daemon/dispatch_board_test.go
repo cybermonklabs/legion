@@ -662,13 +662,23 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 	b.reportKeys[key] = receipt
 	_ = json.NewEncoder(w).Encode(receipt)
 }
+
+// listIssues answers GET /api/v2/issues. A query that names a parent lists only that parent's direct children, as
+// Dispatch's issueListParentFilter does (packages/envoy/internal/dispatch/api/issues/issue_queries.go keeps an issue
+// when the query names no parent or when its parent_key is that parent); the board's own switches then apply as
+// before, so a board that does not list (listing never called) answers no child either.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	statuses := req.URL.Query()["status"]
+	query := req.URL.Query()
+	statuses := query["status"]
+	parent := strings.TrimSpace(query.Get("parent"))
 	for _, key := range slices.Sorted(maps.Keys(b.issues)) {
 		issue := b.issues[key]
+		if parent != "" && issue.parent != parent {
+			continue
+		}
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
@@ -678,7 +688,7 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 			listed = append(listed, b.issueBody(key))
 		}
 	}
-	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), listed)); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(query, listed)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue list: %v", err)
 	}
 }
