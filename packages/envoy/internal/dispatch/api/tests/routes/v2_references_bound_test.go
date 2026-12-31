@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 //nolint:paralleltest // it holds the read to a wall-clock budget, the route's 2 s (referencesClosureBound), which the package's parallel tests would share the machine with.
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: api.ReferencesClosureBoundForTest}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	target := "/api/v2/issues/" + issue.Key + "/references"
@@ -28,7 +28,7 @@ func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "REFERENCES_TIMEOUT" {
 		t.Fatalf("v2 references past the bound = %d %s, want 503 REFERENCES_TIMEOUT", response.Code, code)
 	}
-	if took < api.ReferencesClosureBoundForTest-time.Millisecond || took > api.ReferencesClosureBoundForTest+3*time.Second {
-		t.Errorf("v2 references past the bound answered after %s, want about its %s bound", took, api.ReferencesClosureBoundForTest)
+	if took < issues.ReferencesClosureBoundForTest-time.Millisecond || took > issues.ReferencesClosureBoundForTest+3*time.Second {
+		t.Errorf("v2 references past the bound answered after %s, want about its %s bound", took, issues.ReferencesClosureBoundForTest)
 	}
 }

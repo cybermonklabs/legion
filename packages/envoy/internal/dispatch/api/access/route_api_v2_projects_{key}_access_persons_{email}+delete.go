@@ -1,0 +1,29 @@
+package access
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI},
+		Sight: core.SightPathForAPI, AdminsReach: true,
+		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
+			"each a full member; an administrator's agent credential writes only a project its own list names. " +
+			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +
+			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
+			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
+			"project.access_changed naming the caller, and answers the project's access.",
+		Handler:     (&Server{Server: s}).deleteProjectAccessPerson,
+		GoingExempt: core.GoingWriteProjectAccess,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:       core.ScopeProjectForAPI,
+		ProjectOf:   core.ProjectPathProjectForAPI,
+		Resource:    "persons", Kind: core.KindItemForAPI, Key: "{email}",
+		Refusals:    projectAccessWriteRefusals(approvalInFlightRefusal),
+		RefusalForm: core.RefusalProblem,
+	}
+})

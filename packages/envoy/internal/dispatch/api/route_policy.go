@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -61,7 +62,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 }
 
 func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
 		return policy
 	}
 	planned := *policy

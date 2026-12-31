@@ -2,7 +2,9 @@
 
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/core"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
 func (s *server) servedDeclarations() []core.RegisteredDecl {
 	return s.Registries().SortedDeclarations()
