@@ -135,7 +135,7 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 
 func testHookIntakeOptions(boot bootConfig) []delivery.IntakeOption {
 	return []delivery.IntakeOption{
-		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+		delivery.WithShortTestHolds(false),
 		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
 	}
 }
