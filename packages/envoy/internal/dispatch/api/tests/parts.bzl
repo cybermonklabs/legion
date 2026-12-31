@@ -285,6 +285,10 @@ _PARTS = {
     "kept_items_test": _part(
         ["kept_items"],
         check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
