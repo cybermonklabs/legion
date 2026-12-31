@@ -366,7 +366,7 @@ func CustodyOfTodo(issue record.Issue, fact intake.DispatchIssue, provenBy strin
 	if issue.StopSeq == 0 && proven > 0 && proven < fact.Seq && issue.StoppedBy == provenBy {
 		custody.Hold, issue.StopSeq = proven, proven
 	}
-	custody.Clears = issue.TodoClearsHold(fact.Seq)
+	custody.Clears = true
 	return custody
 }
 
