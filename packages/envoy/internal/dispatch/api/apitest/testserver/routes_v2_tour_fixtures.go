@@ -41,6 +41,8 @@ type RouteTour struct {
 	fixtureNearCopy             bool
 	fixtureNearCopyRuns         atomic.Int64
 	fixtureNearCopyFast         atomic.Int64
+	fixtureSettleRuns           atomic.Int64
+	fixtureSettleFallbacks      atomic.Int64
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
@@ -139,6 +141,7 @@ func NewRouteTourServingWithGenericPlans(t *testing.T, register RegisterServer, 
 	tour.fixtureNearCopy = true
 	t.Cleanup(func() {
 		t.Logf("TOUR_NEAR_COPY %s runs=%d empty=%d", t.Name(), tour.fixtureNearCopyRuns.Load(), tour.fixtureNearCopyFast.Load())
+		t.Logf("TOUR_SYNC_SETTLE %s runs=%d fallback=%d", t.Name(), tour.fixtureSettleRuns.Load(), tour.fixtureSettleFallbacks.Load())
 	})
 	return tour
 }
@@ -274,7 +277,13 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	if tour.fixtureNearCopy && apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
-		RoutedDocuments(t, tour.Served).SettleNow(issue.Document)
+		tour.fixtureSettleRuns.Add(1)
+		documents := RoutedDocuments(t, tour.Served)
+		if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+			tour.fixtureSettleFallbacks.Add(1)
+			t.Logf("synchronous settlement of %s returned %v; wake its pending settlement", issue.Key, err)
+			documents.SettleNow(issue.Document)
+		}
 	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
