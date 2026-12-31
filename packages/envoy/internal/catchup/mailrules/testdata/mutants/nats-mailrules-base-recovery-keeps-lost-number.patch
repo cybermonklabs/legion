@@ -1,0 +1,10 @@
+# nats-mailrules-base-recovery-keeps-lost-number: a previous identity's number above through counts without its entry.
+# package: ./internal/catchup/mailrules/
+# must fail: TestABaseAcrossRecoveryUsesThroughOrItsWrite/previous_replaced
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -51,3 +51,3 @@
+-	if previous && base.LogSeq <= f.Through {
++	if previous {
+ 		return &LogPosition{f.LogID, base.LogSeq}, "", false
+ 	}

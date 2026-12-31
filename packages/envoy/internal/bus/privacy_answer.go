@@ -50,7 +50,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	switch {
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case LeaderReturnedNoMessage(err):
 		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:
@@ -84,13 +84,8 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 	if stored.Subject != privacyAnswerSubject {
 		return LeaderEntry{}, fmt.Errorf("the server answered with a message of %q", stored.Subject)
 	}
-	var header nats.Header
-	if len(stored.Header) != 0 {
-		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
-			return LeaderEntry{}, fmt.Errorf("its headers: %w", err)
-		}
-	}
-	return leaderEntryOf(kvOperation(header), header, stored.Sequence, stored.Data), nil
+	header, servers := readStoredHeaders(stored.Header)
+	return leaderEntryOf(kvOperation(header), header, servers, stored.Sequence, stored.Data), nil
 }
 
 type ownReplyRequests struct {
