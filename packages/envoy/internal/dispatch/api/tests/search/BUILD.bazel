@@ -155,6 +155,7 @@ go_test(
         "search_records_read_test.go",
         "search_records_restricted_test.go",
         "search_records_sweep_test.go",
+        "search_rerank_bound_test.go",
         "search_rerank_file_test.go",
         "search_rerank_passage_test.go",
         "search_rerank_routes_test.go",

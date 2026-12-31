@@ -310,6 +310,8 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
+const searchRerankAskLeftOpen = `'(?s):::ask\{(?:(?!:::).)*$', ''`
+
 func searchPresentPageAndTail(seen int, rerank bool) string {
 	pageStart, pageEnd := "", "limit $3 offset $6"
 	texts := searchPresentTexts
@@ -325,13 +327,14 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- content and not read from search_items, whose row can be older than the item. Posts use the
     -- caller-visible text. A plan task's opening keeps its name and loses its attribute set, cut
     -- from the markdown before anything else reads it: ids and references say nothing of what the
-    -- text is about, and a reference can name an item the caller cannot read. A document's or an
-    -- issue's text is read up to its first %[3]d characters, the bound a block's rank reads: the
-    -- reranker reads an opening and one passage of it, and a file's text can be far longer.
+    -- text is about, and a reference can name an item the caller cannot read. Each text is read up
+    -- to its first %[3]d characters, the bound a block's rank reads, and an ask that this cut leaves
+    -- open is taken out with it, so that no part of an ask reaches the reranker, which reads an
+    -- opening and one passage.
   left join lateral (
-    select case r.kind
+    select left(case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                                search_document_text(regexp_replace(left(s.markdown, %[3]d), %[2]s))
+                                search_document_text(regexp_replace(regexp_replace(left(s.markdown, %[3]d), %[4]s), %[2]s))
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
@@ -339,12 +342,12 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                                                                       where ad.artifact_id = a.id and ad.deleted_at is not null)
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(regexp_replace(left(coalesce(txt.text, ''), %[3]d), %[2]s))
-      else search_text(txt.text)
-    end as rerank_text
+                           search_document_text(regexp_replace(regexp_replace(left(coalesce(txt.text, ''), %[3]d), %[4]s), %[2]s))
+      else search_text(left(txt.text, %[3]d))
+    end, %[3]d) as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchRerankPlanTaskOpening, searchHitRankChars)
+`, SearchRerankDepth, searchRerankPlanTaskOpening, searchHitRankChars, searchRerankAskLeftOpen)
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
