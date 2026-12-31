@@ -194,6 +194,8 @@ For the listener, set `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENV
 For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` and `ENVOY_INTAKE_FAILED` from `resendCi`, `resendOther` and `failedRead`.
 The outputs use topic addresses for writes and subscription addresses for reads on Google.
 On Amazon both operations use the queue URL.
+The AWS deployer needs `iam:GetRole` for the listener and resend roles.
+Each queue limits receipt, visibility changes and message deletion to its named reader.
 
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
 Preview an existing stack before updating it.

@@ -133,7 +133,7 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	if err != nil {
 		return nil, err
 	}
-	var receiverPolicy *iam.RolePolicy
+	accessPolicies := make(map[string]*iam.RolePolicy)
 	roleNames := pulumi.All(receiver.Name, args.ListenerRoleName, args.ResendRoleName).ApplyT(func(v []any) ([]string, error) {
 		return intakeRoleNames(v[0].(string), v[1].(string), v[2].(string))
 	}).(pulumi.StringArrayOutput)
@@ -149,13 +149,28 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 		if err != nil {
 			return nil, err
 		}
-		if actor.key == core.IntakeReceiver {
-			receiverPolicy = policy
-		}
+		accessPolicies[actor.key] = policy
 	}
 
-	ci, other, failed := queues[core.IntakeCILane], queues[core.IntakeOtherLane], queues[core.IntakeFailedLane]
-	service, route, err := newIntakeReceiver(ctx, name, args, image, roles, receiver, receiverPolicy, ci.Url, other.Url, tags, child, pulumi.Parent(comp))
+	readerARNs := map[string]pulumi.StringOutput{
+		core.IntakeListener: iam.LookupRoleOutput(ctx, iam.LookupRoleOutputArgs{Name: roleNames.Index(pulumi.Int(0))}, pulumi.Parent(comp)).Arn(),
+		core.IntakeResend:   iam.LookupRoleOutput(ctx, iam.LookupRoleOutputArgs{Name: roleNames.Index(pulumi.Int(1))}, pulumi.Parent(comp)).Arn(),
+	}
+	accessReady := withOpts(child, pulumi.DependsOn([]pulumi.Resource{
+		accessPolicies[core.IntakeReceiver], accessPolicies[core.IntakeListener], accessPolicies[core.IntakeResend],
+	}))
+	addresses := make(map[string]pulumi.StringOutput, len(topology))
+	for _, row := range topology {
+		address, err := restrictIntakeQueueReader(ctx, name+"-"+row.Lane+"-readers", queues[row.Lane], readerARNs[row.Subscriber], accessReady)
+		if err != nil {
+			return nil, err
+		}
+		addresses[row.Lane] = address
+	}
+
+	ci, other, failed := addresses[core.IntakeCILane], addresses[core.IntakeOtherLane], addresses[core.IntakeFailedLane]
+	receiverPolicy := accessPolicies[core.IntakeReceiver]
+	service, route, err := newIntakeReceiver(ctx, name, args, image, roles, receiver, receiverPolicy, ci, other, tags, child, pulumi.Parent(comp))
 	if err != nil {
 		return nil, err
 	}
@@ -164,9 +179,9 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	}
 
 	comp.ReceiverUrl = pulumi.String("https://" + args.Hostname).ToStringOutput()
-	comp.ListenerCI, comp.ListenerOther = ci.Url, other.Url
-	comp.FailedWrite, comp.FailedRead = failed.Url, failed.Url
-	comp.ResendCI, comp.ResendOther = ci.Url, other.Url
+	comp.ListenerCI, comp.ListenerOther = ci, other
+	comp.FailedWrite, comp.FailedRead = failed, failed
+	comp.ResendCI, comp.ResendOther = ci, other
 	comp.LoadBalancerDnsName, comp.ReceiverServiceName = route.alb.DnsName, service.Name
 	comp.ReceiverTaskRoleArn, comp.ReceiverQueuePolicyName = receiver.Arn, receiverPolicy.Name
 	return comp, nil
@@ -182,6 +197,27 @@ func intakeRoleNames(receiver, listener, resend string) ([]string, error) {
 	return []string{listener, resend}, nil
 }
 
+var intakeQueueReadActions = []string{"sqs:ReceiveMessage", "sqs:ChangeMessageVisibility", "sqs:DeleteMessage"}
+
+func restrictIntakeQueueReader(ctx *pulumi.Context, name string, queue *sqs.Queue, readerARN pulumi.StringOutput, opts []pulumi.ResourceOption) (pulumi.StringOutput, error) {
+	document := pulumi.All(queue.Arn, readerARN).ApplyT(func(values []any) string {
+		return policyDocument(core.Object{
+			{Key: "Effect", Value: "Deny"},
+			{Key: "Principal", Value: "*"},
+			{Key: "Action", Value: intakeQueueReadActions},
+			{Key: "Resource", Value: values[0].(string)},
+			{Key: "Condition", Value: arnCondition("ArnNotEquals", []string{values[1].(string)})},
+		})
+	}).(pulumi.StringOutput)
+	policy, err := sqs.NewQueuePolicy(ctx, name, &sqs.QueuePolicyArgs{QueueUrl: queue.Url, Policy: document}, opts...)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	return pulumi.All(queue.Url, policy.ID()).ApplyT(func(values []any) string {
+		return values[0].(string)
+	}).(pulumi.StringOutput), nil
+}
+
 func intakeQueuePolicy(actor string, topology []core.IntakeQueueAccess, queues map[string]*sqs.Queue) pulumi.StringOutput {
 	type grant struct {
 		arn     pulumi.StringOutput
@@ -193,7 +229,7 @@ func intakeQueuePolicy(actor string, topology []core.IntakeQueueAccess, queues m
 			grants = append(grants, grant{queues[row.Lane].Arn, []string{"sqs:SendMessage"}})
 		}
 		if row.Subscriber == actor {
-			grants = append(grants, grant{queues[row.Lane].Arn, []string{"sqs:ReceiveMessage", "sqs:ChangeMessageVisibility", "sqs:DeleteMessage"}})
+			grants = append(grants, grant{queues[row.Lane].Arn, intakeQueueReadActions})
 		}
 	}
 	arns := make([]any, len(grants))

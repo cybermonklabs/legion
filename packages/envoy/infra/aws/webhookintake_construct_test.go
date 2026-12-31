@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,8 @@ import (
 func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
 	const certificate = "arn:aws:acm:us-west-2:000000000000:certificate/trial"
 	const typ = "envoy-infra:aws:WebhookIntake"
+	const listenerARN = "arn:aws:iam::000000000000:role/listener-path/listener"
+	const resendARN = "arn:aws:iam::000000000000:role/resend-path/resend"
 	m := newMocks()
 	computed := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -46,6 +49,10 @@ func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
 		if args.Token == "aws:index/getPartition:getPartition" {
 			return resource.PropertyMap{"partition": resource.NewProperty("aws"), "dnsSuffix": resource.NewProperty("amazonaws.com")}, nil
 		}
+		if args.Token == "aws:iam/getRole:getRole" {
+			role := map[string]string{"listener": listenerARN, "resend": resendARN}[args.Args["name"].StringValue()]
+			return resource.PropertyMap{"arn": resource.NewProperty(role)}, nil
+		}
 		return mockAnswer(args)
 	}
 	in := map[string]property.Value{
@@ -62,7 +69,7 @@ func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
 		"pagerTopicArn": property.New("arn:aws:sns:us-west-2:000000000000:page"), "warningTopicArn": property.New("arn:aws:sns:us-west-2:000000000000:warn"),
 		"failedTopicArn": property.New("arn:aws:sns:us-west-2:000000000000:failed"),
 	}
-	_, err := pulumitest.Construct(t, m, typ, "example-intake", in, false, map[tokens.Package]p.ProviderReference{
+	result, err := pulumitest.Construct(t, m, typ, "example-intake", in, false, map[tokens.Package]p.ProviderReference{
 		"aws": {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 	})
 	require.NoError(t, err)
@@ -92,4 +99,39 @@ func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
 		}
 	}
 	require.Equal(t, "arn:aws:ecr:us-west-2:000000000000:repository/example/receiver", repository)
+
+	readers := map[string]string{
+		result.State.Get("listenerCi").AsString():    listenerARN,
+		result.State.Get("listenerOther").AsString(): listenerARN,
+		result.State.Get("failedRead").AsString():    resendARN,
+	}
+	require.Len(t, readers, 3, "every lane has its own queue")
+	for _, registration := range m.Registrations() {
+		if registration.Type != "aws:sqs/queuePolicy:QueuePolicy" {
+			continue
+		}
+		url := registration.Inputs["queueUrl"].StringValue()
+		reader, exists := readers[url]
+		require.True(t, exists, "queue policy for %s must protect one of the three queues", url)
+		var queuePolicy struct {
+			Statement []struct {
+				Effect    string
+				Principal string
+				Action    []string
+				Condition map[string]map[string][]string
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(registration.Inputs["policy"].StringValue()), &queuePolicy))
+		var protected bool
+		for _, statement := range queuePolicy.Statement {
+			if statement.Effect == "Deny" && statement.Principal == "*" &&
+				slices.Contains(statement.Action, "sqs:ReceiveMessage") {
+				require.Equal(t, []string{reader}, statement.Condition["ArnNotEquals"]["aws:PrincipalArn"])
+				protected = true
+			}
+		}
+		require.True(t, protected, "queue %s must refuse inherited reads by other principals", url)
+		delete(readers, url)
+	}
+	require.Empty(t, readers, "queues missing a resource policy")
 }
