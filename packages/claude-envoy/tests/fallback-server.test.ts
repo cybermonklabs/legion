@@ -1789,7 +1789,11 @@ describe("executeFallbackTool state on failure", () => {
   const BETA = "notifications.topic.beta"
   const GAMMA = "notifications.topic.gamma"
 
-  const sessionFollowing = (topics: readonly string[], unsubscribeStatus = 200) => {
+  const sessionFollowing = (
+    topics: readonly string[],
+    unsubscribeStatus = 200,
+    refusedSubscribe = 0,
+  ) => {
     const identity = { id: "test-session", directory: "/work" }
     const tracker = createTopicTracker()
     for (const topic of topics) tracker.followed.add(topic)
@@ -1802,6 +1806,9 @@ describe("executeFallbackTool state on failure", () => {
         const body = JSON.parse(String(init?.body)) as { readonly topics: readonly string[] }
         if (String(input).endsWith("/v1/interests/subscribe")) {
           subscribed.push(body.topics)
+          if (subscribed.length === refusedSubscribe) {
+            return Response.json({ error: "refused" }, { status: 403 })
+          }
           for (const topic of body.topics) registered.add(topic)
         } else if (unsubscribeStatus === 200) {
           for (const topic of body.topics) registered.delete(topic)
@@ -1862,6 +1869,62 @@ describe("executeFallbackTool state on failure", () => {
 
     await session.tool("envoy_subscribe", [GAMMA])
     expect(session.subscribed.map((topics) => [...topics].sort())).toEqual([[ALPHA, BETA, GAMMA]])
+  })
+
+  test.each([
+    ["another topic", BETA],
+    ["the same topic", ALPHA],
+  ])(
+    "a subscribe that fails takes nothing from one of %s that waits behind it, and leaves it nothing",
+    async (_, topic) => {
+      const session = sessionFollowing([GAMMA], 200, 1)
+
+      const [failed, answered] = await Promise.allSettled([
+        session.tool("envoy_subscribe", [ALPHA]),
+        session.tool("envoy_subscribe", [topic]),
+      ])
+
+      expect(failed.status).toBe("rejected")
+      expect(answered).toMatchObject({
+        status: "fulfilled",
+        value: { added: [topic], already: [] },
+      })
+      expect(session.subscribed).toEqual([
+        [GAMMA, ALPHA],
+        [GAMMA, topic],
+      ])
+      expect([...session.registered]).toEqual([GAMMA, topic])
+      expect([...session.tracker.followed]).toEqual([GAMMA, topic])
+      expect(session.tracker.followed.asked()).toEqual([GAMMA, topic])
+    },
+  )
+
+  test("a subscribe that fails behind one of the same topic leaves the topic followed", async () => {
+    const session = sessionFollowing([], 200, 2)
+
+    const [answered, failed] = await Promise.allSettled([
+      session.tool("envoy_subscribe", [ALPHA]),
+      session.tool("envoy_subscribe", [ALPHA, BETA]),
+    ])
+
+    expect([answered.status, failed.status]).toEqual(["fulfilled", "rejected"])
+    expect([...session.registered]).toEqual([ALPHA])
+    expect([...session.tracker.followed]).toEqual([ALPHA])
+    expect(session.tracker.followed.asked()).toEqual([ALPHA])
+  })
+
+  test("an unsubscribe that waits behind a failing subscribe of its topic ends with nothing followed", async () => {
+    const session = sessionFollowing([ALPHA], 200, 1)
+
+    const [failed, answered] = await Promise.allSettled([
+      session.tool("envoy_subscribe", [ALPHA, BETA]),
+      session.tool("envoy_unsubscribe", [ALPHA, BETA]),
+    ])
+
+    expect(failed.status).toBe("rejected")
+    expect(answered).toMatchObject({ status: "fulfilled", value: { removed: [ALPHA] } })
+    expect([...session.registered]).toEqual([])
+    expect([...session.tracker.followed]).toEqual([])
   })
 })
 
