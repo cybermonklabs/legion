@@ -95,6 +95,7 @@ func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 // neither sends nor decodes.
 var retiredControllerNoticeKinds = []NoticeKind{
 	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
 }
 
 // RetiredControllerNotice names the kind of a queued controller notice that an earlier release
