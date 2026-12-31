@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -76,35 +75,6 @@ func gapWithoutNotice(owed string) (bool, bus.RelayGapReason) {
 	return false, bus.RelayGapRetention
 }
 
-func expiryPending(expiry *session.KnownExpiry, relayFronts []session.ExpiryKey) bool {
-	if expiry == nil {
-		return false
-	}
-	other := func(key session.ExpiryKey) bool { return !slices.Contains(relayFronts, key) }
-	return expiry.Unsettled() || len(expiry.Lost) > 0 || slices.ContainsFunc(expiry.Notices, other) ||
-		slices.ContainsFunc(expiry.Reports, func(report session.ExpiryReport) bool { return other(report.Key) })
-}
-
-func setAsideFronts(expiry *session.KnownExpiry, relayFronts []session.ExpiryKey) []session.ExpiryKey {
-	if len(relayFronts) == 0 {
-		return nil
-	}
-	var aside []session.ExpiryKey
-	expiry.Reports = slices.DeleteFunc(expiry.Reports, func(report session.ExpiryReport) bool {
-		if !slices.Contains(relayFronts, report.Key) {
-			return false
-		}
-		aside = append(aside, report.Key)
-		return true
-	})
-	if aside == nil {
-		return nil
-	}
-	expiry.Notices = slices.DeleteFunc(expiry.Notices, func(notice session.ExpiryKey) bool { return slices.Contains(aside, notice) })
-	expiry.Told = false
-	return aside
-}
-
 func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID string, confirmed, gone *session.ExpiryKey, heard uint64) (*expiryNotice, error) {
 	if m.beforeExpiryNotice != nil {
 		m.beforeExpiryNotice(sessionID)
@@ -126,7 +96,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	if m.cfg.known == nil {
 		return nil, nil
 	}
-	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !expiryPending(held.Expiry, m.frontsReportedAfter(sessionID, ask.heard))) {
+	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !held.Expiry.PendingBeside(m.frontsReportedAfter(sessionID, ask.heard))) {
 		return nil, nil
 	}
 	var notice *expiryNotice
@@ -140,7 +110,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
 		}
 		expiry := record.Expiry
-		aside := setAsideFronts(expiry, m.frontsReportedAfter(sessionID, ask.heard))
+		aside := expiry.SetAsideFronts(m.frontsReportedAfter(sessionID, ask.heard))
 		if ask.confirmed != nil {
 			expiry.Confirm(*ask.confirmed)
 		}
@@ -323,7 +293,7 @@ func (d *listenerDeps) expiryOwed(body listenerwire.SubscribeRequest, outcome se
 		return true
 	}
 	held, known := relays.cfg.known.Get(body.SessionID)
-	return known && expiryPending(held.Expiry, relays.frontsReportedAfter(body.SessionID, outcome.heard))
+	return known && held.Expiry.PendingBeside(relays.frontsReportedAfter(body.SessionID, outcome.heard))
 }
 
 func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {

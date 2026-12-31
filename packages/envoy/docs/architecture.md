@@ -1988,7 +1988,7 @@ A registration judges this within 1 s of what is left of its 4.5 s (`knownRecord
 It tells the losses that are due, and it asks the server nothing about the session's consumer.
 A full registration decides when its record lands whether it has anything to judge: a front gap on its answer, a gap it confirms, or mail its record holds as owed (`expiryOwed`); it judges after the reconcile of the record's topics (`answerRegistration`).
 Its answer leaves out the front gap that a start of this listener's relay after the registration recorded, whether that write lands before the registration's record or after it: the start's first frame alone tells that gap.
-What the record owed before that start, which the start's front notice can take in, the answer still tells, as a notice of its own (`setAsideFronts`).
+What the record owed before that start, which the start's front notice can take in, the answer still tells, as a notice of its own (`KnownExpiry.SetAsideFronts`).
 While the server still makes the session's consumer, a registration judges nothing and sends no request for it (`sessionDelivery.inFlight`).
 The server answers a read of that consumer only once the create has ended, so the read would hold back the answer for its whole second.
 What the session is owed stays on the record, and the relay's start after the create judges it.

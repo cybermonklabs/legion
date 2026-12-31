@@ -493,6 +493,47 @@ func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone Exp
 	}
 }
 
+// PendingBeside reports whether a judgement can change the record or tell the session anything beside fronts, the front
+// gaps that their own frames tell.
+func (e *KnownExpiry) PendingBeside(fronts []ExpiryKey) bool {
+	if e == nil {
+		return false
+	}
+	reports, notices := e.beside(fronts)
+	return e.Unsettled() || len(e.Lost)+len(reports)+len(notices) > 0
+}
+
+// SetAsideFronts takes fronts off the record, and returns those that it held, for ReportFront to put back. What a
+// front's report covered beside its gap has no report then, so the session can be told of it by a notice of its own.
+func (e *KnownExpiry) SetAsideFronts(fronts []ExpiryKey) (aside []ExpiryKey) {
+	reports, notices := e.beside(fronts)
+	for _, notice := range e.Notices {
+		if !slices.Contains(notices, notice) {
+			aside = append(aside, notice)
+		}
+	}
+	e.Told = e.Told && len(reports) == len(e.Reports)
+	e.Reports, e.Notices = reports, notices
+	return aside
+}
+
+func (e *KnownExpiry) beside(fronts []ExpiryKey) (reports []ExpiryReport, notices []ExpiryKey) {
+	if len(fronts) == 0 {
+		return e.Reports, e.Notices
+	}
+	for _, report := range e.Reports {
+		if !slices.Contains(fronts, report.Key) {
+			reports = append(reports, report)
+		}
+	}
+	for _, notice := range e.Notices {
+		if !slices.Contains(fronts, notice) {
+			notices = append(notices, notice)
+		}
+	}
+	return reports, notices
+}
+
 func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
 	report = &ExpiryReport{Key: key}
 	for _, notice := range e.Notices {

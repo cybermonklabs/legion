@@ -301,6 +301,66 @@ func TestAFrontGapIsToldUnderItsOwnKeyWithEachLossBehindIt(t *testing.T) {
 	}
 }
 
+func TestAFrontGapThatItsFrameTellsLeavesTheRestOfTheRecordToBeTold(t *testing.T) {
+	t.Parallel()
+	front := func(sequence uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+	}
+	first, second := front(9), front(12)
+	reported := func(fronts ...ExpiryKey) KnownExpiry {
+		var e KnownExpiry
+		for _, gone := range fronts {
+			e.ReportFront(anyExpiryAccess, gone, false)
+		}
+		return e
+	}
+	withLoss := KnownExpiry{}
+	withLoss.Lose(positionMail(3, positionAge))
+	withLoss.ReportFront(anyExpiryAccess, first, false)
+	for _, row := range []struct {
+		name    string
+		record  KnownExpiry
+		fronts  []ExpiryKey
+		pending bool
+		aside   []ExpiryKey
+		losses  int
+	}{
+		{"no front that a frame tells", reported(first), nil, true, nil, 0},
+		{"the one front", reported(first), []ExpiryKey{first}, false, []ExpiryKey{first}, 0},
+		{"both fronts", reported(first, second), []ExpiryKey{second, first}, false, []ExpiryKey{first, second}, 0},
+		{"one front of two", reported(first, second), []ExpiryKey{second}, true, []ExpiryKey{second}, 0},
+		{"a front whose report took in a loss", withLoss, []ExpiryKey{first}, true, []ExpiryKey{first}, 1},
+		{"a front that the record does not hold", reported(first), []ExpiryKey{second}, true, nil, 0},
+		{"a front whose report is not written yet", KnownExpiry{Notices: []ExpiryKey{first}}, []ExpiryKey{first}, false, []ExpiryKey{first}, 0},
+		{"another front whose report is not written yet", KnownExpiry{Notices: []ExpiryKey{first}}, []ExpiryKey{second}, true, nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if pending := row.record.PendingBeside(row.fronts); pending != row.pending {
+				t.Errorf("beside %+v the record %+v is pending %t, want %t", row.fronts, row.record, pending, row.pending)
+			}
+			e := row.record
+			if aside := e.SetAsideFronts(row.fronts); !slices.Equal(aside, row.aside) {
+				t.Fatalf("the fronts %+v are set aside, want %+v", aside, row.aside)
+			}
+			report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(7))
+			if told := report != nil; told != row.pending {
+				t.Fatalf("beside %+v the session is told %+v, want a notice: %t", row.fronts, report, row.pending)
+			}
+			if row.losses > 0 && (!fresh || len(report.Losses) != row.losses || len(report.Notices) != 0) {
+				t.Errorf("the notice beside the front is %+v (new: %t), want a new one of %d losses alone", report, fresh, row.losses)
+			}
+			for _, gone := range row.aside {
+				e.ReportFront(anyExpiryAccess, gone, false)
+			}
+			for _, gone := range row.aside {
+				if !slices.ContainsFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == gone }) {
+					t.Errorf("the front %+v is put back, and the record holds %+v", gone, e)
+				}
+			}
+		})
+	}
+}
+
 func TestALossIsToldWhereTheRelayRestartsDuringTheJudgement(t *testing.T) {
 	t.Parallel()
 	at := func(created time.Duration, position bus.SessionPosition, later time.Duration) bus.SessionPosition {
