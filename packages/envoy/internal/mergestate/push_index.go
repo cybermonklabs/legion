@@ -231,10 +231,10 @@ func (i *pushIndex) pullsAt(ctx context.Context, read, applied uint64, state bus
 	return i.candidates(repository, branch), true
 }
 
-func (i *pushIndex) BeginRead(read kvwatch.Read) {
+func (i *pushIndex) BeginRead(kvwatch.Read) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.read = read.StreamRead
+	i.read++
 	i.applied = 0
 	i.held = make(map[string]struct{})
 	i.byKey = make(map[string]pushBase)

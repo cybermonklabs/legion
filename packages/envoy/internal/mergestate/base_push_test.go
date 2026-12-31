@@ -83,6 +83,29 @@ func TestABasePushAsksTheLeaderOnceWithMatchingOpenPullRequests(t *testing.T) {
 	}
 }
 
+func TestARefillFromAnEarlierReadLeavesTheNewReadRunning(t *testing.T) {
+	t.Parallel()
+	index := &pushIndex{refill: make(chan struct{})}
+	read := kvwatch.Read{Epoch: 1}
+	index.BeginRead(read)
+	first := index.read
+	index.BeginRead(read)
+
+	index.refillRead(first)
+	select {
+	case <-index.refill:
+		t.Fatal("a refill requested by the first read stopped the second read on the same stream")
+	default:
+	}
+
+	index.refillRead(index.read)
+	select {
+	case <-index.refill:
+	default:
+		t.Fatal("the current read could not request its own refill")
+	}
+}
+
 func TestABasePushDoesNotReadAPurgedMergedPullRequest(t *testing.T) {
 	t.Parallel()
 	listener, counted, bucket, client := newPushTestListener(t)
