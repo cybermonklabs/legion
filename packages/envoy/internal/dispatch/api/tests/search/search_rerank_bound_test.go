@@ -45,7 +45,7 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	listed := func(marker, indent string) string {
 		return marker + strings.ReplaceAll(strings.TrimSuffix(ask, "\n"), "\n", "\n"+indent) + "\n"
 	}
-	bulleted, numbered, footnoted := listed("- ", "  "), listed("> 1. ", ">    "), listed("[^case]: ", "    ")
+	bulleted, numbered, footnoted := listed("- ", "  "), listed("> 1. ", ">    "), listed(`[^h\]i]: `, "    ")
 	inQuestion := func(block string) int { return bound - 200 - strings.IndexByte(block, '\n') }
 	askParts, planParts := []string{asked, "urgency"}, []string{"needs", "dispatch", "gravelpit"}
 	documents := []struct {
