@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/refusal"
 )
 
-func registrationRequest(method, path, body string, edits ...func(*http.Request)) *http.Request {
+func loopbackRequest(method, path, body string, edits ...func(*http.Request)) *http.Request {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	if body != "" {
@@ -110,7 +110,7 @@ func TestAnErrorAnswerOfTheRegistrationRouteWithNoCauseCountsOther(t *testing.T)
 		if serve == nil {
 			serve = refusals.countUncaused(logger, row.answer)
 		}
-		serve.ServeHTTP(httptest.NewRecorder(), registrationRequest(http.MethodPost, row.path, "{}"))
+		serve.ServeHTTP(httptest.NewRecorder(), loopbackRequest(http.MethodPost, row.path, "{}"))
 		for cause, count := range refusalCounts(t, chainMetrics(met)(t)) {
 			if grew := count - before[cause]; grew != row.counted[cause] {
 				t.Errorf("%s: %s{cause=%q} grew by %d, want %d", row.name, registrationsRefusedMetric, cause, grew, row.counted[cause])
@@ -187,14 +187,14 @@ func TestEveryRefusalOfTheRegistrationRouteCountsItsCauseAndNoneOther(t *testing
 		}
 	}
 	post := func(body string, edits ...func(*http.Request)) *http.Request {
-		return registrationRequest(http.MethodPost, subscribeRoute, body, edits...)
+		return loopbackRequest(http.MethodPost, subscribeRoute, body, edits...)
 	}
 
 	drive("a registration before the gate opens", open, post(consumerRegistration("ses_answers_early", "epoch-1")), http.StatusServiceUnavailable, refusal.NotReady)
 	gate.open(rig.mux)
 	drive("a registration for a host the open listener does not serve", open, post(consumerRegistration("ses_answers_host", "epoch-1"), func(r *http.Request) { r.Host = "refusals.example" }), http.StatusMisdirectedRequest, refusal.HostNotAllowed)
 	drive("a text/plain registration", open, post(consumerRegistration("ses_answers_type", "epoch-1"), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }), http.StatusUnsupportedMediaType, refusal.ContentTypeNotJSON)
-	drive("GET of the registration route", open, registrationRequest(http.MethodGet, subscribeRoute, ""), http.StatusMethodNotAllowed, refusal.Method)
+	drive("GET of the registration route", open, loopbackRequest(http.MethodGet, subscribeRoute, ""), http.StatusMethodNotAllowed, refusal.Method)
 	drive("a registration past the body limit", open, post("{}", func(r *http.Request) { r.ContentLength = apiBodyLimit + 1 }), http.StatusRequestEntityTooLarge, refusal.BodyTooLarge)
 	drive("a registration that is no JSON", open, post("not json"), http.StatusBadRequest, refusal.InvalidJSON)
 	drive("a registration naming no session", open, post("{}"), http.StatusBadRequest, refusal.SessionIDMissing)

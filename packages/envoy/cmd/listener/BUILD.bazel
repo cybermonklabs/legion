@@ -1154,6 +1154,8 @@ go_test(
         "kept_reports_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
+        "known_absent_rule_hooks_test.go",
+        "known_absent_rule_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",

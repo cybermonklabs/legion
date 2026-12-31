@@ -120,20 +120,32 @@ export interface FollowRecords {
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
   claim(removal: Removal): Promise<RecordView | undefined>;
+  newest(): LedgerState | undefined;
+  isSaved(): boolean;
+}
+
+interface AskedList {
+  readonly list: LedgerState;
+  readonly known: number;
 }
 
 export function createFollowWriter(records: FollowRecords): FollowWriter {
   let follows: LedgerState | undefined;
+  let asked: AskedList | undefined;
   const unfollows: FollowPayload[] = [];
+  const withClaims = ({ list, known }: AskedList): LedgerState =>
+    unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
   return {
     save(list) {
-      const known = unfollows.length;
+      const own = { list, known: unfollows.length };
+      asked = own;
       return records.inOrder(async () => {
-        const next = unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
+        const next = withClaims(own);
         follows ??= await records.saved();
         const change = followChange(follows, next);
         if (change !== undefined) await records.append(change);
         follows = next;
+        if (asked === own) asked = undefined;
         return next === list ? undefined : next;
       });
     },
@@ -150,6 +162,8 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         follows = followsAfter(follows, change);
         return earlier;
       }),
+    newest: () => (asked === undefined ? follows : withClaims(asked)),
+    isSaved: () => asked === undefined,
   };
 }
 
