@@ -56,6 +56,13 @@ type Server interface {
 
 	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
+	// ClaimQuoted claims the document that a new ask quotes, in the hold of the ask's write. It leaves
+	// a quote that Quote refuses to Quote.
+	ClaimQuoted(ctx context.Context, tx store.Tx, owner Owner, quote *model.AnchorInput) error
+
+	// Publish publishes the events of a write that committed.
+	Publish(ctx context.Context, committed ...model.Event)
+
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
 
