@@ -453,7 +453,8 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 		if named := restoreFaults(program, args, out.String()); len(named) > 0 {
 			faults = ": " + strings.Join(named, "; ")
 		}
-		logger.Printf("%s: %s, %d lines of output in %s%s", program, exit, bytes.Count(out.Bytes(), []byte("\n")), t.keepOutput(program, out.Bytes()), faults)
+		_, _ = exit, faults
+		logger.Printf("%s: %s", program, strings.TrimSpace(out.String()))
 	}
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", program, strings.Join(args, " "), err)
