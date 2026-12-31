@@ -1737,6 +1737,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit,
   `supervise: timer` with `timer=turn`: only a prompt that started no turn and got no answer is
   counted, since a prompt the agent refused or ran no turn for is an answer and charges nothing.
+  A task-only worker, one the task roster admitted itself and its tree never bound, is first
+  admitted to its tree's lifecycle, so its error reads `retire <claim> after <n> prompt failures:
+  admit claim <claim>: bind work of tree <tree>: tree cleanup is reserved`.
   Nothing to do: the lines stop once the tree has closed.
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
