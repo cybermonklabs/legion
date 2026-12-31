@@ -465,20 +465,20 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 	pages := &ownWindowPages{}
 	w := newVectorArmWorldWith(t, readable, testserver.TestServerOptions{Tracer: pages})
 	ctx := context.Background()
-	w.embedder.Vectors["varnish"], w.embedder.Vectors["almanac"] = apitest.QueryVector(), apitest.QueryVector()
-	other := apitest.CreateInteractionIssue(t, w.handler, hidden, "Rig the cutter", "Its plan.").Key
-	hiddenComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
+	w.Embedder.Vectors["varnish"], w.Embedder.Vectors["almanac"] = apitest.QueryVector(), apitest.QueryVector()
+	other := apitest.CreateInteractionIssue(t, w.Handler, hidden, "Rig the cutter", "Its plan.").Key
+	hiddenComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
 		map[string]any{"body": "The mast needs fresh varnish."}, "alice")).ID
-	hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
-	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
-	w.embedPost(t, "comment", hiddenComment, apitest.AngledVector(0.95, 5))
-	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", hiddenDocument, apitest.AngledVector(0.95, 6))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
-	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
-	graphs(t, w.database)
-	testserver.MakeProjectPrivate(t, w.database, (*api.ServerDepsForTest(w.served)), hidden)
+	hiddenDocument := apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+other, "log.md", "# Log\n\nThe almanac names the moons.\n").ID
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.Served)))
+	w.EmbedPost(t, "comment", hiddenComment, apitest.AngledVector(0.95, 5))
+	apitest.EmbedWindowsAs(t, w.Database, w.Embedder, "document_block", hiddenDocument, apitest.AngledVector(0.95, 6))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
+	testserver.SeedMember(t, w.Database, (*api.ServerDepsForTest(w.Served)), "bob", "full", "")
+	graphs(t, w.Database)
+	testserver.MakeProjectPrivate(t, w.Database, (*api.ServerDepsForTest(w.Served)), hidden)
 	var copied int
-	if err := w.database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors_p_ownh where project_key = $1 and owner_id = any($2)`,
+	if err := w.Database.Pool.QueryRow(ctx, `select count(distinct owner_id) from meaning_vectors_p_ownh where project_key = $1 and owner_id = any($2)`,
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}
@@ -489,7 +489,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 	} {
 		pages.take()
 		target := "/api/v1/search/results?" + url.Values{"q": {row.word}, "kind": {row.kind}}.Encode()
-		response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "bob")
+		response := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "bob")
 		if response.Code != http.StatusOK {
 			t.Fatalf("bob's GET %s answered %d %s", target, response.Code, response.Body.String())
 		}
@@ -511,7 +511,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 		if len(page) != 1 {
 			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
 		}
-		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI), page[0].Args...)
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.Database.Pool, page[0].SQL, core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI), page[0].Args...)
 		readsReadable := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {

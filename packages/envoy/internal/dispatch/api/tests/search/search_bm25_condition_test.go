@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,16 +28,16 @@ func conditionMatch(times int) string {
 	return strings.Repeat("lantern keeper ", times) + bm25Padding(20-2*times)
 }
 
-func writeConditionDecoys(t *testing.T, w *searchAtCutWorld, count int) {
+func writeConditionDecoys(t *testing.T, w *searchcuttest.World, count int) {
 	t.Helper()
 	for i := range count {
 		w.Comment(t, fmt.Sprintf("the keeper %d lit a lantern", i))
 	}
 }
 
-func newConditionWorld(t *testing.T, project string, matches int) *searchAtCutWorld {
+func newConditionWorld(t *testing.T, project string, matches int) *searchcuttest.World {
 	t.Helper()
-	w := newSearchAtCutWorld(t, project, "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, project, "Harbour survey", "Readings of the old pump house.")
 	for times := range matches {
 		w.Comment(t, conditionMatch(times+1))
 	}
@@ -227,7 +228,7 @@ func requireOrderedBody(tb testing.TB, name string, plan json.RawMessage, kind s
 // If this test fails because it is brittle, delete it.
 func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "CONDFEW", "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "CONDFEW", "Harbour survey", "Readings of the old pump house.")
 	ctx := context.Background()
 	medium := w.Comment(t, conditionMatch(3))
 	weak := w.Comment(t, conditionMatch(1))
@@ -236,28 +237,28 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 	names := map[string]string{strong: "strong", medium: "medium", weak: "weak"}
 	want := []string{"strong", "medium", "weak"}
 	parameters := conditionSearch(conditionPhrase)
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	var byText []string
-	for _, id := range bm25CommentTextOrder(t, ctx, w.database, "lantern keeper", strong, medium, weak) {
+	for _, id := range bm25CommentTextOrder(t, ctx, w.Database, "lantern keeper", strong, medium, weak) {
 		byText = append(byText, names[id])
 	}
 	if !slices.Equal(byText, want) {
 		t.Fatalf("the comments' texts score them %v, want %v, so the read's order says they were scored from their texts", byText, want)
 	}
 
-	read, path := testserver.Bm25ReadOf(t, w.database, parameters)
+	read, path := testserver.Bm25ReadOf(t, w.Database, parameters)
 	if path != core.SearchBM25NarrowForTest {
 		t.Fatalf("a query that writes a condition reads on path %s, want narrow", path)
 	}
 	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, path, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, path, parameters)
 	requireConditionFirstBodies(t, "the read", plan, kinds)
-	if got := namedComments(bm25ReadOfParameters(t, ctx, w.database, parameters), names); !slices.Equal(got, want) {
+	if got := namedComments(bm25ReadOfParameters(t, ctx, w.Database, parameters), names); !slices.Equal(got, want) {
 		t.Errorf("the read's body list is %v, want every comment that meets the phrase, scored from its text: %v", got, want)
 	}
 
 	control, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, kinds, 0, core.SearchBM25NarrowForTest, withCutoff(core.SearchBM25ProductionDepthsForTest, 0))
-	controlPlan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, path, parameters)
+	controlPlan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", control, path, parameters)
 	explaintest.RequireControlFails(t, "the read with the cut-off at 0", "the control",
 		"a read that answered each kind from its condition-first rows from one that scanned the kind's index in score order",
 		controlPlan, func(tb testing.TB) { requireConditionFirstBodies(tb, "the control", controlPlan, kinds) })
@@ -266,7 +267,7 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "CONDMANY", "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "CONDMANY", "Harbour survey", "Readings of the old pump house.")
 	ctx := context.Background()
 	var matches []string
 	for times := range 5 {
@@ -274,16 +275,16 @@ func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T)
 	}
 	writeConditionDecoys(t, w, 20)
 	parameters := conditionSearch(conditionPhrase)
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
 	read, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, kinds, 0, core.SearchBM25NarrowForTest, withCutoff(core.SearchBM25ProductionDepthsForTest, 2))
 	before := bm25ReadWithoutConditionFirst(t, kinds, withCutoff(core.SearchBM25ProductionDepthsForTest, 2))
 
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
 	requireOrderedBody(t, "the read at a cut-off of 2", plan, "comment")
-	got := bm25ReadAnswerOf(t, ctx, w.database, read, core.SearchBM25NarrowForTest, parameters)
-	want := bm25ReadAnswerOf(t, ctx, w.database, before, core.SearchBM25NarrowForTest, parameters)
-	byText := bm25CommentTextOrder(t, ctx, w.database, "lantern keeper", matches...)
+	got := bm25ReadAnswerOf(t, ctx, w.Database, read, core.SearchBM25NarrowForTest, parameters)
+	want := bm25ReadAnswerOf(t, ctx, w.Database, before, core.SearchBM25NarrowForTest, parameters)
+	byText := bm25CommentTextOrder(t, ctx, w.Database, "lantern keeper", matches...)
 	var body []string
 	for _, id := range byText {
 		body = append(body, "comment "+id)
@@ -293,7 +294,7 @@ func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T)
 			core.SearchBM25ReadListsForTest(&got), core.SearchBM25ReadKindsForTest(&got), core.SearchBM25ReadIdsForTest(&got), core.SearchBM25ReadListsForTest(&want), core.SearchBM25ReadKindsForTest(&want), core.SearchBM25ReadIdsForTest(&want), body)
 	}
 
-	control := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	control := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read at searchBM25ConditionCutoff", "the control",
 		"a read that scanned the kind's index in score order from one that answered its condition-first rows",
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })
@@ -422,7 +423,7 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	w := newConditionWorld(t, "CONDPLAIN", 3)
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper")
-	engine, err := core.ReadSearchEngineForTest(ctx, w.database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	engine, err := core.ReadSearchEngineForTest(ctx, w.Database.Pool, (*core.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +436,7 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	requireConditionFirstCTEs(t, read)
 
 	explain := func(read string, parameters core.SearchParametersForTest) json.RawMessage {
-		return testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+		return testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
 	}
 	plan := explain(read, parameters)
 	requireTheReadsBefore(t, "the read of "+(*core.SearchParametersTextForTest(&parameters)), plan, explain(before, parameters))
@@ -500,10 +501,10 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 	w := newConditionWorld(t, "CONDONCE", 3)
 	ctx := context.Background()
 	parameters := conditionSearch(conditionPhrase)
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
 	read := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
 	requireTheConditionReadOnce(t, "the read", plan)
 	requireConditionFirstBodies(t, "the read", plan, kinds)
 
@@ -516,7 +517,7 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 		}
 		control = planted
 	}
-	controlPlan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, core.SearchBM25NarrowForTest, parameters)
+	controlPlan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", control, core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read with each kind reading the condition itself", "the control",
 		"a read whose kinds read the condition's matches once between them from one that read them once a kind",
 		controlPlan, func(tb testing.TB) { requireTheConditionReadOnce(tb, "the control", controlPlan) })
@@ -528,18 +529,18 @@ func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing
 	w := newConditionWorld(t, "CONDWIDE", 3)
 	ctx := context.Background()
 	parameters := conditionSearch(conditionPhrase)
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
 	const limit = 10
 	read, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, kinds, 0, core.SearchBM25NarrowForTest, withCandidates(core.SearchBM25ProductionDepthsForTest, limit))
 	before := bm25ReadWithoutConditionFirst(t, kinds, withCandidates(core.SearchBM25ProductionDepthsForTest, limit))
 
-	plan := requireTheOrderedScansAnswer(t, "the read at a candidate limit of 10", ctx, w.database, read, before, parameters)
+	plan := requireTheOrderedScansAnswer(t, "the read at a candidate limit of 10", ctx, w.Database, read, before, parameters)
 	if got := bm25ConditionCandidatesRead(t, plan); got != limit+1 {
 		t.Errorf("the read at a candidate limit of 10 read %v candidates, want one past the limit, %d", got, limit+1)
 	}
 
-	control := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	control := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read at searchBM25ConditionCandidateLimit", "the control",
 		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })

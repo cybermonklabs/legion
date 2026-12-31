@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -54,10 +55,10 @@ func (a issueKeyAnswer) ids() []string {
 	return ids
 }
 
-func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, query url.Values) issueKeyAnswer {
+func searchForIssueKey(t *testing.T, w *searchcuttest.World, login, path string, query url.Values) issueKeyAnswer {
 	t.Helper()
 	target := path + "?" + query.Encode()
-	response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login)
+	response := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, login)
 	id := apitest.SearchIDOf(t, target+" as "+login, response)
 	var answer issueKeyAnswer
 	if path == issueKeySearchPathV2 {
@@ -74,8 +75,8 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	}
 	delete(answer.whole, "search_id")
 	delete(answer.whole, "took_ms")
-	api.ServerDetachedForTest(w.served).Wait()
-	answer.record = oneSearchRecord(t, w.database, "id = $1::uuid", id)
+	api.ServerDetachedForTest(w.Served).Wait()
+	answer.record = oneSearchRecord(t, w.Database, "id = $1::uuid", id)
 	return answer
 }
 
@@ -126,15 +127,15 @@ func requireFullSearch(t *testing.T, what string, answer issueKeyAnswer) {
 	}
 }
 
-func newIssueKeyWorld(t *testing.T) (w *searchAtCutWorld, named, mention string) {
+func newIssueKeyWorld(t *testing.T) (w *searchcuttest.World, named, mention string) {
 	t.Helper()
-	w = newSearchAtCutWorld(t, "INFRA", "Quay lighting survey", "")
-	apitest.SeedExec(t, w.database, "INFRA's next number", `update projects set next_number = 481 where key = 'INFRA'`)
-	named = apitest.CreateSearchIssue(t, w.handler, "INFRA", "Harbour crane inspection", "")
+	w = searchcuttest.NewWorld(t, "INFRA", "Quay lighting survey", "")
+	apitest.SeedExec(t, w.Database, "INFRA's next number", `update projects set next_number = 481 where key = 'INFRA'`)
+	named = apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Harbour crane inspection", "")
 	if named != "INFRA-481" {
 		t.Fatalf("created %s, want INFRA-481", named)
 	}
-	return w, named, apitest.CreateSearchIssue(t, w.handler, "INFRA", "Repeat the work of INFRA-481", "")
+	return w, named, apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Repeat the work of INFRA-481", "")
 }
 
 func everyIssueKeyFormOf(key string) []string {
@@ -164,7 +165,7 @@ func TestASearchOfIssuesForOneKeyAnswersThatIssueAlone(t *testing.T) {
 			})
 		}
 	}
-	numbered := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Berth 483 inspection", "")
+	numbered := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Berth 483 inspection", "")
 	if numbered != "INFRA-483" {
 		t.Fatalf("created %s, want INFRA-483, whose number its title holds", numbered)
 	}
@@ -193,7 +194,7 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	t.Parallel()
 	w, _, _ := newIssueKeyWorld(t)
 	const absent = "INFRA-999"
-	mention := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Superseded by "+absent, "")
+	mention := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Superseded by "+absent, "")
 	for _, form := range everyIssueKeyFormOf(absent) {
 		requireAnsweredByKeyAlone(t, form, searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form)), 0)
 	}
@@ -206,10 +207,10 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
-	testserver.SeedMember(t, w.database, w.served.Deps, "bob", "full", "")
+	testserver.SeedMember(t, w.Database, w.Served.Deps, "bob", "full", "")
 	open := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(named))
 	requireAnsweredByKeyAlone(t, "control: "+named+" before its author reserves it", open, 1, named)
-	apitest.SeedExec(t, w.database, "the issue as its author's alone",
+	apitest.SeedExec(t, w.Database, "the issue as its author's alone",
 		`update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, named)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
@@ -235,7 +236,7 @@ func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testi
 func TestASearchOfIssuesForOneKeyAppliesTheRequestsFilters(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
-	apitest.CreateInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "")
+	apitest.CreateInteractionIssue(t, w.Handler, "DOCK", "Slipway winch", "")
 	spaced := strings.Replace(named, "-", " - ", 1)
 	requireAnsweredByKeyAlone(t, spaced+" through /api/v2",
 		searchForIssueKey(t, w, "alice", issueKeySearchPathV2, issuesAlone(spaced)), 1, named)
@@ -277,20 +278,20 @@ func TestASearchOfIssuesForOneKeyAppliesTheRequestsFilters(t *testing.T) {
 
 func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "INFRA", "Quay lighting survey", "")
+	w := searchcuttest.NewWorld(t, "INFRA", "Quay lighting survey", "")
 	before := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, before.Time())
+	apitest.AwaitDatabasePast(t, w.Database, before.Time())
 	const titleThen, titleNow = "Harbour crane inspection", "Harbour gantry repair"
-	named := apitest.CreateSearchIssue(t, w.handler, "INFRA", titleThen, "")
-	apitest.CreateSearchIssue(t, w.handler, "INFRA", "Repeat the work of "+named, "")
-	numbered := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Berth 4 survey", "")
+	named := apitest.CreateSearchIssue(t, w.Handler, "INFRA", titleThen, "")
+	apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Repeat the work of "+named, "")
+	numbered := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Berth 4 survey", "")
 	if numbered != "INFRA-4" {
 		t.Fatalf("created %s, want INFRA-4, whose number its title holds", numbered)
 	}
-	inALaterProject := apitest.CreateInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "").Key
+	inALaterProject := apitest.CreateInteractionIssue(t, w.Handler, "DOCK", "Slipway winch", "").Key
 	after := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, after.Time())
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+named, map[string]any{"title": titleNow}, "alice")
+	apitest.AwaitDatabasePast(t, w.Database, after.Time())
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+named, map[string]any{"title": titleNow}, "alice")
 	w.Fill(t, after)
 
 	requireTitle := func(t *testing.T, what string, answer issueKeyAnswer, title string) {
@@ -336,7 +337,7 @@ func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *test
 func TestASearchOfIssuesForOneKeyPagesAndCountsTheIssuesItNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	w := &searchAtCutWorld{handler: handler, database: database, served: served}
+	w := &searchcuttest.World{Handler: handler, Database: database, Served: served}
 	first := apitest.CreateInteractionIssue(t, handler, "ZULU2", "Harbour roster", "").Key
 	apitest.CreateInteractionIssue(t, handler, "ZULU", "Dock roster", "")
 	apitest.SeedExec(t, database, "ZULU's next number", `update projects set next_number = 21 where key = 'ZULU'`)
@@ -364,8 +365,8 @@ func TestASearchOfIssuesForOneKeyPagesAndCountsTheIssuesItNames(t *testing.T) {
 func TestASearchOfIssuesForAWordShapedLikeAKeyRunsTheFullSearch(t *testing.T) {
 	t.Parallel()
 	w, _, mention := newIssueKeyWorld(t)
-	encoding := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Store every title as utf-8 text", "")
-	comparison := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Compare gpt-4 with the older reader", "")
+	encoding := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Store every title as utf-8 text", "")
+	comparison := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Compare gpt-4 with the older reader", "")
 	for _, row := range []struct{ q, found string }{
 		{"utf-8", encoding},
 		{"gpt-4", comparison},
@@ -384,21 +385,21 @@ func TestASearchOfIssuesForAWordShapedLikeAKeyRunsTheFullSearch(t *testing.T) {
 func TestASearchOfIssuesAnswersAHiddenProjectsKeyAsAMissingProjects(t *testing.T) {
 	t.Parallel()
 	w, _, _ := newIssueKeyWorld(t)
-	apitest.CreateInteractionIssue(t, w.handler, "VAULT", "Strongroom roster", "")
-	apitest.SeedExec(t, w.database, "VAULT's next number", `update projects set next_number = 77 where key = 'VAULT'`)
-	hidden := apitest.CreateSearchIssue(t, w.handler, "VAULT", "Strongroom door", "")
+	apitest.CreateInteractionIssue(t, w.Handler, "VAULT", "Strongroom roster", "")
+	apitest.SeedExec(t, w.Database, "VAULT's next number", `update projects set next_number = 77 where key = 'VAULT'`)
+	hidden := apitest.CreateSearchIssue(t, w.Handler, "VAULT", "Strongroom door", "")
 	const missing = "GHOST-77"
 	if hidden != "VAULT-77" {
 		t.Fatalf("created %s, want VAULT-77", hidden)
 	}
-	mention := apitest.CreateSearchIssue(t, w.handler, "INFRA", "Compare "+hidden+" with "+missing, "")
-	testserver.SeedMember(t, w.database, w.served.Deps, "bob", "full", "")
-	apitest.AccessWrite(t, w.database, "make VAULT alice's private project", func(tx pgx.Tx) error {
+	mention := apitest.CreateSearchIssue(t, w.Handler, "INFRA", "Compare "+hidden+" with "+missing, "")
+	testserver.SeedMember(t, w.Database, w.Served.Deps, "bob", "full", "")
+	apitest.AccessWrite(t, w.Database, "make VAULT alice's private project", func(tx pgx.Tx) error {
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, w.served.Deps.Events, "VAULT", "alice", by); err != nil {
+		if _, _, err := access.SetOwner(t.Context(), tx, w.Served.Deps.Events, "VAULT", "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, w.served.Deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, w.Served.Deps.Events, "VAULT", model.ProjectPrivate, by)
 		return err
 	})
 
@@ -440,20 +441,20 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 			t.Run(row.name+"/"+name, func(t *testing.T) {
 				fake := clocktest.New(time.Now())
 				trace := &observedSearchBounds{StatementTrace: &apitest.StatementTrace{}, targets: map[string]string{}}
-				w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Clock: fake, Tracer: trace},
+				w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Clock: fake, Tracer: trace},
 					"KBND", "Harbour crane inspection", "")
-				testserver.EndSearchStatementsAt(t, w.served, whole)
-				apitest.DrainSearchItems(t, t.Context(), w.database)
+				testserver.EndSearchStatementsAt(t, w.Served, whole)
+				apitest.DrainSearchItems(t, t.Context(), w.Database)
 				alice := model.BrowserActor("alice")
 				ctx := core.WithRequestViewerForTest(t.Context(), alice)
-				parameters := core.SearchParameters{Text: w.issue, Kinds: core.SearchIssuesAloneForTest, Limit: core.SearchDefaultLimitForTest,
+				parameters := core.SearchParameters{Text: w.Issue, Kinds: core.SearchIssuesAloneForTest, Limit: core.SearchDefaultLimitForTest,
 					Viewer: apitest.EveryProjectViewer, Who: alice, Clock: fake, Deadline: fake.Now().Add(row.left)}
 				sent := func(sql string) string { return sql }
 				if name == "past text" {
 					cut := w.Cut(t)
 					w.Fill(t, cut)
 					ctx = asof.WithCut(ctx, cut)
-					versions, err := w.database.TextVersionsAt(asof.WithoutCut(ctx), cut.Time(), whole)
+					versions, err := w.Database.TextVersionsAt(asof.WithoutCut(ctx), cut.Time(), whole)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -478,7 +479,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				}
 				answered := make(chan searchAnswer, 1)
 				go func() {
-					response, err := api.ServerRunSearchForTest(w.served, ctx, directSearchOrigin(), parameters)
+					response, err := api.ServerRunSearchForTest(w.Served, ctx, directSearchOrigin(), parameters)
 					answered <- searchAnswer{response: response, err: err}
 				}()
 				testwait.Receive(t, "the exact key's read of what its caller sees to start", accessHeld.Reached())
@@ -488,11 +489,11 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				fake.Advance(row.passed)
 				projectHeld.Release()
 				answer := testwait.Receive(t, "the exact-key search to answer", answered)
-				if answer.err != nil || !answerHoldsHit(answer.response, "issue", w.issue) || answer.response.Degraded != "" {
-					t.Errorf("the exact-key search answered %+v (%v), want the named issue %s", answer.response, answer.err, w.issue)
+				if answer.err != nil || !answerHoldsHit(answer.response, "issue", w.Issue) || answer.response.Degraded != "" {
+					t.Errorf("the exact-key search answered %+v (%v), want the named issue %s", answer.response, answer.err, w.Issue)
 				}
 				trace.require(t, map[string]time.Duration{"project access": row.project, "key page": row.page})
-				api.ServerDetachedForTest(w.served).Wait()
+				api.ServerDetachedForTest(w.Served).Wait()
 			})
 		}
 	}

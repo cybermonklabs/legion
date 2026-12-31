@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -80,26 +81,26 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	w := newArmsWorld(t, small, testserver.TestServerOptions{MeaningVectorExactWindows: 20, EmbedBudget: apitest.PastTheRun, Tracer: parts,
 		Clock: clocktest.WithNow(clock.Real(), parts.now)})
 	w.growProject(t, large, 25)
-	graphs(t, w.database)
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
-	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
+	graphs(t, w.Database)
+	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.Database, time.Minute)
+	if resident := residentProjects(t, w.Database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
-	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
-	query := url.Values{"q": {searchAtCutQuery}}
+	testserver.EndSearchStatementsAt(t, w.Served, 12*time.Hour)
+	query := url.Values{"q": {searchcuttest.Query}}
 	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
 		"statement_round_2", "statement_page", "statement_helpers", "statement"}
 	search := func(t *testing.T) (map[string]time.Duration, int) {
 		t.Helper()
 		target := armsTarget("/api/v1/search", query)
-		response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", "dispatch/1.4.0 (statement-parts)"))
+		response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", "dispatch/1.4.0 (statement-parts)"))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
 		}
 		id := apitest.SearchIDOf(t, target, response)
-		api.ServerDetachedForTest(w.served).Wait()
+		api.ServerDetachedForTest(w.Served).Wait()
 		var stored string
-		if err := w.database.Pool.QueryRow(t.Context(), `
+		if err := w.Database.Pool.QueryRow(t.Context(), `
 			select jsonb_pretty(jsonb_build_object('searched_at', searched_at, 'source', source, 'shape', shape, 'status', status,
 				'fallback_reason', fallback_reason, 'total_us', total_us, 'embed_us', embed_us, 'steps', steps))
 			from search_records where id = $1::uuid`, id).Scan(&stored); err != nil {
@@ -107,7 +108,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		}
 		t.Logf("the stored record: %s", stored)
 		took, names := map[string]time.Duration{}, []string{}
-		record := searchRecordThroughAPI(t, w.handler, id)
+		record := searchRecordThroughAPI(t, w.Handler, id)
 		for _, step := range record.Steps {
 			if step.Name != "bm25_read" && !strings.HasPrefix(step.Name, "statement") {
 				continue
@@ -138,8 +139,8 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("each on its own", func(t *testing.T) {
 		var walks, exacts, candidates int
-		w.served.MeaningArmsInline = true
-		w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.Served.MeaningArmsInline = true
+		w.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
 			case core.MeaningWalkItemForTest:
 				walks++
@@ -179,11 +180,11 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
+		(*api.ServerDepsForTest(w.Served)).MeaningVectorArms = false
 		wantNames = []string{"bm25_read", "statement_count", "statement_page", "statement"}
 		search(t)
 
-		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
+		apitest.SearchComment(t, w.Handler, w.Issue, "bob", "The "+searchcuttest.Query+" is moored.")
 		query.Set("author", "bob")
 		wantNames = []string{"bm25_read", "statement_page", "statement"}
 		if _, total := search(t); total != 1 {
@@ -194,8 +195,8 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 func helpersStepOf(t *testing.T, w *armsWorld, client string) core.SearchStep {
 	t.Helper()
-	api.ServerDetachedForTest(w.served).Wait()
-	record := searchRecordThroughAPI(t, w.handler, oneSearchRecord(t, w.database, "client = $1", client).ID)
+	api.ServerDetachedForTest(w.Served).Wait()
+	record := searchRecordThroughAPI(t, w.Handler, oneSearchRecord(t, w.Database, "client = $1", client).ID)
 	at := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == "statement_helpers" })
 	if at < 0 || record.Steps[at].Helpers == nil {
 		t.Fatalf("the search records the steps %v, want one that says what its helpers did", searchStepNames(record.Steps))
@@ -207,10 +208,10 @@ func TestASearchWhoseHelpersGetNoConnectionRecordsThatNoneOpened(t *testing.T) {
 	t.Parallel()
 	const client = "dispatch/1.4.0 (no-helper-connection)"
 	w := newArmsWorld(t, "PHNO", testserver.TestServerOptions{})
-	api.ServerDetachedForTest(w.served).Wait()
+	api.ServerDetachedForTest(w.Served).Wait()
 	release := w.holdPool(t)
-	w.served.MeaningArmsAcquire = 0
-	response := apitest.ServeSearch(w.handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client))
+	w.Served.MeaningArmsAcquire = 0
+	response := apitest.ServeSearch(w.Handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchcuttest.Query}}), "alice", client))
 	release()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the search answered %d %s, want 200", response.Code, response.Body)
@@ -238,12 +239,12 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			ahead.armed.Store(true)
 			w := newArmsWorld(t, "PHHE", testserver.TestServerOptions{EmbedBudget: apitest.PastTheRun, MeaningQueueHelpers: 1,
 				Clock: clocktest.WithNow(clock.Real(), ahead.now)})
-			api.ServerDetachedForTest(w.served).Wait()
-			testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
+			api.ServerDetachedForTest(w.Served).Wait()
+			testserver.EndSearchStatementsAt(t, w.Served, 12*time.Hour)
 			request, leave := context.WithCancel(t.Context())
 			defer leave()
 			var once sync.Once
-			w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 				if core.MeaningItemSeenRoleForTest(&seen) != core.MeaningConn0ForTest {
 					once.Do(func() {
 						ahead.move(held)
@@ -254,9 +255,9 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 				}
 				return nil
 			}
-			w.served.MeaningConn0OffShared = true
+			w.Served.MeaningConn0OffShared = true
 			w.warmPool(t)
-			apitest.ServeSearch(w.handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client).WithContext(request))
+			apitest.ServeSearch(w.Handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchcuttest.Query}}), "alice", client).WithContext(request))
 			step := helpersStepOf(t, w, client)
 			if want := (core.SearchHelpersForTest{Asked: 1, Opened: 1}); *step.Helpers != want || step.Outcome != row.outcome {
 				t.Errorf("the search records its helpers as %+v and %s, want %+v and %s", *step.Helpers, step.Outcome, want, row.outcome)
@@ -281,7 +282,7 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 		{"at a past time", asof.WithCut(t.Context(), w.Cut(t))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			exporting, err := w.database.Pool.BeginTx(t.Context(), core.PresentSearchTxForTest)
+			exporting, err := w.Database.Pool.BeginTx(t.Context(), core.PresentSearchTxForTest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +291,7 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 			if err := exporting.QueryRow(t.Context(), core.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
 				t.Fatal(err)
 			}
-			q := core.ServerNewMeaningQueueForTest(w.served.Server, core.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "", nil)
+			q := core.ServerNewMeaningQueueForTest(w.Served.Server, core.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "", nil)
 			parts.armed.Store(true)
 			_, release, err := core.MeaningQueueOpenHelperForTest(q, row.ctx, snapshot)
 			parts.armed.Store(false)

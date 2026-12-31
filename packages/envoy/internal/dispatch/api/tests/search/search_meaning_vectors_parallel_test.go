@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -45,8 +46,8 @@ const armsAcquireForTest = 10 * time.Second
 func newArmsWorld(t *testing.T, project string, options testserver.TestServerOptions) *armsWorld {
 	t.Helper()
 	w := &armsWorld{vectorArmWorld: newVectorArmWorldWith(t, project, options)}
-	w.served.MeaningArmsAcquire = armsAcquireForTest
-	(*api.ServerSearchScannedForTest(w.served)) = func(response displaymodel.SearchResponse) {
+	w.Served.MeaningArmsAcquire = armsAcquireForTest
+	(*api.ServerSearchScannedForTest(w.Served)) = func(response displaymodel.SearchResponse) {
 		encoded, err := json.Marshal(response)
 		if err != nil {
 			encoded = []byte("unencodable: " + err.Error())
@@ -60,15 +61,15 @@ func newArmsWorld(t *testing.T, project string, options testserver.TestServerOpt
 
 func (w *armsWorld) search(t *testing.T, target string) string {
 	t.Helper()
-	api.ServerDetachedForTest(w.served).Wait()
+	api.ServerDetachedForTest(w.Served).Wait()
 	w.mu.Lock()
 	w.last = ""
 	w.mu.Unlock()
-	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
+	response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", ""))
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
 	}
-	api.ServerDetachedForTest(w.served).Wait()
+	api.ServerDetachedForTest(w.Served).Wait()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.last == "" {
@@ -79,14 +80,14 @@ func (w *armsWorld) search(t *testing.T, target string) string {
 
 func (w *armsWorld) inline(t *testing.T, target string) string {
 	t.Helper()
-	w.served.MeaningArmsInline = true
-	defer func() { w.served.MeaningArmsInline = false }()
+	w.Served.MeaningArmsInline = true
+	defer func() { w.Served.MeaningArmsInline = false }()
 	return w.search(t, target)
 }
 
 func (w *armsWorld) warmPool(t *testing.T) {
 	t.Helper()
-	pool := (*api.ServerDepsForTest(w.served)).Store.Pool
+	pool := (*api.ServerDepsForTest(w.Served)).Store.Pool
 	first, err := pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("open a connection of the server's pool: %v", err)
@@ -102,20 +103,20 @@ func (w *armsWorld) warmPool(t *testing.T) {
 func (w *armsWorld) beside(t *testing.T, target string) string {
 	t.Helper()
 	w.warmPool(t)
-	w.served.MeaningConn0OffShared = true
-	defer func() { w.served.MeaningConn0OffShared = false }()
+	w.Served.MeaningConn0OffShared = true
+	defer func() { w.Served.MeaningConn0OffShared = false }()
 	return w.search(t, target)
 }
 
 func (w *armsWorld) growProject(t *testing.T, project string, comments int) {
 	t.Helper()
-	issue := apitest.CreateInteractionIssue(t, w.handler, project, "Chart the reef", "The reef survey.")
+	issue := apitest.CreateInteractionIssue(t, w.Handler, project, "Chart the reef", "The reef survey.")
 	for n := range comments {
-		id := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		id := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"body": fmt.Sprintf("Sounding %d off the reef.", n)}, "alice")).ID
-		apitest.EmbedWindowsAs(t, w.database, w.embedder, "comment_block", "comment/"+id, apitest.AngledVector(0.5+float64(n%40)/100, 6+n))
+		apitest.EmbedWindowsAs(t, w.Database, w.Embedder, "comment_block", "comment/"+id, apitest.AngledVector(0.5+float64(n%40)/100, 6+n))
 	}
-	apitest.ProcessAllPending(t, w.database, w.embedder)
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
 }
 
 func armsTarget(route string, query url.Values) string {
@@ -141,16 +142,16 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	const small, large = "PSMA", "PLAR"
 	w := newArmsWorld(t, small, testserver.TestServerOptions{MeaningVectorExactWindows: 20})
 	w.growProject(t, large, 25)
-	w.embedder.Vectors["reef sounding"] = apitest.AngledVector(0.7, 6)
-	graphs(t, w.database)
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
-	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
+	w.Embedder.Vectors["reef sounding"] = apitest.AngledVector(0.7, 6)
+	graphs(t, w.Database)
+	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.Database, time.Minute)
+	if resident := residentProjects(t, w.Database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	v1 := func(query url.Values) string { return armsTarget("/api/v1/search/results", query) }
 	v2 := func(query url.Values) string { return armsTarget("/api/v2/search-results", query) }
 	var reference string
-	for _, words := range []string{searchAtCutQuery, "reef sounding"} {
+	for _, words := range []string{searchcuttest.Query, "reef sounding"} {
 		for _, row := range []struct {
 			name, target string
 			finds        string
@@ -168,18 +169,18 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 				if beside != inline {
 					t.Errorf("%s answered with its helpers:\n%s\nand with conn 0 alone:\n%s", row.target, beside, inline)
 				}
-				if row.finds != "" && words == searchAtCutQuery && !strings.Contains(inline, row.finds) {
+				if row.finds != "" && words == searchcuttest.Query && !strings.Contains(inline, row.finds) {
 					t.Errorf("%s answered %s, without %s, which only the arms find, so the comparison holds no arm's row", row.target, inline, row.finds)
 				}
 			})
 		}
-		if words == searchAtCutQuery {
+		if words == searchcuttest.Query {
 			reference = w.inline(t, v1(url.Values{"q": {words}, "project": {small}}))
 		}
 	}
 	t.Run("the control: the comment's copies deleted", func(t *testing.T) {
-		apitest.SeedExec(t, w.database, "delete the comment's copies", `delete from meaning_vectors where owner_id = $1`, w.comment)
-		target := v1(url.Values{"q": {searchAtCutQuery}, "project": {small}})
+		apitest.SeedExec(t, w.Database, "delete the comment's copies", `delete from meaning_vectors where owner_id = $1`, w.comment)
+		target := v1(url.Values{"q": {searchcuttest.Query}, "project": {small}})
 		if beside := w.beside(t, target); beside == reference {
 			t.Errorf("with the comment's copies deleted %s answered with its helpers what it answered with them, so the comparison sees no arm's row:\n%s", target, beside)
 		}
@@ -211,15 +212,15 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newArmsWorld(t, "PRAC", testserver.TestServerOptions{})
-			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRAC"}})
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PRAC"}})
 			before := w.inline(t, target)
 			if !strings.Contains(before, w.document) {
 				t.Fatalf("before the hide %s answered %s, without the document %s, so the hide changes nothing", target, before, w.document)
 			}
 			var hides int
-			w.served.BeforeMeaningArmsOpen = func(open string) string {
+			w.Served.BeforeMeaningArmsOpen = func(open string) string {
 				hides++
-				if _, err := w.database.Pool.Exec(context.Background(),
+				if _, err := w.Database.Pool.Exec(context.Background(),
 					`delete from meaning_vectors where project_key = 'PRAC' and kind = 'document_block' and owner_id = $1`, w.document); err != nil {
 					t.Errorf("hide the document's copies: %v", err)
 				}
@@ -229,7 +230,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				return open
 			}
 			beside := w.beside(t, target)
-			w.served.BeforeMeaningArmsOpen = nil
+			w.Served.BeforeMeaningArmsOpen = nil
 			if hides != 1 {
 				t.Fatalf("the hide ran %d times, want once", hides)
 			}
@@ -248,7 +249,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 
 func (w *armsWorld) holdPool(t *testing.T) func() {
 	t.Helper()
-	pool := (*api.ServerDepsForTest(w.served)).Store.Pool
+	pool := (*api.ServerDepsForTest(w.Served)).Store.Pool
 	held := make([]*pgxpool.Conn, 0, pool.Config().MaxConns)
 	release := func() {
 		for _, conn := range held {
@@ -273,12 +274,12 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 func TestASearchWithNoHelperConnectionServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PNOC", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PNOC"}})
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PNOC"}})
 	reference := w.inline(t, target)
 	release := w.holdPool(t)
-	w.served.MeaningArmsAcquire = 0
+	w.Served.MeaningArmsAcquire = 0
 	answer := w.search(t, target)
-	w.served.MeaningArmsAcquire = armsAcquireForTest
+	w.Served.MeaningArmsAcquire = armsAcquireForTest
 	release()
 	if answer != reference {
 		t.Errorf("with no helper connection the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
@@ -294,17 +295,17 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
 	const failing = "select pg_export_snapshot_missing()"
 	w := newArmsWorld(t, "PEXP", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PEXP"}})
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PEXP"}})
 	reference := w.inline(t, target)
-	w.served.MeaningArmsExport = failing
+	w.Served.MeaningArmsExport = failing
 	answer := w.search(t, target)
-	w.served.MeaningArmsExport = ""
+	w.Served.MeaningArmsExport = ""
 	if answer != reference {
 		t.Errorf("with its export failing the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
 	t.Run("the control: the failed export aborts its transaction", func(t *testing.T) {
 		ctx := context.Background()
-		tx, err := w.database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
+		tx, err := w.Database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -471,15 +472,15 @@ func armsDegraded(t *testing.T, response *httptest.ResponseRecorder) string {
 func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PFAI", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PFAI"}})
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PFAI"}})
 	reference := w.inline(t, target)
 	if !strings.Contains(reference, w.document) || !strings.Contains(reference, w.comment) {
 		t.Fatalf("control: conn 0 alone answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
 	}
-	w.served.BeforeMeaningArmsOpen = func(open string) string { return open + armsFailOnOpen }
+	w.Served.BeforeMeaningArmsOpen = func(open string) string { return open + armsFailOnOpen }
 	w.warmPool(t)
 	answer := w.search(t, target)
-	w.served.BeforeMeaningArmsOpen = nil
+	w.Served.BeforeMeaningArmsOpen = nil
 	if answer != reference {
 		t.Errorf("with its helper failing the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
@@ -494,15 +495,15 @@ func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PBND", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
-	api.ServerDetachedForTest(w.served).Wait()
-	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(open string) string { return open + armsSleepOnOpen }
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PBND"}})
+	api.ServerDetachedForTest(w.Served).Wait()
+	testserver.EndSearchStatementsAt(t, w.Served, armsBoundForTest)
+	w.Served.BeforeMeaningArmsOpen = func(open string) string { return open + armsSleepOnOpen }
 	w.warmPool(t)
 	started := time.Now()
-	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
+	response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", ""))
 	took := time.Since(started)
-	api.ServerDetachedForTest(w.served).Wait()
+	api.ServerDetachedForTest(w.Served).Wait()
 	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
 	if !timedOut && !fellBack {
@@ -526,21 +527,21 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	t.Parallel()
 	const pause = "1.8"
 	w := newArmsWorld(t, "PRBD", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
-	api.ServerDetachedForTest(w.served).Wait()
-	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(open string) string {
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PRBD"}})
+	api.ServerDetachedForTest(w.Served).Wait()
+	testserver.EndSearchStatementsAt(t, w.Served, armsBoundForTest)
+	w.Served.BeforeMeaningArmsOpen = func(open string) string {
 		return open + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
 	}
-	release := apitest.HoldMeaningStatements(t, w.database)
+	release := apitest.HoldMeaningStatements(t, w.Database)
 	defer release()
 	w.warmPool(t)
 	started := time.Now()
-	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
+	response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", ""))
 	took := time.Since(started)
 	release()
-	api.ServerDetachedForTest(w.served).Wait()
-	if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
+	api.ServerDetachedForTest(w.Served).Wait()
+	if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.Served.Server) + armsBoundForTest/4; took >= limit {
 		t.Errorf("the search answered %d in %s, want under %s: each item should end at the search's bound %s",
 			response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 	}
@@ -562,19 +563,19 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newArmsWorld(t, "PLKD", testserver.TestServerOptions{})
-			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PLKD"}})
-			api.ServerDetachedForTest(w.served).Wait()
-			testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-			w.served.MeaningArmsInline = row.inline
-			release := apitest.HoldMeaningStatements(t, w.database)
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PLKD"}})
+			api.ServerDetachedForTest(w.Served).Wait()
+			testserver.EndSearchStatementsAt(t, w.Served, armsBoundForTest)
+			w.Served.MeaningArmsInline = row.inline
+			release := apitest.HoldMeaningStatements(t, w.Database)
 			defer release()
 			w.warmPool(t)
 			started := time.Now()
-			response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
+			response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", ""))
 			took := time.Since(started)
 			release()
-			api.ServerDetachedForTest(w.served).Wait()
-			if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
+			api.ServerDetachedForTest(w.Served).Wait()
+			if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.Served.Server) + armsBoundForTest/4; took >= limit {
 				t.Errorf("with embeddings locked the search answered %d in %s, want under %s: the bound %s, the keyword fallback and a margin",
 					response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 			}
@@ -595,16 +596,16 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newArmsWorld(t, "PEMB", testserver.TestServerOptions{})
-			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PEMB"}})
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PEMB"}})
 			if row.fails {
-				w.embedder.Err = errors.New("the embedder is down")
+				w.Embedder.Err = errors.New("the embedder is down")
 			}
-			api.ServerDetachedForTest(w.served).Wait()
+			api.ServerDetachedForTest(w.Served).Wait()
 			w.warmPool(t)
-			w.served.MeaningConn0OffShared = true
-			response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
-			api.ServerDetachedForTest(w.served).Wait()
-			w.served.MeaningConn0OffShared = false
+			w.Served.MeaningConn0OffShared = true
+			response := apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", ""))
+			api.ServerDetachedForTest(w.Served).Wait()
+			w.Served.MeaningConn0OffShared = false
 			if !row.fails {
 				if response.Code != http.StatusOK || armsDegraded(t, response) != "" {
 					t.Errorf("control: with the embedding answering the search answered %d %s, want 200 unmarked", response.Code, response.Body.String())
@@ -614,7 +615,7 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 			if response.Code != http.StatusOK || armsDegraded(t, response) != contracts.SearchDegradedEmbedderUnavailable {
 				t.Fatalf("with the embedding failing the search answered %d %s, want 200 marked %s", response.Code, response.Body.String(), contracts.SearchDegradedEmbedderUnavailable)
 			}
-			if held := (*api.ServerDepsForTest(w.served)).Store.Pool.Stat().AcquiredConns(); held != 0 {
+			if held := (*api.ServerDepsForTest(w.Served)).Store.Pool.Stat().AcquiredConns(); held != 0 {
 				t.Errorf("once the search returned, %d of the pool's connections are still held, want none", held)
 			}
 		})
@@ -628,18 +629,18 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PIDL", testserver.TestServerOptions{})
-	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PIDL"}})
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchcuttest.Query}, "project": {"PIDL"}})
 	reference := w.inline(t, target)
-	(*api.ServerDepsForTest(w.served)).Store = apitest.WithShortIdleBound(t, w.database, nil)
+	(*api.ServerDepsForTest(w.Served)).Store = apitest.WithShortIdleBound(t, w.Database, nil)
 	var held, ended atomic.Bool
-	w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 		if core.MeaningItemSeenConnForTest(&seen) == 0 || held.Swap(true) {
 			return nil
 		}
 		both := false
 		testwait.Until(t, "the search's session and its helper's to sit idle past the bound", func() (int, bool) {
 			var open, idle, past int
-			if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where state = 'idle in transaction'),
+			if err := w.Database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where state = 'idle in transaction'),
 					count(*) filter (where state = 'idle in transaction' and clock_timestamp() - state_change > $1)
 				from pg_stat_activity where datname = current_database() and backend_type = 'client backend'
 				  and xact_start is not null and pid <> pg_backend_pid()`, 3*apitest.ShortIdleBound).Scan(&open, &idle, &past); err != nil {

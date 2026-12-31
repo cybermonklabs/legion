@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -140,7 +141,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchcuttest.Query, Project: project, Limit: core.SearchDefaultLimitForTest,
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 			args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, identity)
 			if got := walked(explaintest.Statement{SQL: bound, Args: args}); len(got) != 0 {
@@ -201,7 +202,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 			ahead := &wordsAhead{StatementCounter: &apitest.StatementCounter{}}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: ahead,
 				Clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
-				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}, Err: c.failure}})
+				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchcuttest.Query: apitest.QueryVector()}, Err: c.failure}})
 			bound, keywordBound := served.SearchBoundsAtACut()
 			ahead.by = bound / 2
 			most, degraded := bound-ahead.by, ""
@@ -212,7 +213,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				return strings.Contains(sql, c.page) && !strings.Contains(sql, "'standing', (select")
 			}
 			searchStatementSent(t, ahead.StatementCounter, handler,
-				testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
+				testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchcuttest.Query}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
 				"statements of the page", isPage, func(answer displaymodel.SearchResponse) string {
 					if answer.Degraded != degraded {
 						return fmt.Sprintf("answered degraded %q, want %q", answer.Degraded, degraded)
@@ -242,10 +243,10 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	}
 }
 
-func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
+func searchRowsAtTheCut(t *testing.T, w *searchcuttest.World, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
 	t.Helper()
 	var took apitest.RowsRead
-	statement := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), "statements that hold "+part,
+	statement := searchStatementSent(t, statements, w.Handler, testserver.WithAsOf(t, target, cut), cut.String(), "statements that hold "+part,
 		func(sql string) bool { return strings.Contains(sql, part) },
 		func(answer displaymodel.SearchResponse) string {
 			for _, result := range answer.Results {
@@ -258,7 +259,7 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 			}
 			return cutRoutedPageCheck(0)(answer)
 		})
-	plan := searchPlanAtTheCut(t, w.database, statement, scan, "analyze, buffers")
+	plan := searchPlanAtTheCut(t, w.Database, statement, scan, "analyze, buffers")
 	var whole struct {
 		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
 	}
@@ -286,26 +287,26 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
-	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
-	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
+	ask, message := apitest.CreateSearchAsk(t, w.Handler, w.Issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
+	w.EmbedPost(t, "message", message, apitest.AngledVector(0.9, 2))
+	apitest.EmbedWindowsAs(t, w.Database, w.Embedder, searchMeaningArmKinds["ask"], refs.ItemKind("ask").WindowOwnerKey(ask), apitest.AngledVector(0.85, 3))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
+	other := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
 	cut := w.Cut(t)
 	w.Fill(t, cut)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time().Add(time.Millisecond))
 	const added = 1000
-	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
+	search := "/api/v1/search/results?" + meaning(searchcuttest.Query).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			apitest.SeedExec(t, w.Database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			apitest.SeedExec(t, w.Database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), w.Database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -338,11 +339,11 @@ const changedDocuments = `
 func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASCD", "Stow the rigging", "The stowage notes.")
-	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The marlinspike lies aft.\n").ID
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASCD", "Stow the rigging", "The stowage notes.")
+	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+w.Issue, "rigging.md", "The marlinspike lies aft.\n").ID
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time().Add(time.Millisecond))
+	apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+w.Issue, "rigging.md", "The belaying pin lies aft.\n")
 	w.Fill(t, cut)
 	const added = 1000
 	scans := map[string][]string{
@@ -353,8 +354,8 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 		return searchRowsAtTheCut(t, w, statements, cut, target, "ranked_page as", scans[target], []string{"document " + document}, "events")
 	}, func() {
 		t.Helper()
-		apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASCD", added, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
-		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		apitest.SeedExec(t, w.Database, "changed documents", changedDocuments, "ASCD", added, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+		if err := testdb.ExecSetupMaintenance(t.Context(), w.Database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -367,15 +368,15 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 func TestASearchAtACutReadsTheTextOfEachHitOnce(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASTX", "Stow the rigging", "The stowage notes.")
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASTX", "Stow the rigging", "The stowage notes.")
 	var hits []string
 	for index := range 10 {
-		document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
+		document := apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+w.Issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
 		hits = append(hits, "document "+document)
 	}
 	cut := w.Cut(t)
 	w.Fill(t, cut)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time().Add(time.Millisecond))
 	for _, search := range []struct {
 		query url.Values
 		scan  []string
@@ -683,9 +684,9 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
 	built, trace := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{}), &apitest.StatementTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: trace, CutStatementBound: 2 * apitest.PastTheRun,
-		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}})
+		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchcuttest.Query: apitest.QueryVector()}}})
 	(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
-	target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut)
+	target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchcuttest.Query}, "project": {built.project}}.Encode(), built.cut)
 	release := apitest.HoldLock(t, built.database, "lock table search_text_versions in access exclusive mode")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
@@ -708,7 +709,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	release()
 	answer := testwait.Receive(t, "the search to answer", answered)
 	api.ServerDetachedForTest(served).Wait()
-	record := oneSearchRecord(t, built.database, "words = $1", searchAtCutQuery)
+	record := oneSearchRecord(t, built.database, "words = $1", searchcuttest.Query)
 	if answer.Code != http.StatusServiceUnavailable || record.Shape != core.SearchShapeMeaningAsOfScopedForTest {
 		t.Errorf("a search whose words ran out of time and are in no text answers %d %s and records the shape %q, want %d and %q",
 			answer.Code, answer.Body.String(), record.Shape, http.StatusServiceUnavailable, core.SearchShapeMeaningAsOfScopedForTest)

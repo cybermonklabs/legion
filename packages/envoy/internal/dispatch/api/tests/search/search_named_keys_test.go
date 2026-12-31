@@ -13,41 +13,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 )
 
 func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "KEYS", "Navigation instruments", "")
-	citing := apitest.CreateSearchIssue(t, w.handler, "KEYS", w.issue+" tide gauge survey", "")
+	w := searchcuttest.NewWorld(t, "KEYS", "Navigation instruments", "")
+	citing := apitest.CreateSearchIssue(t, w.Handler, "KEYS", w.Issue+" tide gauge survey", "")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 
 	for _, asOf := range []string{"", cut.String()} {
-		query := url.Values{"q": {"tide gauge survey " + strings.ToLower(w.issue)}, "keywords_only": {"true"}}
+		query := url.Values{"q": {"tide gauge survey " + strings.ToLower(w.Issue)}, "keywords_only": {"true"}}
 		if asOf != "" {
 			query.Set(core.AsOfParameterForTest, asOf)
 		}
-		got := apitest.SearchResponse(t, w.handler, query.Encode())
-		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < core.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
-			t.Fatalf("as_of=%q: named issue %s must lead and citing issue %s must also be found, got %+v", asOf, w.issue, citing, got.Results)
+		got := apitest.SearchResponse(t, w.Handler, query.Encode())
+		if len(got.Results) < 2 || got.Results[0].ID != w.Issue || got.Results[0].Rank < core.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
+			t.Fatalf("as_of=%q: named issue %s must lead and citing issue %s must also be found, got %+v", asOf, w.Issue, citing, got.Results)
 		}
-		query.Set("q", w.issue+" -navigation")
-		got = apitest.SearchResponse(t, w.handler, query.Encode())
-		if apitest.SearchResultOf(got, "issue", w.issue) != nil || apitest.SearchResultOf(got, "issue", citing) == nil {
-			t.Fatalf("as_of=%q: exclusion must omit %s and keep %s, got %+v", asOf, w.issue, citing, got.Results)
+		query.Set("q", w.Issue+" -navigation")
+		got = apitest.SearchResponse(t, w.Handler, query.Encode())
+		if apitest.SearchResultOf(got, "issue", w.Issue) != nil || apitest.SearchResultOf(got, "issue", citing) == nil {
+			t.Fatalf("as_of=%q: exclusion must omit %s and keep %s, got %+v", asOf, w.Issue, citing, got.Results)
 		}
 	}
 }
 
 func TestHistoricalSearchLeadsWithNamedIssuesInQueryOrder(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "KEYS", "Navigation instruments", "")
-	second := apitest.CreateSearchIssue(t, w.handler, "KEYS", "Tide gauge", "")
-	third := apitest.CreateSearchIssue(t, w.handler, "KEYS", "Harbour logbook", "")
+	w := searchcuttest.NewWorld(t, "KEYS", "Navigation instruments", "")
+	second := apitest.CreateSearchIssue(t, w.Handler, "KEYS", "Tide gauge", "")
+	third := apitest.CreateSearchIssue(t, w.Handler, "KEYS", "Harbour logbook", "")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 
-	want := []string{third, w.issue, second}
+	want := []string{third, w.Issue, second}
 	query := url.Values{
 		"q":             {strings.Join(want, " ") + " " + third},
 		"keywords_only": {"true"},
@@ -58,7 +59,7 @@ func TestHistoricalSearchLeadsWithNamedIssuesInQueryOrder(t *testing.T) {
 			if mode == "historical" {
 				query.Set(core.AsOfParameterForTest, cut.String())
 			}
-			got := apitest.SearchResponse(t, w.handler, query.Encode())
+			got := apitest.SearchResponse(t, w.Handler, query.Encode())
 			var ids []string
 			for _, hit := range got.Results {
 				if hit.Kind != "issue" || hit.Rank < core.SearchOwnKeyLeadForTest {

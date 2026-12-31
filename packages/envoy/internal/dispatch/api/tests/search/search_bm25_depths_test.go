@@ -34,8 +34,8 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	}
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper -harbour")
-	apitest.DrainSearchItems(t, ctx, w.database)
-	engine, err := core.ReadSearchEngineForTest(ctx, w.database.Pool, (*core.SearchParametersTextForTest(&parameters)))
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	engine, err := core.ReadSearchEngineForTest(ctx, w.Database.Pool, (*core.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	kinds := core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters)))
 	read := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
 	answer := func(read string) []string {
-		return bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read, core.SearchBM25NarrowForTest, parameters))
+		return bm25BodyList(bm25ReadAnswerOf(t, ctx, w.Database, read, core.SearchBM25NarrowForTest, parameters))
 	}
 	want := answer(bm25ReadWithoutConditionFirst(t, kinds, core.SearchBM25ProductionDepthsForTest))
 	if len(want) < 23 {
@@ -56,10 +56,10 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 		t.FailNow()
 	}
 	var bound int
-	if err := w.database.Pool.QueryRow(ctx, `select count(*) from search_items where search @@ 'lantern & keeper'::tsquery`).Scan(&bound); err != nil {
+	if err := w.Database.Pool.QueryRow(ctx, `select count(*) from search_items where search @@ 'lantern & keeper'::tsquery`).Scan(&bound); err != nil {
 		t.Fatal(err)
 	}
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
 	requireWordsReadByTheFunction(t, "the read of a negation", plan)
 	requireConditionFirstByCtid(t, "the read of a negation", plan, kinds)
 	if got := bm25ConditionCandidatesRead(t, plan); got != float64(bound) {
@@ -80,7 +80,7 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	if control == read {
 		t.Fatalf("the read holds no bound %q to plant the control in:\n%s", core.SearchBM25ConditionBoundedForTest(must), read)
 	}
-	controlPlan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, core.SearchBM25NarrowForTest, parameters)
+	controlPlan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", control, core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read whose bound lets no negation through", "the control",
 		"a read that reads a negation's required words first from one that never reads them", controlPlan,
 		func(tb testing.TB) { requireWordsReadByTheFunction(tb, "the control", controlPlan) })

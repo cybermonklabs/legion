@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -44,26 +45,26 @@ func (item cutItem) owner() string {
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
-	w := newSearchAtCutWorld(t, project, title, "The chart's notes.")
-	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Sound the outer bar", "spec": "The sounding notes."})
-	restated := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Buoy the narrow channel", "spec": "The buoyage notes."})
-	titles := map[string]string{w.issue: title, other.Key: other.Title, restated.Key: restated.Title}
+	w := searchcuttest.NewWorld(t, project, title, "The chart's notes.")
+	other := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": "Sound the outer bar", "spec": "The sounding notes."})
+	restated := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": "Buoy the narrow channel", "spec": "The buoyage notes."})
+	titles := map[string]string{w.Issue: title, other.Key: other.Title, restated.Key: restated.Title}
 	text := func(word string) string { return "The " + word + " is charted on the reef." }
 	question := func(word string) string { return "Do we chart the " + word + "?" }
 	names := map[string]string{}
 	document := func(owner, name, word string) string {
-		made := apitest.AsOfUpload(t, w.handler, owner, name, "# Notes\n\n"+text(word)+"\n")
+		made := apitest.AsOfUpload(t, w.Handler, owner, name, "# Notes\n\n"+text(word)+"\n")
 		names[made.ID] = made.Name
 		return made.ID
 	}
 	items := []*cutItem{
-		{name: "the issue retitled after the cut", kind: "issue", id: w.issue, word: "passages"},
+		{name: "the issue retitled after the cut", kind: "issue", id: w.Issue, word: "passages"},
 		{name: "the issue that does not change", kind: "issue", id: other.Key, word: "outer", kept: true},
 		{name: "the issue whose status changed after the cut", kind: "issue", id: restated.Key, word: "narrow", kept: true},
 		{name: "the document that does not change", kind: "document", word: "soundingline", kept: true},
 		{name: "the document renamed after the cut", kind: "document", word: "pilotline", kept: true, renamed: true},
 		{name: "the document versioned after the cut", kind: "document", word: "tideline", kept: true},
-		{name: "the document of the issue retitled after the cut", kind: "document", word: "beaconline", issue: w.issue, kept: true},
+		{name: "the document of the issue retitled after the cut", kind: "document", word: "beaconline", issue: w.Issue, kept: true},
 		{name: "the comment that does not change", kind: "comment", word: "lagoonward", kept: true},
 		{name: "the comment edited before the cut", kind: "comment", word: "atollside", kept: true, since: true},
 		{name: "the comment edited after the cut", kind: "comment", word: "breakerline", kept: true, changedText: true},
@@ -92,7 +93,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	for _, item := range items {
 		named[item.name] = item
 		if item.kind != "issue" && item.kind != "document" && item.issue == "" && !item.onDocument {
-			item.issue = w.issue
+			item.issue = w.Issue
 		}
 		if item.kind == "issue" {
 			item.issue = item.id
@@ -109,30 +110,30 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				handbook = item.id
 			}
 		case item.kind == "ask":
-			item.id = apitest.CreateSearchAsk(t, w.handler, item.issue, question(item.word), "Yes", "No")
+			item.id = apitest.CreateSearchAsk(t, w.Handler, item.issue, question(item.word), "Yes", "No")
 		case item.kind == "message":
-			item.id = apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
+			item.id = apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		case item.onDocument:
 			item.document = handbook
-			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
+			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		default:
-			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/comments",
+			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/comments",
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		}
 	}
 	embed := func() {
 		w.Settle(t)
-		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
+		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.Served)))
 		for index, item := range items {
-			apitest.EmbedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), apitest.AngledVector(0.9-0.01*float64(index), index+2))
+			apitest.EmbedWindowsAs(t, w.Database, w.Embedder, item.windowKind(), item.owner(), apitest.AngledVector(0.9-0.01*float64(index), index+2))
 		}
-		apitest.ProcessAllPending(t, w.database, w.embedder)
+		apitest.ProcessAllPending(t, w.Database, w.Embedder)
 	}
 	embed()
-	since := apitest.DatabaseCut(t, w.database)
-	apitest.AwaitDatabasePast(t, w.database, since.Time())
+	since := apitest.DatabaseCut(t, w.Database)
+	apitest.AwaitDatabasePast(t, w.Database, since.Time())
 
 	for _, name := range []string{"the comment edited before the cut", "the message edited before the cut", "the ask edited before the cut"} {
 		item := named[name]
@@ -143,7 +144,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case "message":
 			w.Edit(t, "/api/v1/messages/"+item.id, text(item.word))
 		case "ask":
-			apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+item.id, map[string]any{"question": question(item.word)}, "alice")
+			apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+item.id, map[string]any{"question": question(item.word)}, "alice")
 		}
 	}
 	embed()
@@ -152,38 +153,38 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		if item.kind != "comment" && item.kind != "message" {
 			continue
 		}
-		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.kind+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
+		if err := w.Database.Pool.QueryRow(t.Context(), `select edited_at from `+item.kind+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
 			t.Fatalf("read the edit time of %s at the cut: %v", item.name, err)
 		}
 	}
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
-	apitest.AsOfUpload(t, w.handler, "/api/v1/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+w.Issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
+	apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
 	w.Edit(t, "/api/v1/comments/"+named["the comment edited after the cut"].id, text("seawall"))
-	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+named["the comment deleted after the cut"].id, nil, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodDelete, "/api/v1/comments/"+named["the comment deleted after the cut"].id, nil, "alice")
 	for _, name := range []string{"the comment resolved after the cut", "the document's comment resolved after the cut"} {
-		apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/comments/"+named[name].id+"/resolve", nil, "alice")
+		apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/comments/"+named[name].id+"/resolve", nil, "alice")
 	}
 	w.Edit(t, "/api/v1/comments/"+named["the comment edited after the cut to the same text"].id, text("eddyline"))
 	w.Edit(t, "/api/v1/messages/"+named["the message edited after the cut"].id, text("seawall"))
-	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+named["the message deleted after the cut"].id, nil, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodDelete, "/api/v1/messages/"+named["the message deleted after the cut"].id, nil, "alice")
 	w.Edit(t, "/api/v1/messages/"+named["the message edited after the cut to the same text"].id, text("leewardly"))
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut"].id,
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut"].id,
 		map[string]any{"question": question("seawall")}, "alice")
-	apitest.AnswerSearchAsk(t, w.handler, named["the ask answered after the cut"].id, map[string]any{"text": "Chart it at slack water."})
-	apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+named["the ask resolved after the cut"].id+"/resolve",
+	apitest.AnswerSearchAsk(t, w.Handler, named["the ask answered after the cut"].id, map[string]any{"text": "Chart it at slack water."})
+	apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+named["the ask resolved after the cut"].id+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "Charted by the survey."}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
 		map[string]any{"question": question("reefward")}, "alice")
 	w.Settle(t)
 	w.Fill(t, cut)
 
 	for _, item := range items {
 		var embedded, editedAfter, newestIsPresent, thenIsPresent bool
-		if err := w.database.Pool.QueryRow(t.Context(), `
+		if err := w.Database.Pool.QueryRow(t.Context(), `
 			with present as (
 			  select case $5
 			           when 'comment' then (select body from comments where id::text = $3)
@@ -227,12 +228,12 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			[]string{"document", "comment"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			search := func(more url.Values) searchAnswer {
-				query := meaning(searchAtCutQuery)
+			search := func(more url.Values) searchcuttest.Answer {
+				query := meaning(searchcuttest.Query)
 				query.Set("limit", "50")
 				maps.Copy(query, scope.query)
 				maps.Copy(query, more)
-				at := w.searchAt(t, query, cut)
+				at := w.SearchAt(t, query, cut)
 				if at.Degraded != "" {
 					t.Fatalf("the search at the cut for %s is degraded (%s)", query.Encode(), at.Degraded)
 				}
@@ -240,7 +241,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			at := search(nil)
 			for _, item := range items {
-				hit := at.hit(item.kind, item.id)
+				hit := at.Hit(item.kind, item.id)
 				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
 					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
 				}
@@ -285,7 +286,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
+					if found, want := answer.Hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
 						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}
 				}

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -1397,7 +1398,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	embedder := apitest.RefusingQueryEmbedder{
 		FakeEmbedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{
 			apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
-			searchAtCutQuery:                        apitest.QueryVector(),
+			searchcuttest.Query:                     apitest.QueryVector(),
 		}},
 		Refused: "quillmotor",
 	}
@@ -1417,10 +1418,10 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		{"keyword, keywords only, kind issue", "/api/v1/search/results", "q=quillmotor&keywords_only=true&kind=issue", false, false},
 		{"keyword, keywords only, reading whole for its author", "/api/v1/search/results", "q=quillmotor&keywords_only=true&author=alice", false, false},
 		{"keyword, degraded because no embedder answered", "/api/v1/search", "q=quillmotor", false, true},
-		{"meaning", "/api/v1/search", "q=" + searchAtCutQuery, true, false},
-		{"meaning, kind issue", "/api/v1/search", "q=" + searchAtCutQuery + "&kind=issue", true, false},
-		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + searchAtCutQuery + "&author=alice", true, false},
-		{"meaning, naming the project", "/api/v1/search", "q=" + searchAtCutQuery + "&project=CUTBOUND", true, false},
+		{"meaning", "/api/v1/search", "q=" + searchcuttest.Query, true, false},
+		{"meaning, kind issue", "/api/v1/search", "q=" + searchcuttest.Query + "&kind=issue", true, false},
+		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + searchcuttest.Query + "&author=alice", true, false},
+		{"meaning, naming the project", "/api/v1/search", "q=" + searchcuttest.Query + "&project=CUTBOUND", true, false},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			query := search.query + "&" + url.Values{core.AsOfParameterForTest: {cut.String()}}.Encode()
@@ -1464,7 +1465,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 // the search at the cut answers the first alone: its keyword hits are the text at the cut.
 func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "CUTFB", "Tend the herb garden", "The gardener's notes.")
+	w := searchcuttest.NewWorld(t, "CUTFB", "Tend the herb garden", "The gardener's notes.")
 	then := w.Comment(t, "The marigold bed needs water.")
 	changed := w.Comment(t, "The basil bed needs shade.")
 	cut := w.Cut(t)
@@ -1473,39 +1474,39 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	w.Edit(t, "/api/v1/comments/"+changed, "The basil and marigold beds need shade.")
 	w.Fill(t, cut)
 
-	now := searchAnswer{SearchResponse: w.searchNow(t, apitest.Keywords("marigold"))}
+	now := searchcuttest.Answer{SearchResponse: w.SearchNow(t, apitest.Keywords("marigold"))}
 	for _, id := range []string{then, written, changed} {
-		if now.hit("comment", id) == nil {
+		if now.Hit("comment", id) == nil {
 			t.Fatalf("the present search for \"marigold\" misses the comment %s, which holds it now: %+v", id, now.Results)
 		}
 	}
-	if healthy := w.searchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.hit("comment", then) == nil {
+	if healthy := w.SearchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.Hit("comment", then) == nil {
 		t.Fatalf("the search at the cut before its meaning statement was held = %+v (degraded %q), want the comment %s unmarked",
 			healthy.Results, healthy.Degraded, then)
 	}
 
-	splitSearchStatementsAtACut(t, w.served, 100*time.Millisecond, core.SearchKeywordBudgetAtACutForTest)
-	release := apitest.HoldMeaningStatements(t, w.database)
-	ctx, cancel := context.WithTimeout(t.Context(), api.ServerStatementBoundForTest(w.served))
+	splitSearchStatementsAtACut(t, w.Served, 100*time.Millisecond, core.SearchKeywordBudgetAtACutForTest)
+	release := apitest.HoldMeaningStatements(t, w.Database)
+	ctx, cancel := context.WithTimeout(t.Context(), api.ServerStatementBoundForTest(w.Served))
 	defer cancel()
 	query := url.Values{"q": {"marigold"}, core.AsOfParameterForTest: {cut.String()}}.Encode()
-	answered := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(ctx, "/api/v1/search/results", query))
+	answered := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(ctx, "/api/v1/search/results", query))
 	release()
 	if answered.Code != http.StatusOK || answered.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the search at the cut whose meaning statement the server ended, by a caller that waits its %s bound: "+
-			"status=%d %s=%q body=%s, want 200 at the cut %s", api.ServerStatementBoundForTest(w.served), answered.Code,
+			"status=%d %s=%q body=%s, want 200 at the cut %s", api.ServerStatementBoundForTest(w.Served), answered.Code,
 			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
-	at := searchAnswer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answered)}
+	at := searchcuttest.Answer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answered)}
 	if at.Degraded != contracts.SearchDegradedMeaningTimeout {
 		t.Errorf("the search at the cut whose meaning statement the server ended is marked %q, want %q",
 			at.Degraded, contracts.SearchDegradedMeaningTimeout)
 	}
-	if at.hit("comment", then) == nil {
+	if at.Hit("comment", then) == nil {
 		t.Errorf("the search at the cut misses the comment %s, whose text at the cut holds \"marigold\": %+v", then, at.Results)
 	}
 	for _, id := range []string{written, changed} {
-		if at.hit("comment", id) != nil {
+		if at.Hit("comment", id) != nil {
 			t.Errorf("the search at the cut finds the comment %s, which holds \"marigold\" only after the cut: %+v", id, at.Results)
 		}
 	}
@@ -1538,7 +1539,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 			keywordStatementAtACutHeld, core.SearchTimeoutFallbackBudgetForTest, production)
 	}
 	trace := &apitest.StatementTrace{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: trace}, "CUTSLOW", "Tend the herb garden", "The gardener's notes.")
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: trace}, "CUTSLOW", "Tend the herb garden", "The gardener's notes.")
 	comment := w.Comment(t, "The marigold bed needs water.")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
@@ -1547,13 +1548,13 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
 	mark := len(trace.Recorded())
-	if keywordsOnly := w.searchAt(t, apitest.Keywords("marigold"), cut); keywordsOnly.hit("comment", comment) == nil {
+	if keywordsOnly := w.SearchAt(t, apitest.Keywords("marigold"), cut); keywordsOnly.Hit("comment", comment) == nil {
 		t.Fatalf("the keywords-only search at the cut misses the comment %s: %+v", comment, keywordsOnly.Results)
 	}
 	if statementTraceAt(trace.Recorded()[mark:], keywordAtTheCut, false) < 0 {
 		t.Fatalf("the keywords-only search at the cut ran no statement of the text this test waits on")
 	}
-	if healthy := w.searchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.hit("comment", comment) == nil {
+	if healthy := w.SearchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.Hit("comment", comment) == nil {
 		t.Fatalf("the search at the cut while nothing is held = %+v (degraded %q), want the comment %s unmarked",
 			healthy.Results, healthy.Degraded, comment)
 	}
@@ -1569,17 +1570,17 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 		{"the 1 s budget of a search of the present", core.SearchTimeoutFallbackBudgetForTest, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			splitSearchStatementsAtACut(t, w.served, meaningBound, row.budget)
-			releaseMeaning := apitest.HoldMeaningStatements(t, w.database)
-			releaseKeyword := holdKeywordStatements(t, w.database)
+			splitSearchStatementsAtACut(t, w.Served, meaningBound, row.budget)
+			releaseMeaning := apitest.HoldMeaningStatements(t, w.Database)
+			releaseKeyword := holdKeywordStatements(t, w.Database)
 			mark := len(trace.Recorded())
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				recorder := httptest.NewRecorder()
-				w.handler.ServeHTTP(recorder, apitest.AliceSearch(context.Background(), "/api/v1/search/results", query))
+				w.Handler.ServeHTTP(recorder, apitest.AliceSearch(context.Background(), "/api/v1/search/results", query))
 				answered <- recorder
 			}()
-			_, answer := statementWaitsOrSearchAnswers(t, w.database, trace, mark, keywordAtTheCut, answered)
+			_, answer := statementWaitsOrSearchAnswers(t, w.Database, trace, mark, keywordAtTheCut, answered)
 			answer = holdWaitingKeywordStatement(t, answer, answered, keywordStatementAtACutHeld, releaseKeyword, "the search at the cut to answer")
 			releaseMeaning()
 			if !row.marked {
@@ -1590,8 +1591,8 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 				t.Fatalf("the search at the cut whose keyword statement waited %s: status=%d body=%s, want 200",
 					keywordStatementAtACutHeld, answer.Code, answer.Body.String())
 			}
-			at := searchAnswer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answer)}
-			if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+			at := searchcuttest.Answer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answer)}
+			if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.Hit("comment", comment) == nil {
 				t.Fatalf("the search at the cut whose keyword statement waited %s = %+v (degraded %q), want the comment %s marked %q",
 					keywordStatementAtACutHeld, at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 			}
@@ -2057,7 +2058,7 @@ func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *
 func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.StatementTrace{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: trace, SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: time.Millisecond}},
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: trace, SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: time.Millisecond}},
 		"CUTHEDGE", "Tend the herb garden", "The gardener's notes.")
 	comment := w.Comment(t, "The marigold bed needs water.")
 	cut := w.Cut(t)
@@ -2072,18 +2073,18 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}
 	const meaningShare = time.Second
-	splitSearchStatementsAtACut(t, w.served, meaningShare, core.SearchKeywordBudgetAtACutForTest)
-	release := apitest.HoldMeaningStatements(t, w.database)
+	splitSearchStatementsAtACut(t, w.Served, meaningShare, core.SearchKeywordBudgetAtACutForTest)
+	release := apitest.HoldMeaningStatements(t, w.Database)
 	mark := len(trace.Recorded())
 	query := url.Values{"q": {"marigold"}, core.AsOfParameterForTest: {cut.String()}}.Encode()
-	answered := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search/results", query))
+	answered := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search/results", query))
 	release()
 	if answered.Code != http.StatusOK || answered.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the search at the cut answered %d %s=%q %s, want 200 at the cut %s", answered.Code,
 			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
-	at := searchAnswer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answered)}
-	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+	at := searchcuttest.Answer{SearchResponse: apitest.DecodeBody[displaymodel.SearchResponse](t, answered)}
+	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.Hit("comment", comment) == nil {
 		t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q",
 			at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 	}

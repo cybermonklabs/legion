@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -85,23 +86,23 @@ func requireSameCandidates(t *testing.T, name string, got, want core.SearchBM25R
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsMatchesAreReadFromTheAuthorsItemsUpToTheCutoff(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "AUTHFEW", "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "AUTHFEW", "Harbour survey", "Readings of the old pump house.")
 	ctx := context.Background()
-	medium := apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(3))
-	weak := apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(1))
-	strong := apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(5))
-	apitest.SearchComment(t, w.handler, w.issue, "bob", "The pump house is dry.")
+	medium := apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(3))
+	weak := apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(1))
+	strong := apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(5))
+	apitest.SearchComment(t, w.Handler, w.Issue, "bob", "The pump house is dry.")
 	writeConditionDecoys(t, w, 20)
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	parameters := authorSearch("lantern keeper", "bob")
-	if path := testserver.SearchPathOf(t, w.database, parameters); path != core.SearchBM25AuthorForTest {
+	if path := testserver.SearchPathOf(t, w.Database, parameters); path != core.SearchBM25AuthorForTest {
 		t.Fatalf("a search by an author reads on path %s, want author", path)
 	}
 	var ranked []string
-	for _, id := range bm25CommentTextOrder(t, ctx, w.database, "lantern keeper", strong, medium, weak) {
+	for _, id := range bm25CommentTextOrder(t, ctx, w.Database, "lantern keeper", strong, medium, weak) {
 		ranked = append(ranked, "comment "+id)
 	}
-	narrow := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	narrow := bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	for _, row := range []struct {
 		name       string
 		depths     core.SearchBM25DepthsForTest
@@ -112,15 +113,15 @@ func TestAnAuthorsMatchesAreReadFromTheAuthorsItemsUpToTheCutoff(t *testing.T) {
 		{"one match past the cutoff", withCutoff(core.SearchBM25ProductionDepthsForTest, 2), false},
 	} {
 		read := authorReadAt(parameters, row.depths)
-		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25AuthorForTest, parameters)
+		plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25AuthorForTest, parameters)
 		requireAuthorBody(t, row.name, plan, "comment", row.fromAuthor)
-		got := bm25ReadAnswerOf(t, ctx, w.database, read, core.SearchBM25AuthorForTest, parameters)
+		got := bm25ReadAnswerOf(t, ctx, w.Database, read, core.SearchBM25AuthorForTest, parameters)
 		requireSameCandidates(t, row.name, got, narrow)
 		if body := bm25BodyList(got); !slices.Equal(body, ranked) {
 			t.Errorf("%s: the body list is %v, want bob's three matches by their text scores %v", row.name, body, ranked)
 		}
 	}
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the narrow read of the same search", "the control",
 		"a read that answered from the author's items from one that scanned the kind's index in score order",
 		plan, func(tb testing.TB) { requireAuthorBody(tb, "the control", plan, "comment", true) })
@@ -156,11 +157,11 @@ func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "AUTHSAME", "Lantern keeper roster", "The lantern keeper's log.")
+	w := searchcuttest.NewWorld(t, "AUTHSAME", "Lantern keeper roster", "The lantern keeper's log.")
 	ctx := context.Background()
 	for times := range 4 {
-		apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(times+1))
-		searchIssueMessage(t, w.handler, w.issue, "bob", conditionMatch(times+1))
+		apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(times+1))
+		searchIssueMessage(t, w.Handler, w.Issue, "bob", conditionMatch(times+1))
 		w.Message(t, conditionMatch(times+1))
 	}
 	writeConditionDecoys(t, w, 10)
@@ -171,8 +172,8 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 				for _, cutoff := range []int{contracts.SearchKindDepth, 2} {
 					parameters := authorSearch(text, author)
 					(*core.SearchParametersKindsForTest(&parameters)) = kinds
-					got := bm25ReadAnswerOf(t, ctx, w.database, authorReadAt(parameters, withCutoff(core.SearchBM25ProductionDepthsForTest, cutoff)), core.SearchBM25AuthorForTest, parameters)
-					want := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+					got := bm25ReadAnswerOf(t, ctx, w.Database, authorReadAt(parameters, withCutoff(core.SearchBM25ProductionDepthsForTest, cutoff)), core.SearchBM25AuthorForTest, parameters)
+					want := bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 					if text == "lantern keeper" && author == "bob" && len(core.SearchBM25ReadIdsForTest(&want)) == 0 {
 						t.Fatal("the narrow read finds nothing of bob's, so this test compares nothing")
 					}
@@ -307,19 +308,19 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorSearchIsAsBeforeWhileTheAuthorIndexIsMissing(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "AUTHGONE", "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "AUTHGONE", "Harbour survey", "Readings of the old pump house.")
 	for times := range 3 {
-		apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(times+1))
+		apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(times+1))
 	}
 	writeConditionDecoys(t, w, 5)
 	query := url.Values{"q": {"lantern keeper"}, "author": {"bob"}, "keywords_only": {"true"}}.Encode()
-	with := apitest.SearchResponseOn(t, w.handler, "/api/v1/search", query)
+	with := apitest.SearchResponseOn(t, w.Handler, "/api/v1/search", query)
 	if with.Total != 3 || len(with.Results) != 3 {
 		t.Fatalf("bob's search answers %d of %d, want his three comments", len(with.Results), with.Total)
 	}
-	dropSearchIndex(t, w.database, store.SearchAuthorIndex)
-	w.served.SearchReadSettled.Store(nil)
-	without := apitest.SearchResponseOn(t, w.handler, "/api/v1/search", query)
+	dropSearchIndex(t, w.Database, store.SearchAuthorIndex)
+	w.Served.SearchReadSettled.Store(nil)
+	without := apitest.SearchResponseOn(t, w.Handler, "/api/v1/search", query)
 	if without.Degraded != "" || without.Total != with.Total || len(without.Results) != len(with.Results) {
 		t.Fatalf("without %s the search answers %d of %d, degraded %q; want %d of %d and no mark",
 			store.SearchAuthorIndex, len(without.Results), without.Total, without.Degraded, len(with.Results), with.Total)
@@ -332,7 +333,7 @@ func TestAnAuthorSearchIsAsBeforeWhileTheAuthorIndexIsMissing(t *testing.T) {
 	}
 	parameters := authorSearch("lantern keeper", "bob")
 	(*core.SearchParametersMissingIndexesForTest(&parameters)) = authorIndexMissing(t)
-	if path := testserver.SearchPathOf(t, w.database, parameters); path != core.SearchBM25NarrowForTest {
+	if path := testserver.SearchPathOf(t, w.Database, parameters); path != core.SearchBM25NarrowForTest {
 		t.Errorf("without %s the search reads on path %s, want narrow", store.SearchAuthorIndex, path)
 	}
 	if settings, reset := core.SearchParametersCountScanForTest(parameters); len(settings) != 0 || reset != "" {
@@ -422,11 +423,11 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "AUTHBACK", "Harbour survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "AUTHBACK", "Harbour survey", "Readings of the old pump house.")
 	ctx := context.Background()
-	apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(1))
-	apitest.DrainSearchItems(t, ctx, w.database)
-	tx, err := w.database.Pool.Begin(ctx)
+	apitest.SearchComment(t, w.Handler, w.Issue, "bob", conditionMatch(1))
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	tx, err := w.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

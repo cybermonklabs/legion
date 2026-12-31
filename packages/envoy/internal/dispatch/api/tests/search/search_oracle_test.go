@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -2113,36 +2114,36 @@ func searchAtACutAnswersMains(t *testing.T) {
 	}
 	part := searchAtACutParts[at]
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
-	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
-	w.embedder.Vectors[word] = apitest.QueryVector()
-	testserver.AgentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
+	w := searchcuttest.NewWorld(t, project, "Wombat census", "The wombat count for the season.")
+	w.Embedder.Vectors[word] = apitest.QueryVector()
+	testserver.AgentEdit(t, w.Handler, w.Spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
 	kept := w.Comment(t, "A wombat sighting at the creek.")
 	edited := w.Comment(t, "Two wombat burrows by the fence.")
 	message := w.Message(t, "The wombat survey starts at dawn.")
-	apitest.CreateIssueAsk(t, w.handler, w.issue, "Count the wombat burrows again?")
-	otherIssue := apitest.CreateInteractionIssue(t, w.handler, otherProject, "Tally elsewhere", "The other survey.")
-	other := &searchAtCutWorld{handler: w.handler, database: w.database, served: w.served, embedder: w.embedder, issue: otherIssue.Key}
+	apitest.CreateIssueAsk(t, w.Handler, w.Issue, "Count the wombat burrows again?")
+	otherIssue := apitest.CreateInteractionIssue(t, w.Handler, otherProject, "Tally elsewhere", "The other survey.")
+	other := &searchcuttest.World{Handler: w.Handler, Database: w.Database, Served: w.Served, Embedder: w.Embedder, Issue: otherIssue.Key}
 	otherMessage := other.Message(t, "The tally of the other survey.")
-	goneBefore := testserver.UploadSearchDocument(t, w.handler, w.issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
-	goneAfter := testserver.UploadSearchDocument(t, w.handler, w.issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
-	apitest.MarkDeleted(t, w.database, goneBefore.ID, 1)
-	w.embedPost(t, "comment", kept, apitest.AngledVector(0.9, 2))
-	w.embedPost(t, "comment", edited, apitest.AngledVector(0.85, 3))
-	w.embedPost(t, "message", message, apitest.AngledVector(0.8, 4))
-	w.embedPost(t, "message", otherMessage, apitest.AngledVector(0.88, 5))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
+	goneBefore := testserver.UploadSearchDocument(t, w.Handler, w.Issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
+	goneAfter := testserver.UploadSearchDocument(t, w.Handler, w.Issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
+	apitest.MarkDeleted(t, w.Database, goneBefore.ID, 1)
+	w.EmbedPost(t, "comment", kept, apitest.AngledVector(0.9, 2))
+	w.EmbedPost(t, "comment", edited, apitest.AngledVector(0.85, 3))
+	w.EmbedPost(t, "message", message, apitest.AngledVector(0.8, 4))
+	w.EmbedPost(t, "message", otherMessage, apitest.AngledVector(0.88, 5))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	w.Edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
-	apitest.MarkDeleted(t, w.database, goneAfter.ID, 1)
+	apitest.MarkDeleted(t, w.Database, goneAfter.ID, 1)
 	late := w.Comment(t, "A late wombat sighting.")
-	testserver.AgentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
-	apitest.ProcessAllPending(t, w.database, w.embedder)
+	testserver.AgentEdit(t, w.Handler, w.Spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
 	w.Fill(t, cut)
 
 	ctx := asof.WithCut(context.Background(), cut)
 	versions := store.TextVersions{Cut: cut.Time()}
-	vectors, err := w.embedder.Embed(context.Background(), []string{word}, embed.InputQuery)
+	vectors, err := w.Embedder.Embed(context.Background(), []string{word}, embed.InputQuery)
 	if err != nil {
 		t.Fatalf("embed %q: %v", word, err)
 	}
@@ -2186,7 +2187,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 		arguments, settings := core.SearchQueryArgumentsForTest(ctx, parameters), core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest)
 		live := core.SearchAsOfKeywordQueryForTest(versions, statement.ranksFirst, (*core.SearchParametersKindsForTest(&parameters)), statement.inline)
 		if statement.meaning {
-			arguments = core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], w.embedder.Identity())
+			arguments = core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vectors[0], w.Embedder.Identity())
 			settings = core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
 			live = core.SearchAsOfMeaningQueryForTest(versions, statement.ranksFirst, (*core.SearchParametersKindsForTest(&parameters)))
 		}
@@ -2214,7 +2215,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 		}
 		cases = append(cases, c)
 	}
-	answered, finished := readAtACut(ctx, w.database, oracle)
+	answered, finished := readAtACut(ctx, w.Database, oracle)
 	if finished != nil {
 		t.Errorf("finish the oracle reads: %v", finished)
 	}
@@ -2240,7 +2241,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			}
 		}
 	}
-	swept, err := textversions.SweepToEnd(context.Background(), w.database)
+	swept, err := textversions.SweepToEnd(context.Background(), w.Database)
 	if err != nil {
 		t.Fatalf("sweep the keyword table: %v", err)
 	}
@@ -2249,28 +2250,28 @@ func searchAtACutAnswersMains(t *testing.T) {
 	}
 	t.Logf("the sweep examined %d issue rows, narrowed %d and kept %d whole", swept.Examined, swept.Narrowed, swept.KeptWhole)
 	var atTheCut string
-	if err := w.database.Pool.QueryRow(context.Background(), `
+	if err := w.Database.Pool.QueryRow(context.Background(), `
 		select coalesce((select s.spec_vector from public.search_text_versions_spec s
 		                  where s.id = v.id and s.event_seq = v.event_seq), 'none')
 		  from `+versions.SQL()+` v
-		 where v.kind = 'issue' and v.id = $1`, w.issue).Scan(&atTheCut); err != nil {
-		t.Fatalf("read the mark of %s's version at the cut: %v", w.issue, err)
+		 where v.kind = 'issue' and v.id = $1`, w.Issue).Scan(&atTheCut); err != nil {
+		t.Fatalf("read the mark of %s's version at the cut: %v", w.Issue, err)
 	}
 	if atTheCut != "version" {
-		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
+		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.Issue, atTheCut)
 	}
 	var lives []searchAtACutRead
 	var checked []cutCase
 	for _, c := range cases {
 		if c.held {
 			if c.words {
-				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[core.SearchWordsParamForTest-1])
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.Database, cut, c.parameters, true, w.Embedder.Identity())[core.SearchWordsParamForTest-1])
 			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)
 		}
 	}
-	gotten, finished := readAtACut(ctx, w.database, lives)
+	gotten, finished := readAtACut(ctx, w.Database, lives)
 	if finished != nil {
 		t.Errorf("finish this build's reads: %v", finished)
 	}

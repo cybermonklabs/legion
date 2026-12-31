@@ -56,9 +56,19 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
+// madeFirst holds the functions that a test package gave MakeFirst, in the order it gave them.
+var madeFirst []func() []storetest.Filled
+
+// MakeFirst records templates as one more function whose filled templates RunTests makes first. An
+// init of a test package calls it, so that its TestMain can be the shared testserver.RunTests(m).
+func MakeFirst(templates func() []storetest.Filled) {
+	madeFirst = append(madeFirst, templates)
+}
+
+// RunTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
-// first makes each filled template that a test this run selects opens (first), and afterwards
+// first makes each filled template that a test this run selects opens (first, and after them the
+// functions that the package gave MakeFirst, in the order it gave them), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
@@ -98,7 +108,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	code := listenerservertest.Run(func() int {
-		for _, templates := range first {
+		for _, templates := range slices.Concat(first, madeFirst) {
 			filled = append(filled, templates()...)
 		}
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -484,16 +485,16 @@ func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *tes
 
 func TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "FALLCUT", "Harbour pilot roster", "The roster.")
+	w := searchcuttest.NewWorld(t, "FALLCUT", "Harbour pilot roster", "The roster.")
 	held := w.Comment(t, fallbackParagraph(fallbackHeldPhrase))
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	w.Fill(t, cut)
 
-	if found := w.searchAt(t, apitest.Keywords(fallbackParagraph(fallbackHeldPhrase)), cut); found.hit("comment", held) == nil {
+	if found := w.SearchAt(t, apitest.Keywords(fallbackParagraph(fallbackHeldPhrase)), cut); found.Hit("comment", held) == nil {
 		t.Fatalf("results = %v, want the comment %s, which held the phrase at the cut", searchRowsOf(found.SearchResponse), held)
 	}
-	answer := w.searchAt(t, apitest.Keywords(fallbackParagraph(fallbackAbsentPhrase)), cut)
+	answer := w.SearchAt(t, apitest.Keywords(fallbackParagraph(fallbackAbsentPhrase)), cut)
 	if len(answer.Results) != 0 || answer.Total != 0 || answer.Query.Broadened {
 		t.Fatalf("results = %v (total %d), query = %+v, want none and not broadened", searchRowsOf(answer.SearchResponse), answer.Total, answer.Query)
 	}

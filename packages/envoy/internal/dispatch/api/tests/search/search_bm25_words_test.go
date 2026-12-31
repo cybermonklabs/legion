@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -142,14 +143,14 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	(*core.SearchParametersKindsForTest(&ofComments)) = comments
 	for _, parameters := range []core.SearchParametersForTest{every, ofComments} {
 		name := fmt.Sprintf("the read of kinds %v", core.SearchKindsRankedForTest((*core.SearchParametersKindsForTest(&parameters))))
-		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+		plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 		requireWordsReadByTheFunction(t, name, plan)
 		requireConditionFirstByCtid(t, name, plan, core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters))))
 	}
 	most := (*core.SearchBM25DepthsCandidatesForTest(&core.SearchBM25ProductionDepthsForTest)) + 1
-	requireWordsThroughGIN(t, "the words function's statement", conditionWordsPlan(t, ctx, w.database, most, true, false))
-	requireWordsThroughGIN(t, "the words function's generic statement", conditionWordsPlan(t, ctx, w.database, most, true, true))
-	control := conditionWordsPlan(t, ctx, w.database, most, false, false)
+	requireWordsThroughGIN(t, "the words function's statement", conditionWordsPlan(t, ctx, w.Database, most, true, false))
+	requireWordsThroughGIN(t, "the words function's generic statement", conditionWordsPlan(t, ctx, w.Database, most, true, true))
+	control := conditionWordsPlan(t, ctx, w.Database, most, false, false)
 	explaintest.RequireControlFails(t, "the words function's statement under the read's settings alone", "the control",
 		"a words scan through the GIN index from one through no index", control,
 		func(tb testing.TB) { requireWordsThroughGIN(tb, "the control", control) })
@@ -159,10 +160,10 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDSET", 3)
 	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	after := func(tb testing.TB, extra string) (workMem, bitmaps, seqscans string) {
 		tb.Helper()
-		tx, err := w.database.Pool.Begin(ctx)
+		tx, err := w.Database.Pool.Begin(ctx)
 		if err != nil {
 			tb.Fatalf("begin: %v", err)
 		}
@@ -186,7 +187,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 		return workMem, bitmaps, seqscans
 	}
 	var server string
-	if err := w.database.Pool.QueryRow(ctx, `select current_setting('work_mem')`).Scan(&server); err != nil {
+	if err := w.Database.Pool.QueryRow(ctx, `select current_setting('work_mem')`).Scan(&server); err != nil {
 		t.Fatalf("read the server's work_mem: %v", err)
 	}
 	check := func(tb testing.TB, name, workMem, bitmaps, seqscans string) {
@@ -204,14 +205,14 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 		func(tb testing.TB) { check(tb, "the control", leakedMem, leakedBitmaps, leakedSeqscans) })
 }
 
-func writeLanternComments(t *testing.T, ctx context.Context, w *searchAtCutWorld, n int) {
+func writeLanternComments(t *testing.T, ctx context.Context, w *searchcuttest.World, n int) {
 	t.Helper()
-	if _, err := w.database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)
+	if _, err := w.Database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)
 		select $1, '{"kind":"user","id":"alice"}', 'the keeper ' || n || ' lit a lantern ' || md5(n::text)
-		  from generate_series(1, $2::integer) n`, w.issue, n); err != nil {
+		  from generate_series(1, $2::integer) n`, w.Issue, n); err != nil {
 		t.Fatalf("write %d comments that hold both words apart: %v", n, err)
 	}
-	apitest.DrainThenAnalyze(t, ctx, w.database, "analyze search_items")
+	apitest.DrainThenAnalyze(t, ctx, w.Database, "analyze search_items")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -222,7 +223,7 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	writeLanternComments(t, ctx, w, 5000)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+core.SearchConditionWordsFunctionForTest+
+		if err := w.Database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+core.SearchConditionWordsFunctionForTest+
 			`($1::pg_catalog.tsquery, 100001, `+budget+`) w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
 			t.Fatalf("count the words at a budget of %s: %v", budget, err)
 		}
@@ -241,8 +242,8 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	if spent == read {
 		t.Fatalf("the read holds no budget %s to plant", core.SearchConditionWordsBudgetLiteralForTest)
 	}
-	requireTheOrderedScansAnswer(t, "the read past its budget", ctx, w.database, spent, bm25ReadWithoutConditionFirst(t, kinds, core.SearchBM25ProductionDepthsForTest), parameters)
-	control := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
+	requireTheOrderedScansAnswer(t, "the read past its budget", ctx, w.Database, spent, bm25ReadWithoutConditionFirst(t, kinds, core.SearchBM25ProductionDepthsForTest), parameters)
+	control := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", read, core.SearchBM25NarrowForTest, parameters)
 	explaintest.RequireControlFails(t, "the read at searchConditionWordsBudget", "the control",
 		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })

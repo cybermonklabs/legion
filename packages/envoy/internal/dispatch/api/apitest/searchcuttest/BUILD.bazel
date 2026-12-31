@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "searchcuttest",
+    testonly = True,  # keep
+    srcs = ["searchcuttest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

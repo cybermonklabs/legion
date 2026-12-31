@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -130,15 +131,15 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 
 func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "RESCORE", "Rescore survey", "Readings of the old pump house.")
+	w := searchcuttest.NewWorld(t, "RESCORE", "Rescore survey", "Readings of the old pump house.")
 	ctx := context.Background()
 	short30 := w.Comment(t, strings.Repeat("lodestar ", 30)+bm25Padding(1022))
 	long31 := w.Comment(t, strings.Repeat("lodestar ", 31)+bm25Padding(1136))
 	long32 := w.Comment(t, strings.Repeat("lodestar ", 32)+bm25Padding(1135))
 	names := map[string]string{short30: "short30", long32: "long32", long31: "long31"}
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 
-	tx, err := w.database.Pool.Begin(ctx)
+	tx, err := w.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 		{"at searchBM25RescoreDepth", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), []string{"long32", "long31", "short30"}},
 	} {
 		var body []string
-		for _, item := range bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read.text, core.SearchBM25WideForTest, parameters)) {
+		for _, item := range bm25BodyList(bm25ReadAnswerOf(t, ctx, w.Database, read.text, core.SearchBM25WideForTest, parameters)) {
 			body = append(body, names[strings.TrimPrefix(item, "comment ")])
 		}
 		if !slices.Equal(body, read.want) {
@@ -333,17 +334,17 @@ func bm25ReadLists(read core.SearchBM25ReadForTest, id string) (body, title bool
 func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXS")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.Database, core.SearchBM25CountIndexForTest)
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
-	read := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
+	read := bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	if len(core.SearchBM25ReadIdsForTest(&read)) == 0 || loops != 0 {
 		t.Fatalf("missing GIN: the wide read answered %d candidates and looked %v of their texts up by ctid, want candidates and no text looked up",
 			len(core.SearchBM25ReadIdsForTest(&read)), loops)
@@ -354,17 +355,17 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXN")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.Database, core.SearchBM25CountIndexForTest)
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
-	read := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
+	read := bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest), core.SearchBM25NarrowForTest, parameters)
 	candidates := make(map[string]bool)
 	for at, kind := range core.SearchBM25ReadKindsForTest(&read) {
 		candidates[kind+" "+core.SearchBM25ReadIdsForTest(&read)[at]] = true
@@ -378,12 +379,12 @@ func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXK")
-	strong := w.searchAtCutWorld.Comment(t, strings.Repeat("orrery ", 30))
-	weak := w.searchAtCutWorld.Comment(t, "orrery "+strings.Repeat("unrelated filler ", 100))
-	dropSearchIndex(t, w.database, core.SearchBM25IndexForTest)
+	strong := w.World.Comment(t, strings.Repeat("orrery ", 30))
+	weak := w.World.Comment(t, "orrery "+strings.Repeat("unrelated filler ", 100))
+	dropSearchIndex(t, w.Database, core.SearchBM25IndexForTest)
 	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, w.database)
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +394,7 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
-	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	loops, read := explainAndReadBM25(t, ctx, w.Database, parameters)
 	if loops != 0 {
 		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
 	}
@@ -407,10 +408,10 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXD")
-	dropSearchIndex(t, w.database, core.SearchBM25IndexForTest)
+	dropSearchIndex(t, w.Database, core.SearchBM25IndexForTest)
 	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, w.database)
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,13 +421,13 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Kinds: kinds, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
-	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	loops, read := explainAndReadBM25(t, ctx, w.Database, parameters)
 	if loops != 0 {
 		t.Fatalf("a candidate both scans found was scored from its text %v times", loops)
 	}
-	body, title := bm25ReadLists(read, w.issue)
+	body, title := bm25ReadLists(read, w.Issue)
 	if !body || !title {
-		t.Fatalf("issue %s appears in body=%t, title=%t; want both", w.issue, body, title)
+		t.Fatalf("issue %s appears in body=%t, title=%t; want both", w.Issue, body, title)
 	}
 }
 
@@ -474,10 +475,10 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXP")
 	for _, index := range store.SearchIndexes() {
-		dropSearchIndex(t, w.database, index.Name)
+		dropSearchIndex(t, w.Database, index.Name)
 	}
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,8 +495,8 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 		}
 		return values
 	}
-	defaults := settingsOf(w.database.Pool)
-	tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), core.SearchStatementBoundForTest)
+	defaults := settingsOf(w.Database.Pool)
+	tx, err := api.ServerBeginKeywordReadForTest(w.Served, ctx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), core.SearchStatementBoundForTest)
 	if err != nil {
 		t.Fatal(err)
 	}

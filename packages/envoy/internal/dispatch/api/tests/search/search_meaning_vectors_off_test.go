@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -52,11 +53,11 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := buildVectorArmWorld(t, row.project, testserver.TestServerOptions{MeaningVectorArms: row.arms, MeaningVectorExactWindows: row.bound})
-			graphs(t, w.database)
+			graphs(t, w.Database)
 			if row.bound < 0 {
 				w.prewarm(t, row.project)
 			}
-			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
+			target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {row.project}}.Encode()
 			comments, documents, shape, degraded := w.meaningMarked(t, target)
 			if row.arms {
 				if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
@@ -201,7 +202,7 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	count := func(sql string, arguments ...any) int {
 		t.Helper()
 		var n int
-		if err := w.database.Pool.QueryRow(ctx, sql, arguments...).Scan(&n); err != nil {
+		if err := w.Database.Pool.QueryRow(ctx, sql, arguments...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -213,18 +214,18 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(w.comment); n == 0 {
 		t.Fatal("the comment has no copy before its delete, so the hide reads nothing")
 	}
-	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+w.comment, nil, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodDelete, "/api/v1/comments/"+w.comment, nil, "alice")
 	if n := copiesOf(w.comment); n != 0 {
 		t.Errorf("with the arms off the comment's delete left %d copies in %s, want none", n, w.project)
 	}
 	const stale = "5c5c5c5c-5c5c-45c5-85c5-5c5c5c5c5c5c"
-	apitest.SeedExec(t, w.database, "plant a stale copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+	apitest.SeedExec(t, w.Database, "plant a stale copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select project_key, kind, $2 || '#b1', $2, author_kind, model, embedding from meaning_vectors
 		 where project_key = $1 and kind = 'document_block' limit 1`, w.project, stale)
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}
-	api.MaintenancePassForTest(ctx, w.database.Pool)
+	api.MaintenancePassForTest(ctx, w.Database.Pool)
 	if n := copiesOf(stale); n != 0 {
 		t.Errorf("with the arms off the maintenance pass left the stale copy (%d), want it deleted", n)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,10 +33,10 @@ func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newVectorArmWorldWith(t, row.project, testserver.TestServerOptions{MeaningVectorExactWindows: row.bound})
-			if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+			if err := w.Database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
+			target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {row.project}}.Encode()
 			comments, documents, shape, degraded := w.meaningMarked(t, target)
 			found := slices.Equal(comments, []string{w.comment}) && slices.Equal(documents, []string{w.document}) &&
 				shape == core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest && degraded == ""
@@ -50,27 +51,27 @@ func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VROW")
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, w.database)
-	apitest.SeedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	apitest.SeedExec(t, w.Database, "read the shared buffers", `create extension if not exists pg_buffercache`)
 	evict := func() {
 		t.Helper()
 		for _, table := range []string{"comments", "artifacts", "document_search", "embeddings", "issues", "graph_nodes", "search_items"} {
-			evictRelations(t, w.database, `select i.indexrelid from pg_index i where i.indrelid = $1::regclass union all select $1::regclass::oid`, table)
+			evictRelations(t, w.Database, `select i.indexrelid from pg_index i where i.indrelid = $1::regclass union all select $1::regclass::oid`, table)
 		}
 	}
 	evict()
-	for _, read := range core.MeaningVectorResidencyPassForTest(core.NewMeaningVectorResidency(), ctx, w.database, time.Minute) {
+	for _, read := range core.MeaningVectorResidencyPassForTest(core.NewMeaningVectorResidency(), ctx, w.Database, time.Minute) {
 		if core.MeaningSessionReadWindowsForTest(&read) != 0 || core.MeaningSessionReadProbeBytesForTest(&read) != 0 {
 			t.Fatalf("a graphs pass returned %+v, want no probed windows or bytes", read)
 		}
 	}
-	apitest.SeedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+	apitest.SeedExec(t, w.Database, "clear the residency", `truncate meaning_vectors_residency`)
 	evict()
 	residency := core.NewMeaningVectorResidency()
 	(*core.MeaningVectorResidencyPrewarmForTest(residency)) = core.MeaningVectorPrewarm{Scope: core.MeaningPrewarmRerank, Sessions: 1}
-	reads := core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
+	reads := core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute)
 	if len(reads) != 1 || core.MeaningSessionReadWindowsForTest(&reads[0]) == 0 || core.MeaningSessionReadProbeBytesForTest(&reads[0]) == 0 {
 		t.Errorf("a rerank pass returned %+v, want probed windows and bytes", reads)
 	}
@@ -79,26 +80,26 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 func TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VRRD")
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	ctx := context.Background()
-	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.database, "VRRD"), "document")
+	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.Database, "VRRD"), "document")
 	residency := core.NewMeaningVectorResidency()
-	core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
-	if !graphRecorded(t, w.database, graph) {
+	core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute)
+	if !graphRecorded(t, w.Database, graph) {
 		t.Fatalf("the first pass recorded no row of %s", graph)
 	}
 	for pass := 1; pass <= 2; pass++ {
 		var blocks int64
-		for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute) {
+		for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute) {
 			blocks += core.MeaningSessionReadBlocksForTest(&read)
 		}
 		if blocks != 0 {
 			t.Errorf("pass %d after the record read %d blocks of the recorded graph %s, want none", pass, blocks, graph)
 		}
 	}
-	apitest.SeedExec(t, w.database, "rebuild the document graph in place", `reindex index `+graph)
+	apitest.SeedExec(t, w.Database, "rebuild the document graph in place", `reindex index `+graph)
 	var blocks int64
-	for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute) {
+	for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute) {
 		blocks += core.MeaningSessionReadBlocksForTest(&read)
 	}
 	if blocks == 0 {
@@ -109,11 +110,11 @@ func TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges(t *testing.T) {
 func TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VMIS")
-	apitest.CreateInteractionIssue(t, w.handler, "VMSB", "Another project's subject", "Its text.")
-	graphs(t, w.database)
+	apitest.CreateInteractionIssue(t, w.Handler, "VMSB", "Another project's subject", "Its text.")
+	graphs(t, w.Database)
 	ctx := context.Background()
-	apitest.SeedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
-	partitions := []string{meaningVectorPartitionOf(t, w.database, "VMIS"), meaningVectorPartitionOf(t, w.database, "VMSB")}
+	apitest.SeedExec(t, w.Database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	partitions := []string{meaningVectorPartitionOf(t, w.Database, "VMIS"), meaningVectorPartitionOf(t, w.Database, "VMSB")}
 	documents := []string{store.MeaningGraphName(partitions[0], "document"), store.MeaningGraphName(partitions[1], "document")}
 	registry := metrics.New()
 	residency := core.NewMeaningVectorResidency()
@@ -135,21 +136,21 @@ func TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing(t *testing.T)
 	}
 	blocksRead := func(graph string) (blocks int64) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select idx_blks_read from pg_statio_all_indexes where indexrelid = $1::regclass`, graph).Scan(&blocks); err != nil {
+		if err := w.Database.Pool.QueryRow(ctx, `select idx_blks_read from pg_statio_all_indexes where indexrelid = $1::regclass`, graph).Scan(&blocks); err != nil {
 			t.Fatal(err)
 		}
 		return blocks
 	}
-	core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
-	core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
+	core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute)
+	core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute)
 	if got := sample(); got != "0" {
 		t.Fatalf("control: before any walk the document graphs' sample is %q, want 0", got)
 	}
 	var walked int64
 	for i, graph := range documents {
 		before := blocksRead(graph)
-		evictRelations(t, w.database, `select $1::regclass::oid`, graph)
-		tx, err := w.database.Pool.Begin(ctx)
+		evictRelations(t, w.Database, `select $1::regclass::oid`, graph)
+		tx, err := w.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +175,7 @@ func TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing(t *testing.T)
 		walked += missed
 	}
 	var blocks int64
-	for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute) {
+	for _, read := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute) {
 		blocks += core.MeaningSessionReadBlocksForTest(&read)
 	}
 	if got := sample(); got != strconv.FormatInt(walked, 10) || blocks != 0 {
@@ -186,11 +187,11 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VBAT")
 	ctx := context.Background()
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	partition := func() int64 {
 		t.Helper()
 		var windows int64
-		if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'VBAT' and kind in ($1, $2)`,
+		if err := w.Database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = 'VBAT' and kind in ($1, $2)`,
 			refs.DocumentWindowKind, refs.ItemComment.WindowKind()).Scan(&windows); err != nil {
 			t.Fatal(err)
 		}
@@ -198,10 +199,10 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	}
 	windows := func() (read int64) {
 		t.Helper()
-		apitest.SeedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+		apitest.SeedExec(t, w.Database, "clear the residency", `truncate meaning_vectors_residency`)
 		residency := core.NewMeaningVectorResidency()
 		(*core.MeaningVectorResidencyPrewarmForTest(residency)) = core.MeaningVectorPrewarm{Scope: core.MeaningPrewarmRerank, Sessions: 1}
-		for _, session := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute) {
+		for _, session := range core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute) {
 			read += core.MeaningSessionReadWindowsForTest(&session)
 		}
 		return read
@@ -209,12 +210,12 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	if read := windows(); read != partition() || read >= core.MeaningVectorRowsBatchForTest {
 		t.Fatalf("control: the rows prewarm read %d windows of a partition of %d, want all in one batch", read, partition())
 	}
-	apitest.SeedExec(t, w.database, "add more comment windows than one batch holds",
+	apitest.SeedExec(t, w.Database, "add more comment windows than one batch holds",
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		 select 'comment_block', 'comment/' || $1 || '#x' || g, 'window', 'h' || g, 'h' || g,
 		        (select array_agg(case when d = 1 then 0.5 when d = 2 + g % 1000 then 0.5 else 0 end order by d) from generate_series(1, 1536) d)::vector,
 		        $2, now()
-		   from generate_series(1, $3::int) g`, w.comment, w.embedder.Identity(), core.MeaningVectorRowsBatchForTest+500)
+		   from generate_series(1, $3::int) g`, w.comment, w.Embedder.Identity(), core.MeaningVectorRowsBatchForTest+500)
 	total := partition()
 	if total <= core.MeaningVectorRowsBatchForTest {
 		t.Fatalf("the partition holds %d windows, not more than one batch of %d", total, core.MeaningVectorRowsBatchForTest)
@@ -228,24 +229,24 @@ func TestPrewarmCountersCountPassesWithoutInventingUnavailableReads(t *testing.T
 	t.Parallel()
 	w := newVectorArmWorld(t, "VUNK")
 	ctx := context.Background()
-	graphs(t, w.database)
-	if err := w.database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+	graphs(t, w.Database)
+	if err := w.Database.EnsureMeaningVectorPrewarm(ctx); err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, w.database, "make backend I/O readings unavailable",
+	apitest.SeedExec(t, w.Database, "make backend I/O readings unavailable",
 		`create schema prewarm_unavailable;
 		 create function prewarm_unavailable.pg_stat_get_backend_io(integer)
 		 returns table(read_bytes bigint, read_time double precision) language plpgsql as $$
 		 begin raise exception 'backend I/O readings unavailable'; end; $$`)
-	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+	database := storetest.Reopened(t, w.Database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "prewarm_unavailable, public, pg_catalog"
 	})
 	for _, scope := range []core.MeaningPrewarmScope{core.MeaningPrewarmGraphs, core.MeaningPrewarmRerank} {
 		t.Run(scope.String(), func(t *testing.T) {
-			apitest.SeedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+			apitest.SeedExec(t, w.Database, "clear the residency", `truncate meaning_vectors_residency`)
 			var windows int64
 			if scope == core.MeaningPrewarmRerank {
-				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
+				if err := w.Database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
 					where project_key = 'VUNK' and kind in ('document_block', 'comment_block')`).Scan(&windows); err != nil {
 					t.Fatal(err)
 				}
@@ -264,7 +265,7 @@ func TestPrewarmCountersCountPassesWithoutInventingUnavailableReads(t *testing.T
 			if core.MeaningSessionReadBlocksForTest(&reads[0]) == 0 || core.MeaningSessionReadReadBytesForTest(&reads[0]) != 0 || core.MeaningSessionReadReadTimeForTest(&reads[0]) != 0 || core.MeaningSessionReadProbeBytesForTest(&reads[0]) != 0 || core.MeaningSessionReadWindowsForTest(&reads[0]) != windows {
 				t.Errorf("a pass with unavailable backend I/O returned %+v, want known blocks, %d windows and no invented backend bytes or time", reads[0], windows)
 			}
-			indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+			indexes, err := store.ReadMeaningVectorIndexes(ctx, w.Database.Pool, nil)
 			if err != nil || len(indexes) == 0 {
 				t.Fatalf("the graphs read %v (error %v)", indexes, err)
 			}
@@ -292,7 +293,7 @@ func TestPrewarmCountersCountAPassThatCannotReadItsEpoch(t *testing.T) {
 	core.RegisterMeaningGraphMisses(registry, residency)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	residency.Prewarm(ctx, w.database, time.Minute)
+	residency.Prewarm(ctx, w.Database, time.Minute)
 	for session, sample := range prewarmMetricSamples(t, registry, 2, "graphs") {
 		if sample.passes != 1 || sample.sequential != 0 || sample.probe != 0 || sample.seconds != 0 {
 			t.Errorf("session %d after a canceled pass exported %+v, want one pass with no bytes or read seconds", session, sample)
@@ -306,9 +307,9 @@ func TestPrewarmCountersCountAPassThatCannotReadItsEpoch(t *testing.T) {
 func TestAPrewarmSessionRecordsItsGraphsOnItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VONE")
-	graphs(t, w.database)
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), storetest.SingleConnection(t, w.database), 20*time.Second)
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, nil)
+	graphs(t, w.Database)
+	core.NewMeaningVectorResidency().Prewarm(context.Background(), storetest.SingleConnection(t, w.Database), 20*time.Second)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.Database.Pool, nil)
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("the graphs read %v (error %v)", indexes, err)
 	}
@@ -323,19 +324,19 @@ func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VIOT")
 	ctx := context.Background()
-	apitest.SeedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
-	if err := w.database.EnsureMeaningVectorPrewarm(ctx); err != nil {
+	apitest.SeedExec(t, w.Database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	if err := w.Database.EnsureMeaningVectorPrewarm(ctx); err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, w.database, "make a relation of many reads", `create table prewarm_reads (line text storage plain) with (autovacuum_enabled = off)`)
-	apitest.SeedExec(t, w.database, "fill the relation", `insert into prewarm_reads select repeat('x', 3900) from generate_series(1, 4000)`)
+	apitest.SeedExec(t, w.Database, "make a relation of many reads", `create table prewarm_reads (line text storage plain) with (autovacuum_enabled = off)`)
+	apitest.SeedExec(t, w.Database, "fill the relation", `insert into prewarm_reads select repeat('x', 3900) from generate_series(1, 4000)`)
 	var relation uint32
 	var blocks int64
-	if err := w.database.Pool.QueryRow(ctx, `select 'prewarm_reads'::regclass::oid, pg_relation_size('prewarm_reads') / 8192`).Scan(&relation, &blocks); err != nil {
+	if err := w.Database.Pool.QueryRow(ctx, `select 'prewarm_reads'::regclass::oid, pg_relation_size('prewarm_reads') / 8192`).Scan(&relation, &blocks); err != nil {
 		t.Fatal(err)
 	}
-	evictRelations(t, w.database, `select $1::oid`, relation)
-	database := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+	evictRelations(t, w.Database, `select $1::oid`, relation)
+	database := storetest.Reopened(t, w.Database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
 		config.MinIdleConns = 0
@@ -378,7 +379,7 @@ func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
 	}
 	after.Release()
 	after = nil
-	evictRelations(t, w.database, `select $1::oid`, relation)
+	evictRelations(t, w.Database, `select $1::oid`, relation)
 	pass = *core.NewMeaningPrewarmPassForTest(core.MeaningPrewarmPassFieldsForTest{Budget: blocks, Queue: []core.MeaningPrewarmWorkForTest{*core.NewMeaningPrewarmWorkForTest(core.MeaningPrewarmWorkFieldsForTest{
 		Relation: core.NewMeaningRelationWorkForTest(core.MeaningRelationWorkFieldsForTest{MeaningPrewarmRelation: store.MeaningPrewarmRelation{
 			OID: relation, Blocks: blocks, Name: "prewarm_reads"}, Open: map[int64]bool{}}),

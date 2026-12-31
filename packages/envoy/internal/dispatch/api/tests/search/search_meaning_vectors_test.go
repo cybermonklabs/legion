@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -29,7 +30,7 @@ import (
 )
 
 type vectorArmWorld struct {
-	*searchAtCutWorld
+	*searchcuttest.World
 	project  string
 	comment  string
 	document string
@@ -49,14 +50,14 @@ func newVectorArmWorldWith(t *testing.T, project string, options testserver.Test
 func buildVectorArmWorld(t *testing.T, project string, options testserver.TestServerOptions) *vectorArmWorld {
 	t.Helper()
 	const title, spec = "Rig the schooner", "The rigging plan."
-	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, options, project, title, spec), project: project}
-	w.embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.8, 2)
-	w.comment = w.searchAtCutWorld.Comment(t, "The keel needs fresh varnish.")
-	w.embedPost(t, "comment", w.comment, apitest.AngledVector(0.95, 3))
-	w.document = apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n").ID
-	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
-	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", w.document, apitest.AngledVector(0.95, 4))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
+	w := &vectorArmWorld{World: searchcuttest.NewWorldWith(t, options, project, title, spec), project: project}
+	w.Embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.8, 2)
+	w.comment = w.World.Comment(t, "The keel needs fresh varnish.")
+	w.EmbedPost(t, "comment", w.comment, apitest.AngledVector(0.95, 3))
+	w.document = apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+w.Issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n").ID
+	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.Served)))
+	apitest.EmbedWindowsAs(t, w.Database, w.Embedder, "document_block", w.document, apitest.AngledVector(0.95, 4))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
 	return w
 }
 
@@ -73,8 +74,8 @@ func graphs(t *testing.T, database *store.Store) {
 
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters core.SearchParameters, arm *core.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
-	q := core.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*core.MeaningVectorArmKindForTest{arm}, nil,
-		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
+	q := core.ServerNewMeaningQueueForTest(w.Served.Server, parameters, []*core.MeaningVectorArmKindForTest{arm}, nil,
+		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), w.Embedder.Identity(), nil)
 	core.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
 	item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
 	statement := core.MeaningQueueStatementForTest(q, item)
@@ -126,8 +127,8 @@ func residentProjects(t *testing.T, database *store.Store) []string {
 
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
-	if got := residentProjects(t, w.database); !slices.Equal(got, want) {
+	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.Database, time.Minute)
+	if got := residentProjects(t, w.Database); !slices.Equal(got, want) {
 		t.Fatalf("the prewarm records %v resident, want %v", got, want)
 	}
 }
@@ -140,7 +141,7 @@ func (w *vectorArmWorld) meaningHits(t *testing.T, target string) (comments, doc
 
 func (w *vectorArmWorld) meaningMarked(t *testing.T, target string) (comments, documents []string, shape, degraded string) {
 	t.Helper()
-	return w.markedAnswer(t, target, searchUnindexedKinds(t, w.handler, target))
+	return w.markedAnswer(t, target, searchUnindexedKinds(t, w.Handler, target))
 }
 
 func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer unindexedKindsAnswer) (comments, documents []string, shape, degraded string) {
@@ -153,7 +154,7 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 
 func (w *vectorArmWorld) recordedShape(t *testing.T, answer unindexedKindsAnswer) string {
 	t.Helper()
-	return searchShapeOf(t, w.served, w.database, answer.record)
+	return searchShapeOf(t, w.Served, w.Database, answer.record)
 }
 
 func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Store, searchID string) string {
@@ -176,7 +177,7 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	t.Parallel()
 	const project = "VARM"
 	w := newVectorArmWorld(t, project)
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
@@ -185,12 +186,12 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 		name, target, shape string
 		filtered            bool
 	}{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), core.SearchShapeMeaningEveryForTest, false},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), core.SearchShapeMeaningScopedForTest, false},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), core.SearchShapeMeaningJoinedForTest, true},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), core.SearchShapeMeaningScopedForTest, false},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), core.SearchShapeMeaningJoinedForTest, true},
-		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), core.SearchShapeMeaningEveryForTest, false},
+		{"every project", v1(url.Values{"q": {searchcuttest.Query}}), core.SearchShapeMeaningEveryForTest, false},
+		{"one project, the fill done", v1(url.Values{"q": {searchcuttest.Query}, "project": {project}}), core.SearchShapeMeaningScopedForTest, false},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchcuttest.Query}, "project": {project}, "author": {"alice"}}), core.SearchShapeMeaningJoinedForTest, true},
+		{"several projects", v2(url.Values{"q": {searchcuttest.Query}, "project": several}), core.SearchShapeMeaningScopedForTest, false},
+		{"one project to a date window's end", v2(url.Values{"q": {searchcuttest.Query}, "project": {project}, "to": {end}}), core.SearchShapeMeaningJoinedForTest, true},
+		{"comments and documents alone", v1(url.Values{"q": {searchcuttest.Query}, "kind": {"comment", "document"}}), core.SearchShapeMeaningEveryForTest, false},
 	}
 	for _, row := range rows {
 		wantShape, wantMark := row.shape+core.SearchShapeVectorsForTest, contracts.SearchDegradedMeaningPartial
@@ -205,21 +206,21 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 		}
 	}
 	w.prewarm(t, project)
-	read, err := core.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
+	read, err := core.ServerSearchReadForTest(w.Served.Server, t.Context(), w.Database.Pool)
 	if err != nil {
 		t.Fatalf("read how the server searches: %v", err)
 	}
 	for _, form := range countForms(t) {
 		counted := read
 		counted.Missing |= form.missing
-		w.served.SearchReadSettled.Store(&counted)
+		w.Served.SearchReadSettled.Store(&counted)
 		wantMark := ""
 		if form.missing != 0 {
 			wantMark = contracts.SearchDegradedIndexesBuilding
 		}
 		for _, row := range rows {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				answer := searchUnindexedKinds(t, w.handler, row.target)
+				answer := searchUnindexedKinds(t, w.Handler, row.target)
 				if answer.degraded != wantMark {
 					t.Errorf("%s is marked %q, want %q", row.target, answer.degraded, wantMark)
 				}
@@ -264,13 +265,13 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Run("stale", func(t *testing.T) {
 		t.Parallel()
 		w := newVectorArmWorld(t, "VSTA")
-		graphs(t, w.database)
+		graphs(t, w.Database)
 		w.prewarm(t, "VSTA")
-		target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VSTA"}}.Encode()
+		target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {"VSTA"}}.Encode()
 		if comments, documents, _ := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
 			t.Fatalf("control: before any change the arm answered the comments %v and documents %v", comments, documents)
 		}
-		apitest.SeedExec(t, w.database, "change the comment's and the document's text after they were embedded",
+		apitest.SeedExec(t, w.Database, "change the comment's and the document's text after they were embedded",
 			`update embeddings set content_hash = content_hash || '-edited'
 			  where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
 			     or kind = 'document_block' and split_part(id, '#', 1) = $2`, w.comment, w.document)
@@ -281,20 +282,20 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Run("moved", func(t *testing.T) {
 		t.Parallel()
 		w := newVectorArmWorld(t, "VMOV")
-		apitest.CreateInteractionIssue(t, w.handler, "VDST", "Another subject", "Its text.")
-		graphs(t, w.database)
+		apitest.CreateInteractionIssue(t, w.Handler, "VDST", "Another subject", "Its text.")
+		graphs(t, w.Database)
 		w.prewarm(t, "VDST", "VMOV")
-		target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VMOV"}}.Encode()
+		target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {"VMOV"}}.Encode()
 		if comments, documents, _ := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
 			t.Fatalf("control: before the moves the arm answered the comments %v and documents %v", comments, documents)
 		}
-		apitest.SeedExec(t, w.database, "disable the moves' repairs",
+		apitest.SeedExec(t, w.Database, "disable the moves' repairs",
 			`alter table issues disable trigger meaning_vectors_issue_changed; alter table artifacts disable trigger meaning_vectors_artifact_changed`)
-		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-		apitest.SeedExec(t, w.database, "move the comment's issue to VDST", `update issues set project_key = 'VDST', number = 1000 where key = $1`, w.issue)
-		apitest.SeedExec(t, w.database, "move the notes to VDST", `update artifacts set project_key = 'VDST' where id = $1::uuid`, w.document)
+		apitest.SeedExec(t, w.Database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
+		apitest.SeedExec(t, w.Database, "move the comment's issue to VDST", `update issues set project_key = 'VDST', number = 1000 where key = $1`, w.Issue)
+		apitest.SeedExec(t, w.Database, "move the notes to VDST", `update artifacts set project_key = 'VDST' where id = $1::uuid`, w.document)
 		var stale int
-		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
+		if err := w.Database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
 			where project_key = 'VMOV' and (kind = 'comment_block' and owner_id = $1 or kind = 'document_block' and owner_id = $2)`,
 			w.comment, w.document).Scan(&stale); err != nil || stale < 2 {
 			t.Fatalf("the moved comment's or notes' vectors left the old partition before any repair (rows %d, error %v), so this reads nothing", stale, err)
@@ -307,13 +308,13 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Run("unreadable", func(t *testing.T) {
 		t.Parallel()
 		w := newVectorArmWorld(t, "VACC")
-		graphs(t, w.database)
+		graphs(t, w.Database)
 		read := func(viewer model.Viewer) []string {
-			parameters := core.SearchParameters{Text: searchAtCutQuery, Project: "VACC", Limit: core.SearchDefaultLimit, Viewer: viewer}
+			parameters := core.SearchParameters{Text: searchcuttest.Query, Project: "VACC", Limit: core.SearchDefaultLimit, Viewer: viewer}
 			var owners []string
 			for _, arm := range core.MeaningVectorFormArmsForTest {
 				item, settings := w.meaningItemOf(t, parameters, arm, core.MeaningWalkItemForTest, "VACC")
-				_, rows := runMeaningItem(t, w.database, item, settings)
+				_, rows := runMeaningItem(t, w.Database, item, settings)
 				for _, row := range rows {
 					owners = append(owners, row.Owner)
 				}
@@ -332,29 +333,29 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		t.Parallel()
 		const project, other, block = "VRGT", "VRGO", "vprivate"
 		w := newVectorArmWorld(t, project)
-		apitest.CreateInteractionIssue(t, w.handler, other, "Another subject", "Its text.")
-		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues",
+		apitest.CreateInteractionIssue(t, w.Handler, other, "Another subject", "Its text.")
+		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.Handler, "POST", "/api/v1/issues",
 			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
-		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
-		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+moved+"/messages",
+		movedAsk := apitest.CreateSearchAsk(t, w.Handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
+		movedMessage := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.Handler, "POST", "/api/v1/issues/"+moved+"/messages",
 			map[string]any{"body": "The hawser is frayed."}, "alice")).ID
-		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
-		hiddenComment := w.searchAtCutWorld.Comment(t, "The bilge is dry.")
-		coveringComment := w.searchAtCutWorld.Comment(t, "The mast is cracked.")
-		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
+		hiddenDocument := apitest.AsOfUpload(t, w.Handler, "/api/v1/issues/"+w.Issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
+		hiddenComment := w.World.Comment(t, "The bilge is dry.")
+		coveringComment := w.World.Comment(t, "The mast is cracked.")
+		deletedComment := w.World.Comment(t, "The deck is wet.")
 		deletedMessage := w.Message(t, "The anchor is aweigh.")
-		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
-		apitest.ProcessAllPending(t, w.database, w.embedder)
-		graphs(t, w.database)
+		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.Served)))
+		apitest.ProcessAllPending(t, w.Database, w.Embedder)
+		graphs(t, w.Database)
 
-		parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit,
+		parameters := core.SearchParameters{Text: searchcuttest.Query, Project: project, Limit: core.SearchDefaultLimit,
 			Viewer: model.Viewer{Person: "bob", Sees: []string{project}}, Who: model.Actor{Kind: "user", ID: "bob"}}
 		walked := func() map[string][]string {
 			t.Helper()
 			owners := map[string][]string{}
 			for _, arm := range *core.MeaningVectorArmKindsForTest() {
 				item, settings := w.meaningItemOf(t, parameters, arm, core.MeaningWalkItemForTest, project)
-				_, rows := runMeaningItem(t, w.database, item, settings)
+				_, rows := runMeaningItem(t, w.Database, item, settings)
 				for _, row := range rows {
 					owners[core.MeaningVectorArmKindGraphForTest(arm).Key] = append(owners[core.MeaningVectorArmKindGraphForTest(arm).Key], row.Owner)
 				}
@@ -378,18 +379,18 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			}
 		}
 
-		storetest.StopMeaningVectorSync(t, w.database)
-		apitest.SeedExec(t, w.database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
+		storetest.StopMeaningVectorSync(t, w.Database)
+		apitest.SeedExec(t, w.Database, "disable the hides' deletes of the copies", `alter table comments disable trigger meaning_vectors_comment_hidden;
 			alter table messages disable trigger meaning_vectors_message_hidden`)
-		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-		apitest.SeedExec(t, w.database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
-		apitest.SeedExec(t, w.database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
+		apitest.SeedExec(t, w.Database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
+		apitest.SeedExec(t, w.Database, "move the issue, with its ask and its message", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
+		apitest.SeedExec(t, w.Database, "delete a comment and a message", `with c as (update comments set deleted_at = now() where id = $1::uuid)
 			update messages set deleted_at = now() where id = $2::uuid`, deletedComment, deletedMessage)
-		apitest.SeedExec(t, w.database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
+		apitest.SeedExec(t, w.Database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
 			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, coveringComment, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
 		at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
-		tx, err := w.database.Pool.Begin(t.Context())
+		tx, err := w.Database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +414,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 				}
 			})
 		}
-		for kind, owner := range map[string]string{"issue": w.issue, "comment": w.comment, "document": w.document} {
+		for kind, owner := range map[string]string{"issue": w.Issue, "comment": w.comment, "document": w.document} {
 			if !slices.Contains(after[kind], owner) {
 				t.Errorf("control: after the writes the %s walk found %v, without the world's own %s", kind, after[kind], owner)
 			}
@@ -430,13 +431,13 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VRRK")
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	w.prewarm(t, "VRRK")
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VRRK"}}.Encode()
+	target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {"VRRK"}}.Encode()
 	if comments, documents, _ := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
 		t.Fatalf("control: before the move the arm answered the comments %v and documents %v", comments, documents)
 	}
-	apitest.SeedExec(t, w.database, "move the comment's partition vector away from the query",
+	apitest.SeedExec(t, w.Database, "move the comment's partition vector away from the query",
 		`update meaning_vectors set embedding = $1::vector::halfvec(1536) where kind = 'comment_block' and owner_id = $2`,
 		embed.Literal(apitest.AngledVector(0.1, 3)), w.comment)
 	if comments, documents, _ := w.meaningHits(t, target); len(comments) != 0 || !slices.Equal(documents, []string{w.document}) {
@@ -453,16 +454,16 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VWRM")
-	cold := apitest.CreateInteractionIssue(t, w.handler, "VCOL", "Rig the ketch", "The other plan.")
-	coldComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues/"+cold.Key+"/comments",
+	cold := apitest.CreateInteractionIssue(t, w.Handler, "VCOL", "Rig the ketch", "The other plan.")
+	coldComment := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, "POST", "/api/v1/issues/"+cold.Key+"/comments",
 		map[string]any{"body": "The hull needs fresh tar."}, "alice")).ID
-	w.embedPost(t, "comment", coldComment, apitest.AngledVector(0.95, 7))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
-	graphs(t, w.database)
+	w.EmbedPost(t, "comment", coldComment, apitest.AngledVector(0.95, 7))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
+	graphs(t, w.Database)
 	w.prewarm(t, "VCOL", "VWRM")
-	apitest.SeedExec(t, w.database, "forget that VCOL's partition was read",
+	apitest.SeedExec(t, w.Database, "forget that VCOL's partition was read",
 		`delete from meaning_vectors_residency where partition_oid = 'meaning_vectors_p_vcol'::regclass`)
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}}.Encode()
+	target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}}.Encode()
 	comments, documents, shape := w.meaningHits(t, target)
 	if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningEveryForTest+core.SearchShapeVectorsForTest {
 		t.Errorf("with VWRM warm alone the search answered the comments %v and documents %v with shape %q, want %s and %s with %q",
@@ -497,13 +498,13 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newVectorArmWorld(t, row.from)
-			w.embedder.Vectors[query] = apitest.QueryVector()
+			w.Embedder.Vectors[query] = apitest.QueryVector()
 			warm := []string{row.from}
 			if row.to != row.from {
-				apitest.CreateInteractionIssue(t, w.handler, row.to, "Another subject", "Its text.")
+				apitest.CreateInteractionIssue(t, w.Handler, row.to, "Another subject", "Its text.")
 				warm = append(warm, row.to)
 			}
-			graphs(t, w.database)
+			graphs(t, w.Database)
 			w.prewarm(t, warm...)
 			items := []string{"comment/" + w.comment, "document/" + w.document}
 			if meaning, own := w.ownWindowMeaningRows(t, query, row.from, items); !slices.Equal(meaning, items) || len(own) != 0 {
@@ -511,22 +512,22 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 			}
 			ctx := context.Background()
 			if row.to == row.from {
-				apitest.SeedExec(t, w.database, "change the comment's and the notes' text after they were embedded",
+				apitest.SeedExec(t, w.Database, "change the comment's and the notes' text after they were embedded",
 					`update embeddings set content_hash = content_hash || '-edited'
 					  where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
 					     or kind = 'document_block' and split_part(id, '#', 1) = $2`, w.comment, w.document)
 			} else {
-				apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-				apitest.SeedExec(t, w.database, "move the comment's issue to "+row.to+", queueing its posts' search rows for relabelling",
+				apitest.SeedExec(t, w.Database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
+				apitest.SeedExec(t, w.Database, "move the comment's issue to "+row.to+", queueing its posts' search rows for relabelling",
 					`with moved as (update issues set project_key = $2, number = 1000 where key = $1 returning key)
 					 insert into search_items_queue (kind, item_id)
 					 select 'comment', c.id::text from comments c join moved on c.issue_key = moved.key
 					 union all select 'message', m.id::text from messages m join moved on m.issue_key = moved.key
-					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.issue, row.to)
-				apitest.SeedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
-				apitest.DrainSearchItems(t, ctx, w.database)
+					 union all select 'ask', k.id::text from asks k join moved on k.issue_key = moved.key`, w.Issue, row.to)
+				apitest.SeedExec(t, w.Database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
+				apitest.DrainSearchItems(t, ctx, w.Database)
 				var copied int
-				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
+				if err := w.Database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
 					where project_key = $1 and (kind = 'comment_block' and owner_id = $2 or kind = 'document_block' and owner_id = $3)`,
 					row.to, w.comment, w.document).Scan(&copied); err != nil || copied != 0 {
 					t.Fatalf("%s holds %d copies of the moved comment and notes before any repair (error %v), so this reads nothing", row.to, copied, err)
@@ -549,8 +550,8 @@ func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project strin
 	t.Helper()
 	parameters := core.SearchParameters{Text: query, Project: project, Limit: core.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
 	statement := core.SearchMeaningFormsMeaningScopedForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
-	arguments := testserver.PresentQueueArguments(t, t.Context(), w.served, w.database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
-	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
+	arguments := testserver.PresentQueueArguments(t, t.Context(), w.Served, w.Database, parameters, statement, apitest.QueryVector(), w.Embedder.Identity())
+	read := cutReadArrays(t, w.Database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
 		        array(select kind || '/' || id from (select kind, id from own_window_comment union all select kind, id from own_window_document) o order by 1)`), 2)
 	of := func(rows []string) []string {
@@ -578,18 +579,18 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newVectorArmWorld(t, row.project)
-			graphs(t, w.database)
+			graphs(t, w.Database)
 			w.prewarm(t, row.project)
-			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
+			target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {row.project}}.Encode()
 			if _, documents, shape := w.meaningHits(t, target); !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest {
 				t.Fatalf("control: before the mark the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
 			}
 			if row.disable {
-				apitest.SeedExec(t, w.database, "disable the mark's delete of the copies", `alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
+				apitest.SeedExec(t, w.Database, "disable the mark's delete of the copies", `alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
 			}
-			apitest.MarkDeleted(t, w.database, w.document, 1)
+			apitest.MarkDeleted(t, w.Database, w.document, 1)
 			var copies int
-			if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
+			if err := w.Database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
 				where project_key = $1 and kind = 'document_block' and owner_id = $2`, row.project, w.document).Scan(&copies); err != nil {
 				t.Fatal(err)
 			}
@@ -617,19 +618,19 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	t.Parallel()
 	const project = "VDPO"
 	w := newVectorArmWorld(t, project)
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	w.prewarm(t, project)
-	apitest.SeedExec(t, w.database, "the drop of comments_one_owner_or_session",
+	apitest.SeedExec(t, w.Database, "the drop of comments_one_owner_or_session",
 		`alter table comments drop constraint comments_one_owner_or_session`)
 	const post = "00000000-0000-4000-8000-000000000931"
-	apitest.SeedExec(t, w.database, "a direct post: a comment of no issue and no document",
+	apitest.SeedExec(t, w.Database, "a direct post: a comment of no issue and no document",
 		`insert into comments (id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')`, post)
-	apitest.SeedExec(t, w.database, "embed the direct post nearer the query than every readable window",
+	apitest.SeedExec(t, w.Database, "embed the direct post nearer the query than every readable window",
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
 		 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
-		   from generate_series(1, 3) g`, post, embed.Literal(apitest.AngledVector(0.99, 5)), w.embedder.Identity())
+		   from generate_series(1, 3) g`, post, embed.Literal(apitest.AngledVector(0.99, 5)), w.Embedder.Identity())
 	reader := model.Viewer{Open: true, Sees: []string{project}}
-	answer := twinRead(t, w.database, w, reader, "", nil)
+	answer := twinRead(t, w.Database, w, reader, "", nil)
 	if !slices.Contains(answer.Items, "comment/"+w.comment) {
 		t.Errorf("control: a search of every project answered %v, without the comment %s", answer.Items, w.comment)
 	}
@@ -648,13 +649,13 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	w := newVectorArmWorld(t, "VPRB")
 	ctx := context.Background()
 	var refKey string
-	if err := w.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, w.document).Scan(&refKey); err != nil {
+	if err := w.Database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, w.document).Scan(&refKey); err != nil {
 		t.Fatal(err)
 	}
 	const hidden = "vprivate"
-	apitest.SeedExec(t, w.database, "make the notes' windows cover the hidden block alone",
+	apitest.SeedExec(t, w.Database, "make the notes' windows cover the hidden block alone",
 		`update embeddings set covers = array[$2::text] where kind = 'document_block' and split_part(id, '#', 1) = $1`, w.document, hidden)
-	tx, err := w.database.Pool.Begin(ctx)
+	tx, err := w.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,11 +669,11 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	w.prewarm(t, "VPRB")
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VPRB"}}.Encode()
+	target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {"VPRB"}}.Encode()
 	documentsAs := func(login string) []string {
-		return unindexedKindsAnswerOf(t, target, apitest.ServeSearch(w.handler, apitest.SearchAs(target, login, ""))).hits["document"]
+		return unindexedKindsAnswerOf(t, target, apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))).hits["document"]
 	}
 	if documents := documentsAs("alice"); !slices.Contains(documents, w.document) {
 		t.Fatalf("control: alice, who may see the hidden block, was answered the documents %v, want %s", documents, w.document)

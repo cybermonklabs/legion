@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -120,7 +121,7 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 
 func TestASearchAtACutFindsAURLWrittenWithItsScheme(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "RURLCUT", "Link survey", "The link list.")
+	w := searchcuttest.NewWorld(t, "RURLCUT", "Link survey", "The link list.")
 	review := w.Comment(t, orreryPull+" for review")
 	merged := w.Comment(t, orreryPull+" merged")
 	cut := w.Cut(t)
@@ -132,14 +133,14 @@ func TestASearchAtACutFindsAURLWrittenWithItsScheme(t *testing.T) {
 		{orreryPull, []string{review, merged}, nil},
 		{orreryPull + " -review", []string{merged}, []string{review}},
 	} {
-		answer := w.searchAt(t, apitest.Keywords(c.q), cut)
+		answer := w.SearchAt(t, apitest.Keywords(c.q), cut)
 		for _, id := range c.want {
-			if answer.hit("comment", id) == nil {
+			if answer.Hit("comment", id) == nil {
 				t.Errorf("q=%q at the cut answered %+v; want the comment %s", c.q, answer.Results, id)
 			}
 		}
 		for _, id := range c.excluded {
-			if answer.hit("comment", id) != nil {
+			if answer.Hit("comment", id) != nil {
 				t.Errorf("q=%q at the cut answered the comment %s, which holds the excluded word", c.q, id)
 			}
 		}

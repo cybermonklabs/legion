@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -47,18 +48,18 @@ func (a searchIndexAnswer) has(kind, id string) bool {
 }
 
 type searchIndexWorld struct {
-	*searchAtCutWorld
+	*searchcuttest.World
 	project, comment string
 	cut              asof.Cut
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	t.Helper()
-	w := newSearchAtCutWorld(t, project, "Orrery calibration", "The orrery's gears and the orrery's case.")
+	w := searchcuttest.NewWorld(t, project, "Orrery calibration", "The orrery's gears and the orrery's case.")
 	comment := w.Comment(t, "The orrery needs oiling before the demonstration.")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
-	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
+	return searchIndexWorld{World: w, project: project, comment: comment, cut: cut}
 }
 
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
@@ -84,7 +85,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 				if kind != "" {
 					query += "&kind=" + kind
 				}
-				response := apitest.SearchRequestOn(t, w.handler, path, query)
+				response := apitest.SearchRequestOn(t, w.Handler, path, query)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s: GET %s?%s answered %d %s; want 200", state, path, query, response.Code, response.Body)
 				}
@@ -92,7 +93,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 					continue
 				}
 				answer := apitest.DecodeBody[searchIndexAnswer](t, response)
-				if answer.Degraded != mark || answer.has("issue", w.issue) != (wantIssue && kind != "comment") ||
+				if answer.Degraded != mark || answer.has("issue", w.Issue) != (wantIssue && kind != "comment") ||
 					answer.has("comment", w.comment) != (wantComment && kind != "issue") {
 					t.Fatalf("%s: GET %s?%s answered %+v; want issue %t, comment %t, degraded %q",
 						state, path, query, answer, wantIssue && kind != "comment", wantComment && kind != "issue", mark)
@@ -100,10 +101,10 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 			}
 		}
 	}
-	conditions := apitest.DecodeBody[searchIndexAnswer](t, apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("the -ferry", "true")))
-	if want := built[core.SearchBM25NewestIndexForTest]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
+	conditions := apitest.DecodeBody[searchIndexAnswer](t, apitest.SearchRequestOn(t, w.Handler, "/api/v1/search", w.query("the -ferry", "true")))
+	if want := built[core.SearchBM25NewestIndexForTest]; conditions.has("issue", w.Issue) != want || conditions.Degraded != mark {
 		t.Fatalf("%s: a query of conditions alone answered %+v, degraded %q; want the issue %s %t, degraded %q",
-			state, conditions.Results, conditions.Degraded, w.issue, want, mark)
+			state, conditions.Results, conditions.Degraded, w.Issue, want, mark)
 	}
 }
 
@@ -112,7 +113,7 @@ func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	for _, path := range searchIndexPastPaths {
 		for _, keywordsOnly := range []string{"true", "false"} {
 			target := testserver.WithAsOf(t, path+"?"+w.query("orrery", keywordsOnly), w.cut)
-			if response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
+			if response := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("%s: GET %s at a past time answered %d %s; want 200, since a search at a past time reads no search index", state, target, response.Code, response.Body)
 			}
 		}
@@ -153,7 +154,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	w := newSearchIndexWorld(t, "RIDXB")
 	indexes := store.SearchIndexes()
 	for _, index := range indexes {
-		dropSearchIndex(t, w.database, index.Name)
+		dropSearchIndex(t, w.Database, index.Name)
 	}
 	w.requirePastSearches(t, "with every search index missing")
 	built := map[string]bool{store.SearchAuthorIndex: true}
@@ -162,7 +163,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 		if step == len(indexes) {
 			break
 		}
-		buildSearchIndex(t, w.database, indexes[step])
+		buildSearchIndex(t, w.Database, indexes[step])
 		built[indexes[step].Name] = true
 	}
 	w.requirePastSearches(t, "with every search index built")
@@ -176,7 +177,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
 	for _, missing := range store.SearchIndexes() {
-		dropSearchIndex(t, w.database, missing.Name)
+		dropSearchIndex(t, w.Database, missing.Name)
 		built := map[string]bool{store.SearchAuthorIndex: true}
 		for _, index := range store.SearchIndexes() {
 			if index != missing {
@@ -184,7 +185,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 			}
 		}
 		w.requireAnswersFrom(t, built, "with "+missing.Name+" alone missing")
-		buildSearchIndex(t, w.database, missing)
+		buildSearchIndex(t, w.Database, missing)
 	}
 }
 
@@ -194,11 +195,11 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXL")
 	for range contracts.SearchKindDepth {
-		w.searchAtCutWorld.Comment(t, "Orrery calibration")
+		w.World.Comment(t, "Orrery calibration")
 	}
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.Database, core.SearchBM25CountIndexForTest)
 	query := w.query("orrery", "true") + "&kind=comment&limit=1"
-	answer := apitest.SearchResponseOn(t, w.handler, "/api/v1/search", query)
+	answer := apitest.SearchResponseOn(t, w.Handler, "/api/v1/search", query)
 	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
 		t.Fatalf("missing GIN: total=%d reachable=%d capped=%t; want %d reachable hits", answer.Total, answer.Reachable, answer.TotalCapped, contracts.SearchKindDepth)
 	}
@@ -209,23 +210,23 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXC")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.Database, core.SearchBM25CountIndexForTest)
 	ctx := context.Background()
-	if err := api.ServerDrainSearchItemsBeforeSearchForTest(w.served, ctx); err != nil {
+	if err := api.ServerDrainSearchItemsBeforeSearchForTest(w.Served, ctx); err != nil {
 		t.Fatal(err)
 	}
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
-		Text: w.issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.issue},
+	answer, err := api.ServerRunKeywordSearchForTest(w.Served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+		Text: w.Issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.Issue},
 		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing,
 	}), core.SearchStatementBoundForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Results) != 1 || answer.Results[0].ID != w.issue ||
+	if len(answer.Results) != 1 || answer.Results[0].ID != w.Issue ||
 		answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
 		t.Fatalf("named issue with excluded word: %+v; want one reachable hit counted once", answer)
 	}
@@ -235,11 +236,11 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 func TestMissingIndexIsRecorded(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXR")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
-	response := apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
+	dropSearchIndex(t, w.Database, core.SearchBM25CountIndexForTest)
+	response := apitest.SearchRequestOn(t, w.Handler, "/api/v1/search", w.query("orrery", "true"))
 	id := apitest.SearchIDOf(t, "search with missing index", response)
-	testserver.AwaitBackgroundWrites(t, w.served)
-	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
+	testserver.AwaitBackgroundWrites(t, w.Served)
+	record := oneSearchRecord(t, w.Database, "id = $1::uuid", id)
 	if !slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
 		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
 	}) {

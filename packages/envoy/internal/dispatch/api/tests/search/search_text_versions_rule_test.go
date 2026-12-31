@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -172,7 +173,7 @@ func r3Queries() []string {
 }
 
 type r3World struct {
-	searchAtCutWorld
+	searchcuttest.World
 	deps                          core.Deps
 	keys, specs                   []string
 	firstComments, messages, asks []string
@@ -184,7 +185,7 @@ func newR3World(t *testing.T) *r3World {
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
 	count := len(r3Issues)
-	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps,
+	return &r3World{World: searchcuttest.World{Handler: handler, Database: database, Served: served}, deps: deps,
 		keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
 }
@@ -197,17 +198,17 @@ const (
 func (w *r3World) writeRound(t *testing.T, round int) {
 	t.Helper()
 	if round == 0 {
-		apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": r3Project, "name": "The spec vector rule"}, "alice")
+		apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": r3Project, "name": "The spec vector rule"}, "alice")
 	}
 	for n, issue := range r3Issues {
 		if round == 0 {
-			created := apitest.AsOfIssue(t, w.handler, map[string]any{"project": r3Project, "title": issue.title, "spec": issue.spec(1)})
+			created := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": r3Project, "title": issue.title, "spec": issue.spec(1)})
 			w.keys[n], w.specs[n] = created.Key, created.PrimaryArtifactID
 			continue
 		}
 		key, version := w.keys[n], round+1
 		if issue.retitle != "" && issue.retitledBefore == version {
-			apitest.WantStatus(t, "retitle "+key, apitest.DispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/issues/"+key,
+			apitest.WantStatus(t, "retitle "+key, apitest.DispatchRequest(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+key,
 				map[string]any{"title": issue.retitle}, "alice"), http.StatusOK)
 		}
 		if version <= issue.versions {
@@ -216,11 +217,11 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 		plot := n + 1
 		switch round {
 		case 1:
-			w.firstComments[n] = apitest.CreateThreadComment(t, w.handler, key, map[string]any{"body": fmt.Sprintf("A wombat burrow by fence %d.", plot)}, "alice").ID
+			w.firstComments[n] = apitest.CreateThreadComment(t, w.Handler, key, map[string]any{"body": fmt.Sprintf("A wombat burrow by fence %d.", plot)}, "alice").ID
 		case 2:
-			w.messages[n] = apitest.CreateIssueMessage(t, w.handler, key, map[string]any{"body": fmt.Sprintf("The dingo tracks reached plot %d.", plot)}, "alice").ID
+			w.messages[n] = apitest.CreateIssueMessage(t, w.Handler, key, map[string]any{"body": fmt.Sprintf("The dingo tracks reached plot %d.", plot)}, "alice").ID
 		case 3:
-			w.asks[n] = apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "ask on "+key, apitest.SessionRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+			w.asks[n] = apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "ask on "+key, apitest.SessionRequest(t, w.Handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 				"question": fmt.Sprintf("Should the platypus count at plot %d wait for the flood?", plot),
 				"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 				"actor":    apitest.SessionActor(),
@@ -230,13 +231,13 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 			if plot%2 == 0 {
 				body += " The quokka came back."
 			}
-			apitest.CreateThreadComment(t, w.handler, key, map[string]any{"body": body}, "alice")
+			apitest.CreateThreadComment(t, w.Handler, key, map[string]any{"body": body}, "alice")
 		case 5:
-			apitest.RequireEdit(t, "edit the first comment on "+key, apitest.EditCommentAs(t, w.handler, w.firstComments[n],
+			apitest.RequireEdit(t, "edit the first comment on "+key, apitest.EditCommentAs(t, w.Handler, w.firstComments[n],
 				fmt.Sprintf("A burrow by fence %d, which the wombat left to a quokka.", plot), nil, nil))
 		case 6:
-			apitest.EditIssueMessage(t, w.handler, w.messages[n], fmt.Sprintf("The tracks reached plot %d before noon.", plot), "alice")
-			apitest.WantStatus(t, "edit the ask on "+key, apitest.SessionRequest(t, w.handler, http.MethodPatch, "/api/v1/asks/"+w.asks[n], map[string]any{
+			apitest.EditIssueMessage(t, w.Handler, w.messages[n], fmt.Sprintf("The tracks reached plot %d before noon.", plot), "alice")
+			apitest.WantStatus(t, "edit the ask on "+key, apitest.SessionRequest(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+w.asks[n], map[string]any{
 				"question": fmt.Sprintf("Should the platypus count at plot %d wait until the flood ends?", plot),
 				"actor":    apitest.SessionActor(),
 			}), http.StatusOK)
@@ -251,9 +252,9 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
-	apitest.AwaitOwingNothingOn(t, w.database, w.specs[n])
+	apitest.AwaitOwingNothingOn(t, w.Database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
-	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
+	textversionstest.Commit(t, w.Database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
 		if version == issue.differing {
 			textversionstest.WriteDifferingSpecVector(t, tx, textversionstest.SpecVersion{Issue: w.keys[n], Artifact: w.specs[n], Number: version})
@@ -264,7 +265,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 
 type r3Database struct {
 	name  string
-	world *searchAtCutWorld
+	world *searchcuttest.World
 }
 
 type r3Cut struct {
@@ -360,14 +361,14 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
-	clients := storetest.RequireClients(t, w.database)
+	clients := storetest.RequireClients(t, w.Database)
 
 	for round := range r3Half {
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
-	apitest.FillTextVersions(t, w.database)
-	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
+	apitest.FillTextVersions(t, w.Database)
+	firstSweep, err := textversions.SweepToEnd(ctx, w.Database)
 	if err != nil {
 		t.Fatalf("C's first sweep: %v", err)
 	}
@@ -375,10 +376,10 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
-	last := r3LastCut(t, w.database)
+	last := r3LastCut(t, w.Database)
 	written := time.Since(began)
-	apitest.FillTextVersionsPast(t, w.database, last.cut)
-	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
+	apitest.FillTextVersionsPast(t, w.Database, last.cut)
+	secondSweep, err := textversions.SweepToEnd(ctx, w.Database)
 	if err != nil {
 		t.Fatalf("C's second sweep: %v", err)
 	}
@@ -386,7 +387,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	keywordless := clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...))
+	keywordless := clients.Restore(t, clients.Dump(t, w.Database, r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	apitest.FillTextVersionsPast(t, a, last.cut)
@@ -402,7 +403,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	cuts := r3Cuts(t, a, last)
 	if stripped {
 		r3Strip(t, b)
-		r3Strip(t, w.database)
+		r3Strip(t, w.Database)
 	}
 	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
 	built := time.Since(began)
@@ -410,11 +411,11 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	databases := []r3Database{
 		{"A (filled, no sweep)", r3Served(t, a)},
 		{"B (filled and swept)", r3Served(t, b)},
-		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
+		{"C (filled and swept at half its events, then at its end)", &w.World},
 		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
 	}
 	for _, database := range databases {
-		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.world.Database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
 	}
@@ -428,7 +429,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	var running sync.WaitGroup
 	for index, database := range databases {
 		running.Go(func() {
-			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank)
+			answered[index], failures[index] = r3AnswersOn(ctx, database.world.Database, cuts, queries, storedRank)
 		})
 	}
 	running.Wait()
@@ -611,10 +612,10 @@ func r3Strip(t *testing.T, database *store.Store) {
 	}
 }
 
-func r3Served(t *testing.T, database *store.Store) *searchAtCutWorld {
+func r3Served(t *testing.T, database *store.Store) *searchcuttest.World {
 	t.Helper()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
-	return &searchAtCutWorld{handler: handler, database: database, served: served}
+	return &searchcuttest.World{Handler: handler, Database: database, Served: served}
 }
 
 func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
@@ -624,7 +625,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	for _, text := range r3Queries() {
 		reading := core.ReadSearchQueryForTest(text)
 		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
-		keys, err := core.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, core.SearchParametersNumberScopeForTest(parameters), (*core.SearchParametersViewerForTest(&parameters)))
+		keys, err := core.SearchOwnIssueKeysForTest(ctx, w.Database.Pool, text, core.SearchParametersNumberScopeForTest(parameters), (*core.SearchParametersViewerForTest(&parameters)))
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
@@ -633,7 +634,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 		if len(keys) == 0 {
 			var nodes int
 			var lexemes bool
-			if err := w.database.Pool.QueryRow(ctx,
+			if err := w.Database.Pool.QueryRow(ctx,
 				"select numnode(websearch_to_tsquery('english', "+core.SearchWebsearchTextForTest+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				text, core.SearchReadingWordsOfForTest(core.SearchParametersQueryReadingForTest(parameters))).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
@@ -784,11 +785,11 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 	return narrowed, latest, version
 }
 
-func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof.Cut) map[string]string {
+func r3RouteAnswer(t *testing.T, world *searchcuttest.World, query string, cut asof.Cut) map[string]string {
 	t.Helper()
-	answer := world.searchAt(t, apitest.Keywords(query), cut)
-	members := map[string]string{"Dispatch-As-Of-Absent": strings.Join(answer.absent, ",")}
-	for name, value := range answer.raw {
+	answer := world.SearchAt(t, apitest.Keywords(query), cut)
+	members := map[string]string{"Dispatch-As-Of-Absent": strings.Join(answer.Absent, ",")}
+	for name, value := range answer.Raw {
 		if name == "search_id" || name == "took_ms" {
 			continue
 		}

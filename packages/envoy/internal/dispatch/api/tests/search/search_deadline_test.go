@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -269,7 +270,7 @@ func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn
 func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	t.Helper()
 	page := &pageEndsPastTheDeadline{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Clock: clocktest.WithNow(clock.Real(), page.now), Tracer: page},
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Clock: clocktest.WithNow(clock.Real(), page.now), Tracer: page},
 		"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	comment := w.Comment(t, "The navigation lamp needs a new wick.")
 	query := url.Values{"q": {"navigation"}}
@@ -278,11 +279,11 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 		w.Fill(t, cut)
 		query.Set(core.AsOfParameterForTest, cut.String())
 	}
-	(*api.ServerSearchFallbackBudgetForTest(w.served)) = 5 * time.Second
-	w.served.MeaningStatementBound = 50 * time.Millisecond
+	(*api.ServerSearchFallbackBudgetForTest(w.Served)) = 5 * time.Second
+	w.Served.MeaningStatementBound = 50 * time.Millisecond
 	page.armed.Store(true)
-	release := apitest.HoldMeaningStatements(t, w.database)
-	answer := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search/results", query.Encode()))
+	release := apitest.HoldMeaningStatements(t, w.Database)
+	answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search/results", query.Encode()))
 	release()
 	if page.ahead.Load() == 0 {
 		t.Fatalf("the search answered %d %s and no page's statement ended, so its deadline never passed", answer.Code, answer.Body.String())

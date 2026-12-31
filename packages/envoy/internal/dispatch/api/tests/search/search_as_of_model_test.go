@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -21,16 +22,16 @@ func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 }
 
 func aPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASMO", "Chart the reef", "The reef survey.")
+	w := searchcuttest.NewWorldWith(t, options, "ASMO", "Chart the reef", "The reef survey.")
 	own := w.Message(t, "The buoy line needs new floats.")
 	foreign := w.Message(t, "The anchor chain needs fresh shackles.")
-	w.embedPost(t, "message", own, apitest.AngledVector(0.85, 2))
-	w.embedPost(t, "message", foreign, apitest.AngledVector(0.95, 3))
-	apitest.ProcessAllPending(t, w.database, w.embedder)
+	w.EmbedPost(t, "message", own, apitest.AngledVector(0.85, 2))
+	w.EmbedPost(t, "message", foreign, apitest.AngledVector(0.95, 3))
+	apitest.ProcessAllPending(t, w.Database, w.Embedder)
 	const otherModel = "azure:other.example/embed-v-4-0"
 	setModel := func(identity string) {
 		t.Helper()
-		tag, err := w.database.Pool.Exec(t.Context(), `
+		tag, err := w.Database.Pool.Exec(t.Context(), `
 			update embeddings set model = $1
 			 where kind = 'message_block' and split_part(id, '#', 1) = $2 and embedding is not null`,
 			identity, "message/"+foreign)
@@ -42,21 +43,21 @@ func aPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T, options test
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	at := w.SearchAt(t, meaning(searchcuttest.Query), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
 	}
-	if at.hit("message", own) == nil {
+	if at.Hit("message", own) == nil {
 		t.Errorf("the meaning search at the cut misses the message whose window the query embedder's model wrote: %+v", at.Results)
 	}
-	if at.hit("message", foreign) != nil {
+	if at.Hit("message", foreign) != nil {
 		t.Errorf("the meaning search at the cut finds the message %s by a window %q wrote, not the query embedder's %q: %+v",
-			foreign, otherModel, w.embedder.Identity(), at.Results)
+			foreign, otherModel, w.Embedder.Identity(), at.Results)
 	}
 
-	setModel(w.embedder.Identity())
-	again := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if len(again.Results) == 0 || again.Results[0].Kind != "message" || again.Results[0].ID != foreign || again.hit("message", own) == nil {
+	setModel(w.Embedder.Identity())
+	again := w.SearchAt(t, meaning(searchcuttest.Query), cut)
+	if len(again.Results) == 0 || again.Results[0].Kind != "message" || again.Results[0].ID != foreign || again.Hit("message", own) == nil {
 		t.Fatalf("the meaning search at the cut answers %+v, want the message %s (0.95) first and the message %s (0.85) once both windows carry the query embedder's model",
 			again.Results, foreign, own)
 	}

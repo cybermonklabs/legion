@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -27,7 +28,7 @@ type phraseCase struct {
 	atCut, now bool
 }
 
-func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cut, cases []phraseCase) {
+func requirePhraseHits(t *testing.T, w *searchcuttest.World, q string, cut *asof.Cut, cases []phraseCase) {
 	t.Helper()
 	whole := apitest.Keywords(q)
 	whole.Set("author", "alice")
@@ -35,19 +36,19 @@ func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cu
 		name  string
 		query url.Values
 	}{{"ranking first", apitest.Keywords(q)}, {"reading whole", whole}} {
-		var answer searchAnswer
+		var answer searchcuttest.Answer
 		when := "the present"
 		if cut != nil {
-			answer, when = w.searchAt(t, form.query, *cut), "the cut"
+			answer, when = w.SearchAt(t, form.query, *cut), "the cut"
 		} else {
-			answer = searchAnswer{SearchResponse: w.searchNow(t, form.query)}
+			answer = searchcuttest.Answer{SearchResponse: w.SearchNow(t, form.query)}
 		}
 		for _, item := range cases {
 			want := item.now
 			if cut != nil {
 				want = item.atCut
 			}
-			if found := answer.hit("comment", item.id) != nil; found != want {
+			if found := answer.Hit("comment", item.id) != nil; found != want {
 				t.Errorf("the search %s for %s at %s finds %s (comment %s): %t, want %t", form.name, q, when, item.name, item.id, found, want)
 			}
 		}
@@ -56,14 +57,14 @@ func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cu
 
 func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "PHRASEF", "Mend the harbour nets", "The net mender's list.")
+	w := searchcuttest.NewWorld(t, "PHRASEF", "Mend the harbour nets", "The net mender's list.")
 	held := w.Comment(t, "The copper lantern whistle hangs by the door.")
 	apart := w.Comment(t, "The whistle by the copper door and the lantern.")
 	replaced := w.Comment(t, "A copper lantern whistle in the shed.")
 	w.Edit(t, "/api/v1/comments/"+replaced, "A lantern in the shed, and a copper whistle by it.")
 	later := w.Comment(t, "The lantern and the copper whistle are in the loft.")
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	w.Edit(t, "/api/v1/comments/"+later, "The copper lantern whistle is in the loft.")
 	added := w.Comment(t, "Another copper lantern whistle arrives.")
 	w.Settle(t)
@@ -83,13 +84,13 @@ func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing
 
 func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "PHRASEN", "Mend the quay steps", "The mason's list.")
+	w := searchcuttest.NewWorld(t, "PHRASEN", "Mend the quay steps", "The mason's list.")
 	both := w.Comment(t, "The lantern by the harbor wall.")
 	alone := w.Comment(t, "The lantern on the hill.")
 	gained := w.Comment(t, "The lantern in the barn.")
 	dropped := w.Comment(t, "The lantern near the harbor.")
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	w.Edit(t, "/api/v1/comments/"+gained, "The lantern in the barn by the harbor.")
 	w.Edit(t, "/api/v1/comments/"+dropped, "The lantern near the barn.")
 	w.Settle(t)
@@ -108,13 +109,13 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 
 func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "PHRASET", "Mend the slipway", "The shipwright's list.")
+	w := searchcuttest.NewWorld(t, "PHRASET", "Mend the slipway", "The shipwright's list.")
 	without := w.Comment(t, "The quay at dawn.")
 	with := w.Comment(t, "The harbor at dusk.")
 	lost := w.Comment(t, "The harbor at noon.")
 	gained := w.Comment(t, "The dunes at noon.")
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	w.Edit(t, "/api/v1/comments/"+lost, "The quay at noon.")
 	w.Edit(t, "/api/v1/comments/"+gained, "The harbor dunes at noon.")
 	w.Settle(t)
@@ -188,7 +189,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	statements := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	w := searchcuttest.NewWorldWith(t, testserver.TestServerOptions{Tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
 	for range phraseBoundFiller {
 		w.Comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
@@ -208,18 +209,18 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
 	}
 	cut := w.Cut(t)
-	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 	for range phraseBoundEditsAfter {
 		for _, id := range posts {
 			w.Edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
 	w.Fill(t, cut)
-	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, w.Database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
-	settleKeywordTable(t, w.database)
-	phraseBoundCorpus(t, w.database, cut)
+	settleKeywordTable(t, w.Database)
+	phraseBoundCorpus(t, w.Database, cut)
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + apitest.Keywords(phrase).Encode()
@@ -227,15 +228,15 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	sent := phraseKeywordStatement(t, statements, w.handler, target, "", core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), needles)
-	then := phraseKeywordStatement(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	sent := phraseKeywordStatement(t, statements, w.Handler, target, "", core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), needles)
+	then := phraseKeywordStatement(t, statements, w.Handler, testserver.WithAsOf(t, target, cut), cut.String(), atTheCut, needles)
 	present := explaintest.Statement{
 		SQL:  core.SearchQOpenerForTest(9, false) + core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", core.SearchSeenParamForTest),
 		Args: sent.Args[:core.SearchSeenParamForTest+3],
 	}
 
-	presentLegs, _ := phraseLegBlocks(t, w.database, present)
-	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
+	presentLegs, _ := phraseLegBlocks(t, w.Database, present)
+	cutLegs, cutPlan := phraseLegBlocks(t, w.Database, then)
 	var presentSum, cutSum float64
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
@@ -300,9 +301,9 @@ func phraseKeywordStatement(t *testing.T, statements *apitest.StatementCounter, 
 	return searchStatementSent(t, statements, handler, target, cut, "statements of the text the read path picks",
 		func(sql string) bool { return sql == want },
 		func(response displaymodel.SearchResponse) string {
-			answer := searchAnswer{SearchResponse: response}
+			answer := searchcuttest.Answer{SearchResponse: response}
 			for id, needle := range needles {
-				if found := answer.hit("comment", id) != nil; found != needle {
+				if found := answer.Hit("comment", id) != nil; found != needle {
 					return fmt.Sprintf("finds the comment %s: %t, want %t", id, found, needle)
 				}
 			}

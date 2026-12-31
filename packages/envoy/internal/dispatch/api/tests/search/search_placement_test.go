@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -288,30 +289,30 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	}
 	t.Run("an author-filtered meaning-only document adds its issue", func(t *testing.T) {
 		w := newVectorArmWorldWith(t, "VPLA", testserver.TestServerOptions{SearchAddedIssues: true})
-		w.served.MeaningArmsInline = true
+		w.Served.MeaningArmsInline = true
 		w.Settle(t)
-		apitest.SeedExec(t, w.database, "leave the issue to be found through its document alone",
-			`delete from embeddings where kind = 'issue' and id = $1`, w.issue)
-		query := url.Values{"q": {searchAtCutQuery}, "project": {w.project}, "author": {"alice"}, "keywords_only": {"true"}}
-		control := w.searchNow(t, query)
+		apitest.SeedExec(t, w.Database, "leave the issue to be found through its document alone",
+			`delete from embeddings where kind = 'issue' and id = $1`, w.Issue)
+		query := url.Values{"q": {searchcuttest.Query}, "project": {w.project}, "author": {"alice"}, "keywords_only": {"true"}}
+		control := w.SearchNow(t, query)
 		if len(control.Results) != 0 {
 			t.Fatalf("the keyword-only control found %s, want no hit for the meaning-only text", dumpPlacement(control.Results))
 		}
 		query.Del("keywords_only")
-		answer := w.searchNow(t, query)
+		answer := w.SearchNow(t, query)
 		documentAt := slices.IndexFunc(answer.Results, func(r displaymodel.SearchResult) bool {
 			return r.Kind == "document" && r.ID == w.document
 		})
 		issueAt := slices.IndexFunc(answer.Results, func(r displaymodel.SearchResult) bool {
-			return r.Kind == "issue" && r.ID == w.issue
+			return r.Kind == "issue" && r.ID == w.Issue
 		})
 		if answer.Degraded != "" || documentAt < 0 || issueAt < 0 || issueAt != documentAt-1 {
 			t.Fatalf("author=alice answered degraded=%q with issue at %d and its meaning-only document at %d, want the issue directly above its document:\n%s",
 				answer.Degraded, issueAt, documentAt, dumpPlacement(answer.Results))
 		}
-		(*api.ServerDepsForTest(w.served)).SearchAddedIssues = false
-		without := w.searchNow(t, query)
-		if apitest.SearchResultOf(without, "issue", w.issue) != nil || apitest.SearchResultOf(without, "document", w.document) == nil {
+		(*api.ServerDepsForTest(w.Served)).SearchAddedIssues = false
+		without := w.SearchNow(t, query)
+		if apitest.SearchResultOf(without, "issue", w.Issue) != nil || apitest.SearchResultOf(without, "document", w.document) == nil {
 			t.Fatalf("with added issues off, want the meaning-only document but no issue:\n%s", dumpPlacement(without.Results))
 		}
 	})

@@ -204,13 +204,13 @@ func TestASearchWaitsForTheSearchItemsLockAndFindsTheNewerRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	w := newSearchIndexWorld(t, "SRLKW")
-	if api.ServerDepsForTest(w.served).SearchItemsWorkerRuns {
+	if api.ServerDepsForTest(w.Served).SearchItemsWorkerRuns {
 		t.Fatal("the test server runs a search items worker, so its search drains nothing")
 	}
-	comment := w.searchAtCutWorld.Comment(t, "The comment the search waits to read.")
-	holder := holdTheSearchItemsLock(t, w.database)
+	comment := w.World.Comment(t, "The comment the search waits to read.")
+	holder := holdTheSearchItemsLock(t, w.Database)
 
-	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(w.served)))
+	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(w.Served)))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.SearchRequestOn(t, handler, "/api/v1/search", w.query("platypus", "true")) }()
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {

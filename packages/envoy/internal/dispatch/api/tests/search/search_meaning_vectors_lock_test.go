@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -39,7 +40,7 @@ func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) hel
 	t.Helper()
 	reached, proceed := make(chan struct{}), make(chan struct{})
 	var first, released sync.Once
-	w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+	w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 		first.Do(func() { close(reached) })
 		<-proceed
 		return nil
@@ -47,7 +48,7 @@ func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) hel
 	release := func() { released.Do(func() { close(proceed) }) }
 	testcleanup.Add(t, release)
 	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer <- apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", "")) }()
+	go func() { answer <- apitest.ServeSearch(w.Handler, apitest.SearchAs(target, "alice", "")) }()
 	testwait.Receive(t, "the search to read its reach and take its first item", reached)
 	return heldSearch{release: release, answer: answer}
 }
@@ -108,11 +109,11 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newVectorArmWorld(t, row.project)
-			graphs(t, w.database)
+			graphs(t, w.Database)
 			w.prewarm(t, row.project)
-			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
+			target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {row.project}}.Encode()
 			held := holdSearchBeforeItsWalk(t, w, target)
-			r := startRebuild(t, w.database, row.statement)
+			r := startRebuild(t, w.Database, row.statement)
 			if finished := testwait.Until(t, row.name+" to wait for the search or to finish", func() (bool, bool) {
 				if finished, err := r.finished(); finished {
 					if err != nil {
@@ -121,7 +122,7 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 					return true, true
 				}
 				var waits bool
-				if err := w.database.Pool.QueryRow(context.Background(), `select coalesce((select wait_event_type = 'Lock'
+				if err := w.Database.Pool.QueryRow(context.Background(), `select coalesce((select wait_event_type = 'Lock'
 					from pg_stat_activity where pid = $1), false)`, r.pid).Scan(&waits); err != nil {
 					t.Fatalf("read whether %s waits for a lock: %v", row.name, err)
 				}
@@ -146,14 +147,14 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 	const project = "VRCC"
 	graph := "public." + store.MeaningGraphName("meaning_vectors_p_vrcc", "comment")
 	w := newVectorArmWorld(t, project)
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	w.prewarm(t, project)
 	ctx := context.Background()
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
+	target := "/api/v1/search/results?" + url.Values{"q": {searchcuttest.Query}, "project": {project}}.Encode()
 	graphOID := func() uint32 {
 		t.Helper()
 		var oid *uint32
-		if err := w.database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&oid); err != nil || oid == nil {
+		if err := w.Database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&oid); err != nil || oid == nil {
 			t.Fatalf("read the OID of %s: %v", graph, err)
 		}
 		return *oid
@@ -161,7 +162,7 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 	phase := func() string {
 		t.Helper()
 		var phase string
-		if err := w.database.Pool.QueryRow(ctx, `select coalesce((select phase from pg_stat_progress_create_index
+		if err := w.Database.Pool.QueryRow(ctx, `select coalesce((select phase from pg_stat_progress_create_index
 			 where datid = (select oid from pg_database where datname = current_database())
 			   and relid = 'public.meaning_vectors_p_vrcc'::regclass), '')`).Scan(&phase); err != nil {
 			t.Fatalf("read the rebuild's phase: %v", err)
@@ -169,7 +170,7 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 		return phase
 	}
 	read := graphOID()
-	older, err := ownConnection(t, w.database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	older, err := ownConnection(t, w.Database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 	if _, err := older.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("take the older snapshot: %v", err)
 	}
-	r := startRebuild(t, w.database, `reindex index concurrently `+graph)
+	r := startRebuild(t, w.Database, `reindex index concurrently `+graph)
 	testwait.Until(t, "REINDEX CONCURRENTLY to wait for the older snapshot", func() (string, bool) {
 		if finished, err := r.finished(); finished {
 			t.Fatalf("REINDEX CONCURRENTLY ended (error %v) while an older snapshot was open", err)

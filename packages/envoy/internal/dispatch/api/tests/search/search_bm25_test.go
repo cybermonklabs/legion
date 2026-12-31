@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -477,21 +478,21 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 
 func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "CUTOR", "Plain or at a cut", "The keeper's list.")
+	w := searchcuttest.NewWorld(t, "CUTOR", "Plain or at a cut", "The keeper's list.")
 	both := w.Comment(t, "The lantern by the harbor wall.")
 	alone := w.Comment(t, "The lantern on the hill.")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 
-	answer := w.searchAt(t, apitest.Keywords("lantern or harbor"), cut)
-	if answer.hit("comment", both) == nil {
+	answer := w.SearchAt(t, apitest.Keywords("lantern or harbor"), cut)
+	if answer.Hit("comment", both) == nil {
 		t.Errorf("at the cut, q=%q answered %+v; want the comment %s, which held both words", "lantern or harbor", answer.Results, both)
 	}
-	if answer.hit("comment", alone) != nil {
+	if answer.Hit("comment", alone) != nil {
 		t.Errorf("at the cut, q=%q answered the comment %s, which held lantern alone; want it left out", "lantern or harbor", alone)
 	}
 
-	response := apitest.CountedGet(t, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+apitest.Keywords("or").Encode(), cut))
+	response := apitest.CountedGet(t, w.Handler, testserver.WithAsOf(t, "/api/v1/search/results?"+apitest.Keywords("or").Encode(), cut))
 	if response.Code != http.StatusOK {
 		t.Fatalf("at the cut, q=or: status=%d body=%s", response.Code, response.Body.String())
 	}

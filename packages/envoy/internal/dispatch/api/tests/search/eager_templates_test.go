@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -67,6 +68,9 @@ func eagerTemplates() []storetest.Filled {
 	}
 	return made
 }
+
+// init gives eagerTemplates to testserver.RunTests, so that TestMain names no function of this package.
+func init() { testserver.MakeFirst(eagerTemplates) }
 
 func requireEagerUser(t testing.TB, users []string) {
 	t.Helper()

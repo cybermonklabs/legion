@@ -260,17 +260,17 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "WIDEMISS")
-	dropSearchIndex(t, w.database, core.SearchBM25KindIndexForTest("comment"))
+	dropSearchIndex(t, w.Database, core.SearchBM25KindIndexForTest("comment"))
 	ctx := context.Background()
-	missing, err := w.database.MissingSearchIndexes(ctx)
+	missing, err := w.Database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
-	apitest.DrainSearchItems(t, ctx, w.database)
-	tx, err := w.database.Pool.Begin(ctx)
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	tx, err := w.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	w := newSearchIndexWorld(t, "KINDFIRST")
 	ctx := context.Background()
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
+	plan := testserver.ExplainBM25Read(t, ctx, w.Database, "explain (format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	var first []string
 	for _, read := range apitest.SearchItemsReads(apitest.NewSearchPlanTree(t, plan)) {
 		if read.Type != "Index Scan" || read.Index != core.SearchBM25IndexForTest || !strings.Contains(read.OrderBy, "<@>") {

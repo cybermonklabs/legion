@@ -101,9 +101,9 @@ func graphRecorded(t *testing.T, database *store.Store, graph string) bool {
 func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	t.Parallel()
 	w := buildVectorArmWorld(t, "VFIL", testserver.TestServerOptions{})
-	graphs(t, w.database)
-	apitest.SeedExec(t, w.database, "the fill not done", `update meaning_vectors_fill set done = false`)
-	partition := meaningVectorPartitionOf(t, w.database, "VFIL")
+	graphs(t, w.Database)
+	apitest.SeedExec(t, w.Database, "the fill not done", `update meaning_vectors_fill set done = false`)
+	partition := meaningVectorPartitionOf(t, w.Database, "VFIL")
 	residency := core.NewMeaningVectorResidency()
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -112,7 +112,7 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		core.RunMeaningVectorPrewarm(ctx, w.database, residency, core.DefaultMeaningVectorPrewarm)
+		core.RunMeaningVectorPrewarm(ctx, w.Database, residency, core.DefaultMeaningVectorPrewarm)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -120,7 +120,7 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	})
 	rows := func() (n int) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors_residency`).Scan(&n); err != nil {
+		if err := w.Database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors_residency`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -131,17 +131,17 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 			t.Fatalf("after %d intervals with the fill not done the prewarm wrote %d residency rows, want none", interval-1, n)
 		}
 		if interval == 2 {
-			apitest.SeedExec(t, w.database, "the fill done", `update meaning_vectors_fill set done = true`)
+			apitest.SeedExec(t, w.Database, "the fill done", `update meaning_vectors_fill set done = true`)
 		}
 		fake.Advance(core.MeaningVectorPrewarmEveryForTest)
 	}
 	fake.AwaitArmedAt(t, "the prewarm's wait after its first pass", start.Add(3*core.MeaningVectorPrewarmEveryForTest))
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, []string{"VFIL"})
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.Database.Pool, []string{"VFIL"})
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("VFIL's graphs read %v (error %v), want its partition's graphs", indexes, err)
 	}
 	for _, index := range indexes {
-		if !index.Resident || !graphRecorded(t, w.database, index.Index) {
+		if !index.Resident || !graphRecorded(t, w.Database, index.Index) {
 			t.Errorf("one interval after the fill read done, the graph %s of %s has no residency row", index.Index, partition)
 		}
 	}
@@ -150,9 +150,9 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VBIG")
-	graphs(t, w.database)
+	graphs(t, w.Database)
 	ctx := context.Background()
-	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, core.MeaningPrewarmGraphs)
+	graphBlocks, otherBlocks := prewarmScopeSet(t, w.Database, core.MeaningPrewarmGraphs)
 	total := sumBlocks(graphBlocks, otherBlocks)
 	residency := core.NewMeaningVectorResidency()
 	(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/6, 1)
@@ -165,7 +165,7 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	}
 	document := func() store.MeaningReach {
 		t.Helper()
-		reach, err := store.ReadMeaningReach(ctx, w.database.Pool, []string{"VBIG"}, kinds)
+		reach, err := store.ReadMeaningReach(ctx, w.Database.Pool, []string{"VBIG"}, kinds)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,10 +174,10 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	if slice := document(); slice.State != store.MeaningReachCold {
 		t.Fatalf("before any pass VBIG's document slice is %+v, want cold", slice)
 	}
-	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.database, "VBIG"), "document")
+	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.Database, "VBIG"), "document")
 	walkedAt := 0
 	for pass := 1; pass <= 3*passes && walkedAt == 0; pass++ {
-		residency.Prewarm(ctx, w.database, time.Minute)
+		residency.Prewarm(ctx, w.Database, time.Minute)
 		switch slice := document(); slice.State {
 		case store.MeaningReachWalked:
 			walkedAt = pass
@@ -188,13 +188,13 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	}
 	if walkedAt == 0 {
 		t.Fatalf("after %d passes of %d blocks over %d, VBIG's document slice is still cold and its graph recorded %t",
-			3*passes, (*core.MeaningVectorResidencyPassBudgetForTest(residency)), total, graphRecorded(t, w.database, graph))
+			3*passes, (*core.MeaningVectorResidencyPassBudgetForTest(residency)), total, graphRecorded(t, w.Database, graph))
 	}
 	if walkedAt < 2 || walkedAt > passes {
 		t.Errorf("VBIG's document slice turned walked after pass %d, want after the second and within %d passes of %d blocks over %d",
 			walkedAt, passes, (*core.MeaningVectorResidencyPassBudgetForTest(residency)), total)
 	}
-	if !graphRecorded(t, w.database, graph) {
+	if !graphRecorded(t, w.Database, graph) {
 		t.Errorf("the walked slice's graph %s has no residency row", graph)
 	}
 }
@@ -300,27 +300,27 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VLIN")
 	ctx := context.Background()
-	if err := w.database.EnsureMeaningVectorPartitions(ctx); err != nil {
+	if err := w.Database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, w.database, "give every graph kind of VLIN more than one block of rows",
+	apitest.SeedExec(t, w.Database, "give every graph kind of VLIN more than one block of rows",
 		`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		 select 'VLIN', k.kind, o.owner || '#x' || g, o.owner, 'user', 'test',
 		        (select array_agg(case when d = 1 + g % 1536 then 1 else 0.01 end order by d) from generate_series(1, 1536) d)::halfvec(1536)
 		   from unnest(array['issue', 'ask_part', 'message_block', 'document_block', 'comment_block']) k(kind)
 		  cross join generate_series(1, 120) g
 		  cross join lateral (select gen_random_uuid()::text || k.kind as owner) o`)
-	graphs(t, w.database)
-	apitest.DrainSearchItems(t, ctx, w.database)
-	apitest.SeedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	graphs(t, w.Database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
+	apitest.SeedExec(t, w.Database, "read the shared buffers", `create extension if not exists pg_buffercache`)
 	evict := func(t *testing.T) {
 		t.Helper()
-		evictRelations(t, w.database, `select c.oid from pg_class c
+		evictRelations(t, w.Database, `select c.oid from pg_class c
 			where c.relkind in ('r', 'i', 't') and c.relnamespace in ('public'::regnamespace, 'pg_toast'::regnamespace)`)
 	}
 	allRecorded := func(t *testing.T) bool {
 		t.Helper()
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.Database.Pool, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -328,14 +328,14 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	}
 	forget := func(t *testing.T) {
 		t.Helper()
-		apitest.SeedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+		apitest.SeedExec(t, w.Database, "clear the residency", `truncate meaning_vectors_residency`)
 	}
-	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, core.MeaningPrewarmGraphs)
+	graphBlocks, otherBlocks := prewarmScopeSet(t, w.Database, core.MeaningPrewarmGraphs)
 	total := sumBlocks(graphBlocks, otherBlocks)
 	runPass := func(t *testing.T, residency *core.MeaningVectorResidency, registry *metrics.Registry, before []prewarmMetricSample) []prewarmMetricSample {
 		t.Helper()
 		evict(t)
-		reads := core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
+		reads := core.MeaningVectorResidencyPassForTest(residency, ctx, w.Database, time.Minute)
 		after := prewarmMetricSamples(t, registry, (*core.MeaningVectorResidencyPrewarmForTest(residency)).Sessions, (*core.MeaningVectorResidencyPrewarmForTest(residency)).Scope.String())
 		if len(reads) != len(after) {
 			t.Fatalf("the pass returned %d sessions, want %d", len(reads), len(after))
@@ -400,7 +400,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		forget(t)
 		residency := core.NewMeaningVectorResidency()
 		(*core.MeaningVectorResidencyPrewarmForTest(residency)) = core.MeaningVectorPrewarm{Scope: core.MeaningPrewarmRerank, Sessions: 2}
-		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.database, core.MeaningPrewarmRerank)
+		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.Database, core.MeaningPrewarmRerank)
 		(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = max(sumBlocks(rerankGraphs, rerankOthers)/3, 1)
 		registry := metrics.New()
 		core.RegisterMeaningGraphMisses(registry, residency)
@@ -415,7 +415,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 
 	t.Run("a pass cut off inside a graph", func(t *testing.T) {
 		forget(t)
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.Database.Pool, nil)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("the graphs read %v (error %v)", indexes, err)
 		}
@@ -433,7 +433,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 			t.Errorf("the pass cut inside %s counted %v sequential bytes, want %d", first.Index, after[0].sequential, cut*8192)
 		}
 		var recorded int
-		if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_residency`).Scan(&recorded); err != nil {
+		if err := w.Database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_residency`).Scan(&recorded); err != nil {
 			t.Fatal(err)
 		}
 		if recorded != 0 {

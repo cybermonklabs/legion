@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchcuttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -21,14 +22,14 @@ import (
 const termsQuery = "releases embedding us-central1"
 
 type termsWorld struct {
-	*searchAtCutWorld
+	*searchcuttest.World
 	long                  []string
 	stale, missing, short string
 }
 
 func newTermsWorld(t *testing.T, project string) termsWorld {
 	t.Helper()
-	w := termsWorld{searchAtCutWorld: newSearchAtCutWorld(t, project, "Release survey", "Readings of the old pump house.")}
+	w := termsWorld{World: searchcuttest.NewWorld(t, project, "Release survey", "Readings of the old pump house.")}
 	for i, words := range []string{
 		"releases releases embedding",
 		"embedding embedding embedding us-central1",
@@ -41,12 +42,12 @@ func newTermsWorld(t *testing.T, project string) termsWorld {
 	w.missing = w.Comment(t, "embedding releases "+bm25Padding(650))
 	w.short = w.Comment(t, "releases embedding embedding "+bm25Padding(20))
 	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, w.database)
+	apitest.DrainSearchItems(t, ctx, w.Database)
 	for _, statement := range []struct{ what, sql, id string }{
 		{"stale counts", `update search_items_bm25_terms set stamp = 'stale' where kind = 'comment' and id = $1`, w.stale},
 		{"missing counts", `delete from search_items_bm25_terms where kind = 'comment' and id = $1`, w.missing},
 	} {
-		if tag, err := w.database.Pool.Exec(ctx, statement.sql, statement.id); err != nil || tag.RowsAffected() != 1 {
+		if tag, err := w.Database.Pool.Exec(ctx, statement.sql, statement.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("%s of %s: %v rows, %v", statement.what, statement.id, tag.RowsAffected(), err)
 		}
 	}
@@ -112,13 +113,13 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	w := newTermsWorld(t, "TERMSCORE")
 	ctx := context.Background()
 	chunked := "releases embedding us-central1  " + strings.Repeat("a ", 131054) + "releases embedding us-central1 " + bm25Padding(30)
-	if _, err := w.database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+	if _, err := w.Database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', 'chunked', now(), 'comment', 'chunked', $1, ''::tsvector)`, chunked); err != nil {
 		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
 	}
 	long := append(slices.Clone(w.long), "chunked")
 	probe := core.SearchBM25ProbeForTest()
-	scores := termsScores(t, ctx, w.database, probe)
+	scores := termsScores(t, ctx, w.Database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)
 	for _, id := range []string{w.stale, w.missing, w.short} {
 		if score := scores[id]; score.counts != nil || score.text == nil {
@@ -130,7 +131,7 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	if !strings.Contains(lexemes, "probe_debug.lexemes[1] as token,") {
 		t.Fatal("the probe names its token in no place the control knows, so the control plants nothing")
 	}
-	reread := termsScores(t, ctx, w.database, lexemes)
+	reread := termsScores(t, ctx, w.Database, lexemes)
 	explaintest.RequireControlFails(t, "the probe that scores each lexeme as a text", "the control",
 		"a probe of the query's tokens from one of its lexemes", nil, func(tb testing.TB) {
 			requireTermsScoresAsText(tb, "the control", reread, long)
@@ -139,7 +140,7 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	if threeWords == probe {
 		t.Fatal("the probe has no second text the control knows, so the control plants nothing")
 	}
-	wrongLength := termsScores(t, ctx, w.database, threeWords)
+	wrongLength := termsScores(t, ctx, w.Database, threeWords)
 	for _, id := range long {
 		if wrongLength[id].counts == nil {
 			t.Fatalf("control: comment %s has no score from counts under the wrong average length, so the control tests the guard, not the 1e-4", id)
@@ -162,14 +163,14 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 	t.Parallel()
 	w := newTermsWorld(t, "TERMCONF")
 	ctx := context.Background()
-	if _, err := w.database.Pool.Exec(ctx, `create or replace function public.search_items_bm25_config() returns regconfig
+	if _, err := w.Database.Pool.Exec(ctx, `create or replace function public.search_items_bm25_config() returns regconfig
 		language sql immutable parallel safe as $$ select 'pg_catalog.simple'::regconfig $$`); err != nil {
 		t.Fatalf("name another configuration: %v", err)
 	}
-	if reopened, err := w.database.ReopenStaleBM25CountsFill(ctx); err != nil || !reopened {
+	if reopened, err := w.Database.ReopenStaleBM25CountsFill(ctx); err != nil || !reopened {
 		t.Fatalf("reopen the fill for the other configuration: reopened=%v, %v", reopened, err)
 	}
-	if written, err := w.database.FillBM25CountsWhen(ctx, nil); err != nil || written == 0 {
+	if written, err := w.Database.FillBM25CountsWhen(ctx, nil); err != nil || written == 0 {
 		t.Fatalf("count the long texts under the other configuration: %d written, %v", written, err)
 	}
 	requireTextOnly := func(tb testing.TB, name string, scores map[string]termsScore) {
@@ -181,13 +182,13 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 		}
 	}
 	probe := core.SearchBM25ProbeForTest()
-	requireTextOnly(t, "the probe", termsScores(t, ctx, w.database, probe))
+	requireTextOnly(t, "the probe", termsScores(t, ctx, w.Database, probe))
 	check := "case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end"
 	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(probe_config.config)", 1)
 	if unchecked == probe {
 		t.Fatal("the probe holds no test of the index's configuration the control knows, so the control plants nothing")
 	}
-	uncheckedScores := termsScores(t, ctx, w.database, unchecked)
+	uncheckedScores := termsScores(t, ctx, w.Database, unchecked)
 	explaintest.RequireControlFails(t, "the probe without its test of the index's configuration", "the control",
 		"a probe that refuses another configuration's counts from one that takes them", nil,
 		func(tb testing.TB) { requireTextOnly(tb, "the control", uncheckedScores) })
@@ -207,10 +208,10 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	narrow := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
-	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
+	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
 	withTerms := map[core.SearchBM25PathForTest][]string{}
 	for _, path := range []core.SearchBM25PathForTest{core.SearchBM25NarrowForTest, core.SearchBM25WideForTest} {
-		withTerms[path] = bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, path), path, parameters))
+		withTerms[path] = bm25BodyList(bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, path), path, parameters))
 	}
 	if len(withTerms[core.SearchBM25NarrowForTest]) != 7 || loops != 3 {
 		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[core.SearchBM25NarrowForTest], loops)
@@ -219,17 +220,17 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}
-	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, noFallback, core.SearchBM25NarrowForTest, parameters))
+	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.Database, noFallback, core.SearchBM25NarrowForTest, parameters))
 
-	if _, err := w.database.Pool.Exec(ctx, `delete from search_items_bm25_terms`); err != nil {
+	if _, err := w.Database.Pool.Exec(ctx, `delete from search_items_bm25_terms`); err != nil {
 		t.Fatal(err)
 	}
-	textLoops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
+	textLoops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.Database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
 	if textLoops != 7 {
 		t.Fatalf("control: with the counts deleted the narrow read reads %v texts, want all seven", textLoops)
 	}
 	for _, path := range []core.SearchBM25PathForTest{core.SearchBM25NarrowForTest, core.SearchBM25WideForTest} {
-		fromText := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, path), path, parameters))
+		fromText := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.Database, testserver.Bm25ReadOn(parameters, path), path, parameters))
 		if !slices.Equal(withTerms[path], fromText) {
 			t.Errorf("path %d answers %v with the counts and %v from every text, want the same", path, withTerms[path], fromText)
 		}
