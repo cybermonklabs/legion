@@ -168,6 +168,7 @@ go_test(
         "refusal_test.go",
         "registration_test.go",
         "renewal_test.go",
+        "requestorigin_host_test.go",
         "retryafter_test.go",
         "sessioncache_audit_test.go",
         "sessioncache_reclaim_test.go",
