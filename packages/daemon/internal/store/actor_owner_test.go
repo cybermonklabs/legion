@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -17,15 +18,26 @@ import (
 )
 
 func issueActor(key, name string) ActorOwner {
-	return ActorOwner{Atespace: "legion-test", Name: name, Project: testProject, Kind: ActorOwnerIssue, Key: key, Tree: key,
-		Template: "legion-actor", Repository: "acme/widgets", IntendedState: ActorRunning, TransitionID: "create-" + name,
-		TransitionPhase: "create"}
+	return ActorOwner{Atespace: "legion-test", Name: name, Project: testProject, Kind: ActorOwnerIssue, Key: key,
+		ActorOwnerState: ActorOwnerState{Template: "legion-actor", Repository: "acme/widgets", IntendedState: ActorRunning,
+			TransitionID: "create-" + name, TransitionPhase: "create"}}
 }
 
 func controllerActor(name string) ActorOwner {
 	owner := issueActor(testProject, name)
-	owner.Kind, owner.Tree, owner.Repository = ActorOwnerController, "", ""
+	owner.Kind, owner.Repository = ActorOwnerController, ""
 	return owner
+}
+
+// putActorIssues records each key as an issue of project, so that ReserveActorOwner finds it.
+func putActorIssues(t *testing.T, st *Store, project string, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, err := st.Pool().Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $1, $2, 'actor owner test', 'implementing', 1, 'in_progress', 'A', 1)`, key, project); err != nil {
+			t.Fatalf("record the issue %s of %s: %v", key, project, err)
+		}
+	}
 }
 
 func reserveActor(t *testing.T, st *Store, owner ActorOwner) ActorOwner {
@@ -45,6 +57,35 @@ func boundActor(t *testing.T, st *Store, owner ActorOwner, uid string) ActorOwne
 		t.Fatalf("bind the UID %s to %s: %v", uid, owner.Name, err)
 	}
 	return bound
+}
+
+// intendDeleted records that the owner deletes the actor uid of testProject for reason, as ChangeActorOwner does
+// before the call to Agent Substrate.
+func intendDeleted(t *testing.T, st *Store, uid string, reason ActorDeleteReason) ActorOwner {
+	t.Helper()
+	read, ok, err := st.ActorOwnerByUID(t.Context(), testProject, uid)
+	if err != nil || !ok {
+		t.Fatalf("read the record of the actor %s: found %v, %v", uid, ok, err)
+	}
+	deleting, err := st.ChangeActorOwner(t.Context(), testProject, uid, read.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState, state.DeleteReason, state.TransitionID, state.TransitionPhase = ActorDeleted, reason, "delete-"+uid, "delete"
+		return state, nil
+	})
+	if err != nil {
+		t.Fatalf("intend the actor %s deleted for %s: %v", uid, reason, err)
+	}
+	return deleting
+}
+
+// deletedActor intends the actor uid of testProject deleted for reason, and then closes its record.
+func deletedActor(t *testing.T, st *Store, uid string, reason ActorDeleteReason) ActorOwner {
+	t.Helper()
+	intendDeleted(t, st, uid, reason)
+	marked, err := st.MarkActorDeleted(t.Context(), testProject, uid, reason)
+	if err != nil {
+		t.Fatalf("mark the actor %s deleted for %s: %v", uid, reason, err)
+	}
+	return marked
 }
 
 func actorNames(owners []ActorOwner) []string {
@@ -70,6 +111,62 @@ func reserveInBackground(ctx context.Context, st *Store, owner ActorOwner) <-cha
 	return done
 }
 
+type actorAnswer struct {
+	owner ActorOwner
+	err   error
+}
+
+func inBackground(call func() (ActorOwner, error)) <-chan actorAnswer {
+	done := make(chan actorAnswer, 1)
+	go func() {
+		owner, err := call()
+		done <- actorAnswer{owner: owner, err: err}
+	}()
+	return done
+}
+
+// holdWrite runs write in a transaction of its own, and keeps the transaction open, with the row locks that write
+// took, until the function it returns lets the transaction commit. That function returns the commit's error.
+func holdWrite(t *testing.T, st *Store, what string, write func(ctx context.Context) error) func() error {
+	t.Helper()
+	written, release, done := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	ctx := t.Context()
+	go func() {
+		done <- Transact(ctx, st.pool, func(ctx context.Context, _ pgx.Tx) error {
+			err := write(ctx)
+			written <- err
+			if err != nil {
+				return err
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	if err := testwait.Receive(t, what, written); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return func() error {
+		close(release)
+		return testwait.Receive(t, "the commit of "+what, done)
+	}
+}
+
+// waitsBehindTheHeldWrite fails the test unless the call that answers on done waits for a lock of the held write.
+func waitsBehindTheHeldWrite(t *testing.T, st *Store, what string, done <-chan actorAnswer) {
+	t.Helper()
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(done) > 0 || backendsWaitingOn(t, st, "transactionid") > 0 }) {
+		t.Fatalf("%s neither answered nor waited for the held write", what)
+	}
+	if len(done) > 0 {
+		got := <-done
+		t.Fatalf("%s answered %+v, %v while the held write was open; want it to wait for the record's lock", what, got.owner, got.err)
+	}
+}
+
 func backendsWaitingOn(t *testing.T, st *Store, locktype string) int {
 	t.Helper()
 	var waiting int
@@ -84,14 +181,16 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2", "TEST-3")
+	putActorIssues(t, st, "OTHER", "OTHER-1")
 	started := time.Date(2026, 12, 31, 3, 0, 0, 0, time.UTC)
 	first := issueActor("TEST-1", "test-1-aaaaaaaa")
 	first.TransitionStartedAt = &started
 	reserved := reserveActor(t, st, first)
-	if reserved.UID != "" || reserved.Revision != 1 || reserved.Tree != "TEST-1" || reserved.Template != "legion-actor" ||
+	if reserved.UID != "" || reserved.Revision != 1 || reserved.Template != "legion-actor" ||
 		reserved.Repository != "acme/widgets" || reserved.IntendedState != ActorRunning || reserved.TransitionID != "create-test-1-aaaaaaaa" ||
 		reserved.TransitionPhase != "create" || reserved.TransitionStartedAt == nil || !reserved.TransitionStartedAt.Equal(started) ||
-		reserved.DeletedAt != nil || reserved.CreatedAt.IsZero() {
+		reserved.DeleteReason != "" || reserved.DeletedAt != nil || reserved.CreatedAt.IsZero() {
 		t.Fatalf("the reservation wrote %+v, want the actor as given at revision 1 with no UID", reserved)
 	}
 
@@ -102,48 +201,64 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 	if _, inserted, err := st.ReserveActorOwner(ctx, issueActor("TEST-2", first.Name)); !errors.Is(err, ErrActorNameTaken) || inserted {
 		t.Fatalf("a reservation of the first actor's name for TEST-2 = inserted %v, %v; want ErrActorNameTaken", inserted, err)
 	}
+	second := reserveActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"))
+	// The owner's live record comes before the name: TEST-1 asks for the name of TEST-2's actor, and gets its own.
+	if got, inserted, err := st.ReserveActorOwner(ctx, issueActor("TEST-1", second.Name)); err != nil || inserted || got.Name != first.Name {
+		t.Fatalf("a reservation for TEST-1 of the name of TEST-2's actor = %q, inserted %v, %v; want TEST-1's live actor %q and nothing written",
+			got.Name, inserted, err, first.Name)
+	}
+	controller := reserveActor(t, st, controllerActor("controller-aaaaaaaa"))
+
 	withUID := issueActor("TEST-3", "test-3-aaaaaaaa")
 	withUID.UID = "uid-3"
 	deleted := issueActor("TEST-3", "test-3-aaaaaaaa")
 	deleted.IntendedState = ActorDeleted
-	noTree := issueActor("TEST-3", "test-3-aaaaaaaa")
-	noTree.Tree = ""
-	treedController := controllerActor("controller-aaaaaaaa")
-	treedController.Tree = "TEST-3"
+	withReason := issueActor("TEST-3", "test-3-aaaaaaaa")
+	withReason.DeleteReason = ActorDeleteCleanup
+	otherController := controllerActor("controller-bbbbbbbb")
+	otherController.Key = "OTHER"
+	otherIssue := issueActor("OTHER-1", "other-1-aaaaaaaa")
+	noIssue := issueActor("TEST-9", "test-9-aaaaaaaa")
 	for _, refused := range []struct {
 		what   string
 		owner  ActorOwner
+		is     error
 		reason string
 	}{
-		{"a reservation that holds a UID", withUID, "so it holds no UID"},
-		{"a reservation intended deleted", deleted, "so it is not intended deleted"},
-		{"an issue's actor with no tree", noTree, "names the root of the issue's tree"},
-		{"a controller's actor with a tree", treedController, "serves no tree"},
-		{"a reservation with no atespace", ActorOwner{Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue, Key: "TEST-3", Tree: "TEST-3"},
-			"needs the actor's atespace and name"},
+		{"a reservation that holds a UID", withUID, nil, "so it holds no UID"},
+		{"a reservation intended deleted", deleted, nil, "so it is not intended deleted"},
+		{"a reservation with a delete reason", withReason, ErrActorReasonNotDeleted, ""},
+		{"a controller's actor whose key is another project", otherController, ErrActorControllerKey, ""},
+		{"an actor of an issue of another project", otherIssue, ErrActorIssueNotInProject, "OTHER-1 is an issue of OTHER"},
+		{"an actor of a key that no issue has", noIssue, ErrActorIssueNotInProject, "no issue is TEST-9"},
+		{"a reservation with no atespace", ActorOwner{Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue, Key: "TEST-3"},
+			nil, "needs the actor's atespace and name"},
 		{"a reservation with no owner's key", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue},
-			"needs the project and the key"},
+			nil, "needs the project and the key"},
 		{"a reservation of another kind", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: "task", Key: "TEST-3",
-			Tree: "TEST-3", Template: "legion-actor", IntendedState: ActorRunning}, "actor_owners_owner_kind_check"},
+			ActorOwnerState: ActorOwnerState{Template: "legion-actor", IntendedState: ActorRunning}}, nil, "actor_owners_owner_kind_check"},
 		{"a reservation with no intent stated", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue,
-			Key: "TEST-3", Tree: "TEST-3", Template: "legion-actor"}, "actor_owners_intended_state_check"},
+			Key: "TEST-3", ActorOwnerState: ActorOwnerState{Template: "legion-actor"}}, nil, "actor_owners_intended_state_check"},
 	} {
-		if _, inserted, err := st.ReserveActorOwner(ctx, refused.owner); err == nil || inserted || !strings.Contains(err.Error(), refused.reason) {
-			t.Errorf("%s = inserted %v, %v; want a refusal that says %q", refused.what, inserted, err, refused.reason)
+		_, inserted, err := st.ReserveActorOwner(ctx, refused.owner)
+		if err == nil || inserted || refused.is != nil && !errors.Is(err, refused.is) || !strings.Contains(err.Error(), refused.reason) {
+			t.Errorf("%s = inserted %v, %v; want a refusal (%v) that says %q", refused.what, inserted, err, refused.is, refused.reason)
 		}
 	}
-	if owners, err := st.ActorOwners(ctx, testProject); err != nil || !slices.Equal(actorNames(owners), []string{first.Name}) {
-		t.Fatalf("the records after the reservations are %q, %v; want the first actor alone", actorNames(owners), err)
+	want := []string{controller.Name, first.Name, second.Name}
+	if owners, err := st.ActorOwners(ctx, testProject); err != nil || !slices.Equal(actorNames(owners), want) {
+		t.Fatalf("the records after the reservations are %q, %v; want %q", actorNames(owners), err, want)
 	}
 }
 
-// The reservation's insert meets the owner's live record and writes nothing. The record is then intended deleted
-// before the reservation reads it, so the name is free and the owner has no live record: the reservation inserts
-// again. An after-statement trigger holds the reservation between its insert and its read.
+// The reservation's insert meets the owner's live record and writes nothing. The record is then closed before the
+// reservation reads it, so the name is free and the owner has no live record: the reservation inserts again. An
+// after-statement trigger holds the reservation between its insert and its read.
 func TestAReservationWhoseConflictIsGoneWhenItReadsInsertsItsOwnRecord(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
 	first := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
 	execAll(t, st, `create function hold_after_actor_owner_insert() returns trigger language plpgsql as $$
 		begin
@@ -172,15 +287,16 @@ func TestAReservationWhoseConflictIsGoneWhenItReadsInsertsItsOwnRecord(t *testin
 		got := <-done
 		t.Fatalf("the reservation answered %q, inserted %v, %v before the trigger let it read; want it held after its insert", got.owner.Name, got.inserted, got.err)
 	}
-	if _, err := conn.Exec(ctx, `update actor_owners set intended_state = 'deleted' where actor_name = $1`, first.Name); err != nil {
-		t.Fatalf("intend the first actor deleted: %v", err)
+	if _, err := conn.Exec(ctx, `update actor_owners set intended_state = 'deleted', delete_reason = 'cleanup', deleted_at = clock_timestamp()
+		where actor_name = $1`, first.Name); err != nil {
+		t.Fatalf("close the first actor's record: %v", err)
 	}
 	if _, err := conn.Exec(ctx, `select pg_advisory_unlock(7316031637)`); err != nil {
 		t.Fatalf("let the reservation go on: %v", err)
 	}
 	got := testwait.Receive(t, "the reservation", done)
 	if got.err != nil || !got.inserted || got.owner.Name != "test-1-bbbbbbbb" {
-		t.Fatalf("the reservation whose conflict was intended deleted before it read it = %q, inserted %v, %v; want its own record inserted",
+		t.Fatalf("the reservation whose conflict was closed before it read it = %q, inserted %v, %v; want its own record inserted",
 			got.owner.Name, got.inserted, got.err)
 	}
 }
@@ -192,6 +308,7 @@ func TestConcurrentReservationsOfOneOwnerKeepOneLiveRecord(t *testing.T) {
 			t.Parallel()
 			st := migratedStore(t)
 			ctx := t.Context()
+			putActorIssues(t, st, testProject, "TEST-1")
 			conn, release, err := st.PG().AcquireUngated(ctx)
 			if err != nil {
 				t.Fatalf("acquire a connection for the other reservation: %v", err)
@@ -203,8 +320,8 @@ func TestConcurrentReservationsOfOneOwnerKeepOneLiveRecord(t *testing.T) {
 				t.Fatalf("begin the other reservation: %v", err)
 			}
 			defer func() { _ = other.Rollback(context.Background()) }()
-			if _, err := other.Exec(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, tree, template, intended_state)
-				values ('legion-test', 'test-1-aaaaaaaa', $1, 'issue', 'TEST-1', 'TEST-1', 'legion-actor', 'running')`, testProject); err != nil {
+			if _, err := other.Exec(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
+				values ('legion-test', 'test-1-aaaaaaaa', $1, 'issue', 'TEST-1', 'legion-actor', 'running')`, testProject); err != nil {
 				t.Fatalf("insert the other reservation's live record: %v", err)
 			}
 
@@ -241,6 +358,7 @@ func TestBindActorUIDWritesTheUIDOnceAndRefusesAnother(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2")
 	owner := issueActor("TEST-1", "test-1-aaaaaaaa")
 	bound := boundActor(t, st, owner, "uid-1")
 	if bound.UID != "uid-1" || bound.Revision != 2 {
@@ -265,8 +383,12 @@ func TestBindActorUIDWritesTheUIDOnceAndRefusesAnother(t *testing.T) {
 	if _, err := st.BindActorUID(ctx, testProject, owner.Atespace, "test-9-aaaaaaaa", "uid-9"); !errors.Is(err, ErrNoActorOwner) {
 		t.Fatalf("a UID for an actor with no record = %v, want ErrNoActorOwner", err)
 	}
-	if _, err := st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, ""); err == nil {
-		t.Fatal("an empty UID was accepted, want it refused")
+	// The record with no UID holds the empty UID as it reads: only the guard tells an empty UID from the same UID again.
+	if got, err := st.BindActorUID(ctx, testProject, second.Atespace, second.Name, ""); err == nil || !strings.Contains(err.Error(), "the UID is empty") {
+		t.Fatalf("an empty UID for the record with no UID = %+v, %v; want it refused as empty", got, err)
+	}
+	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-2"); err != nil || !ok || live.UID != "" || live.Revision != second.Revision {
+		t.Fatalf("the record with no UID after the refused binds = %q at revision %d, found %v, %v; want it unchanged", live.UID, live.Revision, ok, err)
 	}
 }
 
@@ -274,6 +396,7 @@ func TestActorOwnerByUIDAndLiveActorOwnerReadTheRecord(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
 	owner := issueActor("TEST-1", "test-1-aaaaaaaa")
 	bound := boundActor(t, st, owner, "uid-1")
 	if read, ok, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || !ok || read.Name != owner.Name || read.Key != "TEST-1" || read.Kind != ActorOwnerIssue {
@@ -294,6 +417,10 @@ func TestActorOwnerByUIDAndLiveActorOwnerReadTheRecord(t *testing.T) {
 			t.Fatalf("the live actor of the %s %s of %s = %q, found %v, %v; want none", other.kind, other.key, other.project, live.Name, ok, err)
 		}
 	}
+	intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
+	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || !ok || live.UID != "uid-1" || live.IntendedState != ActorDeleted {
+		t.Fatalf("the live actor of TEST-1 while its deletion is not confirmed = %q %s, found %v, %v; want uid-1, intended deleted", live.UID, live.IntendedState, ok, err)
+	}
 	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil {
 		t.Fatalf("mark the actor deleted: %v", err)
 	}
@@ -309,6 +436,7 @@ func TestEveryReadAndWriteOfAnActorKeepsToItsProject(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2")
 	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
 	unbound := reserveActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"))
 	const other = "OTHER"
@@ -320,9 +448,9 @@ func TestEveryReadAndWriteOfAnActorKeepsToItsProject(t *testing.T) {
 		call func() error
 	}{
 		{"a change", func() error {
-			_, err := st.ChangeActorOwner(ctx, other, "uid-1", bound.Revision, func(owner *ActorOwner) error {
-				owner.TransitionPhase = "policy"
-				return nil
+			_, err := st.ChangeActorOwner(ctx, other, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+				state.TransitionPhase = "policy"
+				return state, nil
 			})
 			return err
 		}},
@@ -332,7 +460,7 @@ func TestEveryReadAndWriteOfAnActorKeepsToItsProject(t *testing.T) {
 			return err
 		}},
 		{"a close of the record with no UID", func() error {
-			_, err := st.CloseUnboundActorOwner(ctx, other, unbound.Atespace, unbound.Name, ActorDeleteCleanup)
+			_, err := st.CloseUnboundActorOwner(ctx, other, unbound.Atespace, unbound.Name)
 			return err
 		}},
 	} {
@@ -352,31 +480,38 @@ func TestActorOwnersReadsEveryActorOfTheProjectThatMayStillExist(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2", "TEST-3")
+	putActorIssues(t, st, "OTHER", "OTHER-1")
 	boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
-	deleting := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.DeleteReason, owner.TransitionID, owner.TransitionPhase = ActorDeleted, ActorDeleteCleanup, "delete-1", "delete"
-		return nil
-	}); err != nil {
-		t.Fatalf("record the deletion of TEST-1's first actor: %v", err)
+	boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
+	replacement := issueActor("TEST-1", "test-1-bbbbbbbb")
+	if _, inserted, err := st.ReserveActorOwner(ctx, replacement); !errors.Is(err, ErrActorOwnerDeleting) || inserted {
+		t.Fatalf("a new actor of TEST-1 while its first is intended deleted and not recorded gone = inserted %v, %v; want ErrActorOwnerDeleting", inserted, err)
 	}
-	boundActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"), "uid-1b")
 	boundActor(t, st, issueActor("TEST-3", "test-3-aaaaaaaa"), "uid-3")
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-3", ActorDeleteRescued); err != nil {
-		t.Fatalf("mark TEST-3's actor deleted: %v", err)
-	}
+	deletedActor(t, st, "uid-3", ActorDeleteRescued)
 	boundActor(t, st, controllerActor("controller-aaaaaaaa"), "uid-c")
 	other := issueActor("OTHER-1", "other-1-aaaaaaaa")
 	other.Project, other.Atespace = "OTHER", "legion-other"
 	boundActor(t, st, other, "uid-o")
 
 	owners, err := st.ActorOwners(ctx, testProject)
-	want := []string{"controller-aaaaaaaa", "test-1-aaaaaaaa", "test-1-bbbbbbbb", "test-2-aaaaaaaa"}
+	want := []string{"controller-aaaaaaaa", "test-1-aaaaaaaa", "test-2-aaaaaaaa"}
 	if err != nil || !slices.Equal(actorNames(owners), want) {
 		t.Fatalf("the actors of %s = %q, %v; want %q: every record but the closed one of TEST-3 and the other project's", testProject, actorNames(owners), err, want)
 	}
 	if owners[1].IntendedState != ActorDeleted || owners[1].DeletedAt != nil {
 		t.Fatalf("the actor whose deletion is not confirmed reads %s, deleted at %v; want intended deleted and no deletion time", owners[1].IntendedState, owners[1].DeletedAt)
+	}
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil {
+		t.Fatalf("confirm the deletion of TEST-1's first actor: %v", err)
+	}
+	boundActor(t, st, replacement, "uid-1b")
+	owners, err = st.ActorOwners(ctx, testProject)
+	want = []string{"controller-aaaaaaaa", "test-1-bbbbbbbb", "test-2-aaaaaaaa"}
+	if err != nil || !slices.Equal(actorNames(owners), want) {
+		t.Fatalf("the actors of %s after TEST-1's first actor is recorded gone = %q, %v; want %q", testProject, actorNames(owners), err, want)
 	}
 	if none, err := st.ActorOwners(ctx, "NONE"); err != nil || len(none) != 0 {
 		t.Fatalf("the actors of a project with none = %q, %v; want none", actorNames(none), err)
@@ -387,13 +522,14 @@ func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
 	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
 	timer := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
-	changed, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.TransitionID, owner.TransitionPhase, owner.TransitionStartedAt = ActorSuspended, "suspend-1", "suspend", nil
-		owner.EarliestTimerAt, owner.SuspendedSince, owner.SuspendedSeconds = &timer, &timer, 7
-		owner.Template, owner.Repository = "legion-actor-2", "acme/gadgets"
-		return nil
+	changed, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState, state.TransitionID, state.TransitionPhase, state.TransitionStartedAt = ActorSuspended, "suspend-1", "suspend", nil
+		state.EarliestTimerAt, state.SuspendedSince, state.SuspendedSeconds = &timer, &timer, 7
+		state.Template, state.Repository = "legion-actor-2", "acme/gadgets"
+		return state, nil
 	})
 	if err != nil {
 		t.Fatalf("change the record at its revision: %v", err)
@@ -401,52 +537,51 @@ func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	if changed.Revision != bound.Revision+1 || changed.IntendedState != ActorSuspended || changed.TransitionID != "suspend-1" ||
 		changed.TransitionPhase != "suspend" || changed.TransitionStartedAt != nil || changed.EarliestTimerAt == nil ||
 		!changed.EarliestTimerAt.Equal(timer) || changed.SuspendedSince == nil || !changed.SuspendedSince.Equal(timer) ||
-		changed.SuspendedSeconds != 7 || changed.Template != "legion-actor-2" || changed.Repository != "acme/gadgets" || changed.UID != "uid-1" {
+		changed.SuspendedSeconds != 7 || changed.Template != "legion-actor-2" || changed.Repository != "acme/gadgets" {
 		t.Fatalf("the change wrote %+v, want the changed fields at revision %d", changed, bound.Revision+1)
 	}
+	if changed.Atespace != bound.Atespace || changed.Name != bound.Name || changed.UID != "uid-1" || changed.Project != testProject ||
+		changed.Kind != ActorOwnerIssue || changed.Key != "TEST-1" || changed.DeletedAt != nil || !changed.CreatedAt.Equal(bound.CreatedAt) {
+		t.Fatalf("the change wrote %+v, want the actor, its owner, its deletion time and its creation as they were", changed)
+	}
 
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState = ActorRunning
-		return nil
+	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState = ActorRunning
+		return state, nil
 	}); !errors.Is(err, ErrActorOwnerChanged) {
 		t.Fatalf("a change over the stale revision %d = %v, want ErrActorOwnerChanged", bound.Revision, err)
 	}
-	for name, change := range map[string]func(*ActorOwner){
-		"the atespace":   func(owner *ActorOwner) { owner.Atespace = "legion-other" },
-		"the name":       func(owner *ActorOwner) { owner.Name = "test-1-bbbbbbbb" },
-		"the UID":        func(owner *ActorOwner) { owner.UID = "uid-2" },
-		"the project":    func(owner *ActorOwner) { owner.Project = "OTHER" },
-		"the owner kind": func(owner *ActorOwner) { owner.Kind = ActorOwnerController },
-		"the key":        func(owner *ActorOwner) { owner.Key = "TEST-2" },
-		"the deletion":   func(owner *ActorOwner) { owner.DeletedAt = &timer },
-		"the revision":   func(owner *ActorOwner) { owner.Revision = 9 },
-		"the creation":   func(owner *ActorOwner) { owner.CreatedAt = owner.CreatedAt.Add(time.Second) },
-		"the last write": func(owner *ActorOwner) { owner.UpdatedAt = owner.UpdatedAt.Add(time.Second) },
-	} {
-		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", changed.Revision, func(owner *ActorOwner) error {
-			change(owner)
-			return nil
-		}); !errors.Is(err, ErrActorOwnerFixed) {
-			t.Errorf("a change of %s = %v, want ErrActorOwnerFixed", name, err)
-		}
-	}
 	refusal := errors.New("the transition is not due")
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", changed.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState = ActorRunning
-		return refusal
+	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", changed.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState = ActorRunning
+		return state, refusal
 	}); !errors.Is(err, refusal) {
 		t.Fatalf("a change that returns an error = %v, want that error", err)
 	}
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", changed.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.DeleteReason = ActorDeleted, "lost"
-		return nil
-	}); !errors.Is(err, ErrUnknownActorDeleteReason) {
-		t.Fatalf("a change to the unknown delete reason lost = %v, want ErrUnknownActorDeleteReason", err)
+	for _, refused := range []struct {
+		what   string
+		state  ActorIntendedState
+		reason ActorDeleteReason
+		want   error
+	}{
+		{"a deletion with no reason", ActorDeleted, "", ErrActorDeleteNoReason},
+		{"a delete reason on a suspended record", ActorSuspended, ActorDeleteCleanup, ErrActorReasonNotDeleted},
+		{"a delete reason on a running record", ActorRunning, ActorDeleteRescued, ErrActorReasonNotDeleted},
+		{"a deletion for the unknown reason lost", ActorDeleted, "lost", ErrUnknownActorDeleteReason},
+		{"a deletion for the reason unbound, which a close alone writes", ActorDeleted, ActorDeleteUnbound, ErrUnknownActorDeleteReason},
+	} {
+		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", changed.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+			state.IntendedState, state.DeleteReason = refused.state, refused.reason
+			return state, nil
+		}); !errors.Is(err, refused.want) {
+			t.Errorf("%s = %v, want %v", refused.what, err, refused.want)
+		}
 	}
-	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.Revision != changed.Revision || read.IntendedState != ActorSuspended {
-		t.Fatalf("the record after the refused changes = revision %d, %s, %v; want revision %d, suspended", read.Revision, read.IntendedState, err, changed.Revision)
+	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.Revision != changed.Revision || read.IntendedState != ActorSuspended || read.DeleteReason != "" {
+		t.Fatalf("the record after the refused changes = revision %d, %s for %q, %v; want revision %d, suspended, no reason",
+			read.Revision, read.IntendedState, read.DeleteReason, err, changed.Revision)
 	}
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-0", 1, func(*ActorOwner) error { return nil }); !errors.Is(err, ErrNoActorOwner) {
+	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-0", 1, func(state ActorOwnerState) (ActorOwnerState, error) { return state, nil }); !errors.Is(err, ErrNoActorOwner) {
 		t.Fatalf("a change of an actor with no record = %v, want ErrNoActorOwner", err)
 	}
 }
@@ -455,47 +590,35 @@ func TestChangeActorOwnerKeepsARecordIntendedDeletedDeleted(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
-	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
-	deleting, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.DeleteReason, owner.TransitionID, owner.TransitionPhase = ActorDeleted, ActorDeleteCleanup, "delete-1", "delete"
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("intend the actor deleted: %v", err)
-	}
+	putActorIssues(t, st, testProject, "TEST-1")
+	boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	deleting := intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
 	for _, state := range []ActorIntendedState{ActorRunning, ActorSuspended} {
-		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(owner *ActorOwner) error {
-			owner.IntendedState = state
-			return nil
+		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(next ActorOwnerState) (ActorOwnerState, error) {
+			next.IntendedState = state
+			return next, nil
 		}); !errors.Is(err, ErrActorRevived) {
 			t.Fatalf("a change of the record intended deleted to %s = %v, want ErrActorRevived", state, err)
 		}
 	}
-	next := reserveActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"))
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState = ActorRunning
-		return nil
-	}); !errors.Is(err, ErrActorRevived) {
-		t.Fatalf("a change of the record intended deleted to running, beside the owner's new live record = %v, want ErrActorRevived", err)
-	}
 	for _, reason := range []ActorDeleteReason{ActorDeleteRescued, ""} {
-		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(owner *ActorOwner) error {
-			owner.DeleteReason = reason
-			return nil
+		if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(next ActorOwnerState) (ActorOwnerState, error) {
+			next.DeleteReason = reason
+			return next, nil
 		}); !errors.Is(err, ErrActorDeleteReason) {
 			t.Fatalf("a change of the delete reason of the record intended deleted for cleanup to %q = %v, want ErrActorDeleteReason", reason, err)
 		}
 	}
-	kept, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(owner *ActorOwner) error {
-		owner.TransitionPhase = "delete-wait"
-		return nil
+	kept, err := st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(next ActorOwnerState) (ActorOwnerState, error) {
+		next.TransitionPhase = "delete-wait"
+		return next, nil
 	})
 	if err != nil || kept.IntendedState != ActorDeleted || kept.DeleteReason != ActorDeleteCleanup || kept.TransitionPhase != "delete-wait" {
 		t.Fatalf("a change that keeps the record intended deleted = %s for %q, %q, %v; want it written, still for cleanup",
 			kept.IntendedState, kept.DeleteReason, kept.TransitionPhase, err)
 	}
-	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || !ok || live.Name != next.Name {
-		t.Fatalf("the live actor of TEST-1 = %q, found %v, %v; want %s", live.Name, ok, err, next.Name)
+	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || !ok || live.Name != deleting.Name || live.IntendedState != ActorDeleted {
+		t.Fatalf("the live actor of TEST-1 = %q %s, found %v, %v; want %s, still intended deleted", live.Name, live.IntendedState, ok, err, deleting.Name)
 	}
 }
 
@@ -503,41 +626,66 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2")
 	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
-	suspendedSince, timer := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
-	suspended, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.SuspendedSince, owner.SuspendedSeconds, owner.EarliestTimerAt = ActorSuspended, &suspendedSince, 7, &timer
-		return nil
+	suspendedSince, timer, started := time.Now().Add(-time.Hour), time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
+	suspended, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState, state.SuspendedSince, state.SuspendedSeconds, state.EarliestTimerAt = ActorSuspended, &suspendedSince, 7, &timer
+		state.TransitionID, state.TransitionPhase, state.TransitionStartedAt = "suspend-1", "suspend", &started
+		return state, nil
 	})
 	if err != nil {
 		t.Fatalf("suspend the actor: %v", err)
 	}
-	for _, reason := range []ActorDeleteReason{"lost", ""} {
+	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); !errors.Is(err, ErrActorNotIntendedDeleted) {
+		t.Fatalf("a deletion of the suspended actor that no change intended = %v, want ErrActorNotIntendedDeleted", err)
+	}
+	for _, reason := range []ActorDeleteReason{"lost", "", ActorDeleteUnbound} {
 		if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", reason); !errors.Is(err, ErrUnknownActorDeleteReason) {
 			t.Fatalf("a deletion for the reason %q = %v, want ErrUnknownActorDeleteReason", reason, err)
 		}
+	}
+	deleting, err := st.ChangeActorOwner(ctx, testProject, "uid-1", suspended.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState, state.DeleteReason, state.TransitionID, state.TransitionPhase = ActorDeleted, ActorDeleteCleanup, "delete-1", "delete"
+		return state, nil
+	})
+	if err != nil {
+		t.Fatalf("record the deletion before the call: %v", err)
+	}
+	if deleting.TransitionStartedAt == nil || deleting.EarliestTimerAt == nil || deleting.SuspendedSince == nil || deleting.SuspendedSeconds != 7 {
+		t.Fatalf("the record intended deleted holds the transition start %v, the timer %v, suspended since %v and %d seconds suspended; want each set, for the close to clear",
+			deleting.TransitionStartedAt, deleting.EarliestTimerAt, deleting.SuspendedSince, deleting.SuspendedSeconds)
+	}
+	if _, inserted, err := st.ReserveActorOwner(ctx, issueActor("TEST-1", "test-1-bbbbbbbb")); !errors.Is(err, ErrActorOwnerDeleting) || inserted {
+		t.Fatalf("a new actor of TEST-1 before the deletion is confirmed = inserted %v, %v; want ErrActorOwnerDeleting", inserted, err)
 	}
 	marked, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
 	if err != nil {
 		t.Fatalf("mark the actor deleted: %v", err)
 	}
 	if marked.IntendedState != ActorDeleted || marked.DeleteReason != ActorDeleteCleanup || marked.DeletedAt == nil ||
-		marked.TransitionID != "" || marked.TransitionPhase != "" || marked.TransitionStartedAt != nil || marked.Revision != suspended.Revision+1 {
-		t.Fatalf("the deletion wrote %+v, want intended deleted for cleanup, a deletion time, no transition, revision %d", marked, suspended.Revision+1)
+		marked.TransitionID != "" || marked.TransitionPhase != "" || marked.Revision != deleting.Revision+1 || !marked.UpdatedAt.Equal(*marked.DeletedAt) {
+		t.Fatalf("the deletion wrote %+v, want intended deleted for cleanup, a deletion time that is the last write, no transition, revision %d", marked, deleting.Revision+1)
 	}
-	if marked.SuspendedSince != nil || marked.EarliestTimerAt != nil || marked.SuspendedSeconds < 7+3600-120 || marked.SuspendedSeconds > 7+3600+120 {
-		t.Fatalf("the deletion left suspended since %v, timer %v and %d seconds suspended; want neither time, and the hour suspended added to the 7 seconds",
-			marked.SuspendedSince, marked.EarliestTimerAt, marked.SuspendedSeconds)
+	if marked.TransitionStartedAt != nil {
+		t.Errorf("the deletion left the transition start %v, want none", marked.TransitionStartedAt)
 	}
-	if again, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil || again.Revision != marked.Revision || !again.DeletedAt.Equal(*marked.DeletedAt) {
+	if marked.SuspendedSince != nil || marked.EarliestTimerAt != nil {
+		t.Errorf("the deletion left suspended since %v and the timer %v, want neither", marked.SuspendedSince, marked.EarliestTimerAt)
+	}
+	if want := 7 + int64(math.Round(marked.DeletedAt.Sub(*deleting.SuspendedSince).Seconds())); marked.SuspendedSeconds != want {
+		t.Errorf("the deletion left %d seconds suspended, want %d: the 7 before, and the time from suspended since to the deletion", marked.SuspendedSeconds, want)
+	}
+	if again, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup); err != nil || again.Revision != marked.Revision ||
+		again.DeletedAt == nil || !again.DeletedAt.Equal(*marked.DeletedAt) {
 		t.Fatalf("the same deletion again = revision %d, %v; want no change from revision %d", again.Revision, err, marked.Revision)
 	}
 	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteRescued); !errors.Is(err, ErrActorDeleteReason) {
 		t.Fatalf("the deletion for another reason = %v, want ErrActorDeleteReason", err)
 	}
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", marked.Revision, func(owner *ActorOwner) error {
-		owner.TransitionPhase = "after"
-		return nil
+	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-1", marked.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.TransitionPhase = "after"
+		return state, nil
 	}); !errors.Is(err, ErrActorDeleted) {
 		t.Fatalf("a change of the closed record = %v, want ErrActorDeleted", err)
 	}
@@ -549,13 +697,8 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 		t.Fatalf("the live actor of TEST-1 after the new reservation = %q, found %v, %v; want %s", live.Name, ok, err, next.Name)
 	}
 
-	intended := boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-2", intended.Revision, func(owner *ActorOwner) error {
-		owner.IntendedState, owner.DeleteReason, owner.TransitionID, owner.TransitionPhase = ActorDeleted, ActorDeleteRescued, "delete-2", "delete"
-		return nil
-	}); err != nil {
-		t.Fatalf("record the rescued deletion before the call: %v", err)
-	}
+	boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
+	intendDeleted(t, st, "uid-2", ActorDeleteRescued)
 	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-2", ActorDeleteCleanup); !errors.Is(err, ErrActorDeleteReason) {
 		t.Fatalf("a cleanup deletion of an actor recorded for a rescued deletion = %v, want ErrActorDeleteReason", err)
 	}
@@ -564,12 +707,64 @@ func TestMarkActorDeletedClosesTheRecordAndLetsTheOwnerHaveANewActor(t *testing.
 	}
 }
 
+// A close that joins a transaction that began seconds earlier records the time of the close: as its deletion time,
+// and as the end of the time suspended. now(), the time the transaction began, would record neither.
+func TestACloseInsideALongerTransactionCountsTheTimeOfTheClose(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	var since time.Time
+	if err := st.Pool().QueryRow(ctx, `select clock_timestamp()`).Scan(&since); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	deleting, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.IntendedState, state.DeleteReason, state.SuspendedSince, state.SuspendedSeconds = ActorDeleted, ActorDeleteCleanup, &since, 7
+		return state, nil
+	})
+	if err != nil {
+		t.Fatalf("intend the suspended actor deleted: %v", err)
+	}
+	const sleep = 3 * time.Second
+	var began time.Time
+	var marked ActorOwner
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `select pg_sleep(3)`); err != nil {
+			return err
+		}
+		var err error
+		marked, err = st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+		return err
+	}); err != nil {
+		t.Fatalf("close the record in a transaction that slept first: %v", err)
+	}
+	if marked.DeletedAt == nil {
+		t.Fatalf("the close wrote %+v, want a deletion time", marked)
+	}
+	if waited := marked.DeletedAt.Sub(began); waited < sleep || waited > sleep+2*time.Second {
+		t.Errorf("the close recorded its deletion %v after its transaction began, and the transaction slept %v first; want %v to %v",
+			waited, sleep, sleep, sleep+2*time.Second)
+	}
+	if want := 7 + int64(math.Round(marked.DeletedAt.Sub(*deleting.SuspendedSince).Seconds())); marked.SuspendedSeconds != want || want < 7+3 {
+		t.Errorf("the close counted %d seconds suspended, want %d, and at least %d: the 7 before, and the time from suspended since to the close",
+			marked.SuspendedSeconds, want, 7+3)
+	}
+	if !marked.UpdatedAt.Equal(*marked.DeletedAt) {
+		t.Errorf("the close's last write is at %v and its deletion at %v, want one time", marked.UpdatedAt, marked.DeletedAt)
+	}
+}
+
 func TestCloseUnboundActorOwnerClosesOnlyARecordThatNeverGotAUID(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2")
 	bound := boundActor(t, st, issueActor("TEST-2", "test-2-aaaaaaaa"), "uid-2")
-	if _, err := st.CloseUnboundActorOwner(ctx, testProject, bound.Atespace, bound.Name, ActorDeleteCleanup); !errors.Is(err, ErrActorUIDBound) {
+	if _, err := st.CloseUnboundActorOwner(ctx, testProject, bound.Atespace, bound.Name); !errors.Is(err, ErrActorUIDBound) {
 		t.Fatalf("a close of the record that holds the UID uid-2 = %v, want ErrActorUIDBound: its actor may exist", err)
 	}
 	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-2"); err != nil || read.DeletedAt != nil || read.IntendedState != ActorRunning || read.Revision != bound.Revision {
@@ -577,15 +772,10 @@ func TestCloseUnboundActorOwnerClosesOnlyARecordThatNeverGotAUID(t *testing.T) {
 	}
 
 	unbound := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
-	for _, reason := range []ActorDeleteReason{"lost", ""} {
-		if _, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name, reason); !errors.Is(err, ErrUnknownActorDeleteReason) {
-			t.Fatalf("a close for the reason %q = %v, want ErrUnknownActorDeleteReason", reason, err)
-		}
-	}
-	closed, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name, ActorDeleteCleanup)
-	if err != nil || closed.UID != "" || closed.IntendedState != ActorDeleted || closed.DeleteReason != ActorDeleteCleanup || closed.DeletedAt == nil ||
+	closed, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name)
+	if err != nil || closed.UID != "" || closed.IntendedState != ActorDeleted || closed.DeleteReason != ActorDeleteUnbound || closed.DeletedAt == nil ||
 		closed.TransitionID != "" || closed.TransitionPhase != "" || closed.Revision != unbound.Revision+1 {
-		t.Fatalf("the close of the record with no UID = %+v, %v; want it closed for cleanup with no transition at revision %d", closed, err, unbound.Revision+1)
+		t.Fatalf("the close of the record with no UID = %+v, %v; want it closed for the reason unbound with no transition at revision %d", closed, err, unbound.Revision+1)
 	}
 	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || ok {
 		t.Fatalf("the live actor of TEST-1 after the close = %q, found %v, %v; want none", live.Name, ok, err)
@@ -593,81 +783,199 @@ func TestCloseUnboundActorOwnerClosesOnlyARecordThatNeverGotAUID(t *testing.T) {
 	if owners, err := st.ActorOwners(ctx, testProject); err != nil || !slices.Equal(actorNames(owners), []string{bound.Name}) {
 		t.Fatalf("the records after the close = %q, %v; want %s alone", actorNames(owners), err, bound.Name)
 	}
-	if again, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name, ActorDeleteCleanup); err != nil || again.Revision != closed.Revision {
+	if again, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name); err != nil || again.Revision != closed.Revision {
 		t.Fatalf("the same close again = revision %d, %v; want no change from revision %d", again.Revision, err, closed.Revision)
-	}
-	if _, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name, ActorDeleteRescued); !errors.Is(err, ErrActorDeleteReason) {
-		t.Fatalf("the close for another reason = %v, want ErrActorDeleteReason", err)
 	}
 	if _, err := st.BindActorUID(ctx, testProject, unbound.Atespace, unbound.Name, "uid-1"); !errors.Is(err, ErrActorDeleted) {
 		t.Fatalf("a UID bound to the closed record = %v, want ErrActorDeleted", err)
 	}
-	if _, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, "test-9-aaaaaaaa", ActorDeleteCleanup); !errors.Is(err, ErrNoActorOwner) {
+	if _, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, "test-9-aaaaaaaa"); !errors.Is(err, ErrNoActorOwner) {
 		t.Fatalf("a close of an actor with no record = %v, want ErrNoActorOwner", err)
 	}
 	reserveActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"))
+}
+
+// Two binds of one UID to one record: the second waits for the first's lock of the record, then finds the UID written
+// and answers the record unchanged. Without the lock, it reads the record before the first commits, and writes it again.
+func TestTwoBindsOfOneUIDWriteTheRecordOnce(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	owner := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
+	commit := holdWrite(t, st, "the first bind", func(ctx context.Context) error {
+		_, err := st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, "uid-1")
+		return err
+	})
+	done := inBackground(func() (ActorOwner, error) {
+		return st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, "uid-1")
+	})
+	waitsBehindTheHeldWrite(t, st, "the second bind", done)
+	if err := commit(); err != nil {
+		t.Fatalf("commit the first bind: %v", err)
+	}
+	got := testwait.Receive(t, "the second bind", done)
+	if got.err != nil || got.owner.UID != "uid-1" || got.owner.Revision != 2 {
+		t.Fatalf("the second bind of uid-1 = %q at revision %d, %v; want the record as the first bind wrote it, at revision 2",
+			got.owner.UID, got.owner.Revision, got.err)
+	}
+	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.Revision != 2 {
+		t.Fatalf("the record after both binds is at revision %d, %v; want 2: one write", read.Revision, err)
+	}
+}
+
+// A bind and a close of a record with no UID: the second of the two waits for the first's lock of the record, and then
+// refuses for what the first wrote.
+func TestABindAndACloseOfARecordWithNoUIDEachSeeWhatTheOtherWrote(t *testing.T) {
+	t.Parallel()
+	t.Run("the close first", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		ctx := t.Context()
+		putActorIssues(t, st, testProject, "TEST-1")
+		owner := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
+		commit := holdWrite(t, st, "the close", func(ctx context.Context) error {
+			_, err := st.CloseUnboundActorOwner(ctx, testProject, owner.Atespace, owner.Name)
+			return err
+		})
+		done := inBackground(func() (ActorOwner, error) {
+			return st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, "uid-1")
+		})
+		waitsBehindTheHeldWrite(t, st, "the bind", done)
+		if err := commit(); err != nil {
+			t.Fatalf("commit the close: %v", err)
+		}
+		if got := testwait.Receive(t, "the bind", done); !errors.Is(got.err, ErrActorDeleted) {
+			t.Fatalf("the bind after the close = %q at revision %d, %v; want ErrActorDeleted", got.owner.UID, got.owner.Revision, got.err)
+		}
+		if read, ok, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || ok {
+			t.Fatalf("the read by uid-1 after the close and the bind = %+v, found %v, %v; want nothing: the closed record holds no UID", read, ok, err)
+		}
+	})
+	t.Run("the bind first", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		ctx := t.Context()
+		putActorIssues(t, st, testProject, "TEST-1")
+		owner := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
+		commit := holdWrite(t, st, "the bind", func(ctx context.Context) error {
+			_, err := st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, "uid-1")
+			return err
+		})
+		done := inBackground(func() (ActorOwner, error) {
+			return st.CloseUnboundActorOwner(ctx, testProject, owner.Atespace, owner.Name)
+		})
+		waitsBehindTheHeldWrite(t, st, "the close", done)
+		if err := commit(); err != nil {
+			t.Fatalf("commit the bind: %v", err)
+		}
+		if got := testwait.Receive(t, "the close", done); !errors.Is(got.err, ErrActorUIDBound) {
+			t.Fatalf("the close after the bind = %s for %q, %v; want ErrActorUIDBound", got.owner.IntendedState, got.owner.DeleteReason, got.err)
+		}
+		if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.DeletedAt != nil || read.IntendedState != ActorRunning || read.Revision != 2 {
+			t.Fatalf("the bound record after the refused close = %s, deleted at %v, revision %d, %v; want it running and open at revision 2",
+				read.IntendedState, read.DeletedAt, read.Revision, err)
+		}
+	})
+}
+
+// A change over the revision it read waits for a close that holds the record's lock, and then finds the record closed.
+// Without the lock, it reads the record before the close commits, and writes over the closed record.
+func TestAChangeOverARevisionThatACloseEndsFindsTheRecordClosed(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	deleting := intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
+	commit := holdWrite(t, st, "the close", func(ctx context.Context) error {
+		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
+		return err
+	})
+	done := inBackground(func() (ActorOwner, error) {
+		return st.ChangeActorOwner(ctx, testProject, "uid-1", deleting.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+			state.TransitionPhase = "delete-wait"
+			return state, nil
+		})
+	})
+	waitsBehindTheHeldWrite(t, st, "the change", done)
+	if err := commit(); err != nil {
+		t.Fatalf("commit the close: %v", err)
+	}
+	if got := testwait.Receive(t, "the change", done); !errors.Is(got.err, ErrActorDeleted) {
+		t.Fatalf("the change over revision %d after the close = %q at revision %d, %v; want ErrActorDeleted",
+			deleting.Revision, got.owner.TransitionPhase, got.owner.Revision, got.err)
+	}
+	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.DeletedAt == nil || read.TransitionPhase != "" || read.Revision != deleting.Revision+1 {
+		t.Fatalf("the record after the close and the change = phase %q, deleted at %v, revision %d, %v; want it as the close wrote it, at revision %d",
+			read.TransitionPhase, read.DeletedAt, read.Revision, err, deleting.Revision+1)
+	}
 }
 
 func TestAFactThatHoldsTreesWritesActorOwnersOnlyOnceItRunsExclusive(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
 	controller := boundActor(t, st, controllerActor("controller-aaaaaaaa"), "uid-c")
-	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-c", controller.Revision, func(owner *ActorOwner) error {
-		owner.TransitionID, owner.TransitionPhase = "", ""
-		return nil
+	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-c", controller.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.TransitionID, state.TransitionPhase = "", ""
+		return state, nil
 	}); err != nil {
 		t.Fatalf("change the controller's record outside a fact: %v", err)
 	}
-	if _, err := st.MarkActorDeleted(ctx, testProject, "uid-c", ActorDeleteCleanup); err != nil {
-		t.Fatalf("mark the controller's actor deleted outside a fact: %v", err)
-	}
+	deletedActor(t, st, "uid-c", ActorDeleteCleanup)
 
-	inFact := func(what string, write func(ctx context.Context) error) {
+	inFact := func(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 		t.Helper()
 		var attempts []error
 		err := TransactScoped(ctx, st.pool, what, treelock.ForTrees("TEST-1"), func(ctx context.Context, tx pgx.Tx) error {
-			err := write(ctx)
+			err := write(ctx, tx)
 			attempts = append(attempts, err)
 			return err
 		})
 		var pgErr *pgconn.PgError
 		if err != nil || len(attempts) != 2 || !errors.As(attempts[0], &pgErr) || pgErr.Code != "LGT01" || attempts[1] != nil {
-			t.Fatalf("%s in a fact that holds the tree TEST-1 = %v after the attempts %v; want the fence's refusal (LGT01), then the write under the exclusive barrier",
+			t.Errorf("%s in a fact that holds the tree TEST-1 = %v after the attempts %v; want the fence's refusal (LGT01), then the write under the exclusive barrier",
 				what, err, attempts)
 		}
 	}
 	issue := issueActor("TEST-1", "test-1-aaaaaaaa")
-	inFact("reserve the actor of TEST-1, whose tree the fact holds", func(ctx context.Context) error {
+	inFact("reserve the actor of TEST-1, whose tree the fact holds", func(ctx context.Context, _ pgx.Tx) error {
 		_, _, err := st.ReserveActorOwner(ctx, issue)
 		return err
 	})
-	inFact("bind the UID of the actor of TEST-1", func(ctx context.Context) error {
+	inFact("bind the UID of the actor of TEST-1", func(ctx context.Context, _ pgx.Tx) error {
 		_, err := st.BindActorUID(ctx, testProject, issue.Atespace, issue.Name, "uid-1")
 		return err
 	})
-	inFact("change the record of the actor of TEST-1", func(ctx context.Context) error {
+	changes := 0
+	inFact("intend the actor of TEST-1 deleted", func(ctx context.Context, _ pgx.Tx) error {
 		read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1")
 		if err != nil {
 			return err
 		}
-		_, err = st.ChangeActorOwner(ctx, testProject, "uid-1", read.Revision, func(owner *ActorOwner) error {
-			owner.TransitionPhase = "policy"
-			return nil
+		_, err = st.ChangeActorOwner(ctx, testProject, "uid-1", read.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+			changes++
+			state.IntendedState, state.DeleteReason, state.TransitionPhase = ActorDeleted, ActorDeleteCleanup, "policy"
+			return state, nil
 		})
 		return err
 	})
-	inFact("mark the actor of TEST-1 deleted", func(ctx context.Context) error {
+	if changes != 2 {
+		t.Errorf("the change's function ran %d times in the fact, want 2: once before the fence refused the write, and once under the exclusive barrier", changes)
+	}
+	inFact("mark the actor of TEST-1 deleted", func(ctx context.Context, _ pgx.Tx) error {
 		_, err := st.MarkActorDeleted(ctx, testProject, "uid-1", ActorDeleteCleanup)
 		return err
 	})
 	next := controllerActor("controller-bbbbbbbb")
-	inFact("reserve the controller's next actor", func(ctx context.Context) error {
+	inFact("reserve the controller's next actor", func(ctx context.Context, _ pgx.Tx) error {
 		_, _, err := st.ReserveActorOwner(ctx, next)
 		return err
 	})
-	inFact("close the controller's record with no UID", func(ctx context.Context) error {
-		_, err := st.CloseUnboundActorOwner(ctx, testProject, next.Atespace, next.Name, ActorDeleteCleanup)
+	inFact("close the controller's record with no UID", func(ctx context.Context, _ pgx.Tx) error {
+		_, err := st.CloseUnboundActorOwner(ctx, testProject, next.Atespace, next.Name)
 		return err
 	})
 	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.TransitionPhase != "" || read.DeletedAt == nil {
@@ -687,5 +995,21 @@ func TestAFactThatHoldsTreesWritesActorOwnersOnlyOnceItRunsExclusive(t *testing.
 		return err
 	}); err != nil || reads != 1 {
 		t.Fatalf("the reads in a fact that holds the tree TEST-1 = %v after %d attempts; want them read in the first", err, reads)
+	}
+
+	reserveActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"))
+	inFact("delete the closed records", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from actor_owners where deleted_at is not null`)
+		return err
+	})
+	if got := rowsAsText(t, st, `select actor_name from actor_owners order by actor_name`); !slices.Equal(got, []string{"test-1-bbbbbbbb"}) {
+		t.Fatalf("the records after the delete are %q, want the live test-1-bbbbbbbb alone", got)
+	}
+	inFact("truncate the table", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `truncate actor_owners`)
+		return err
+	})
+	if got := rowsAsText(t, st, `select count(*)::text from actor_owners`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the count of records after the truncate is %v, want 0", got)
 	}
 }

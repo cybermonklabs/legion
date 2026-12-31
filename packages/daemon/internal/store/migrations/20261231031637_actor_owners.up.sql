@@ -2,18 +2,32 @@
 --
 -- The daemon writes a row before each call to Agent Substrate that changes the actor. A row is keyed by
 -- its atespace and name, because it exists before CreateActor gives the actor its UID; actor_uid is
--- written once. At most one row of an owner (project, owner_kind, owner_key) is not intended deleted.
--- tree holds the root of the issue's tree, and '' for the controller.
+-- written once, and is never ''. A row is live until deleted_at is set: until the actor is recorded
+-- gone, or recorded as never made. An owner (project, owner_kind, owner_key) has at most one live row.
+-- The constraint actor_owners_live holds that rule: it is unique over the owner and live, a stored
+-- column that is true while deleted_at is null and null after it is set, and two nulls never collide.
+-- So an owner can reserve a new actor only after its old actor is recorded gone, not while the old
+-- actor is only intended deleted. A controller's owner_key is its project. A row is intended deleted
+-- exactly when it holds a delete reason: cleanup or rescued for an actor that the daemon deletes, and
+-- unbound for a row whose actor CreateActor never made. Only a row intended deleted has deleted_at.
+-- earliest_timer_at is one deadline for each actor: the earliest timer deadline over all of the
+-- actor's sessions, which is the time to resume the actor. A row of owner_kind 'issue' names its issue
+-- by owner_key alone. A reader that needs the issue's tree joins issues, because an issue can move to
+-- another tree.
 --
 -- The table carries the write fence of the exclusive class (record/fence_test.go): a transaction that
 -- holds tree keys cannot write it, and runs again under the exclusive barrier. Outside a fact, the store
 -- writes it in transactions of its own, which hold no tree keys. The class keeps the table's reads out
--- of the read fence, and the fence never reads the tree column, whose value a hand-over of the issue to
--- another tree can leave out of date.
+-- of the read fence.
 --
 -- Run the way back with every daemon sharing the database stopped. An older daemon does not read this
--- table, so it can neither find nor delete the actors that the table names. Before the way back, list them:
+-- table, so it can neither find nor delete the actors that the table names. First list the live rows:
 --   select project, owner_kind, owner_key, atespace, actor_name, actor_uid from actor_owners where deleted_at is null;
+-- Delete the actor of each listed row through Agent Substrate: by actor_uid, or, for a row with no
+-- actor_uid, by atespace and actor_name, because CreateActor can have made the actor before the daemon
+-- recorded its UID. An actor that is not deleted stays behind with no owner, and no daemon deletes it.
+-- The way back also drops each row's transition, timer and suspended time. No code writes this table
+-- yet, so today it holds no row.
 --
 -- begin;
 -- drop table actor_owners;
@@ -26,7 +40,6 @@ create table actor_owners (
     project               text        not null,
     owner_kind            text        not null check (owner_kind in ('issue', 'controller')),
     owner_key             text        not null,
-    tree                  text        not null default '',
     template              text        not null,
     repository            text        not null default '',
     intended_state        text        not null check (intended_state in ('running', 'suspended', 'deleted')),
@@ -36,15 +49,19 @@ create table actor_owners (
     earliest_timer_at     timestamptz,
     suspended_since       timestamptz,
     suspended_seconds     bigint      not null default 0,
-    delete_reason         text        not null default '' check (delete_reason in ('', 'cleanup', 'rescued')),
+    delete_reason         text        not null default '' check (delete_reason in ('', 'cleanup', 'rescued', 'unbound')),
     deleted_at            timestamptz,
+    live                  boolean     generated always as (case when deleted_at is null then true end) stored,
     revision              bigint      not null default 1,
-    created_at            timestamptz not null default now(),
-    updated_at            timestamptz not null default now(),
-    primary key (atespace, actor_name)
+    created_at            timestamptz not null default clock_timestamp(),
+    updated_at            timestamptz not null default clock_timestamp(),
+    primary key (atespace, actor_name),
+    constraint actor_owners_live unique (project, owner_kind, owner_key, live),
+    constraint actor_owners_controller_key check (owner_kind <> 'controller' or owner_key = project),
+    constraint actor_owners_reason_when_deleted check ((intended_state = 'deleted') = (delete_reason <> '')),
+    constraint actor_owners_closed_when_deleted check (deleted_at is null or intended_state = 'deleted'),
+    constraint actor_owners_uid_not_empty check (actor_uid <> '')
 );
-create unique index actor_owners_live on actor_owners (project, owner_kind, owner_key)
-    where intended_state <> 'deleted';
 create trigger actor_owners_tree_fence after insert or update or delete on actor_owners
     for each row execute function legion_tree_fence('exclusive');
 create trigger actor_owners_truncate_fence before truncate on actor_owners
