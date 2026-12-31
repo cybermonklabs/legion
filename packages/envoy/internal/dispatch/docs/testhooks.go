@@ -352,6 +352,16 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
 // BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
 // the room's generation and before it takes any lock (beforeSettleStart). A test holds a
 // settlement there until the room's own append has landed, which that settlement's lock would
