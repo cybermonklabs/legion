@@ -79,12 +79,6 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, events)
 }
 
-// eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
-// record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
-// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
-// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). No
-// caller reads a controller.feed event (notControllerFeedSQL).
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	prefix, condition, args = core.NoRecordVisibility, ` and `+notControllerFeedSQL, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
