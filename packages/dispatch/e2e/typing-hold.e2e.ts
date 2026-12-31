@@ -43,7 +43,7 @@ import {
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
+import { INBOX, seedInbox } from "./inbox-reading-pane";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
@@ -481,9 +481,7 @@ for (const { key, leaves } of [
       await page.setViewportSize({ height: 900, width: 1440 });
       await page.goto(INBOX);
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decisionAskId);
-      const card = inboxPane(page)
-        .locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`)
-        .locator("article[data-testid^=ask-]");
+      const card = inboxPane(page).locator(`[data-ask-card="${decisionAskId}"]`);
       await card.getByRole("radio").first().check();
       const box = card.locator("[data-ask-answer]");
       await box.click();
