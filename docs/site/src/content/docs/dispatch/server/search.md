@@ -370,6 +370,7 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
+Once any project is private, the record of a search that names no project filter is listed only to the one who made it and to whoever sees every project, because the search ran over every project; a search made from the page of a project or an issue names only the project of a number, so the same holds for it.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
