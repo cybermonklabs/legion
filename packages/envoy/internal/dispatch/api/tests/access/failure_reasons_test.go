@@ -113,7 +113,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.agent = newReasonAgent(t, rig, "a member's agent for another project", uuid.NewString(), apitest.SightSeen)
-	w.inside = newReasonAgent(t, rig, "a member's agent for the agent's project", uuid.NewString(), apitest.SightSeen, apitest.SightHidden)
+	w.inside = newReasonAgent(t, rig, "a member's agent for each of their projects", uuid.NewString())
 	w.inside.told = true
 	w.own = newReasonAgent(t, rig, "the agent itself", own, apitest.SightSeen)
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
@@ -131,8 +131,12 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 func newReasonAgent(t *testing.T, rig *testserver.BrokerTokenRig, name, session string, projects ...string) reasonReader {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person, answer.Projects = session, apitest.SightControl, projects
+	answer := apitest.ConsentedToken(caller.Jkt, "")
+	if len(projects) != 0 {
+		answer = apitest.LiveNamedToken(caller.Jkt)
+		answer.Projects = projects
+	}
+	answer.Session, answer.Person = session, apitest.SightControl
 	token := "token-of-" + session
 	rig.Broker.Says(token, answer)
 	return reasonReader{name: name, session: session, token: token, caller: caller}
