@@ -61,7 +61,8 @@ function checksOf({ checked }: CheckedWrite, advice: WriteAdvice | undefined): r
 function meaningTimedOut({ suggestions }: Check): boolean {
   return (
     suggestions?.search === "keywords_only" &&
-    String(suggestions.search_note).startsWith(MEANING_TIMED_OUT)
+    typeof suggestions.search_note === "string" &&
+    suggestions.search_note.startsWith(MEANING_TIMED_OUT)
   );
 }
 
@@ -80,7 +81,9 @@ async function askedByMeaning(
     const related = answered.filter(
       ({ owner }) => owner.kind !== "document" || owner.artifact_id !== document
     );
-    if (related.length === 0 && answered.length > 0) return first;
+    if (related.length === 0 && answered.length > 0) {
+      return first && { ...first, ...defined("other_projects", second.other_projects) };
+    }
     return {
       ...second,
       related,

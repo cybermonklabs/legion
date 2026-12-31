@@ -2594,6 +2594,22 @@ describe("the check asked again by meaning", () => {
       );
       expect(alone.details.advice, tool).toEqual(first);
 
+      const elsewhere = await executeWrite(
+        tool,
+        args,
+        first,
+        undefined,
+        {},
+        standIn({
+          ...byMeaning([own]),
+          other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
+        })
+      );
+      expect(elsewhere.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n` +
+          "Answered questions in other projects:\n- OPS: OPS-9 ["
+      );
+
       const nothing: Suggestions = { ...byMeaning([]), outcome: "none" };
       const none = await executeWrite(tool, args, first, undefined, {}, standIn(nothing));
       expect(none.text, tool).toContain(
