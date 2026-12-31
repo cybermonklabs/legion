@@ -175,7 +175,7 @@ func (l *bootReadsLane) rerun(r bootReadsRerun) {
 
 func (l *bootReadsLane) awaitApplied(seq uint64) {
 	l.t.Helper()
-	bootReadsAwait(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
+	testwait.Until(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
 		info, err := l.js.ConsumerInfo(l.copyStream(), envoybustest.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
@@ -335,15 +335,10 @@ func bootReadsSample(text, name string) (float64, bool) {
 	return 0, false
 }
 
-func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
-	t.Helper()
-	testwait.Until(t, what, read)
-}
-
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {
 	t.Helper()
 	var bound *nats.ConsumerInfo
-	bootReadsAwait(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
+	testwait.Until(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
 		info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false

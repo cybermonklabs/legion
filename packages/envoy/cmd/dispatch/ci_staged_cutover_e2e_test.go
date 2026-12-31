@@ -101,11 +101,11 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	reconciling := func() []string {
 		t.Helper()
-		return process.goroutinesIn(t, "main.(*startupState).runLegacyCIPolling.", functionName(duty.RunLeasedFenced))
+		return process.goroutinesIn(t, functionName((*startupState).runLegacyCIPolling), functionName(duty.RunLeasedFenced))
 	}
 	waitPass := func(before int) {
 		t.Helper()
-		bootReadsAwait(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
+		testwait.Until(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
 			n := passes()
 			return fmt.Sprintf("%d passes, was %d", n, before), n > before
 		})
@@ -118,7 +118,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
-		bootReadsAwait(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
+		testwait.Until(t, "the legacy verify-request watch to match the serving mode", func() (string, bool) {
 			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
 			if err != nil {
 				return err.Error(), false
@@ -132,7 +132,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantWindow := func(passed bool) {
 		t.Helper()
-		bootReadsAwait(t, "the merge window to read the selected CI source", func() (string, bool) {
+		testwait.Until(t, "the merge window to read the selected CI source", func() (string, bool) {
 			snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadEveryWindowSnapshot(t.Context(), s.database.Pool, bootReadsRepo, time.Now())
 			if err != nil {
 				return err.Error(), false

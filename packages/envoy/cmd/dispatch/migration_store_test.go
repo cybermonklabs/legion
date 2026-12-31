@@ -119,7 +119,7 @@ func requireConfiguredPoolCapacity(t *testing.T, pool interface {
 	}()
 	id := <-acquirer
 	testwait.UntilBeforeAnswer(t, fmt.Sprintf("an acquire beyond the pool's %d connections to wait for one", want), "that acquire", acquired, func() (string, bool) {
-		trace := traceOf(goroutinetest.Traces(), id)
+		trace, _ := goroutinetest.Trace(id)
 		return trace, strings.HasPrefix(trace, fmt.Sprintf("goroutine %d [select", id)) && strings.Contains(trace, "semaphore.(*Weighted).Acquire(")
 	})
 	stopWaiting()

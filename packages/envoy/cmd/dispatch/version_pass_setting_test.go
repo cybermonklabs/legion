@@ -90,20 +90,28 @@ func deltaVersions(t *testing.T, database *store.Store) []int {
 
 func awaitAWholeVersionPass(t *testing.T, database *store.Store, process *dispatchProcess) {
 	t.Helper()
+	reading := func() []string {
+		return process.goroutinesIn(t, functionName(runVersionPass), functionName(processes.LackingVersionForms))
+	}
 	for _, call := range []string{"a call of the version pass", "the call after it"} {
 		gate, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatalf("hold the version pass at its gate: %v", err)
 		}
+		t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
 		if _, err := gate.Exec(t.Context(), `lock table server_process_version_forms in access exclusive mode`); err != nil {
 			t.Fatalf("hold the version pass at its gate: %v", err)
 		}
 		testwait.Until(t, call+" to wait at its read of the live processes", func() (fmt.Stringer, bool) {
-			return process.Output, len(process.goroutinesIn(t, functionName(runVersionPass), functionName(processes.LackingVersionForms))) != 0
+			return process.Output, len(reading()) != 0
 		})
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatalf("let the version pass go on: %v", err)
 		}
+		testwait.Until(t, call+" to end its read of the live processes", func() (string, bool) {
+			held := reading()
+			return strings.Join(held, "\n\n"), len(held) == 0
+		})
 	}
 }
 

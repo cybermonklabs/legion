@@ -83,6 +83,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 
 func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	var probes []time.Time
 	testwait.Until(t, "A, which has shut its documents down, to probe Postgres two more times as it waits for the connections in use", func() ([]time.Time, bool) {
 		select {
@@ -91,7 +92,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		default:
 		}
 		var probed time.Time
-		if err := run.pair.database.Pool.QueryRow(testwait.Context(t), `
+		if err := run.pair.database.Pool.QueryRow(reading, `
 			select coalesce(max(query_start), 'epoch') from pg_stat_activity
 			where datname = current_database() and application_name = 'dispatch-health'`).Scan(&probed); err != nil {
 			t.Fatalf("read when a process last probed Postgres: %v", err)

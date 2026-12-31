@@ -57,7 +57,11 @@ func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
 
 func (p *dispatchProcess) goroutines(t *testing.T) []string {
 	t.Helper()
-	return strings.Split(strings.TrimSpace(string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))), "\n\n")
+	stacks := string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))
+	if !strings.HasPrefix(stacks, "goroutine ") {
+		t.Fatalf("Dispatch's profiler answered no goroutine stacks: %.300q", stacks)
+	}
+	return strings.Split(strings.TrimSpace(stacks), "\n\n")
 }
 
 func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
@@ -74,9 +78,17 @@ func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
 
 func (p *dispatchProcess) goroutinesIn(t *testing.T, frames ...string) []string {
 	t.Helper()
-	return slices.DeleteFunc(p.goroutines(t), func(trace string) bool {
-		return slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) })
-	})
+	return holding(p.goroutines(t), frames...)
+}
+
+func holding(traces []string, frames ...string) []string {
+	var held []string
+	for _, trace := range traces {
+		if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
+			held = append(held, trace)
+		}
+	}
+	return held
 }
 
 func functionName(function any) string {

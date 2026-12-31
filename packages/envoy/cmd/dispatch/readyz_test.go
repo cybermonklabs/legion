@@ -563,10 +563,10 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 			return
 		}
 		first := readPostgresFirstMessage(client)
-		if action := slowPostgresFirstMessage(first); action != postgresForward {
-			if action == postgresDelay {
-				healthDials.Add(1)
-			}
+		switch slowPostgresFirstMessage(first) {
+		case postgresDelay:
+			healthDials.Add(1)
+		case postgresRejectSSL, postgresInvalid:
 			return
 		}
 		select {
@@ -576,10 +576,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 		}
 		link.serve(client, upstream, first...)
 	})
-	query := dsn.Query()
-	query.Del("connect_timeout")
-	dsn.RawQuery = query.Encode()
-	env["DATABASE_URL"] = dsn.String()
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", fmt.Sprint(readinessPollTimeout.Seconds()))
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -589,10 +586,10 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
 	dialled := healthDials.Load()
-	testwait.Until(t, "three more readiness polls to dial the database, whose answer each read of /readyz keeps missing", func() (int64, bool) {
+	testwait.Until(t, "three more dials for the health pool's one connection, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
-		polls := healthDials.Load() - dialled
-		return polls, polls >= 3
+		dials := healthDials.Load() - dialled
+		return dials, dials >= 3
 	})
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
@@ -1006,8 +1003,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	nameServerConnections(t, env)
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	p := stepProcessThatPolledUntilReady(t, db, env)
 
 	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
@@ -1024,10 +1020,9 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
-	awaitHeartbeats(t, db, 3)
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	awaitHeartbeats(t, db, 3)
-	endServerConnectionsToReportStats(t, db)
+	awaitNoReleaseWork(t, p)
+	stopToReportStats(t, db, p)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

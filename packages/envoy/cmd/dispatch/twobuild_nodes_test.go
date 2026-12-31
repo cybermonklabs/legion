@@ -229,8 +229,7 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
-	began := time.Now()
-	testwait.UntilPolling(t, time.Second, fmt.Sprintf("the block-index tick's object pass or the decisions step's phase 1 to cure the node of %s, with no backfill run", ref), func() (string, bool) {
+	untilWithin(t, within, time.Second, fmt.Sprintf("the block-index tick's object pass or the decisions step's phase 1 to cure the node of %s, with no backfill run", ref), func() (string, bool) {
 		held := documentNodeState(t, builds, ref)
 		if held != graphstore.StateLive {
 			return "the node is " + held, false
@@ -238,9 +237,6 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 		incomplete := incompleteLines(runTwoBuildStoreCensus(t, builds))
 		return fmt.Sprintf("the node is %s and the census names %q", held, incomplete), len(incomplete) == 0
 	})
-	if took := time.Since(began); took > within {
-		t.Fatalf("this build cured the node of %s after %s, want within %s, three ticks of its block index and 30 s", ref, took, within)
-	}
 }
 
 func incompleteLinesNaming(census, ref string) []string {

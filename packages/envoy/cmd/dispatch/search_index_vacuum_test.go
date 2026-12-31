@@ -24,7 +24,7 @@ import (
 //nolint:paralleltest // it needs the server that starts automatic VACUUMs every second, one test at a time.
 func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 	const index, pauseSetting = "search_items_bm25_message", "pg_textsearch.debug_segment_graph_snapshot_pause_ms"
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	database := storetest.Open(t)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {

@@ -121,16 +121,18 @@ func (l *intentListener) storedOf(id string) []intentSend {
 
 func (l *intentListener) awaitNothingOwed(t *testing.T, builds *twoBuilds, current *dispatchProcess, issue string) (last string) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "no delivery intent to be owed", func() (int, bool) {
 		var owed int
-		if err := builds.database.Pool.QueryRow(testwait.Context(t), `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
+		if err := builds.database.Pool.QueryRow(reading, `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
 			t.Fatalf("count the delivery intents still owed: %v", err)
 		}
 		return owed, owed == 0
 	})
 	resumed := logLine("dispatch duty: leased pass ran", "lease", api.DeliveryResumeLease)
-	passes := len(current.linesMatching(resumed))
 	last = current.mention(t, issue, "A mention after every other delivery.", "session:"+intentSessionTwo)
+	current.awaitLinesQueuedSoFar(t)
+	passes := len(current.linesMatching(resumed))
 	testwait.Until(t, "the current build to send a later mention and to end a whole pass of its delivery resume", func() ([]intentSend, bool) {
 		sends := l.sends()
 		return sends, len(l.sendsOf(last)) > 0 && len(current.linesMatching(resumed)) >= passes+2

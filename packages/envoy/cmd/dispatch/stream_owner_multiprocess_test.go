@@ -23,7 +23,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const streamKeeper = "internal/bus.(*Client).keep("
+const (
+	streamKeeper           = "internal/bus.(*Client).keep("
+	streamSubjectsFollower = "internal/bus.(*Client).followDeployedSubjects("
+)
 
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	t.Parallel()
@@ -76,7 +79,11 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	if keeping := p.goroutinesIn(t, streamKeeper); len(keeping) != 0 {
+	running := p.goroutines(t)
+	if len(holding(running, streamSubjectsFollower)) == 0 {
+		t.Fatalf("Dispatch's goroutines name no %s, which its bus client starts beside the keeper of a client that owns the stream, so they show nothing of a keeper:\n%s", streamSubjectsFollower, strings.Join(running, "\n\n"))
+	}
+	if keeping := holding(running, streamKeeper); len(keeping) != 0 {
 		t.Errorf("Dispatch keeps the notification stream:\n%s", strings.Join(keeping, "\n\n"))
 	}
 

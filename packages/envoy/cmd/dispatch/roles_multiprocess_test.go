@@ -4627,7 +4627,7 @@ func readWorkerFillProgress(t *testing.T, database *store.Store) workerFillProgr
 
 func requireWorkerFillsDone(t *testing.T, database *store.Store, last int64) {
 	t.Helper()
-	testwait.Until(t, "the keyword cursor and BM25 progress row to advance", func() (workerFillProgress, bool) {
+	testwait.Until(t, fmt.Sprintf("the keyword cursor to reach %d and the BM25 fill to end with the owed counts", last), func() (workerFillProgress, bool) {
 		progress := readWorkerFillProgress(t, database)
 		return progress, progress.keyword >= last && progress.id != "" && progress.done && progress.counted
 	})
@@ -4707,10 +4707,7 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search counts") {
 			t.Errorf("worker started %v; want keyword fill and search counts", started)
 		}
-		testwait.Until(t, fmt.Sprintf("the worker alone to bring the keyword cursor to %d and to end the BM25 fill with the owed counts", ids[len(ids)-1]), func() (workerFillProgress, bool) {
-			progress := readWorkerFillProgress(t, database)
-			return progress, progress.keyword >= ids[len(ids)-1] && progress.id != "" && progress.done && progress.counted
-		})
+		requireWorkerFillsDone(t, database, ids[len(ids)-1])
 		textversionstest.AwaitRowsUntil(t, database, ids, nil)
 		for _, fill := range workerFills {
 			if running := worker.goroutinesIn(t, functionName(fill)); len(running) == 0 {
@@ -5026,18 +5023,15 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		if !rig.fillHeld(lease, "fill-take-c") {
 			t.Fatal("C lost the search-items-fill lease before its SIGKILL, so D's takeover would not follow from the kill")
 		}
-		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
+		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
+		takeover, cancel := context.WithDeadline(testwait.Context(t), deadline)
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
-		deadline, _ := takeover.Deadline()
-		testwait.Until(t, "D to resume the BM25 counts fill, which C left at (comment, bm25-take-01)", func() (workerFillProgress, bool) {
+		untilWithin(t, time.Until(deadline), testwait.Poll, fmt.Sprintf("D to resume the BM25 counts fill, which C left at (comment, bm25-take-01), within %v of C's SIGKILL", keywordFillTakeOverWithin), func() (workerFillProgress, bool) {
 			return readWorkerFillProgress(t, database), rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
 		})
-		if late := time.Since(deadline); late >= 0 {
-			t.Fatalf("D resumed the BM25 counts fill %v past the %v it has after C's SIGKILL", late, keywordFillTakeOverWithin)
-		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}

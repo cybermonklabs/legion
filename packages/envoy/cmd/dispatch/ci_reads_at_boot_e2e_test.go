@@ -247,7 +247,7 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line, func() (string, bool) {
+		testwait.Until(s.t, loop.name+"'s line "+loop.line, func() (string, bool) {
 			return "no such line yet", process.Output.Lines(loop.line) != ""
 		})
 		first, _, _ := strings.Cut(process.Output.Lines(loop.line), "\n")
@@ -324,12 +324,12 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	second := s.start("the boot after the purge")
 	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
-	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
+	testwait.Until(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
 		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
 	})
 	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
+	testwait.Until(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
 		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
@@ -482,7 +482,7 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
-	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
+	testwait.Until(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
@@ -544,7 +544,7 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) {
+	testwait.Until(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
 		holds := held && !incomplete && status.ID == want.ID && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
@@ -563,7 +563,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
-	bootReadsAwait(t, "one more merge window reconcile pass", func() (string, bool) {
+	testwait.Until(t, "one more merge window reconcile pass", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -880,6 +880,6 @@ func (s *bootReadsServer) head(sha string) cievents.Head {
 
 func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (string, bool)) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
+	testwait.Until(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }

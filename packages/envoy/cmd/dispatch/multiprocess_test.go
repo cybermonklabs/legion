@@ -853,15 +853,6 @@ func waitForPublisherWithin(t *testing.T, pair *dispatchPair, within time.Durati
 	return publisher, issued
 }
 
-func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
-	t.Helper()
-	began := time.Now()
-	testwait.UntilPolling(t, poll, what, read)
-	if took := time.Since(began); took > within {
-		t.Fatalf("waited %v for %s, want at most %v", took, what, within)
-	}
-}
-
 func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2980,6 +2971,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		if disconnectedAt.IsZero() {
 			report, err := holder.readHealthReport(reading)
 			if err == nil && report.NATS != nil && !*report.NATS {
+				standby.awaitLinesQueuedSoFar(t)
 				disconnectedAt, lastExpiry, triesBefore = time.Now(), hold.expires, standbyTries(standby, durable)
 			}
 			return "the holder's health report not yet showing NATS down", false
@@ -3170,6 +3162,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 	reading := testwait.ReadingContext(t)
 	started := time.Now()
 	triesBefore := map[string]int{}
+	pair.awaitLinesQueuedSoFar(t)
 	for _, durable := range deliveryDurables {
 		triesBefore[durable] = standbyTries(pair.other(holders[durable]), durable)
 	}
