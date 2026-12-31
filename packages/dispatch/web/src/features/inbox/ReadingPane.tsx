@@ -300,6 +300,25 @@ interface DrawnDocument extends ShownDocument {
   readonly askId: string;
 }
 
+function namedVersion(
+  documents: readonly RequestDocument[],
+  artifactId: string
+): number | undefined {
+  return documents.find(({ document }) => document.artifact_id === artifactId)?.document.version;
+}
+
+function heldForVersion(
+  documents: readonly RequestDocument[],
+  drawn: DrawnDocument | undefined,
+  name: string
+): string | null {
+  if (drawn === undefined) return null;
+  const named = namedVersion(documents, drawn.artifact.id);
+  return named === undefined || named === drawn.version
+    ? null
+    : `You are reading version ${drawn.version} of ${name}. This request is for version ${named}.`;
+}
+
 function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | undefined {
   const review = reviews.find(({ kind, state }) => state === "approved" && kind === "person");
   return review === undefined ? undefined : { by: review.actor, version: review.version };
@@ -371,7 +390,9 @@ function ApprovalBody({
   const picked = pickedQuery.data;
   const latestVersion =
     picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
-  const pickedVersion = askedHere?.version ?? latestVersion;
+  const pickedVersion =
+    askedHere?.version ??
+    (picked === undefined ? undefined : (namedVersion(documents, pickedId) ?? latestVersion));
   const pickedMark = useApprovedMark(approval, pickedId, picked, settled);
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
@@ -487,6 +508,7 @@ function ApprovalBody({
   const nameOf = (id: string): string =>
     documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
   const shownName = nameOf(shownId);
+  const versionHold = heldForVersion(documents, drawnHere, shownName);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
 
@@ -501,6 +523,7 @@ function ApprovalBody({
                 <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
               )
         }
+        approvalHold={versionHold}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}
@@ -526,17 +549,28 @@ function ApprovalBody({
                     artifactId: picking,
                     askId: ask.id,
                     version:
-                      picking === shownId && shown?.version !== shownVersions[0]?.number
-                        ? shown?.version
-                        : undefined,
+                      picking === pickedId
+                        ? askedHere?.version
+                        : picking === shownId && shown?.version !== namedVersion(documents, shownId)
+                          ? shown?.version
+                          : undefined,
                   })
                 }
                 shown={shownId}
+                shownVersion={shown?.version}
               />
               {shown === undefined ? null : (
                 <VersionControl
+                  named={namedVersion(documents, shown.artifact.id)}
                   onPick={(version) =>
-                    setAsked({ artifactId: shown.artifact.id, askId: ask.id, version })
+                    setAsked({
+                      artifactId: shown.artifact.id,
+                      askId: ask.id,
+                      version:
+                        version === namedVersion(documents, shown.artifact.id)
+                          ? undefined
+                          : version,
+                    })
                   }
                   shown={shown.version}
                   versions={shownVersions}
