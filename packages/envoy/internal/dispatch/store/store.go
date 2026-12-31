@@ -507,7 +507,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 	}
-	step := &indexBuildStep{budget: s.budget}
+	step := &runState{builds: indexBuildStep{budget: s.budget}}
 	for _, migration := range plan.Steps {
 		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
 		if ran {
@@ -518,6 +518,25 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 	}
 	return applied, s.grantRunnerTables(ctx, run)
+}
+
+type runState struct {
+	builds indexBuildStep
+	judged pgmigrate.Judged
+}
+
+func (r *runState) buildStep() *indexBuildStep {
+	if r == nil {
+		return nil
+	}
+	return &r.builds
+}
+
+func (r *runState) judgedTable() *pgmigrate.Judged {
+	if r == nil {
+		return nil
+	}
+	return &r.judged
 }
 
 const migrationLockKey int64 = 8150001
@@ -695,7 +714,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
@@ -710,7 +729,7 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
@@ -720,7 +739,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
-		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -765,6 +784,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	if err != nil {
 		return false, err
 	}
+	if ran {
+		step.judgedTable().Recorded(migration)
+	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	return ran, nil
 }
@@ -775,7 +797,7 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (ran bool, err error) {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (ran bool, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
@@ -796,7 +818,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := locking.PinSession(ctx, conn); err != nil {
 		return false, fmt.Errorf("pin the runner's settings: %w", err)
 	}
-	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
+	applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
 	if err != nil {
 		return false, fmt.Errorf("check migration: %w", err)
 	}
@@ -805,7 +827,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, nil
 	}
 	if index, ok := indexBuildOf(migration); ok {
-		return s.applyMarkedBuild(ctx, locking, conn, step, markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+		ran, err = s.applyMarkedBuild(ctx, locking, conn, step.buildStep(), markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+		if ran && err == nil {
+			step.judgedTable().Recorded(migration)
+		}
+		return ran, err
 	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err
@@ -813,5 +839,6 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
 		return false, err
 	}
+	step.judgedTable().Recorded(migration)
 	return true, nil
 }

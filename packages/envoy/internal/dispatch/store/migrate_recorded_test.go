@@ -85,6 +85,43 @@ func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T
 	}
 }
 
+const wholeVersionRead = `select version, name, checksum, applied_checksum from "schema_migrations" order by version`
+
+// TestAWalkReadsItsVersionTableWholeAsOftenWhateverItsLength is a walk that judges its version
+// table whole once, not once for each migration (pgmigrate.Judged): a walk of five migrations,
+// a marked index build and a non-transactional drop among them, reads the table whole as often as
+// a walk of one.
+func TestAWalkReadsItsVersionTableWholeAsOftenWhateverItsLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	five := fstest.MapFS{
+		"migrations/0001_a.up.sql":         {Data: []byte("create table a (id int)")},
+		"migrations/0002_a_id.up.sql":      {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists a_id on a (id);")},
+		"migrations/0003_b.up.sql":         {Data: []byte("create table b (id int)")},
+		"migrations/0004_drop_a_id.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ndrop index concurrently if exists a_id;")},
+		"migrations/0005_c.up.sql":         {Data: []byte("create table c (id int)")},
+	}
+	one := fstest.MapFS{"migrations/0001_a.up.sql": five["migrations/0001_a.up.sql"]}
+	reads := map[int]int64{}
+	for _, set := range []fstest.MapFS{one, five} {
+		counted := &countingStatements{text: wholeVersionRead}
+		store := openIsolatedStoreWithPool(t, countingPool(counted))
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate the set of %d: %v", len(set), err)
+		}
+		if got := recordedVersionCount(t, store); got != len(set) {
+			t.Fatalf("schema_migrations holds %d rows after the set of %d", got, len(set))
+		}
+		reads[len(set)] = counted.count.Load()
+	}
+	if reads[1] == 0 {
+		t.Fatalf("the walk of one migration read schema_migrations whole no time: wholeVersionRead is not the statement the runner sends, so the counts prove nothing")
+	}
+	if reads[5] != reads[1] {
+		t.Errorf("the walk of five migrations read schema_migrations whole %d times, the walk of one %d; want as often", reads[5], reads[1])
+	}
+}
+
 func recordedVersionCount(t *testing.T, store *Store) int {
 	t.Helper()
 	var rows int
