@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -208,6 +209,35 @@ func TestAMessageWhileASubagentRunsStartsItsOwnTurn(t *testing.T) {
 		wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonCompleted)
 		if ends := r.daemon.ends(); ends[1].Turn != started.Turn || ends[1].CostUSD != 1 {
 			t.Fatalf("the second turn ended as %+v, want the turn %s with a cost of 1 dollar", ends[1], started.Turn)
+		}
+	})
+}
+
+// A job that starts in a turn that Claude Code began itself is in the journal before that turn ends.
+func TestADeathInATurnOfTheProgramNamesTheJobThatStartedInIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.agent.Jobs("local_bash", "first")
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Start a job.").next()
+		pass(time.Second)
+		r.agent.Jobs("local_bash")
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(time.Second)
+			r.agent.Jobs("local_bash", "second")
+			return turn.Hold()
+		})
+		pass(3 * time.Second)
+		r.agent.Play = nil
+		r.dies()
+		pass(time.Hour)
+		if told := strings.Join(r.prompts()[1:], "\n"); strings.Count(told, "(second)") != 1 || strings.Contains(told, "(first)") {
+			t.Errorf("after the death the agent got %q, want the second job once and the first one not at all", told)
 		}
 	})
 }
