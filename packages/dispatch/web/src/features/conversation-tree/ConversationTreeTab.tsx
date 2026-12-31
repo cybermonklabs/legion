@@ -41,7 +41,7 @@ import {
   wroteBy,
 } from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
-import type { ConversationNode } from "./conversation-wire";
+import { type ConversationNode, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
@@ -86,7 +86,7 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
+import { type EditSession, type NodePlace, nodeNow, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -144,7 +144,7 @@ export default function ConversationTreeTab({
   const acts = useNodeActs({
     forget,
     issueKey,
-    onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
+    isOpen: (row) => editingNow.current?.row === row,
     onUndone: setCameBack,
     treeNow,
   });
@@ -173,12 +173,22 @@ export default function ConversationTreeTab({
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<Editing | null>(null);
+  const unsavedRows = useMemo(() => {
+    const rows = new Map<string, TreeRow>();
+    for (const [id, { text }] of acts.unsaved) {
+      const row = tree.rows.get(id);
+      if (row !== undefined) rows.set(id, { ...row, text, tree: undefined });
+    }
+    return rows;
+  }, [acts.unsaved, tree.rows]);
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const sessions = useRef(new Map<string, EditSession>());
   const editingNow = useRef(editing);
   editingNow.current = editing;
+  const unsavedNow = useRef(acts.unsaved);
+  unsavedNow.current = acts.unsaved;
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
@@ -525,8 +535,7 @@ export default function ConversationTreeTab({
   const save = useCallback(
     (row: string, draft: string) => {
       const session = sessions.current.get(row);
-      if (session === undefined || draft === session.sent || draft === session.refused) return;
-      acts.save(session, draft);
+      if (session !== undefined) acts.save(session, draft);
     },
     [acts]
   );
@@ -559,20 +568,31 @@ export default function ConversationTreeTab({
           : undefined;
       const address = own === undefined ? row.address : storedAddress(issueKey, own);
       if (address === undefined) return;
+      const going = sessions.current.get(row.id);
+      const words =
+        going?.out === true ? (going.next ?? going.sent) : unsavedNow.current.get(row.id)?.text;
+      if (going !== undefined && words !== undefined) {
+        setSelected(row.id);
+        setEditing({ draft: words, row: row.id });
+        return;
+      }
+      const { revision, text } = nodeNow(client, issueKey, nodeAddress(row.node)) ?? row.node;
       sessions.current.set(row.id, {
         address,
-        original: row.text,
-        refused: undefined,
-        revision: row.node.revision,
+        next: undefined,
+        original: text,
+        out: false,
+        refusedWhileOpen: false,
+        revision,
         row: row.id,
         saved: false,
-        sent: row.text,
+        sent: text,
         ...(own === undefined ? {} : { stored: own }),
       });
       setSelected(row.id);
-      setEditing({ draft: row.text, row: row.id });
+      setEditing({ draft: text, row: row.id });
     },
-    [issueKey, mayEdit]
+    [client, issueKey, mayEdit]
   );
 
   const placeFor = useCallback(
@@ -1345,11 +1365,12 @@ export default function ConversationTreeTab({
                           parentNode={parentNode}
                           pending={acts.pending.has(item.id)}
                           position={position}
-                          row={row}
+                          row={unsavedRows.get(row.id) ?? row}
                           selected={selected === item.id}
                           serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                           siblings={siblings.length}
                           tabStop={tabStop === item.id}
+                          unsaved={acts.unsaved.has(row.id)}
                         />
                       );
                     })}
