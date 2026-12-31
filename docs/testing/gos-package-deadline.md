@@ -3,7 +3,7 @@
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
 The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
 
-The tests of `packages/envoy/internal/dispatch/api` are in 18 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+The tests of `packages/envoy/internal/dispatch/api` are in one package for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
 `access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issuelists`, `issues`, `issuestate`, `legion`, `plain`, `projects`, `rest`, `roundtrips`, `routes` and `search`.
 Four of them hold the tests of issues and projects, and a new test goes to the one of its topic:
 
