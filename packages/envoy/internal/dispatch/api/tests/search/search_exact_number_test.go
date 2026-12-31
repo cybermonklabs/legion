@@ -1196,3 +1196,17 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 		requireCounts(t, answer, 5)
 	})
 }
+
+func TestZZTheOperatorsOfASearchOfAMissingProject(t *testing.T) {
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateInteractionIssue(t, handler, "OPSA", "Harbour logbook", "Daily entries of the harbour.")
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	for _, at := range []string{"", "&as_of=" + url.QueryEscape(cut.String())} {
+		for _, project := range []string{"NOPE", "OPSA"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?q="+url.QueryEscape("harbour -storm")+"&project="+project+at, nil, "alice")
+			t.Logf("OPERATORS %s at=%t status=%d %s", project, at != "", answer.Code, answer.Body.String())
+		}
+	}
+	t.Fail()
+}
