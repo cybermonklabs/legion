@@ -1707,7 +1707,10 @@ func answerWindowChecks(ctx context.Context, tx pgx.Tx, repo windowRepo, number 
 		return err
 	}
 	if _, err := savepoint.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil); err != nil {
-		return windowObservationKept{errors.Join(err, savepoint.Rollback(ctx))}
+		if rollbackErr := savepoint.Rollback(ctx); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return windowObservationKept{err}
 	}
 	return savepoint.Commit(ctx)
 }
