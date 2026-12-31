@@ -196,8 +196,11 @@ const moveBackTaskKey = "default/" + moveBackTask
 
 type moveBackTaskWorkflow struct {
 	team, attempt, importID string
-	snapshot                dispatch.WorkflowSnapshot
-	take                    dispatch.TaskTake
+	// agentKey is the agent the daemon binds the task's launches to: the implementer, or the root architect for a task
+	// whose step its owner runs (taskAgentKey).
+	agentKey string
+	snapshot dispatch.WorkflowSnapshot
+	take     dispatch.TaskTake
 }
 
 func seedMoveBackWorkflows(r *idleWakeRig) {
@@ -220,15 +223,22 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: key, Generation: generation, Task: moveBackTask, BlockText: brief, State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Merges: true}
+		// A root architect seed owns its issue's task, as a step a plan gives its owner: the launch runs on the root
+		// architect's claim, and Dispatch records the architect as its agent.
+		agentKey, agent, bindingAgent := string(claim.RoleImplementer), claim.Agent(claim.RoleImplementer), string(claim.RoleImplementer)
+		if claim.IsTreeArchitect(issue.role, issue.key, issue.tree) {
+			agentKey, agent, bindingAgent = "owner", "", string(claim.RoleArchitect)
+		}
 		step := record.PlanStep{Issue: key, Generation: generation, Task: task.Task, Position: 1, Role: string(claim.RoleImplementer),
-			Type: stepplan.TypeImplementation, AgentKey: string(claim.RoleImplementer), Agent: claim.Agent(claim.RoleImplementer)}
+			Type: stepplan.TypeImplementation, AgentKey: agentKey, Agent: agent}
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return seedRunningPlan(ctx, tx, r.records, version, []record.PlanTask{task}, []record.PlanStep{step},
 				map[string]record.RunEntry{task.Task: {Entry: 1, Task: brief}}, map[string]claim.Token{task.Task: worker})
 		}); err != nil {
 			t.Fatalf("seed the retained V34 implementation of %s: %v", key, err)
 		}
-		run := roleEntryRun(t, r.pool, key, claim.RoleImplementer)
+		// The run's role is its place's: the architect for a step its owner runs (record.PlaceRole).
+		run := roleEntryRun(t, r.pool, key, record.PlaceRole(task.Place.Kind, step))
 		if run.Mark != record.RunOpen || run.Claim != worker || run.Kept.ID == "" {
 			t.Fatalf("retained implementation of %s = %+v, want an open V34 run of %s", key, run, worker)
 		}
@@ -244,7 +254,7 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID}
+		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID, agentKey: bindingAgent}
 		if err := r.pool.QueryRow(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 			values ($1, $2, gen_random_uuid(), $3, $4, $5) returning import_id::text`,
 			key, r.cfg.Project, generation, tasks, legacy).Scan(&fixture.importID); err != nil {
@@ -413,7 +423,7 @@ func (f *moveBackTaskWorkflow) serve(w http.ResponseWriter, req *http.Request, b
 			return false
 		}
 		if !slot.LaunchReady || run != slot.Attempt || input.TeamRun != f.team || !liveUUID(input.BindingID) ||
-			input.ReadinessRevision != slot.ReadinessRevision || input.AgentKey != string(claim.RoleImplementer) ||
+			input.ReadinessRevision != slot.ReadinessRevision || input.AgentKey != f.agentKey ||
 			input.Repository != liveRepo || input.PullRequest != 0 || input.Revision != "" {
 			return refuse("the launch does not match the current implementation")
 		}
