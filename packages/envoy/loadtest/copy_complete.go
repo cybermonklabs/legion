@@ -94,7 +94,13 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	if multiple >= 2 {
 		need(copyStepSeed, "", 0)
 	}
+	if rec.carriesKeys() {
+		need(copyStepFillKeys, "", 0)
+	}
 	for r := 1; r < multiple; r++ {
+		if rec.carriesKeys() {
+			need(copyStepReplicate, "agent_sessions", r)
+		}
 		for _, table := range replicaTables {
 			need(copyStepReplicate, table, r)
 		}
@@ -125,6 +131,15 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	}
 	if amiss != "" {
 		return fmt.Errorf("copy %q is not complete: its key triggers %s are off or in another mode than the normal one, so a server's writes would not cost what production's do", copyID, amiss)
+	}
+	if rec != nil {
+		amiss, err := keyFillAmiss(ctx, database.Pool, rec.carriesKeys())
+		if err != nil {
+			return err
+		}
+		if amiss != "" {
+			return fmt.Errorf("copy %q is not complete: %s", copyID, amiss)
+		}
 	}
 	if rec != nil && rec.ImageMigrated {
 		if err := checkCopyRequiredBehavior(ctx, database.Pool); err != nil {

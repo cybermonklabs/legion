@@ -65,7 +65,7 @@ func TestTheCopyHoldsTheTextOfUploadedFiles(t *testing.T) {
 			t.Fatalf("%s: %d rows, %v", change.sql, tag.RowsAffected(), err)
 		}
 	}
-	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 2, PrivateProjects: []string{}})
+	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 2, PrivateProjects: []string{}, StoredKeys: copyStoredKeysCarry})
 
 	read := func(t *testing.T, issue string) (text, item string) {
 		t.Helper()

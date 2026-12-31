@@ -206,8 +206,10 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 		if owner != copyID {
 			return fmt.Errorf("harness fill cursor belongs to copy %q, not %q", owner, copyID)
 		}
-		if err := setKeyTriggers(ctx, db.Pool, false); err != nil {
-			return err
+		if !rec.carriesKeys() {
+			if err := setKeyTriggers(ctx, db.Pool, false); err != nil {
+				return err
+			}
 		}
 		if err := fillCopySearchItems(ctx, db, progress, files); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)

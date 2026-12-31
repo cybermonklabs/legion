@@ -355,6 +355,13 @@ var copyWrittenAfter = map[string][]string{
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
 	"check_state_pull_scope_owed":   {"issues"},
+	"comment_list_marks":            {"artifacts", "issues"},
+	"comment_watermarks":            {"artifacts", "issues"},
+	"doc_ask_block_authors":         {"artifacts"},
+	"item_person_mentions":          {"asks", "comments", "messages"},
+	"question_document_revisions":   {"artifacts"},
+	"question_owner_revisions":      {"artifacts", "issues"},
+	"question_version_revisions":    {"artifacts"},
 }
 
 var copyReplicaIDs = map[string][]string{
@@ -784,6 +791,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.finishSeed(ctx); err != nil {
 		return err
 	}
+	if rec.carriesKeys() {
+		if err := mp.fillStoredKeys(ctx, logger); err != nil {
+			return err
+		}
+	}
 	if err := mp.writeTexts(ctx, logger, opts, tables); err != nil {
 		return err
 	}
@@ -810,6 +822,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
+		if rec.carriesKeys() {
+			if err := mp.replicateSessions(ctx, r); err != nil {
+				return fmt.Errorf("replicate agent_sessions replica %d: %w", r, err)
+			}
+		}
 		for _, table := range tables {
 			if err := mp.replicate(ctx, logger, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
@@ -875,6 +892,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	if err := setKeyTriggers(ctx, database.Pool, true); err != nil {
 		return err
+	}
+	if rec.carriesKeys() {
+		if err := openServerKeyFill(ctx, database.Pool); err != nil {
+			return err
+		}
 	}
 	if err := mp.vacuumLarge(ctx, logger); err != nil {
 		return err
@@ -1495,6 +1517,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
+	if in(copyEmptyOf(table)) {
+		return storedKeyExpr(c.Name, col), true
+	}
 	if in(rule.VectorCols) {
 		if c.UDT == "halfvec" {
 			return fmt.Sprintf("loadtest_copy.vec(%s::vector, $1)::halfvec", col), true
@@ -1907,7 +1932,11 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
-	if err := truncateNonKeptTables(ctx, mp.db.Pool); err != nil {
+	var filled []string
+	if mp.rec.carriesKeys() {
+		filled = []string{"agent_sessions", "key_fills"}
+	}
+	if err := truncateNonKeptTables(ctx, mp.db.Pool, filled...); err != nil {
 		return fmt.Errorf("empty omit, derived and cache tables after the multiply: %w", err)
 	}
 	tx, err := mp.db.Pool.Begin(ctx)

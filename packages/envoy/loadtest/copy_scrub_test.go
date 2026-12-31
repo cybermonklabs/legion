@@ -362,7 +362,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 
 	outDir := t.TempDir()
-	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 3, PrivateProjects: []string{"PRIVFLG"}, OutDir: outDir})
+	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 3, PrivateProjects: []string{"PRIVFLG"}, OutDir: outDir, StoredKeys: copyStoredKeysCarry})
 	rec, err := readCopyRecordFile(outDir)
 	if err != nil {
 		t.Fatalf("read the copy's record: %v", err)

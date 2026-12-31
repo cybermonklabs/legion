@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,6 +63,7 @@ type copyOptions struct {
 	ImageMigrated     bool
 	WriteDisplayTrees bool
 	FileSearch        string
+	StoredKeys        string
 	AfterCopyFills    []string
 	Probe             copyTargetProbe
 	StopAfterSteps    int
@@ -264,6 +266,18 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, fmt.Errorf("the saved copy's file_search is %q and this invocation's is %q: go on with the saved one (-file-search)", rec.FileSearch, fileSearch)
 	}
 	logger.Printf("the rows of uploaded text files in search_items: %s", fileSearch)
+	storedKeys, err := copyStoredKeys(ctx, database.Pool, opts.StoredKeys)
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		// Only the multiply uses the value, so a copy that ended after its scrub takes the one of this run.
+		if saved := cmp.Or(rec.StoredKeys, copyStoredKeysEmpty); rec.Multiple > 0 && saved != storedKeys {
+			return nil, fmt.Errorf("the saved copy's stored_keys is %q and this invocation's is %q: go on with the saved one (-stored-keys)", saved, storedKeys)
+		}
+		rec.StoredKeys = storedKeys
+	}
+	logger.Printf("the stored keys of row security: %s", storedKeys)
 	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
 	if err != nil {
 		return nil, err
@@ -305,6 +319,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		rec.ImageMigrated = opts.ImageMigrated
 		rec.WriteDisplayTrees = opts.ImageMigrated && opts.WriteDisplayTrees
 		rec.FileSearch = fileSearch
+		rec.StoredKeys = storedKeys
 		openChecks, err := countOpenChecks(ctx, database.Pool)
 		if err != nil {
 			return nil, err
@@ -824,6 +839,7 @@ type copyCLIConfig struct {
 	imageMigrated     bool
 	writeDisplayTrees bool
 	fileSearch        string
+	storedKeys        string
 	afterCopyFills    []string
 	titleCheckAccept  string
 	endBy             string
@@ -868,7 +884,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    census-<recovery point>.md under -out. Before the time shift, sample the
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
-                   -title-check-accept names it. The HNSW indexes of embeddings and, at a
+                   -title-check-accept names it. Then fill the keys of row security in the
+                   source's rows, unless -stored-keys is empty. The HNSW indexes of embeddings and, at a
                    multiple above 1, those of the partitions of meaning_vectors and the secondary
                    indexes of graph_tuples are dropped before the shift and built after the last
                    replica, one at a time, from the definitions the drop recorded; the copy
@@ -938,6 +955,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.imageMigrated, "image-migrated", false, "the Dispatch image already migrated this database: check its supported schema without running the load generator's compiled migrations")
 	fs.BoolVar(&cfg.writeDisplayTrees, "write-display-trees", false, "with -image-migrated: opt in to building display trees with the load generator's parser; ordinary copies always build them")
 	fs.StringVar(&cfg.fileSearch, "file-search", copyFileSearchAll, "the rows of uploaded text files in search_items, as a server with that DISPATCH_FILE_SEARCH writes them: all, or off for none; a schema whose server cannot search files gets none")
+	fs.StringVar(&cfg.storedKeys, "stored-keys", copyStoredKeysCarry, "the keys of row security in the copy's rows: carry to have the server's own fill write them once, before the first replica, and give each replica its source's, or empty to leave them to a server; a schema without key_fills gets none")
 	fs.Func("after-copy-fill", "a harness fill preparation will run after the multiply; search_items is required with -image-migrated", func(name string) error {
 		if name != "search_items" {
 			return fmt.Errorf("-after-copy-fill %q is unknown; the supported fill is search_items", name)
@@ -1034,6 +1052,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		ImageMigrated:     cfg.imageMigrated,
 		WriteDisplayTrees: cfg.writeDisplayTrees,
 		FileSearch:        cfg.fileSearch,
+		StoredKeys:        cfg.storedKeys,
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:     cfg.checkComplete,
@@ -1058,6 +1077,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if cfg.fileSearch != copyFileSearchAll && cfg.fileSearch != copyFileSearchOff {
 		return nil, copyOptions{}, fmt.Errorf("-file-search %q is neither all nor off", cfg.fileSearch)
+	}
+	if cfg.storedKeys != copyStoredKeysCarry && cfg.storedKeys != copyStoredKeysEmpty {
+		return nil, copyOptions{}, fmt.Errorf("-stored-keys %q is neither carry nor empty", cfg.storedKeys)
 	}
 
 	for _, v := range []struct{ flag, value string }{{"-probe-visibility", cfg.probeVisibility}, {"-check-visibility", cfg.checkVisibility}} {
