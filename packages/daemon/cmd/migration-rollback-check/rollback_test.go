@@ -646,11 +646,26 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantError: unplaced("untouched", "") + "\n" + unplaced("candidate-migrated", ""),
 		},
 		{
-			name:     "another logger's record on stderr is the same on both schemas",
-			baseline: run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`)),
-			migrated: run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`)),
-			wantError: unplaced("untouched", `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`) + "\n" +
-				unplaced("candidate-migrated", `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`),
+			name:       "the tree lock's retry records differ",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`)),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:14:17 WARN tree lock: retrying transaction operation=claims reason="serialization failure"`, `2026/12/31 01:14:18 WARN tree lock: retrying transaction`)),
+			wantOutput: receipt(test, 5, 6) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+		},
+		{
+			name:     "a record in the logger's format whose message is not in the set is the same on both schemas",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 WARN admission: slots reading failed error=timeout")),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:00:44 WARN admission: slots reading failed error=timeout")),
+			wantError: unplaced("untouched", "2026/12/31 01:00:44 WARN admission: slots reading failed error=timeout") + "\n" +
+				unplaced("candidate-migrated", "2026/12/31 01:00:44 WARN admission: slots reading failed error=timeout"),
+		},
+		{
+			name:     "a record in the logger's format whose message is not in the set differs",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 WARN tree lock: retrying transactions operation=test")),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 WARN tree lock: retrying transactions operation=test")),
+			wantError: unplaced("untouched", "2026/12/31 01:00:44 WARN tree lock: retrying transactions operation=test") + "\n" +
+				unplaced("candidate-migrated", "2026/12/31 01:14:17 WARN tree lock: retrying transactions operation=test") + "\n" +
+				changed(test, compared(captured, "2026/12/31 01:00:44 WARN tree lock: retrying transactions operation=test"),
+					compared(captured, "2026/12/31 01:14:17 WARN tree lock: retrying transactions operation=test")),
 		},
 		{
 			name:     "a store logger message at a level the store does not write it at",
