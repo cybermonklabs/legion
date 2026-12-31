@@ -36,6 +36,18 @@ const OLDER_LEASES: readonly Order[] = [
   [...AFTER_ANOTHER, "the lease before comes back", "other releases"],
   [...AFTER_ANOTHER, "other takes", "push", "read served", "other releases"],
   [...PASSED_ON, "other takes", "beat", "read served", "the lease before comes back"],
+  [
+    ...HELD,
+    "leases are lost",
+    ...HELD,
+    "the lease before comes back",
+    "want",
+    "claim arrives",
+    "release",
+    "time",
+    "release lost",
+    "claim served",
+  ],
 ];
 const RESTORED: readonly Order[] = [
   [...PASSED_ON, "an old lease comes back"],
@@ -53,6 +65,15 @@ const OLD_RELEASES: readonly Order[] = [
     "claim newest served",
     "claim served",
   ],
+];
+const UNPROVED_RIGHTS: Order = [
+  "earlier process holds",
+  "want",
+  "rights go",
+  "claim served",
+  "rights come",
+  "rights go",
+  "claim told to wait",
 ];
 const TWO_CLAIMS: readonly Order[] = [
   ["want", "time", "release", "ends"],
@@ -92,7 +113,13 @@ const STARTS: readonly Order[] = [
 
 export const EARLY_STARTS = [...STARTS.slice(0, 14), ...TWO_CLAIMS, ...FORCE_THAT_WAITS];
 export const LATER_STARTS = STARTS.slice(14);
-export const LATE_STARTS = [...LATE_ANSWERS, ...RESTORED, ...OLDER_LEASES, ...OLD_RELEASES];
+export const LATE_STARTS = [
+  ...LATE_ANSWERS,
+  ...RESTORED,
+  ...OLDER_LEASES,
+  ...OLD_RELEASES,
+  UNPROVED_RIGHTS,
+];
 
 export interface OrderSearch {
   readonly orders: number;

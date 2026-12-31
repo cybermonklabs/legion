@@ -200,16 +200,15 @@ export class RoleChecks {
   ): () => void {
     const { heard: last } = this;
     const { verb } = flight.request;
-    const { isRefusal, isOfWord, saysWho, wasOpen } = after;
+    const { isRefusal, isOfWord, saysWho, wasOpen, name, isOfProcess } = after;
     this.#learns(flight, answer, now, before, saysWho);
     const judge = this.#judge;
     if (after.isOurs) this.#ours = Math.max(this.#ours, flight.servedAt ?? 0);
     if (isRefusal) this.denied = { call: this.#calls.all.length };
-    else if (this.denied && (verb === "claim" || verb === "read")) {
+    else if (this.denied && (verb === "claim" || (verb === "read" && !isOfProcess))) {
       if (flight.isAllowed && flight.id > this.denied.call) this.denied = undefined;
     }
     if (verb !== "read" || saysWho) this.turnAt = undefined;
-    const { name, isOfProcess } = after;
     const isPending = last?.kind === "pending";
     const isKnown = isOfProcess ? last?.holder === undefined : last?.holder === name;
     if (isPending && isKnown && name !== undefined) this.stillAt = now;
@@ -226,7 +225,7 @@ export class RoleChecks {
     const isBetween = isNobody && before.who === "ours";
     if (isBetween && epoch > before.epoch && last?.kind === "held") this.isLossUntold = wasOpen;
     const isWaiting = judge.isNamed("claim", now);
-    const isClaimOut = judge.isClaimOut(now);
+    const isClaimOut = judge.isClaimOut();
     const isAskedSince = flight.id > judge.refusedBy;
     return () => {
       this.settled(now);
@@ -244,6 +243,10 @@ export class RoleChecks {
       if (isBetween && wasOpen && isLost && !isWaiting) {
         judge.fail("the host hears lost, and its open claim still has to say who has the role");
       }
+      const isWon = wasOpen && judge.word?.isEnded === true && judge.knowsOurs;
+      if (isWon && this.denied === undefined && this.heard?.kind !== "held") {
+        judge.fail("a wish ends with the session's own hold, and the host does not hear held");
+      }
       if (isNobody && this.isLossUntold && isWaiting) {
         judge.fail("a hold is over, the claim waits for a named time, and the host hears nothing");
       }
@@ -260,7 +263,8 @@ export class RoleChecks {
     const isForced = wasOpen && word?.seen !== undefined && word.kind === "take";
     if (isLook && isForced && (epoch ?? 0n) <= (word.seen ?? 0n)) return;
     if (isOfProcess) {
-      if (isLook && wasOpen && isWaiting && this.heard?.kind !== "pending") {
+      const isDue = isLook && wasOpen && isWaiting && this.denied === undefined;
+      if (isDue && this.heard?.kind !== "pending") {
         judge.fail("the claim waits, another process has the role, and the host does not hear it");
       }
       return;

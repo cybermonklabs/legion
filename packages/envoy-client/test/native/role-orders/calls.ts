@@ -15,6 +15,7 @@ export interface Flight {
   isServed: boolean;
   isSettled: boolean;
   isPutOff: boolean;
+  isFromBeforeRestore: boolean;
   served: RoleAnswer | undefined;
   servedAt?: number;
   turn?: number;
@@ -49,6 +50,7 @@ export class Calls {
       isServed: false,
       isSettled: false,
       isPutOff: false,
+      isFromBeforeRestore: false,
       served: undefined,
     };
     this.all.push(flight);
@@ -87,14 +89,15 @@ export class Calls {
     return !isServed && !isSettled;
   }
 
-  areClaimsSettled(): boolean {
-    const answered = this.of("read").filter(({ served, isSettled, isPutOff }) => {
-      return served !== undefined && isSettled && !isPutOff;
+  isAskedAfter({ sentAt: claimedAt }: Flight): boolean {
+    return this.of("read").some(({ served, isSettled, isPutOff, sentAt }) => {
+      const isAnswered = served !== undefined && isSettled && !isPutOff;
+      return isAnswered && sentAt - claimedAt >= SETTLES_MS;
     });
-    return this.of("claim").every(
-      ({ sentAt, isSettled }) =>
-        isSettled || answered.some((read) => read.sentAt - sentAt >= SETTLES_MS)
-    );
+  }
+
+  areClaimsSettled(): boolean {
+    return this.of("claim").every((claim) => claim.isSettled || this.isAskedAfter(claim));
   }
 
   oldClaim(): Flight | undefined {

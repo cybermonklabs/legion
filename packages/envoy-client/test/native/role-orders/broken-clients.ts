@@ -18,6 +18,16 @@ const HELD: Order = ["want", "claim served"];
 const PASSED_ON: Order = [...HELD, "other takes", "push", "read served"];
 const AFTER_ANOTHER: Order = ["other takes", "other releases", ...HELD];
 const WANTED_AGAIN: Order = [...PASSED_ON, "an old lease comes back", "want", "claim served"];
+const FOUND_AGAIN: Order = [
+  "a quarter of an hour",
+  "an old lease comes back",
+  "ask",
+  "read served",
+  "release told to wait long and carried out",
+  "an old lease comes back",
+  "ask",
+  "read served",
+];
 const HANDED_BACK: Order = [
   ...HELD,
   "handled",
@@ -135,15 +145,29 @@ const tellsAlso =
     },
   });
 
-const tellsLostAfter =
-  (verb: RoleRequest["verb"]): Change =>
+const tellsAfter =
+  (verb: RoleRequest["verb"], notice: RoleNotice): Change =>
   ({ host, send }) => ({
     send: (request, answer) =>
       send(request, (given) => {
         answer(given);
-        if (request.verb === verb) host.tell(request.request, { kind: "lost" });
+        if (request.verb === verb) host.tell(request.request, notice);
       }),
   });
+
+const tellsNoHoldAfterALoss: Change = ({ host }) => {
+  let isLost = false;
+  return {
+    host: {
+      give: (item) => host.give(item),
+      tell: (role, notice) => {
+        isLost ||= notice.kind === "lost";
+        if (!isLost || notice.kind !== "held") host.tell(role, notice);
+      },
+      tellSession: (notice) => host.tellSession(notice),
+    },
+  };
+};
 
 const tellsWithTheNextAnswer =
   (kind: RoleNotice["kind"]): Change =>
@@ -259,6 +283,22 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
   "keeps a lease that a restore has brought back": {
     breaks: swallows(({ verb }) => verb === "release"),
     order: [...PASSED_ON, "an old lease comes back", "beat", "read served"],
+    fault: "an epoch that is over is still this session's, and no release goes for it",
+  },
+  "sends such a release once, though it has no answer": {
+    breaks: swallows(({ verb }, nth) => verb === "release" && nth > 1),
+    order: [
+      ...PASSED_ON,
+      "an old lease comes back",
+      "beat",
+      "read served",
+      "release lost",
+      "time",
+      "a second",
+      "ask",
+      "time",
+      "read served",
+    ],
     fault: "an epoch that is over is still this session's, and no release goes for it",
   },
   "releases such a lease once more after the answer": {
@@ -394,6 +434,16 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     order: [...HELD, "handled", "receipt served", "release"],
     fault: "a role that the host gave up is still held",
   },
+  "releases a lease only once that two restores have brought back": {
+    breaks: swallows(({ verb }, nth) => verb === "release" && nth > 2),
+    order: [...HELD, "handled", "receipt served", "release", "release served", ...FOUND_AGAIN],
+    fault: "a role that the host gave up is still held",
+  },
+  "releases such a lease only once after another session had the role": {
+    breaks: swallows(({ verb }, nth) => verb === "release" && nth > 1),
+    order: [...PASSED_ON, "other releases", ...FOUND_AGAIN],
+    fault: "the session holds the role, and the host has heard lost",
+  },
   "claims no more once the role is pending": {
     breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 1),
     order: ["earlier process holds", "want", "claim served"],
@@ -519,12 +569,12 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     fault: "the look after a superseded has no answer, and does not go again",
   },
   "tells a loss while its wish is open": {
-    breaks: tellsLostAfter("claim"),
+    breaks: tellsAfter("claim", { kind: "lost" }),
     order: HANDED_BACK_BY_ANOTHER,
     fault: "the host hears lost, and its wish is still open",
   },
   "tells a loss while its claim is on its way": {
-    breaks: tellsLostAfter("read"),
+    breaks: tellsAfter("read", { kind: "lost" }),
     order: [...HELD, "ask", "want", "other takes", "other releases", "read served"],
     fault: "the host hears lost, and its open claim still has to say who has the role",
   },
@@ -545,6 +595,40 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     breaks: keepsQuiet("pending"),
     order: ["want", "claim told to wait long", "earlier process holds", "beat", "read served"],
     fault: "the claim waits, another process has the role, and the host does not hear it",
+  },
+  "takes a look at an earlier process of its session for the proof of its rights": {
+    breaks: tellsAfter("read", { kind: "pending" }),
+    order: [
+      "earlier process holds",
+      "want",
+      "rights go",
+      "claim served",
+      "rights come",
+      "claim told to wait",
+      "beat",
+      "read served",
+    ],
+    fault: "after a not_allowed the host hears pending before an answer allows it",
+  },
+  "says nothing of the hold that its claim has won after a slow look at another session": {
+    breaks: tellsNoHoldAfterALoss,
+    order: [
+      ...HELD,
+      "other takes",
+      "want",
+      "time",
+      "a second",
+      "claim told to wait long",
+      "push",
+      "a second",
+      "a second",
+      "a second",
+      "a second",
+      "read served",
+      "other releases",
+      "claim answer lost",
+    ],
+    fault: "a wish ends with the session's own hold, and the host does not hear held",
   },
   "says nothing of another session while its claim has to wait": {
     breaks: keepsQuiet("lost"),
