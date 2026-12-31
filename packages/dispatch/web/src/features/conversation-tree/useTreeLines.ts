@@ -287,7 +287,10 @@ export function useTreeLines({
       if (line?.kind !== "post") return;
       pauses.current.set(
         key,
-        window.setTimeout(() => saveNow.current(key), POST_PAUSE_MS)
+        window.setTimeout(
+          () => saveNow.current(key),
+          line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
+        )
       );
     },
     [lineOf, patch]
