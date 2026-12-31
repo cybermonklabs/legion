@@ -127,33 +127,6 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
-// notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
-// decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
-// which it reads through reader, in that order. It answers the reason the outbox passes the notice
-// over at one of those checks, or "" for a notice that passes them all. The transaction can still
-// pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
-// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and reads the notice again on its next pass.
-//
-// nats-server's removal by age passes over a message that it cannot read. That message stays the
-// stream's first, and every later one that leaves by age counts as removed from inside the stream.
-// So before the outbox refuses a notice or fails on its copy, it asks for the first message that the
-// server can read (noticedCopy). Where that one lies past the copy, the outbox takes the notice: the
-// copy left, or it is part of a damaged start of the stream, which never leaves by age and would
-// hold back every notice for good. Any other unreadable copy fails the pass: its notice, and every
-// later one behind it, waits for a next pass that can read the copy or finds the first readable
-// message past it. Where another server holds the copy whole, that is the first pass after that
-// server leads the stream.
-func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
-	read, err := readExpiryNotice(ctx, reader, stored)
-	if err != nil || read.refusal == nil {
-		return "", err
-	}
-	return read.refusal.Error(), nil
-}
-
 type expiryNotice struct {
 	bus.KeptCopyExpiry
 	post    listenerwire.DispatchPost

@@ -679,6 +679,26 @@ jobs:
           pattern: bazel-bep-part-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/package-results
 
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
