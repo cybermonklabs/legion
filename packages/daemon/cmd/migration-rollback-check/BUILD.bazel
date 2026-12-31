@@ -5,6 +5,8 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "migration-rollback-check_lib",
     srcs = [
+        "accepted.go",
+        "check.go",
         "main.go",
         "main_nocgo.go",
         "reads.go",
@@ -32,4 +34,10 @@ go_test(
     size = "small",
     srcs = ["rollback_test.go"],
     embed = [":migration-rollback-check_lib"],
+    tools = ["go_stdlib"],  # keep
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
+    ],
 )

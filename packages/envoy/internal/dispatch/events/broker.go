@@ -191,7 +191,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		lockEventOwner(batch, event, &event.Project)
 	}
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e)}
 	if logins != nil {
 		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
@@ -440,7 +440,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			return err
 		}
 		types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
-		reachesNobody[index] = ReachesNobody(event.Type, payload)
+		reachesNobody[index] = ReachesNobody(*event)
 	}
 	first := written[0]
 	owner, _ := eventOwnerLock(first)
@@ -646,20 +646,16 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 	})
 }
 
-// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// ReachesNobody reports whether an event is sent to nobody:
 // a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
 // stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
-func ReachesNobody(eventType string, payload []byte) bool {
-	switch eventType {
+func ReachesNobody(e model.Event) bool {
+	switch e.Type {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		stored, err := model.DecodeEventPayload(eventType, payload)
-		if err != nil {
-			return false
-		}
-		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		removal, err := model.SubscriptionRemoved.Payload(e)
 		return err == nil && removal.Reported
 	}
 	return false
@@ -670,7 +666,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
-		if targetedMessage(model.DecodedEventPayload(e)) {
+		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {
 			return true
 		}
 	}
@@ -681,7 +677,8 @@ func Quiet(e model.Event) bool {
 		update, err := model.IssueUpdated.Payload(e)
 		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
-		return rankOrderOnly(e)
+		update, err := model.ProjectUpdated.Payload(e)
+		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -706,7 +703,7 @@ func Quiet(e model.Event) bool {
 		}
 	case model.NodeChangedEventType:
 		changed, err := model.NodeChanged.Payload(e)
-		return err == nil && !changed.ByPerson
+		return err == nil && (!changed.ByPerson || movesPostsAlone(changed.Nodes))
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
 		return err == nil && !added.Version.Named
@@ -727,20 +724,15 @@ func (b *Broker) Notify(e model.Event) bool {
 	return e.Actor.Kind == "user"
 }
 
-func targetedMessage(payload any) bool {
-	switch message := payload.(type) {
-	case model.MessageEventPayload:
-		return message.Target != nil
-	case model.UndecodedEventPayload:
-		return model.StoredPayloadString(message, "target") != ""
-	default:
-		return false
-	}
-}
-
 func quietCheckState(e model.Event) bool {
 	state, err := model.CheckStateChanged.Payload(e)
 	return err == nil && state.Quiet
+}
+
+// movesPostsAlone reports whether nodes, the nodes of one node.changed, are all asks and comments
+// the write moved (model.ChangedNode.MovesPost): a move of a question or a post wakes nobody.
+func movesPostsAlone(nodes []model.ChangedNode) bool {
+	return len(nodes) > 0 && !slices.ContainsFunc(nodes, func(node model.ChangedNode) bool { return !node.MovesPost() })
 }
 
 func resolvedPriorityOnly(update model.IssueEventPayload) bool {
@@ -754,18 +746,6 @@ func resolvedPriorityOnly(update model.IssueEventPayload) bool {
 
 func rankCaused(update model.IssueEventPayload) bool {
 	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
-}
-
-func rankOrderOnly(e model.Event) bool {
-	var changed []string
-	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
-		var members map[string]json.RawMessage
-		_ = json.Unmarshal(stored, &members)
-		_ = json.Unmarshal(members["changed"], &changed)
-	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
-		changed = update.Changed
-	}
-	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {

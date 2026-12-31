@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Legion preserves an approval when GitHub still counts it and it covers the pull request's
+  changes. After a merge of the base into such a pull request, the reviewer posts `COMMENT` for
+  a correct merge resolution. In approval mode it posts `REQUEST_CHANGES` for a faulty one, and
+  the reviewer's task brief now allows both events for that review. In comment mode it posts
+  `COMMENT` and reports a faulty resolution for repair. The architect and merger ask for a new
+  approval only when the earlier approval no longer applies. In approval mode the merger's task
+  brief asks for a fresh review only where the repository requires one or the pull request holds
+  changes the earlier review did not cover, and it waits for a passing review of a conflict it
+  resolved by hand.
+time: 2026-12-30T12:10:12Z
+custom:
+  Issue: INFRA-5373

@@ -59,7 +59,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 		t.Fatal("need the released daemon, its released implementer pane, and no tester or handoff before releasing the turn")
 	}
 
-	const reportRoute = "route=/api/v2/issues/{key}/runs/{run}/report"
+	const reportRoute = "unmatched"
 	control := "/api/v2/issues/" + r.key + "/runs/00000000-0000-4000-8000-000000001234/report"
 	status, body, err := dispatchExchange(r.dispatch.client, r.dispatch.base, http.MethodPut, control, map[string]any{}, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+r.dispatch.token)
@@ -70,11 +70,13 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	var controlLine string
 	r.await("new Dispatch to log the refused control report PUT", time.Minute, func() bool {
 		puts := legacyReportPuts(r.dispatch.output.String(), r.key)
-		if len(puts) != 1 || !slices.Contains(strings.Fields(puts[0]), "path="+control) || !slices.Contains(strings.Fields(puts[0]), reportRoute) {
+		if len(puts) != 1 {
 			return false
 		}
-		controlLine = puts[0]
-		return true
+		path, _ := puts[0].Field("path")
+		route, _ := puts[0].Field("route")
+		controlLine = puts[0].Raw
+		return path == control && route == reportRoute
 	})
 
 	implementation := legacyImplementationBefore(r)
@@ -125,8 +127,8 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 		t.Fatalf("Dispatch handoffs = %+v, want one legacy handoff %s version 1 for %s", handoffs, r.implementRecord.ID, before.Session)
 	}
 	puts := legacyReportPuts(r.dispatch.output.String(), r.key)
-	if !slices.Equal(puts, []string{controlLine}) {
-		t.Fatalf("new Dispatch logged report PUTs other than the refused access-log control: %q", puts)
+	if len(puts) != 1 || puts[0].Raw != controlLine {
+		t.Fatalf("new Dispatch logged report PUTs other than the refused access-log control: %+v", puts)
 	}
 	for _, row := range daemonMessages(t, r.twoTree.logs.String(), "workflow: a relaunch on another role profile ends its agent's run and starts the step again") {
 		if row["agent"] == string(implementer) {
@@ -226,21 +228,4 @@ func verifiedV34HandoffBuild(t *testing.T, build twoTreeBuild, dir string) twoTr
 	build.Digests["legion"] = twoTreeDigest(t, build.Legion)
 	t.Logf("verified %s at %s against %s; archive %s, executable %s", legacyReportTag, legacyReportCommit, legacyReportPublisher, legacyReportArchiveSHA256, build.Digests["legion"])
 	return build
-}
-
-func legacyReportPuts(output, issue string) []string {
-	prefix := "path=/api/v2/issues/" + issue + "/runs/"
-	var puts []string
-	for line := range strings.Lines(output) {
-		if !strings.Contains(line, `msg="dispatch: request"`) {
-			continue
-		}
-		fields := strings.Fields(line)
-		if slices.Contains(fields, "method=PUT") && slices.ContainsFunc(fields, func(field string) bool {
-			return strings.HasPrefix(field, prefix) && strings.HasSuffix(field, "/report")
-		}) {
-			puts = append(puts, line)
-		}
-	}
-	return puts
 }

@@ -143,3 +143,40 @@ for (const size of SIZES) {
     else await expect(marked).toHaveAttribute("data-tree-map", here);
   });
 }
+
+// SLOW(>=2s): two posts, a page load, two stored replies and a reload.
+test("tree-zoom-write: with a post open alone, Enter writes a reply that shows under it, Shift+Tab leaves the reply there, and the whole tree holds it in that place after a reload", async ({
+  page,
+}) => {
+  const key = (await createIssue({ project: PROJECT, title: "A reply inside a zoom" })).key;
+  const post = await comment(key, `dispatch://${key}`, "The post that is open alone.");
+  await comment(key, `dispatch://${key}`, "Another post at the top.");
+  await page.setViewportSize({ height: 900, width: 800 });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const rows = page.getByTestId("tree-tab").locator("[data-tree-row]");
+  await expect(rows).toHaveCount(2);
+
+  await rowOf(page, `comment/${post}`).focus();
+  await page.keyboard.press(".");
+  await expect(rows).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  const line = page.locator("[data-tree-line]");
+  await expect(line, "Enter opened no row that shows").toHaveCount(1);
+  await expect(line.locator("textarea")).toBeFocused();
+  await expect(line).toHaveAttribute("aria-level", "2");
+  await page.keyboard.press("Shift+Tab");
+  await expect(line, "Shift+Tab took the row out of sight").toHaveAttribute("aria-level", "2");
+  const words = "A reply written inside the zoom.";
+  await page.keyboard.type(words);
+  await page.keyboard.press("Escape");
+  const reply = page.locator('[data-tree-row^="comment/"]').filter({ hasText: words });
+  await expect(reply).toHaveCount(1);
+  await reply.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(reply).toHaveAttribute("aria-level", "2");
+
+  await page.reload();
+  await expect(rows).toHaveCount(3);
+  await expect(reply).toHaveAttribute("aria-level", "2");
+  await expect(rows.nth(1)).toContainText(words);
+});

@@ -33,9 +33,9 @@ const (
 	keptProject = "KEPT"
 
 	afterRestorePrinted = `access tokens ended: 4
-read tokens ended: 0
-result grants deleted: 0
-approve grants deleted: 0
+read tokens ended: 1
+result grants deleted: 1
+approve grants deleted: 1
 kept answers "full member" deleted: 3
 kept answers "not held" deleted: 2
 kept answers about projects deleted: 1
@@ -102,14 +102,15 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 		t.Fatalf("the trade of %s, whom Dispatch holds = %d %v, want 400 %s", held.person, status, body, oauthwire.MembershipHeld)
 	}
 	stop(first)
-	if standing := keptAnswers(t, liveURL); standing != (kept{full: 3, notHeld: 2, held: 1, projects: 1}) {
-		t.Fatalf("the backup keeps the answers %+v, want three full members, one of them held, and one about the project", standing)
+	if standing := keptAnswers(t, liveURL); standing != (kept{full: 3, notHeld: 2, held: 1, projects: 1, rights: 4}) {
+		t.Fatalf("the backup keeps %+v, want three full members, one of them held, an answer about the project and four tokens", standing)
 	}
 	backedUp, err := url.Parse(liveURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	restoredURL := testdb.DatabaseOn(t, liveURL, strings.TrimPrefix(backedUp.Path, "/"), "broker_restored")
+	addOneOfEachGrant(t, restoredURL)
 
 	second := start(liveURL)
 	status, answered := refreshed(t, newLiveBroker(second.Addr, busyKey), busy)
@@ -142,7 +143,7 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 		t.Errorf("broker %s printed\n%s\nwant\n%s", afterRestoreCommand, printed, afterRestorePrinted)
 	}
 	if standing := keptAnswers(t, restoredURL); standing != (kept{held: 1}) {
-		t.Errorf("the restored database keeps the answers %+v after broker %s, want only that %s is held", standing, afterRestoreCommand, held.person)
+		t.Errorf("the restored database keeps %+v after broker %s, want only that %s is held", standing, afterRestoreCommand, held.person)
 	}
 
 	dispatch.SetDown(true)
@@ -201,8 +202,30 @@ func refreshed(t *testing.T, box *liveBroker, refresh string) (int, map[string]a
 	}, "")
 }
 
-// kept counts the answers of Dispatch that a database keeps.
-type kept struct{ full, notHeld, held, projects int }
+// addOneOfEachGrant adds what the brokers of this test give nobody: a read token and both grants.
+func addOneOfEachGrant(t *testing.T, databaseURL string) {
+	t.Helper()
+	st, err := store.Open(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, statement := range []string{
+		`insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint)
+			values ('example-read', 'example-read', '{}', now() + interval '1 hour', 'example-key')`,
+		`insert into result_grants (id, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values (gen_random_uuid(), 'example-result', 's', 's', 'p', '{}', '{}', repeat('a', 64), now() + interval '1 hour')`,
+		`insert into approve_grants (id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			select gen_random_uuid(), 'example-approve', id, 's', 's', 'p', '{}', '{}', repeat('a', 64), now() + interval '1 hour' from launcher_credentials limit 1`,
+	} {
+		if _, err := st.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+// kept counts the answers of Dispatch that a database keeps, and its live tokens and grants.
+type kept struct{ full, notHeld, held, projects, rights int }
 
 func keptAnswers(t *testing.T, databaseURL string) kept {
 	t.Helper()
@@ -216,8 +239,10 @@ func keptAnswers(t *testing.T, databaseURL string) kept {
 	var k kept
 	if err := st.Pool.QueryRow(ctx, `select (select count(*) from person_member_kind where member_kind = 'full'),
 		(select count(*) from person_standing where not held), (select count(*) from person_standing where held),
-		(select count(*) from project_standing)`).Scan(&k.full, &k.notHeld, &k.held, &k.projects); err != nil {
-		t.Fatalf("count the kept answers: %v", err)
+		(select count(*) from project_standing),
+		(select count(*) from oauth_access_tokens where active) + (select count(*) from oauth_narrowed_access_tokens where active)
+			+ (select count(*) from result_grants) + (select count(*) from approve_grants)`).Scan(&k.full, &k.notHeld, &k.held, &k.projects, &k.rights); err != nil {
+		t.Fatalf("count what the database keeps: %v", err)
 	}
 	return k
 }

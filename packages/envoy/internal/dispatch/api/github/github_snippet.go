@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -110,7 +111,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
-			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
+			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	reader, as, err := s.snippetReader(r, caller, human)

@@ -5,17 +5,28 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/components/list/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  requestApproval,
+  resolveAsk,
+} from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
-import { drawer } from "./inbox-drawer";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
 import { asSession } from "./inbox-threads";
+import { viewPanel } from "./issue-views";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openRefPicker, pickReference } from "./ref-picker";
+import { openFresh, openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
@@ -128,6 +139,60 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
   return held;
 }
 
+async function cardFacts(card: Locator): Promise<Record<string, string | undefined>> {
+  await expect(card.locator("[data-ask-card-head]").first()).toBeAttached();
+  await expect(card.locator("[data-ask-byline]").first()).toBeAttached();
+  await expect(
+    card.locator('[data-ask-byline] [data-agent-state="unknown"]'),
+    "a session the byline names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
+  const { held, now, times } = await card.evaluate((node) => {
+    const own = (selector: string) =>
+      [...node.querySelectorAll<HTMLElement>(selector)].filter(
+        (found) => found.closest("[data-ask-card]") === node
+      );
+    const shown = (element: Element) =>
+      element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const joined = (values: readonly (string | undefined)[]) => {
+      const distinct = [...new Set(values.filter((value) => value !== undefined))];
+      return distinct.length === 0 ? undefined : distinct.join(" ≠ ");
+    };
+    const heads = own("[data-ask-card-head]");
+    const bylines = own("[data-ask-byline]");
+    const within = (parts: readonly HTMLElement[], selector: string) =>
+      parts.flatMap((part) => [...part.querySelectorAll<HTMLElement>(selector)]).filter(shown);
+    const states = within(heads, "[data-ask-state]");
+    const held: Record<string, string | undefined> = {
+      asker: joined(within(bylines, "[data-byline-name]").map((name) => name.innerText.trim())),
+      copy: joined(heads.map((head) => head.dataset.askCopy)),
+      label: joined(states.map((state) => state.innerText.trim())),
+      state: joined(states.map((state) => state.dataset.askState)),
+      urgency: joined(
+        within(heads, "[data-ask-head-urgency]").map((word) => word.dataset.askUrgency)
+      ),
+    };
+    const times = bylines.flatMap((byline) => {
+      const time = byline.querySelector<HTMLTimeElement>("[data-byline-time] time");
+      if (time === null) return [];
+      const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
+      return [
+        { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
+      ];
+    });
+    held.at = joined(times.map((time) => time.at));
+    held.time = held.at;
+    held.anchor = node.querySelector("blockquote")?.textContent ?? undefined;
+    return { held, now: Date.now(), times };
+  });
+  for (const { at, short, text } of times) {
+    const form: RelativeTimeForm = short ? "short" : "long";
+    expect
+      .soft(text.trim(), `the time of ${at} says its ${form} form`)
+      .toBe(relativeTimeLabel(new Date(at), now, form));
+  }
+  return held;
+}
+
 test("one ask header says the same of an open, an answered and a resolved ask wherever it is drawn @phone", async ({
   browser,
 }) => {
@@ -165,16 +230,19 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, open.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, open.id));
+    const shared = {
       anchor: quote,
       asker: "Planner",
       at: open.created_at,
       copy: `dispatch://${issue.key}/ask/${open.id}`,
-      label: "Open",
-      state: "open",
       time: open.created_at,
       urgency: "med",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      label: undefined,
+      state: undefined,
     });
 
     await page.goto(`/issues/${issue.key}`);
@@ -185,17 +253,17 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const inbox = drawer(page);
     await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
     expect(
-      await headerFacts(inbox.getByTestId(`ask-${open.id}`)),
-      "the Inbox drawer card's header"
-    ).toMatchObject(inboxFacts);
+      await cardFacts(inbox.getByTestId(`ask-${open.id}`)),
+      "the Inbox drawer card's head and byline"
+    ).toEqual(inboxFacts);
     await page.keyboard.press("Escape");
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "All");
     expect(
       await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
       "the Conversation tab's open card's header"
-    ).toMatchObject(inboxFacts);
+    ).toMatchObject({ ...shared, label: "Open", state: "open" });
     const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
     expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
       anchor: quote,
@@ -240,23 +308,29 @@ test("a decision block draws the same header fields as the ask's other places, w
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, blockAsk.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const inboxFacts = await cardFacts(await askCard(page, blockAsk.id));
+    const shared = {
       asker: "alice",
       at: blockAsk.created_at,
       copy: `dispatch://${issue.key}/ask/${blockAsk.id}`,
-      label: "Open",
-      state: "open",
       time: blockAsk.created_at,
       urgency: "high",
+    };
+    expect(inboxFacts, "the Inbox card's head and byline").toEqual({
+      ...shared,
+      anchor: undefined,
+      label: undefined,
+      state: undefined,
     });
 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     await expectHosted(block);
     expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
-      ...inboxFacts,
+      ...shared,
       anchor: undefined,
+      label: "Open",
+      state: "open",
     });
     const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
     await expectHosted(settledBlock);
@@ -305,7 +379,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    const answered = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
     await expect(link).toHaveAttribute("href", `/agents/${planner.session_id}/live`);
@@ -346,6 +420,115 @@ test("a decision block's answer area picks a session the same way and asks back 
   }
 });
 
+function referenceFields(page: Page, issueKey: string, askId: string) {
+  return [
+    {
+      field: viewPanel(page, "All").getByTestId(`ask-${askId}`).getByLabel("Your answer"),
+      path: `/issues/${issueKey}/conversation`,
+      where: "the answer box",
+    },
+    {
+      field: page.getByTestId("agent-composer").locator("textarea"),
+      path: `/agents/${planner.session_id}/live`,
+      where: "an agent's composer",
+    },
+  ];
+}
+
+async function openPlannerRow(field: Locator) {
+  const list = await openFresh(field, "Ask @");
+  const row = list.getByRole("option", { name: /^Planner\b/ });
+  const documents = row.getByRole("button", { exact: true, name: "Documents" });
+  await expect(documents).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  return { documents, list, row };
+}
+
+function drawnName(button: Locator): Promise<"a cut word" | "the sign" | "the word"> {
+  return button.evaluate((node) => {
+    const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+    const sign = node.querySelector("svg");
+    const letters = document.createRange();
+    letters.selectNodeContents(word ?? node);
+    const endsShown = (box: DOMRect | undefined, owner: Element | null | undefined) =>
+      box === undefined || owner == null
+        ? 0
+        : [box.left + 1, box.right - 1].filter((x) =>
+            owner.contains(document.elementFromPoint(x, box.top + box.height / 2))
+          ).length;
+    const wordEnds = endsShown(letters.getBoundingClientRect(), word?.parentElement);
+    const signEnds = endsShown(sign?.getBoundingClientRect(), sign?.parentElement);
+    if (wordEnds === 2 && signEnds === 0) return "the word";
+    return wordEnds === 0 && signEnds === 2 ? "the sign" : "a cut word";
+  });
+}
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
+test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ height: 844, width });
+        const { documents, row } = await openPlannerRow(field);
+        const past = await row.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const button = node.querySelector("button")?.getBoundingClientRect();
+          return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
+        });
+        const at = `${where}, ${width} px`;
+        expect(
+          Math.round(past),
+          `${at}: a finger on the middle of the row reaches Documents`
+        ).toBeGreaterThanOrEqual(20);
+        expect(await drawnName(documents), at).not.toBe("a cut word");
+        await (hasTouch ? row.tap() : row.click());
+        await expect
+          .poll(async () => (await field.inputValue()).trim(), { message: at })
+          .toBe(`Ask ${plannerMention}`);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed twice.
+test("on a wide touch screen a finger just above or below Documents opens the documents of the session", async ({
+  browser,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const off of [-21, 21]) {
+        const at = `${where}, ${off} px from the middle of Documents`;
+        const { documents, list } = await openPlannerRow(field);
+        expect(await drawnName(documents), at).toBe("the word");
+        const box = await documents.boundingBox();
+        if (box === null) throw new Error(`${at}: Documents has no box`);
+        expect(box.height / 2, `${at}: the press lands on the button's own box`).toBeLessThan(20);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + off);
+        await expect(list.getByTestId("ref-picker-no-parts"), at).toBeVisible();
+        await expect(field, at).toHaveValue("Ask @");
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the Conversation tab's copy of an ask, and the reply box under an answered ask, send a picked session @phone", async ({
   browser,
 }) => {
@@ -357,7 +540,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "All");
 
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
@@ -632,6 +815,240 @@ test("an ask reply in the Inbox copies its own dispatch:// reference @phone", as
     await expect(reply).toContainText("Which environment?");
     await reply.getByRole("button", { name: /^Copy reference/ }).click();
     expect(await copied()).toEqual([`dispatch://${issue.key}/comment/${posted.id}`]);
+  } finally {
+    await alice.close();
+  }
+});
+
+const NESTED_DECISIONS =
+  'Intro, with [a link](https://example.test/intro).\n\n:::ask{#outer urgency="high" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#inner urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- North\n- South\n:::\n';
+
+async function heldCard(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.closest("[data-ask-card]")?.getAttribute("data-ask-card") ?? null
+  );
+}
+
+async function ownText(card: Locator): Promise<string> {
+  return card.evaluate((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    for (const documents of copy.querySelectorAll("[data-ask-documents]")) documents.remove();
+    return copy.textContent ?? "";
+  });
+}
+
+async function openWithOuterPicked(
+  open: () => Promise<Locator>,
+  ids: { inner: string; outer: string },
+  where: string
+): Promise<{ inner: Locator; outer: Locator; outerOption: Locator }> {
+  const outer = await open();
+  const inner = outer.locator(`[data-ask-documents] [data-ask-card="${ids.inner}"]`);
+  await expect(
+    inner,
+    `${where}: the other decision's card in the opened one's document`
+  ).toBeVisible({ timeout: 30_000 });
+  const outerOption = outer
+    .locator("[data-ask-option]:not([data-ask-documents] [data-ask-option])")
+    .first();
+  if (!(await outerOption.isChecked())) await outerOption.check();
+  await expect(
+    outerOption,
+    `${where}: the opened decision holds a pick it could send`
+  ).toBeChecked();
+  return { inner, outer, outerOption };
+}
+
+async function pressInDocument(
+  page: Page,
+  documents: Locator,
+  where: string,
+  covers: readonly string[]
+): Promise<void> {
+  const controls = await documents.evaluate((box) =>
+    [...box.querySelectorAll<HTMLElement>("a[href], button, select, [tabindex]")]
+      .filter(
+        (element) => element.closest("[data-ask-card]")?.closest("[data-ask-documents]") !== box
+      )
+      .filter((element) => !element.isContentEditable && element.checkVisibility())
+      .map((element, index) => {
+        element.setAttribute("data-e2e-control", String(index));
+        return element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 40) ?? "";
+      })
+  );
+  console.log(
+    `${where}: shown controls in the document outside any question: ${controls.join(" | ")}`
+  );
+  expect(controls.length, `${where}: the document shows a control to press in`).toBeGreaterThan(0);
+  expect(controls, `${where}: the document's shown controls`).toEqual(
+    expect.arrayContaining([...covers])
+  );
+  for (const [index, name] of controls.entries()) {
+    const control = documents.locator(`[data-e2e-control="${index}"]`);
+    await control.focus();
+    await expect(control, `${where}: ${name} holds the focus as Ctrl+Enter goes`).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+Enter");
+  }
+}
+
+async function seedNestedDecisions(): Promise<{ inner: string; outer: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: NESTED_DECISIONS,
+    title: "Nested decisions",
+  });
+  const outer = await indexedBlockAsk(issue.key, "outer");
+  const inner = await indexedBlockAsk(issue.key, "inner");
+  return { inner: inner.id, outer: outer.id };
+}
+
+async function stateOf(id: string): Promise<string> {
+  return (await getAsk(id)).ask.state;
+}
+
+function openedFresh(page: Page, id: string): () => Promise<Locator> {
+  return async () => {
+    await page.goto(inboxAt(id));
+    return askCard(page, id);
+  };
+}
+
+async function sendFromOwnBox(
+  page: Page,
+  outer: Locator,
+  id: string,
+  where: string
+): Promise<void> {
+  await outer
+    .locator("[data-ask-answer]:not([data-ask-documents] [data-ask-answer])")
+    .first()
+    .fill("Left, for the mirror.");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect
+    .poll(() => stateOf(id), {
+      message: `${where}: the check sees Ctrl+Enter send the opened decision`,
+    })
+    .toBe("answered");
+}
+
+// SLOW(>=2s): two decision blocks indexed out of a live document, opened in the Inbox and in the drawer.
+test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const { inner, outer, outerOption } = await openWithOuterPicked(
+      openedFresh(page, ids.outer),
+      ids,
+      where
+    );
+    const innerOption = inner.locator("[data-ask-option]").first();
+    const before = await ownText(outer);
+    await innerOption.focus();
+    await page.keyboard.press("Enter");
+    expect(await heldCard(page), `${where}: Enter on the other decision's option`).toBe(ids.inner);
+    await innerOption.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await innerOption.focus();
+    await page.keyboard.press("2");
+    await expect(
+      inner.locator("[data-ask-option]").nth(1),
+      `${where}: 2 picks in the focused question`
+    ).toBeChecked();
+    await expect(outerOption, `${where}: the opened decision keeps its own pick`).toBeChecked();
+    await pressInDocument(page, outer.locator("[data-ask-documents]"), where, ["a link"]);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(ids.outer), `${where}: the opened decision is not sent`).toBe("open");
+    expect(await ownText(outer), `${where}: the opened decision's own card is unchanged`).toBe(
+      before
+    );
+    const drawnPage = await alice.newPage();
+    await drawnPage.goto("/agents");
+    await peekTrigger(drawnPage).click();
+    const drawnCard = drawer(drawnPage).getByTestId(`ask-${ids.outer}`);
+    await expect(drawnCard).toBeVisible();
+    await expect(
+      drawnCard.locator("[data-ask-documents] [data-ask-card]"),
+      "the drawer's decision card draws no document, so no question in one"
+    ).toHaveCount(0);
+    await page.bringToFront();
+    await sendFromOwnBox(page, outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two decision blocks indexed out of a live document, the Inbox opened afresh for each letter.
+test("r, a, b and n in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const open = openedFresh(page, ids.outer);
+    for (const letter of ["r", "a", "b", "n"]) {
+      const drawn = await openWithOuterPicked(open, ids, `${where}, ${letter}`);
+      const shown = await ownText(drawn.outer);
+      await drawn.inner.locator("[data-ask-option]").first().focus();
+      await page.keyboard.press(letter);
+      expect(await heldCard(page), `${where}: ${letter} on the other decision's option`).not.toBe(
+        ids.outer
+      );
+      await page.waitForTimeout(1000);
+      expect(
+        await stateOf(ids.outer),
+        `${where}: ${letter} sends no answer to the opened decision`
+      ).toBe("open");
+      expect(
+        await ownText(drawn.outer),
+        `${where}: ${letter} leaves the opened decision's card`
+      ).toBe(shown);
+    }
+    const control = await openWithOuterPicked(open, ids, `${where}, control`);
+    await sendFromOwnBox(page, control.outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an approval request opened on a stored document version, whose document draws its own controls.
+test("Ctrl+Enter on a control of an approval request's document leaves the request open @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The plan, with [a link](https://example.test/plan).",
+    title: "Approval keys",
+  });
+  const askId = (await requestApproval(issue.primary_artifact_id, {}, asker)).ask?.id;
+  if (askId === undefined) throw new Error("the approval request opened no ask");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const card = await openedFresh(page, askId)();
+    const documents = card.locator("[data-ask-documents]");
+    await expect(documents.getByRole("link", { name: "a link" })).toBeVisible({ timeout: 30_000 });
+    await card.getByRole("button", { exact: true, name: "Request changes" }).first().click();
+    const reason = card.getByRole("textbox", { name: "Reason (required)" });
+    await reason.fill("Name the rollback step.");
+    await pressInDocument(page, documents, where, ["Version 1", "a link"]);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
+    await expect(reason, `${where}: the reason stays unsent`).toHaveValue(
+      "Name the rollback step."
+    );
+    await card.getByRole("button", { name: "Send request for changes" }).click();
+    await expect
+      .poll(() => stateOf(askId), { message: `${where}: the check sees the request answered` })
+      .toBe("answered");
   } finally {
     await alice.close();
   }

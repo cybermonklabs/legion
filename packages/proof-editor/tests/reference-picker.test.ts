@@ -157,6 +157,34 @@ test("a pick whose stretch is no longer its own trigger is refused", async () =>
   });
 });
 
+test("typing after deleting a picked date starts a new mention", async () => {
+  const host = hostPicker();
+  await withMarksEditor("@date", ({ handle, view }) => {
+    handle.setReferencePicker({
+      ...host.picker,
+      clearLinkAfterDeletion: (href) => href === "dispatch-time:2026-03-08",
+    });
+    setFocus(view, true);
+    select(view, 6);
+    expect(
+      handle.insertReference({
+        end: 5,
+        href: "dispatch-time:2026-03-08",
+        start: 0,
+        text: "2026-03-08",
+        trigger: "@date",
+      })
+    ).toBe(true);
+    expect(handle.getMarkdown().trim()).toBe("[2026-03-08](dispatch-time:2026-03-08)");
+
+    select(view, 1, 11);
+    view.dispatch(view.state.tr.deleteSelection());
+    view.dispatch(view.state.tr.insertText("@planner"));
+    expect(handle.getMarkdown().trim()).toBe("@planner");
+    expect(host.carets.at(-1)?.text).toBe("@planner");
+  });
+});
+
 test("a pick naming an address is stored as the link that names it", async () => {
   const host = hostPicker();
   await withMarksEditor("Ask now", ({ handle, view }) => {

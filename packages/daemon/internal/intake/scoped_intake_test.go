@@ -270,8 +270,6 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	}
 }
 
-// Interest retention discards a stored event as soon as its last consumer
-// loses interest. Both controls exercise that same server behavior.
 func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"restart after rank creation", "convert first loses rank", "delete first loses rank"} {
@@ -398,149 +396,90 @@ func (cut cutMigration) UpdateConsumer(ctx context.Context, stream string, confi
 	return cut.JetStream.UpdateConsumer(ctx, stream, config)
 }
 
-type cutScopedNaming struct{ consumerNaming }
-
-func (cut cutScopedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	if config.Durable == "legion-go-CAPTURE-dispatch" {
-		return nil, errMigrationInterrupted
-	}
-	return cut.consumerNaming.open(ctx, config)
-}
-
-func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
+func TestADaemonsOwnLoginReadsNoGitHubNotificationButTheRepositoryCaches(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	old := openIntake(t, js, pool, spec)
-	if err := old.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
-	dispatchName := currentName(t, pool, "legion-go-CAPTURE-dispatch")
-	dispatch, err := stream.Consumer(ctx, dispatchName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const subject = "notifications.dispatch.project.ACME.project.updated"
-	through := publish(t, js, subject, []byte("already acknowledged"))
-	msg, err := dispatch.Next(jetstream.FetchContext(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := msg.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	old.Close()
-	pending := publish(t, js, subject, []byte("pending at migration"))
-	spec.Scoped = true
-	remade := &remadeFailures{}
-	names, err := openConsumerNaming(ctx, js, testpg.ForProject(pool), spec, remade, "legion-go-CAPTURE-dispatch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, names: cutScopedNaming{names}, remade: remade}
-	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil))
-	cut.Close()
-	if !errors.Is(err, errMigrationInterrupted) {
-		t.Fatalf("fresh split did not reach the interruption before narrowing Dispatch: %v", err)
-	}
-	const logical = "legion-go-CAPTURE-project"
-	rank := currentName(t, pool, logical)
-	next := openIntake(t, js, pool, spec)
-	defer next.Close()
-	if got := currentName(t, pool, logical); got != rank {
-		t.Fatalf("restarting the split replaced rank consumer %s with %s", rank, got)
-	}
-	info := consumerInfo(t, stream, rank)
-	saved := selectionOf(t, pool, logical).Start
-	if info.Config.OptStartSeq != through.Sequence+1 || saved != through.Sequence+1 {
-		t.Fatalf("rank must start at %d, got consumer start %d and record start %d", through.Sequence+1, info.Config.OptStartSeq, saved)
-	}
-	if got := currentName(t, pool, "legion-go-CAPTURE-dispatch"); got != dispatchName {
-		t.Fatalf("Dispatch generation changed from %s to %s during the split", dispatchName, got)
-	}
-	rankConsumer, err := stream.Consumer(ctx, rank)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg, err = rankConsumer.Next(jetstream.FetchContext(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta, err := msg.Metadata()
-	if err != nil || meta.Sequence.Stream != pending.Sequence {
-		t.Fatalf("rank got %v, %v; want first pending sequence %d", meta, err, pending.Sequence)
-	}
-	if err := msg.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	next.Close()
-	if err := stream.DeleteConsumer(ctx, dispatchName); err != nil {
-		t.Fatal(err)
-	}
-	recovered := openIntake(t, js, pool, spec)
-	defer recovered.Close()
-	if got := currentName(t, pool, logical); got != rank {
-		t.Fatalf("the missing Dispatch generation moved the surviving rank generation: %s, want %s", got, rank)
-	}
-	if got := currentName(t, pool, "legion-go-CAPTURE-dispatch"); got == dispatchName {
-		t.Fatalf("the missing Dispatch generation %s was not replaced", got)
-	}
-}
+	for _, row := range []struct {
+		scope   string
+		refused bool
+	}{{"-", true}, {"*", false}} {
+		t.Run("broker scope "+row.scope, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			hub := testnatscallout.Start(t, "daemon/-/"+row.scope+"="+daemonGrantAccount, readDaemonGrantToken,
+				testnatscallout.DaemonProjects(daemonGrantAccount, "CAPTURE"))
+			admin, err := jetstream.New(hub.Admin(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const lane, cache = "notifications.github.>", "notifications.github.repository_cache"
+			reader := githubConsumerName("CAPTURE")
+			generation := reader + "~0123456789abcdefghijkl"
+			for _, left := range []string{reader, generation} {
+				if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: left, FilterSubject: lane, AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+					t.Fatalf("leave the reader %s: %v", left, err)
+				}
+			}
+			conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
+				nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)))
+			if err != nil {
+				t.Fatalf("connect the daemon: %v\n%s", err, hub.ServiceLog())
+			}
+			t.Cleanup(conn.Close)
+			refused := func(subject string, call func() error) bool {
+				t.Helper()
+				if err := errors.Join(call(), conn.FlushWithContext(ctx)); err != nil {
+					t.Fatalf("send %s: %v", subject, err)
+				}
+				err := conn.LastError()
+				return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), subject)
+			}
 
-func TestScopedDaemonFreshConnectionOpensOnlyItsGeneration(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	hub := testnatscallout.Start(t, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken,
-		testnatscallout.DaemonProjects(daemonGrantAccount, "CAPTURE"))
-	admin, err := jetstream.New(hub.Admin(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}}); err != nil {
-		t.Fatal(err)
-	}
-	const name = "legion-go-CAPTURE-github~0123456789abcdefghijkl"
-	const otherGeneration = "legion-go-CAPTURE-github~0123456789abcdefghijkm"
-	refusals := make(chan error, 4)
-	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey,
-		natsauth.ConnectionName(GenerationConnection(name), "0123456789abcdef0123456789abcdef01234567"),
-		nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refusals <- err }))
-	if err != nil {
-		t.Fatalf("connect a fresh generation: %v\n%s", err, hub.ServiceLog())
-	}
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := jetstream.ConsumerConfig{Durable: name, FilterSubject: "notifications.github.>", AckPolicy: jetstream.AckExplicitPolicy}
-	consumer, err := js.CreateConsumer(ctx, notificationStream, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	publish(t, admin, "notifications.github.sjawhar.legion.pr.42", []byte("own generation's message"))
-	msg, err := consumer.Next(jetstream.FetchContext(ctx))
-	if err != nil || string(msg.Data()) != "own generation's message" {
-		t.Fatalf("pull on the named fresh generation: %v, %v", msg, err)
-	}
-	if err := msg.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	config.Durable = otherGeneration
-	if _, err := admin.CreateConsumer(ctx, notificationStream, config); err != nil {
-		t.Fatal(err)
-	}
-	subject := "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS." + otherGeneration
-	if err := conn.Publish(subject, nil); err != nil {
-		t.Fatal(err)
-	}
-	denied := testwait.Receive(t, "permission refusal for another physical generation", refusals)
-	if !strings.Contains(denied.Error(), subject) {
-		t.Fatalf("wanted a refusal naming %s, got %v", subject, denied)
+			for _, name := range []string{reader, reader + "-probe", reader + "-probe-leader", generation} {
+				on := notificationStream + "." + name
+				for _, subject := range []string{
+					"$JS.API.CONSUMER.CREATE." + on + "." + lane, "$JS.API.CONSUMER.INFO." + on, "$JS.API.CONSUMER.MSG.NEXT." + on, "$JS.ACK." + on + ".1.1.1.1.0",
+				} {
+					if got := refused(subject, func() error { return conn.Publish(subject, []byte("{}")) }); got != row.refused {
+						t.Errorf("the hub refuses the daemon %s: %t, want %t", subject, got, row.refused)
+					}
+				}
+			}
+
+			if !refused(lane, func() error { _, err := conn.SubscribeSync(lane); return err }) {
+				t.Errorf("the hub lets the daemon subscribe %s", lane)
+			}
+			var heard *nats.Subscription
+			if refused(cache, func() (err error) { heard, err = conn.SubscribeSync(cache); return err }) {
+				t.Fatalf("the hub refuses the daemon %s", cache)
+			}
+			publish(t, admin, "notifications.github.example.other.pr.42", []byte("another repository's notification"))
+			publish(t, admin, cache, []byte("a repository changed"))
+			if msg, err := heard.NextMsgWithContext(ctx); err != nil || string(msg.Data) != "a repository changed" {
+				t.Fatalf("the daemon hears %v on %s, %v", msg, cache, err)
+			}
+			if row.refused {
+				return
+			}
+			js, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer, err := js.Consumer(ctx, notificationStream, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := consumer.Next(jetstream.FetchContext(ctx))
+			if err != nil || string(msg.Data()) != "another repository's notification" {
+				t.Fatalf("the wide login reads %v through %s, %v", msg, reader, err)
+			}
+			if err := msg.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -817,14 +756,14 @@ func openAcknowledgedScopedLanes(t *testing.T, spec ConsumerSpec, order ...consu
 }
 
 type laneInfo struct {
-	consumerNaming
+	jetstream.JetStream
 	lane string
-	read func(context.Context) (*jetstream.ConsumerInfo, error)
+	read func(context.Context) (jetstream.Consumer, error)
 }
 
-func (l laneInfo) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+func (l laneInfo) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
 	if name != l.lane {
-		return l.consumerNaming.info(ctx, name)
+		return l.JetStream.Consumer(ctx, stream, name)
 	}
 	return l.read(ctx)
 }
@@ -863,13 +802,12 @@ func TestAScopedDispatchPositionKeepsActualAcknowledgementsApartFromCoverage(t *
 			consumers, js := openAcknowledgedScopedLanes(t, spec, order...)
 			const target = int64(5)
 
-			names := consumers.names
 			rank := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
 			release := make(chan struct{})
-			consumers.names = laneInfo{consumerNaming: names, lane: rank, read: func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+			consumers.js = laneInfo{JetStream: js, lane: rank, read: func(ctx context.Context) (jetstream.Consumer, error) {
 				select {
 				case <-release:
-					return names.info(ctx, rank)
+					return js.Consumer(ctx, notificationStream, rank)
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -908,16 +846,15 @@ func TestAScopedDispatchPositionTakesAnUnreadLaneAtItsActualAckFloor(t *testing.
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
 	consumers, js := openAcknowledgedScopedLanes(t, spec, consumernames.DaemonDispatch, consumernames.DaemonProjectAccess, consumernames.DaemonProject, consumernames.DaemonPrivateDispatch, consumernames.DaemonPrivateProject)
-	names := consumers.names
 	rank := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
-	consumers.names = laneInfo{consumerNaming: names, lane: rank, read: func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
-		info, err := names.info(ctx, rank)
+	consumers.js = laneInfo{JetStream: js, lane: rank, read: func(ctx context.Context) (jetstream.Consumer, error) {
+		consumer, err := js.Consumer(ctx, notificationStream, rank)
 		if err != nil {
 			return nil, err
 		}
-		unread := *info
+		unread := *consumer.CachedInfo()
 		unread.Config.FilterSubject = ""
-		return &unread, nil
+		return infoConsumer{info: &unread}, nil
 	}}
 	check := func(state string) {
 		t.Helper()

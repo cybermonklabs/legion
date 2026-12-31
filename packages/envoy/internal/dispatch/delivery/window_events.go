@@ -95,40 +95,6 @@ func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windo
 	return nil, nil
 }
 
-// RecordWindowEvents journals an envelope without writing facts or claiming delivery.
-// Intake writes all three in one transaction. When event CI serves, required checks
-// are journalled by the CI intake, not from legacy settlements.
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
-	repo, ok := windowRepoOf(repos, p["repo"])
-	if !ok {
-		return nil
-	}
-	queueAt := windowQueueMoveAt(ctx, github, slog.Default(), windowSource{repo: repo, p: p, fields: fields})
-	var ci CIRecords
-	if len(legacy) > 0 {
-		ci = legacy[0]
-	}
-	runs, err := windowLegacyCheckRuns(ctx, pool, repo, ci, slog.Default(), p, fields)
-	if err != nil {
-		return err
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	journal, err := windowJournal(ctx, tx, runs, windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
-	if err != nil {
-		return err
-	}
-	for _, event := range journal {
-		if err := writeWindowEvent(ctx, tx, repo, event); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
-}
-
 func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, windowRepo string, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
 	if ci == nil || p["kind"] != "checks" {
 		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil

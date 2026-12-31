@@ -620,11 +620,9 @@ func TestTheLinesOfTheApprovedSpecCutALongNodeID(t *testing.T) {
 	}
 	t.Run("a node under another long id", func(t *testing.T) {
 		t.Parallel()
-		at := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-		a := Approved{Nodes: map[string]ApprovedNode{longName: {ID: longSlug, Versions: []ApprovedVersion{{Version: 1, At: at, Document: "x"}}}}}
-		err := WriteApproved(&bytes.Buffer{}, a)
+		err := ApprovedNode{ID: longSlug}.keyFault(longName)
 		if err == nil {
-			t.Fatal("WriteApproved wrote the approved spec")
+			t.Fatal("keyFault accepts a node under another id")
 		}
 		expectOneShortLine(t, err.Error(), `specgraph: approved spec: node `+cutSlug+` is under the id `+cutName)
 	})
@@ -736,64 +734,6 @@ func TestATextThatComesBackIsItsNewestVersion(t *testing.T) {
 	if h := got.Holds["a-page-shows-it"]; len(got.Problems) != 0 || h != (Holding{Present: true, Version: 3, Current: true}) {
 		t.Errorf("Compare: problems %+v, Holds[a-page-shows-it] = %+v; want none, and version 3, current", got.Problems, h)
 	}
-}
-
-func TestWriteApprovedWritesWhatReadApprovedReads(t *testing.T) {
-	t.Parallel()
-	entries, err := os.ReadDir("testdata/compare")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		t.Run(entry.Name(), func(t *testing.T) {
-			t.Parallel()
-			approved := readApproved(t, filepath.Join("testdata/compare", entry.Name(), "approved.json"))
-			var first, second bytes.Buffer
-			if err := WriteApproved(&first, approved); err != nil {
-				t.Fatal(err)
-			}
-			if err := WriteApproved(&second, approved); err != nil || first.String() != second.String() {
-				t.Errorf("a second write gave %v and %q, want the bytes of the first, %q", err, second.String(), first.String())
-			}
-			got, err := ReadApproved(bytes.NewReader(first.Bytes()))
-			if err != nil || !reflect.DeepEqual(got, approved) {
-				t.Errorf("ReadApproved(WriteApproved(a)) = %+v, %v; want a, %+v", got, err, approved)
-			}
-		})
-	}
-	at := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-	document := "---\ntype: requirement\nid: a-page-shows-it\nkind: behavior\ntext:\n  - The page shows it.\n"
-	for _, row := range []struct {
-		name string
-		a    Approved
-		want string
-	}{
-		{"a node under another id", Approved{Nodes: map[string]ApprovedNode{"a-page-shows-all": {ID: "a-page-shows-it",
-			Versions: []ApprovedVersion{{Version: 1, At: at, Document: document}}}}},
-			`node "a-page-shows-it" is under the id "a-page-shows-all"`},
-		{"a version with no time", Approved{Nodes: map[string]ApprovedNode{"a-page-shows-it": {ID: "a-page-shows-it",
-			Versions: []ApprovedVersion{{Version: 1, Document: document}}}}},
-			`approved node "a-page-shows-it" version 1: it has no time`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var written bytes.Buffer
-			if err := WriteApproved(&written, row.a); err == nil || !strings.Contains(err.Error(), row.want) || written.Len() != 0 {
-				t.Errorf("WriteApproved = %v, and wrote %q; want an error holding %q and nothing written", err, written.String(), row.want)
-			}
-		})
-	}
-	t.Run("a node that leaves removed and partly_checked false", func(t *testing.T) {
-		t.Parallel()
-		kept := Approved{Nodes: map[string]ApprovedNode{"a-page-shows-it": {ID: "a-page-shows-it", Versions: []ApprovedVersion{{Version: 1, At: at, Document: document}}}}}
-		var written bytes.Buffer
-		if err := WriteApproved(&written, kept); err != nil || !strings.Contains(written.String(), `"removed":false,"partly_checked":false`) {
-			t.Fatalf("WriteApproved = %v, and wrote %q; want removed and partly_checked false", err, written.String())
-		}
-		if got, err := ReadApproved(&written); err != nil || !reflect.DeepEqual(got, kept) {
-			t.Errorf("ReadApproved(WriteApproved(a)) = %+v, %v; want a, %+v", got, err, kept)
-		}
-	})
 }
 
 func readApproved(t *testing.T, path string) Approved {

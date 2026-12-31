@@ -85,7 +85,7 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     await waitFor(() =>
       expect(streams.reads.map((read) => read.path)).toEqual([
-        `/api/v1/asks/${ask.id}/rewrites/stream`,
+        `/api/v2/asks/${ask.id}/rewrites/stream`,
       ])
     );
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
@@ -433,7 +433,7 @@ test("a draft stream opens only for a run that a press on this page started", as
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
     expect(await card().findByText("Ship the rel")).toBeTruthy();
     expect(streams.reads.map((read) => read.path)).toEqual([
-      `/api/v1/asks/${ask.id}/rewrites/stream`,
+      `/api/v2/asks/${ask.id}/rewrites/stream`,
     ]);
   } finally {
     view.unmount();

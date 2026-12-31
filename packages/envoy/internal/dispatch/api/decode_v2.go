@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -113,18 +114,6 @@ func mustV2Decoder(route core.ApiRoute) *v2Decoder {
 		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
 	}
 	return decoder
-}
-
-func decodeV2Request(r *http.Request, route core.ApiRoute) (*http.Request, error) {
-	decoder, err := newV2Decoder(route)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
-	}
-	r, err = decoder.readQuery(r)
-	if err != nil {
-		return r, err
-	}
-	return decoder.readBody(r)
 }
 
 type queryKeyUnknownError struct {
@@ -248,7 +237,7 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 		}
 		for name, arm := range body.Arms {
 			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {
@@ -435,7 +424,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)
@@ -540,6 +529,11 @@ func undecodableRoutes(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
+		if (!route.Decoded() || route.Body.Sensitive ||
+			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
+			core.AddressesSessions(route.Body) {
+			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
+		}
 		switch {
 		case route.Decoded():
 			decoder, err := newV2Decoder(route)
