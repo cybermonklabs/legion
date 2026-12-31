@@ -99,6 +99,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     states become unpublished at five minutes, an owe that is not the held mark. They are
 //     published by eight minutes (main publishes them at its 7m30s backoff step), and no settle
 //     in that time reads the branch head.
+//   - moved_to_another_base: while the return waits, the pull request moves to release, a branch
+//     one commit past the recorded base, with an own commit, which owes the issue. On release the
+//     merge of main is no merge of the base, so the settle of that owe reads release's head and
+//     sends join's delivery back by three minutes, as on main: the mark that waits for the
+//     default branch's base does not hold a pull request on another base.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
@@ -149,6 +154,36 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			if at < 9*time.Minute {
 				t.Fatalf("the branch head was read at %v; want no read while the return waits and nothing moves", reads)
 			}
+		}
+	})
+	t.Run("moved_to_another_base", func(t *testing.T) {
+		t.Parallel()
+		var waiting int64
+		decided := ""
+		run := newHeldRun(t, heldPath{name: "moved_to_another_base", ownCommit: true, events: []heldEvent{
+			{2 * time.Minute, func(t *testing.T, run *heldRun) {
+				waiting = apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states_base_waits w
+					join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, run.r.f.Issue.Key)
+				var head string
+				if err := run.r.f.Database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads
+					where repo = $1 and number = $2 and state = 'open'`, mergewindowtest.Repo, apitest.SettlementPull).Scan(&head); err != nil {
+					t.Fatal(err)
+				}
+				run.r.release = run.r.h.Origin.Commit(t, run.r.worktree, run.r.base, "release moves past main", map[string]string{"release.txt": "release\n"})
+				head = run.r.h.Origin.Commit(t, run.r.worktree, head, "An own commit on release", map[string]string{"own_release.txt": "own\n"})
+				run.r.readHead(t, head, "release")
+			}},
+			{3 * time.Minute, func(t *testing.T, run *heldRun) { decided = run.r.Decision(t) }},
+		}})
+		run.github.next = approvalBranchTransport{next: run.github.next, tip: func(branch string) (string, bool) {
+			return run.r.release, branch == "release"
+		}}
+		run.until(t, 4*time.Minute)
+		if waiting == 0 {
+			t.Fatal("no mark waited for the base before the pull request moved to release")
+		}
+		if decided != "stale" {
+			t.Fatalf("join's receipt is %q at 3m0s after the move to release with an own commit at 2m0s; want stale", decided)
 		}
 	})
 	for _, held := range []struct {
