@@ -157,72 +157,68 @@ async function staysAway(
 }
 
 /**
- * A person's message enters a running turn as a prompt, and a hook still checks it when a Stop ends the turn:
- * the project's own hook, or one of another plugin. Claude Code answers for that prompt only after the Stop's deadline.
+ * Another plugin still checks a prompt when a person's message comes, and it checks that message too, beside the turn that the
+ * prompt then starts. A Stop ends this turn. Claude Code answers for the message only after the Stop's deadline.
  */
 async function droppedAfterAStop(
   scenarios: Scenarios,
   dir: string,
-  by: "project-hook" | "second-plugin",
+  startedBy: "a-typed-prompt" | "another-agent",
   answers: "before-the-next-prompt" | "in-the-next-turn"
 ): Promise<void> {
   const { model, relay } = scenarios;
-  const host = scenarios.host(join(dir, `${by}-${answers}`), true);
+  const host = scenarios.host(join(dir, `${startedBy}-${answers}`), true);
   addSecondPlugin(host, model.url);
-  if (by === "project-hook") addSlowHook(host, model.url, true);
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const unwatch = relay.watchTurns(host.id);
-  const call = randomUUID();
-  const mark = randomUUID();
+  const first = tag("starts-the-turn");
   const nextTurn = tag("the-next-turn");
-  const plain = tag("of-a-person");
-  const words = by === "project-hook" ? `${plain}-HOOK-WAIT:${mark}` : plain;
-  model.holdShell(call);
-  if (by === "project-hook") model.holdShell(mark);
-  else model.keepsPrompts.add(words);
+  const words = tag("of-a-person");
+  model.hold(first);
+  for (const each of [first, words]) model.keepsPrompts.add(each);
+  const ofThePlugin = (kind: string, text: string): Json[] =>
+    model.toldByThePlugin.filter((each) => each.kind === kind && each.text.includes(text));
   try {
     await orRefuse("The second plugin does not run", () => model.isPluginReady());
-    await host.prompt(`HOST-RECORDS-SHELL:${call}`);
-    await until("the agent's tool call to run", () => (model.ran(call) > 0 ? true : undefined));
+    if (startedBy === "a-typed-prompt") await host.prompt(first);
+    else await relay.publish(host.id, first);
+    await orRefuse("The second plugin did not check the first prompt", () =>
+      ofThePlugin("kept", first).length > 0
+    );
     const asked = model.requests.length;
     const { isRead, rows } = shows(scenarios, host, words, asked);
     const sent = await send(scenarios, host, "person", words);
-    const ofThePlugin = (kind: string): Json[] =>
-      model.toldByThePlugin.filter((each) => each.kind === kind && each.text.includes(words));
-    const isChecked = (): boolean =>
-      by === "project-hook" ? model.ran(mark) > 0 : ofThePlugin("kept").length > 0;
-    if (by === "project-hook" && !(await soon(isChecked, SETTLE_MS))) model.release(call);
-    if (!(await soon(isChecked, 90_000))) {
-      assert(
-        isRead() || (await rows()).length > 0,
-        "The message is in no row and in no request, 90 s after it came"
-      );
-      throw new Refusal("No hook checked the message in the running turn");
-    }
+    const isCheckedBesideIt = await soon(() => ofThePlugin("kept", words).length > 0, 15_000);
+    model.keepsPrompts.delete(first);
+    await orRefuse("The first prompt started no turn", () =>
+      model.requests.some((each) => reads(each, first))
+    );
+    if (!isCheckedBesideIt)
+      throw new Refusal("Claude Code checks the message only after the first prompt");
     await Bun.sleep(SETTLE_MS);
     const turn = await relay.heldTurn(host).catch((error: unknown) => {
-      throw new Refusal(`No turn that Dispatch can stop while the hook runs: ${error}`);
+      throw new Refusal(`No turn that Dispatch can stop beside the check: ${error}`);
     });
     if (isRead() || (await rows()).length > 0)
       throw new Refusal("The agent had the message before the Stop");
     const stoppedAt = Date.now();
     const stopped = await relay.interrupt(host.id, turn.frame.turnId);
-    model.release(call);
+    const stopAnsweredAfterMs = Date.now() - stoppedAt;
+    model.release(first);
     const end = await endOf(scenarios, sent, stopped);
     await host.capture("after-the-stop");
     if (answers === "in-the-next-turn") {
       await emptyComposer(host);
       model.hold(nextTurn);
       await host.prompt(nextTurn);
-      await orRefuse("No next turn began while the hook still ran", () =>
+      await orRefuse("No next turn began while the message was still checked", () =>
         model.requests.some((each) => reads(each, nextTurn))
       );
       await Bun.sleep(SETTLE_MS);
     }
     const letGoAt = Date.now();
     model.keepsPrompts.delete(words);
-    model.release(mark);
     await Bun.sleep(QUIET_MS);
     await host.capture("claude-code-has-answered");
     model.release(nextTurn);
@@ -234,23 +230,25 @@ async function droppedAfterAStop(
       stopped,
       typed: nextTurn,
       more: () => ({
-        by,
+        startedBy,
         answers,
+        stopAnsweredAfterMs,
         letGoAfterTheStopMs: letGoAt - stoppedAt,
-        claudeCodeAnswered: ofThePlugin("prompt").map(({ at, drop }) => ({
+        claudeCodeAnswered: ofThePlugin("prompt", words).map(({ at, drop, error }) => ({
           afterTheStopMs: at - stoppedAt,
           drop,
+          error,
         })),
-        lines: ofThePlugin("line").map(({ at }) => at - stoppedAt),
+        lines: ofThePlugin("line", words).map(({ at }) => at - stoppedAt),
       }),
       missed: () =>
-        ofThePlugin("prompt").some(({ at }) => at >= letGoAt)
+        ofThePlugin("prompt", words).some(({ at }) => at >= letGoAt)
           ? undefined
           : "Claude Code never answered for the prompt after the Stop",
     });
   } finally {
-    for (const each of [call, mark, nextTurn]) model.release(each);
-    model.keepsPrompts.delete(words);
+    for (const each of [first, nextTurn]) model.release(each);
+    for (const each of [first, words]) model.keepsPrompts.delete(each);
     unwatch();
   }
 }
@@ -352,9 +350,9 @@ t = one(t, """  await sideBySide(
   );
 }
 """, """  await sideBySide(
-    (["project-hook", "second-plugin"] as const).flatMap((by) =>
+    (["a-typed-prompt", "another-agent"] as const).flatMap((startedBy) =>
       (["before-the-next-prompt", "in-the-next-turn"] as const).map(
-        (answers) => () => droppedAfterAStop(scenarios, dir, by, answers)
+        (answers) => () => droppedAfterAStop(scenarios, dir, startedBy, answers)
       )
     ),
     1

@@ -1,0 +1,1 @@
+refused-before-a-stop|claude||2.1.355||stop/refused-before-a-stop|

@@ -1,16 +1,6 @@
 
 f = "host-records-claude-early-end.ts"
-t = one(g(f), """/** The project's own `UserPromptSubmit` hook, which waits while the model stand-in holds the mark that a prompt names. */
-function addSlowHook(host: Host, url: string): void {
-  const command = `mark=$(grep -oE 'HOOK-WAIT:[0-9a-f-]{36}' | head -n 1 | cut -d: -f2); if [ -n "$mark" ]; then curl -fsS ${url}/shell/$mark >/dev/null; fi; exit 0`;
-""", """/**
- * The project's own `UserPromptSubmit` hook, which waits while the model stand-in holds the mark that a prompt names.
- * One that outlives its turn takes no signal, and its call runs in a session of its own and keeps the hook's output open.
- */
-function addSlowHook(host: Host, url: string, outlivesItsTurn = false): void {
-  const wait = `curl -fsS ${url}/shell/$mark`;
-  const command = `${outlivesItsTurn ? "trap '' TERM INT HUP; " : ""}mark=$(grep -oE 'HOOK-WAIT:[0-9a-f-]{36}' | head -n 1 | cut -d: -f2); if [ -n "$mark" ]; then ${outlivesItsTurn ? `setsid ${wait} -o /dev/null` : `${wait} >/dev/null`}; fi; exit 0`;
-""")
+t = g(f)
 t = one(t, """/**
  * A person's typed prompt still runs its hooks while two messages of other agents come. The model then says nothing,
 """, """/**
