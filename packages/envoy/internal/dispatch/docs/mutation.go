@@ -683,8 +683,10 @@ func (e *BlockIndexOwedError) Error() string {
 	return fmt.Sprintf("the server cannot check %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
 }
 
+// refuseBlockPointers answers a BlockIndexOwedError last: it asks for the same write again, which a tie
+// to another issue would fail again.
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
+	refused := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
@@ -709,16 +711,21 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 			}
 		}
 		return writing, again, nil
-	}); err != nil {
-		return err
+	})
+	var owed *BlockIndexOwedError
+	if refused != nil && !errors.As(refused, &owed) {
+		return refused
 	}
-	return pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
+	if err := pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return "", err
 		}
 		return address.IssueKey, nil
-	})
+	}); err != nil {
+		return err
+	}
+	return refused
 }
 
 // markOwedTargets marks each target that found does not admit and that an owed index can still give
